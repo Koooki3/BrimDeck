@@ -12,6 +12,8 @@ public sealed class GlassReadBudget<THolder>(int most = GlassReadBudget<THolder>
 
     public int Running => _running.Count;
     public int Refused { get; private set; }
+    // Captures that failed (Read): counted, and handed to the caller's failed.
+    public int Failed { get; private set; }
 
     public bool TryEnter(THolder holder, long id)
     {
@@ -25,5 +27,21 @@ public sealed class GlassReadBudget<THolder>(int most = GlassReadBudget<THolder>
     {
         int index = _running.FindIndex(read => ReferenceEquals(read.Holder, holder) && read.Id == id);
         if (index >= 0) _running.RemoveAt(index);
+    }
+
+    // One capture in the slot it entered (TryEnter): the slot is its own until the capture ends, however it ends. A capture that
+    // throws (an allocation, an interop or device failure) is one that read nothing (null): counted, handed to failed, and never
+    // thrown on to the caller's dispatcher, so the panel completes its reading (Empty) and the next may start.
+    public async Task<T?> Read<T>(THolder holder, long id, Func<Task<T?>> read, Action<Exception>? failed = null) where T : struct
+    {
+        try { return await read(); }
+        catch (Exception error)
+        {
+            Failed++;
+            try { failed?.Invoke(error); }
+            catch (Exception) { }
+            return null;
+        }
+        finally { Leave(holder, id); }
     }
 }

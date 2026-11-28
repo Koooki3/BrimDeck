@@ -491,9 +491,8 @@ public partial class MainWindow
         var monitor = area.Screen;
         var screen = new Int32Rect((int)monitor.X, (int)monitor.Y, (int)monitor.Width, (int)monitor.Height);
         var probe = _acrylicProbe;
-        AcrylicProbe.Reading? reading;
-        try { reading = await Task.Run(() => probe.Read(area.Bounds, screen, (int)(24 * area.Scale), (int)(40 * area.Scale))); }
-        finally { GlassReads.Leave(this, ticket.Id); }
+        var reading = await GlassReads.Read(this, ticket.Id, () => Task.Run(() => probe.Read(area.Bounds, screen, (int)(24 * area.Scale), (int)(40 * area.Scale))),
+            error => GlassCoverTrace?.Invoke(FormattableString.Invariant($"sample failed={error.GetType().Name}: {error.Message}")));
         if (!_glassActive || !ReferenceEquals(validity, _glassValidity)) return;
         long now = Environment.TickCount64;
         int transparency = Settings.GlassTransparency;
