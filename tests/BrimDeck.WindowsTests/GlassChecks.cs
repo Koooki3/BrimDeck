@@ -468,6 +468,38 @@ internal static class GlassChecks
                 stillLoading && f.Applied.Backend == GlassSurface.Backend.Fallback && GlassEffect.GraphState == GlassBackendState.Recovering && Drawn(f));
             GlassEffect.InjectStatus = null;
 
+            // V6 N01: a frame refused as E_ACCESSDENIED or E_OUTOFMEMORY map it, while the surface looks again by itself (its
+            // timer: no Show or Present to answer): the fallback, as for any refused frame, and nothing thrown to the timer.
+            foreach (var refusal in new Exception[] { new UnauthorizedAccessException("access denied"), new OutOfMemoryException() })
+            {
+                GlassEffect.Renew();
+                if (GlassEffect.Graph(compositor) is { } made) { GlassEffect.Failed(made, permanent: false); GlassEffect.Release(made); }
+                GlassEffect.Renew();
+                bool hold = true;
+                var real = CompositionEffectFactoryLoadStatus.Pending;
+                GlassEffect.InjectStatus = (graph, status) =>
+                {
+                    if (!graph) return status;
+                    real = status;
+                    return hold ? CompositionEffectFactoryLoadStatus.Pending : status;
+                };
+                var r = Open(asked, out _);
+                var loadsR = System.Diagnostics.Stopwatch.StartNew();
+                while (real != CompositionEffectFactoryLoadStatus.Success && loadsR.ElapsedMilliseconds < 2000) { Pump(); r.Poll(); }
+                hold = false;
+                bool armedR = true;
+                GlassEffect.Inject = step => { if (step == "Present" && armedR) { armedR = false; throw refusal; } };
+                string threw = "nothing";
+                try { r.Poll(); }
+                catch (Exception thrown) { threw = thrown.GetType().Name; }
+                GlassEffect.Inject = null;
+                GlassEffect.InjectStatus = null;
+                check($"A frame refused with {refusal.GetType().Name} while the surface looks again by itself falls back ({r.Applied.Backend}; threw {threw})",
+                    !armedR && threw == "nothing" && r.Visible && Drawn(r) && r.Applied.Backend is GlassSurface.Backend.Fallback or GlassSurface.Backend.Opaque);
+                r.Hide();
+            }
+            GlassEffect.Renew();
+
             // No compositor means no glass: a hidden or disposed surface does not report a backend.
             f.Hide();
             check("A hidden surface presents nothing and reports no backend", !f.Present(asked, out var none) && none.Backend == GlassSurface.Backend.None);

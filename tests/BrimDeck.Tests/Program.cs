@@ -141,6 +141,7 @@ try
     GlassClarityTests.Run(Check);
     GlassLookTests.Run(Check);
     GlassSampleValidityTests.Run(Check);
+    GlassSampleReadTests.Run(Check);
     GlassMotionGateTests.Run(Check);
     GlassReachHistoryTests.Run(Check);
     GlassLookGroupTests.Run(Check);

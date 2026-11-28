@@ -24,6 +24,8 @@ internal static class GlassPathChecks
         Concurrent(check, source);
         GC.KeepAlive(source);
         Faults(check);
+        SharedMethod(check);
+        Lost(check);
         Replaced(check);
     }
 
@@ -221,6 +223,9 @@ internal static class GlassPathChecks
             ("CompositionGeometricClip", new UnauthorizedAccessException("refused"), false),
             ("Path", new COMException("device removed", unchecked((int)0x887A0005)), false),
             ("Path", new OutOfMemoryException(), false),
+            // V6 N01: placing the path (its transform) is a step of its own.
+            ("TransformMatrix", new COMException("device removed", unchecked((int)0x887A0005)), false),
+            ("TransformMatrix", new UnauthorizedAccessException("refused"), false),
         ];
         try
         {
@@ -358,6 +363,97 @@ internal static class GlassPathChecks
             foreach (var surface in surfaces) surface.Dispose();
             owner.Dispose();
             GlassEffect.Clock = clockBefore;
+        }
+    }
+
+    // V6 N04: the vtable calls keep their delegates by the function's address. Two slots may share one function (a linker folds
+    // identical code, a thunk serves several methods): each signature asked for it gets a delegate of its own type, not the
+    // first one's cast (an InvalidCastException, which GlassPath would take for a refusal for good).
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int Answer(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int AnswerToo(IntPtr self);
+    private static void SharedMethod(Action<string, bool> check)
+    {
+        // A native function (a managed one's pointer would hand back its own delegate): GetCurrentProcessId, which ignores the
+        // instance it is given on x64.
+        var function = NativeLibrary.GetExport(NativeLibrary.Load("kernel32.dll"), "GetCurrentProcessId");
+        var table = Marshal.AllocHGlobal(2 * IntPtr.Size);
+        var instance = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(table, 0, function);
+            Marshal.WriteIntPtr(table, IntPtr.Size, function);
+            Marshal.WriteIntPtr(instance, table);
+            string result;
+            try
+            {
+                int first = GlassPath.Slot<Answer>(instance, 0)(instance), second = GlassPath.Slot<AnswerToo>(instance, 1)(instance);
+                int again = GlassPath.Slot<Answer>(instance, 1)(instance);
+                result = $"{first}/{second}/{again}";
+            }
+            catch (Exception error) { result = error.GetType().Name; }
+            int id = Environment.ProcessId;
+            check($"One function in two slots, asked for with two signatures, is called through each ({result})", result == $"{id}/{id}/{id}");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(instance);
+            Marshal.FreeHGlobal(table);
+        }
+    }
+
+    // V6 N01: a move whose transform is refused keeps the glass, cut by the rounded approximation, and the path is back once
+    // the backoff passes; what the surface's own looks find (its path's timer) reaches its owner, who sees no Show or Present
+    // answer false: a place the glass window cannot take (here its owner window is gone) hides it and tells the owner.
+    private static void Lost(Action<string, bool> check)
+    {
+        var owner = new HwndSource(new HwndSourceParameters("BrimDeck glass lost checks")
+        {
+            WindowStyle = unchecked((int)0x80000000), PositionX = -20000, PositionY = -20000, Width = 400, Height = 200
+        });
+        var bounds = new Int32Rect(-20000, -20000, 240, 40);
+        var layout = GlassBoundaryMath.Measure(160, 30, 14, 0, 0, 12, 12, 0);
+        var material = new GlassSurface.Material(.4, .3, .5);
+        static bool Path(GlassSurface surface) => surface.Visible && surface.Clip is CompositionGeometricClip { Geometry: CompositionPathGeometry { Path: not null } };
+        static bool Rounded(GlassSurface surface) => surface.Visible && surface.Clip is CompositionGeometricClip { Geometry: CompositionRoundedRectangleGeometry };
+        var moved = new GlassSurface();
+        var orphan = new GlassSurface();
+        try
+        {
+            GlassPath.Inject = null;
+            GlassPath.Renew();
+            bool Show(GlassSurface surface, float at)
+            {
+                try { return surface.Show(owner.Handle, bounds, null, new GlassSurface.Outline(layout, new System.Numerics.Matrix3x2(1.25f, 0, 0, 1.25f, at, 0)), 1, material, out _); }
+                catch (Exception) { return false; }
+            }
+            bool first = Show(moved, 0) && Path(moved);
+            bool refuse = true;
+            GlassPath.Inject = at => { if (at == "TransformMatrix" && refuse) { refuse = false; throw new COMException("device removed", unchecked((int)0x887A0005)); } };
+            bool kept = Show(moved, .25f) && Rounded(moved) && moved.Brush is not null && moved.Waking;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!Path(moved) && watch.ElapsedMilliseconds < 3000) Pump();
+            check($"A move whose path transform is refused keeps the glass on the rounded approximation, then is back on its path ({watch.ElapsedMilliseconds} ms)",
+                first && kept && Path(moved) && moved.Clip is CompositionGeometricClip { TransformMatrix.M31: .25f });
+
+            int lost = 0;
+            orphan.Lost += () => lost++;
+            GlassPath.Renew();
+            bool once = true;
+            GlassPath.Inject = at => { if (at == "Close" && once) { once = false; throw new COMException("once", unchecked((int)0x88990011)); } };
+            bool waiting = Show(orphan, 0) && Rounded(orphan) && orphan.Waking;
+            owner.Dispose();
+            watch.Restart();
+            while ((orphan.Visible || lost == 0) && watch.ElapsedMilliseconds < 3000) Pump();
+            check($"The path's own retry after the owner window is gone hides the glass and tells the owner ({lost} told, visible {orphan.Visible})",
+                waiting && lost == 1 && !orphan.Visible && !orphan.Waking);
+        }
+        finally
+        {
+            GlassPath.Inject = null;
+            GlassPath.Renew();
+            moved.Dispose();
+            orphan.Dispose();
+            owner.Dispose();
         }
     }
 

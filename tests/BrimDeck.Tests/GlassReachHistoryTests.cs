@@ -132,6 +132,32 @@ internal static class GlassReachHistoryTests
         check("A capture of screen pixels the panel left is dropped, and the next one where it is now (a display left of the primary) is judged",
             dropped && moved.Judged is { Visible: 1 });
 
+        // V6 S01: the display cuts the area (the far part of an opening past the screen's edge, or the near part of a panel partly
+        // off it): what the panel covered is a share of the depth captured, not of the area asked for. Area 100..300 deep (one
+        // pixel a unit), the display keeps 100 of it, the panel with its margin reaches 60 into it: .6 of the capture, Unknown.
+        var reach = new GlassReachHistory();
+        reach.Add(Ms(-1000), 136);
+        var white = Page(0);
+        (double, double)? Cut(double fromAt, double openAt, double low, double high) => GlassReachHistory.Captured(100, 300, fromAt, openAt, low, high);
+        double Share((double From, double Open)? depth) => depth is { } d ? reach.Covered(Ms(0), Ms(5), Margin, d.From, d.Open) : double.NaN;
+        var farCut = Cut(100, 300, 0, 200);
+        double farShare = Share(farCut);
+        check($"An area the display cuts at its far side is judged on the depth captured: covered {farShare:0.00} of it (not .30), Unknown",
+            farCut == (100, 200) && Math.Abs(farShare - .6) < 1e-9 && white.Uncovered(GlassSceneSnapshot.Side.Top, farShare) is null);
+        // Bottom edge (the depth runs up the screen), far part cut above the display's top at 400.
+        var upCut = Cut(500, 300, 400, 1080);
+        check($"The same on a bottom edge, the depth running up the screen ({upCut})", upCut == (100, 200) && Math.Abs(Share(upCut) - .6) < 1e-9);
+        // Near part cut (the panel partly off the display's top): the capture begins 50 units in; the panel reaches 10 into it.
+        var nearCut = Cut(-50, 150, 0, 1080);
+        double nearShare = Share(nearCut);
+        check($"An area cut at its near side is judged from where its capture begins ({nearCut}, covered {nearShare:0.000})",
+            nearCut == (150, 300) && Math.Abs(nearShare - 10 / 150d) < 1e-9 && white.Uncovered(GlassSceneSnapshot.Side.Top, nearShare) is { Visible: > .9 });
+        // A side edge on a display left of the primary (negative pixels), cut at its far side; and one the display does not cut.
+        var leftCut = Cut(-1820, -1620, -1920, -1700);
+        var whole = Cut(100, 300, 0, 1080);
+        check($"Negative pixels on a side edge are cut the same way ({leftCut}); an area the display holds whole keeps its depth ({whole})",
+            leftCut == (100, 220) && whole == (100, 300) && Math.Abs(Share(whole) - .3) < 1e-9 && Cut(100, 300, 400, 1080) is null);
+
         // The buffer is bounded: what it has forgotten, and a history with nothing in it yet, is not guessed.
         var full = new GlassReachHistory();
         bool empty = full.Covered(Ms(0), Ms(5), Margin, 56, Open) == 1;

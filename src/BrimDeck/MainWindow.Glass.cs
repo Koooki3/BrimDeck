@@ -110,7 +110,9 @@ public partial class MainWindow
         if (enabled == (_glassSurface is not null)) { QueueGlass(); return; }
         if (!enabled) { CloseGlass(); return; }
         if (GlassComposition.Compositor is { } compositor) GlassEffect.Prewarm(compositor);
-        _glassSurface = new GlassSurface();
+        var surface = _glassSurface = new GlassSurface();
+        // Let go by one of its own looks (no Show or Present to answer false): the WPF surface, as for a false answer.
+        surface.Lost += () => { if (ReferenceEquals(_glassSurface, surface)) CloseGlass(); };
         _glassProbe = new DispatcherTimer(TimeSpan.FromMilliseconds(GlassProbeInterval), DispatcherPriority.Background, SampleGlass, Dispatcher);
         _glassProbe.Stop();
         // The watchdog (U05): Normal priority, so a busy Background queue does not delay the text's protection.
@@ -492,9 +494,8 @@ public partial class MainWindow
         var monitor = area.Screen;
         var screen = new Int32Rect((int)monitor.X, (int)monitor.Y, (int)monitor.Width, (int)monitor.Height);
         var probe = _acrylicProbe;
-        AcrylicProbe.Reading? reading;
-        try { reading = await Task.Run(() => probe.Read(area.Bounds, screen, (int)(24 * area.Scale), (int)(40 * area.Scale))); }
-        finally { GlassReads.Leave(this, ticket.Id); }
+        var reading = await GlassReads.Read(this, ticket.Id, () => Task.Run(() => probe.Read(area.Bounds, screen, (int)(24 * area.Scale), (int)(40 * area.Scale))),
+            error => GlassCoverTrace?.Invoke(FormattableString.Invariant($"sample failed={error.GetType().Name}: {error.Message}")));
         if (!_glassActive || !ReferenceEquals(validity, _glassValidity)) return;
         long now = Environment.TickCount64;
         int transparency = Settings.GlassTransparency;
@@ -678,7 +679,8 @@ public partial class MainWindow
     // The screen pixels the open panel will cover beyond the island shown now (a margin past it, as the ring keeps from its
     // shadow): the open panel's height away from the edge, its width along it (the island's own on a side edge, where the open
     // width is not kept), centred on the island; null when nothing of it can be told.
-    // The area, with the side nearest the island (the one the panel grows in from) and its depth along the island's height.
+    // The area, with the side nearest the island (the one the panel grows in from) and the depth along the island's height its
+    // capture shows (cut where the display ends).
     private readonly record struct GlassCover(Int32Rect Area, GlassSceneSnapshot.Side Near, double From, double Open);
     private const double GlassCoverMargin = 24;
     private GlassCover? GlassCoveredArea()
@@ -692,12 +694,19 @@ public partial class MainWindow
         int x = (int)Math.Floor(screen.Min(p => p.X)), y = (int)Math.Floor(screen.Min(p => p.Y));
         var rect = new Int32Rect(x, y, (int)Math.Ceiling(screen.Max(p => p.X)) - x, (int)Math.Ceiling(screen.Max(p => p.Y)) - y);
         var deeper = screen[2] - screen[0];
-        var near = Math.Abs(deeper.Y) >= Math.Abs(deeper.X)
+        bool vertical = Math.Abs(deeper.Y) >= Math.Abs(deeper.X);
+        var near = vertical
             ? deeper.Y >= 0 ? GlassSceneSnapshot.Side.Top : GlassSceneSnapshot.Side.Bottom
             : deeper.X >= 0 ? GlassSceneSnapshot.Side.Left : GlassSceneSnapshot.Side.Right;
-        return WindowsHost.MonitorScreen(MonitorHandle) is { Bounds: var monitor }
-            && AcrylicProbe.Clip(rect, new Int32Rect((int)monitor.X, (int)monitor.Y, (int)monitor.Width, (int)monitor.Height)) is { IsEmpty: false } clipped
-            ? new GlassCover(clipped, near, from, open) : null;
+        if (WindowsHost.MonitorScreen(MonitorHandle) is not { Bounds: var monitor }
+            || AcrylicProbe.Clip(rect, new Int32Rect((int)monitor.X, (int)monitor.Y, (int)monitor.Width, (int)monitor.Height)) is not { IsEmpty: false } clipped)
+            return null;
+        // The depth the capture shows: the display may cut the area's far (or near) part off, and the share the panel covered
+        // is of what was captured (V6 S01), in the display's pixels.
+        var depth = vertical
+            ? GlassReachHistory.Captured(from, open, screen[0].Y, screen[2].Y, clipped.Y, clipped.Y + clipped.Height)
+            : GlassReachHistory.Captured(from, open, screen[0].X, screen[2].X, clipped.X, clipped.X + clipped.Width);
+        return depth is { } shown ? new GlassCover(clipped, near, shown.From, shown.Open) : null;
     }
 
     // Heads the palette for dark or light from wherever it is now (a reversal mid-way included), for the group's epoch; at once:
