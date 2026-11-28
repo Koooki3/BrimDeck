@@ -52,6 +52,7 @@ internal static class Program
             if (args is ["--only", "rightdrag"]) { RightDragChecks.Run(Check); return Finish(); }
             if (args is ["--only", "droprelay"]) { DropRelayChecks.Run(Check); return Finish(); }
             if (args is ["--only", "handover"]) { HandoverScaleChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "region"]) { WindowRegionChecks.Run(Check); return Finish(); }
             if (args is ["--only", "secrets"]) { ProviderSecretsChecks.Run(Check); return Finish(); }
             bool hosted = args is ["--hosted"];
             Console.WriteLine($"Windows native smoke tests{(hosted ? " (hosted subset)" : "")}: {Environment.OSVersion.Version}");
@@ -93,6 +94,7 @@ internal static class Program
             GlassChecks.Run(Check);
             EdgeRingChecks.Run(Check);
             HandoverScaleChecks.Run(Check);
+            WindowRegionChecks.Run(Check);
             SourceMenuChecks.Run(Check);
             PanelKeyboardTests.Run(Check);
             BrimDeck.MainWindow.CheckPageCapsule(Check);

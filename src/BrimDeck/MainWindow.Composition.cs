@@ -170,43 +170,39 @@ public partial class MainWindow
     // Every layout asks for it: the pieces and the shapes are kept in lists used again, and the region is set only when the
     // shapes differ from the ones set last.
     private readonly List<(Rect Bounds, double Radius)> _regionPieces = [];
-    private List<(int Left, int Top, int Right, int Bottom, int Round)> _regionShapes = [], _regionNext = [];
+    private readonly WindowRegion _region = new();
     private void SetRegion(List<(Rect Bounds, double Radius)> pieces)
     {
         if (PresentationSource.FromVisual(this) is not HwndSource source || source.CompositionTarget is null) return;
-        DeviceShapes(pieces, source.CompositionTarget.TransformToDevice, _regionNext);
-        if (SameShapes(_regionNext, _regionShapes)) return;
-        (_regionShapes, _regionNext) = (_regionNext, _regionShapes);
-        var region = CreateRectRgn(0, 0, 0, 0);
-        foreach (var (l, t, r, b, round) in _regionShapes)
-        {
-            var piece = round > 0 ? CreateRoundRectRgn(l, t, r + 1, b + 1, 2 * round, 2 * round) : CreateRectRgn(l, t, r, b);
-            CombineRgn(region, region, piece, 2); // RGN_OR
-            DeleteObject(piece);
-        }
-        // The system owns the region once it is set; it is deleted only if setting it failed.
-        if (SetWindowRgn(source.Handle, region, false) == 0) DeleteObject(region);
+        DeviceShapes(pieces, source.CompositionTarget.TransformToDevice, _region.Wanted);
+        ApplyRegion(source.Handle);
     }
-    internal static void DeviceShapes(List<(Rect Bounds, double Radius)> pieces, Matrix device, List<(int Left, int Top, int Right, int Bottom, int Round)> shapes)
+
+    // A region Windows did not take is tried again a few times without waiting for a layout (none comes while a move holds the
+    // region), and again on every layout after that.
+    private const int RegionTries = 3;
+    private Action? _regionRetry;
+    private void ApplyRegion(IntPtr handle)
+    {
+        if (_region.Apply(handle) || _region.Failures > RegionTries) return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, _regionRetry ??= () =>
+        {
+            if (PresentationSource.FromVisual(this) is HwndSource source) ApplyRegion(source.Handle);
+        });
+    }
+    internal static void DeviceShapes(List<(Rect Bounds, double Radius)> pieces, Matrix device, List<RegionShape> shapes)
     {
         shapes.Clear();
         foreach (var (bounds, radius) in pieces)
         {
             if (bounds.IsEmpty) continue;
             var corner = device.Transform(bounds.TopLeft); var far = device.Transform(bounds.BottomRight);
-            shapes.Add((Math.Max(0, (int)Math.Floor(corner.X)), Math.Max(0, (int)Math.Floor(corner.Y)), (int)Math.Ceiling(far.X), (int)Math.Ceiling(far.Y), (int)Math.Round(Math.Max(0, radius) * device.M11)));
+            shapes.Add(new(Math.Max(0, (int)Math.Floor(corner.X)), Math.Max(0, (int)Math.Floor(corner.Y)), (int)Math.Ceiling(far.X), (int)Math.Ceiling(far.Y), (int)Math.Round(Math.Max(0, radius) * device.M11)));
         }
     }
-    internal static bool SameShapes(List<(int Left, int Top, int Right, int Bottom, int Round)> a, List<(int Left, int Top, int Right, int Bottom, int Round)> b)
-        => CollectionsMarshal.AsSpan(a).SequenceEqual(CollectionsMarshal.AsSpan(b));
 
     [StructLayout(LayoutKind.Sequential)] private struct Margins { public int Left, Right, Top, Bottom; }
     [DllImport("dwmapi")] private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
     [DllImport("dwmapi")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     [DllImport("user32")] private static extern int GetSystemMetrics(int index);
-    [DllImport("gdi32")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
-    [DllImport("gdi32")] private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
-    [DllImport("gdi32")] private static extern int CombineRgn(IntPtr destination, IntPtr first, IntPtr second, int mode);
-    [DllImport("gdi32")] private static extern bool DeleteObject(IntPtr handle);
-    [DllImport("user32")] private static extern int SetWindowRgn(IntPtr window, IntPtr region, bool redraw);
 }
