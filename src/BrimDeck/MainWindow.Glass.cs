@@ -110,7 +110,9 @@ public partial class MainWindow
         if (enabled == (_glassSurface is not null)) { QueueGlass(); return; }
         if (!enabled) { CloseGlass(); return; }
         if (GlassComposition.Compositor is { } compositor) GlassEffect.Prewarm(compositor);
-        _glassSurface = new GlassSurface();
+        var surface = _glassSurface = new GlassSurface();
+        // Let go by one of its own looks (no Show or Present to answer false): the WPF surface, as for a false answer.
+        surface.Lost += () => { if (ReferenceEquals(_glassSurface, surface)) CloseGlass(); };
         _glassProbe = new DispatcherTimer(TimeSpan.FromMilliseconds(GlassProbeInterval), DispatcherPriority.Background, SampleGlass, Dispatcher);
         _glassProbe.Stop();
         // The watchdog (U05): Normal priority, so a busy Background queue does not delay the text's protection.

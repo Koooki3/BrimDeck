@@ -70,6 +70,13 @@ internal sealed class GlassSurface : IDisposable
     internal CompositionClip? Clip => _sprite?.Clip;
     // Diagnostics and tests: whether the surface's own timer will look again (something it waits for is pending).
     internal bool Waking => _poll is { IsEnabled: true } || _pathWait is { IsEnabled: true };
+    // The surface was let go by a look of its own (its timer, a renewal), with no Show or Present to answer false: the owner
+    // takes its safe ground (the WPF surface) as it does for a false answer. Not raised by Dispose itself.
+    internal event Action? Lost;
+
+    // The failures Composition and Direct2D report, however the HRESULT was mapped (E_ACCESSDENIED, E_OUTOFMEMORY, E_NOTIMPL, ...).
+    private static bool Refused(Exception error) => error is COMException or InvalidOperationException or ArgumentException
+        or UnauthorizedAccessException or OutOfMemoryException or NotSupportedException or NotImplementedException or InvalidCastException;
 
     // How long a loading graph may stay Pending (a factory loads while the UI thread pumps, about 70 ms here), and when the
     // surface looks again without a frame asking: four reads, the last past the limit.
@@ -87,7 +94,7 @@ internal sealed class GlassSurface : IDisposable
             applied = Apply(material);
             return applied.Backend != Backend.None;
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException) { Dispose(); return false; }
+        catch (Exception error) when (Refused(error)) { Dispose(); return false; }
     }
 
     private AppliedMaterial Apply(Material material)
@@ -123,7 +130,7 @@ internal sealed class GlassSurface : IDisposable
                     ReleaseFallback();
                     return _applied = new(Backend.Graph, material);
                 }
-                catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException or NotSupportedException)
+                catch (Exception error) when (Refused(error))
                 {
                     DropGraph(compositor, material, permanent: false);
                 }
@@ -251,7 +258,15 @@ internal sealed class GlassSurface : IDisposable
         if (_disposed || !_visible || _sprite is null || _requested is not { } material) return;
         if (_applied.Backend == Backend.Graph && _graphReady) return;
         try { Apply(material); }
-        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException) { Dispose(); }
+        catch (Exception error) when (Refused(error)) { Lose(); }
+    }
+
+    // Let go from one of the surface's own looks: gone, and the owner told.
+    private void Lose()
+    {
+        if (_disposed) return;
+        Dispose();
+        Lost?.Invoke();
     }
 
     // What was refused may work now (GlassComposition.Renew, from any thread): looked at again on the surface's own thread, a
@@ -321,7 +336,7 @@ internal sealed class GlassSurface : IDisposable
             if (!Place(Frame(owner, bounds))) { Hide(); return false; }
             return true;
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException)
+        catch (Exception error) when (Refused(error))
         {
             applied = default;
             Dispose();
@@ -390,10 +405,11 @@ internal sealed class GlassSurface : IDisposable
     // starts over with new objects at the next try.
     private CompositionGeometricClip? PathClip(SpriteVisual sprite, Outline shape)
     {
-        if (_pathClip is null || _pathLayout != shape.Layout)
+        bool make = _pathClip is null || _pathLayout != shape.Layout;
+        if (make && !GlassPath.CanTry) return null;
+        try
         {
-            if (!GlassPath.CanTry) return null;
-            try
+            if (make)
             {
                 var path = GlassPath.Create(shape.Layout);
                 if (_pathClip is null)
@@ -409,23 +425,28 @@ internal sealed class GlassSurface : IDisposable
                     _pathGeometry!.Path = path;
                 }
                 _pathLayout = shape.Layout;
-                GlassPath.Succeeded();
             }
-            // Every step's HRESULT may come as any of the types it maps to (E_OUTOFMEMORY, E_ACCESSDENIED, E_NOTIMPL, ...).
-            catch (Exception error)
+            // Placing the path is a step of its own (a move sets only this): one refused is a path that failed, as any other.
+            if (_pathClip!.TransformMatrix != shape.Place)
             {
-                GlassPath.Failed(error);
-                if (_pathClip is not null && ReferenceEquals(sprite.Clip, _pathClip)) sprite.Clip = _roundedClip;
-                _pathClip?.Dispose();
-                _pathGeometry?.Dispose();
-                _pathClip = null;
-                _pathGeometry = null;
-                _pathLayout = null;
-                return null;
+                GlassPath.Inject?.Invoke("TransformMatrix");
+                _pathClip.TransformMatrix = shape.Place;
             }
+            if (make) GlassPath.Succeeded();
+            return _pathClip;
         }
-        if (_pathClip.TransformMatrix != shape.Place) _pathClip.TransformMatrix = shape.Place;
-        return _pathClip;
+        // Every step's HRESULT may come as any of the types it maps to (E_OUTOFMEMORY, E_ACCESSDENIED, E_NOTIMPL, ...).
+        catch (Exception error)
+        {
+            GlassPath.Failed(error);
+            if (_pathClip is not null && ReferenceEquals(sprite.Clip, _pathClip)) sprite.Clip = _roundedClip;
+            _pathClip?.Dispose();
+            _pathGeometry?.Dispose();
+            _pathClip = null;
+            _pathGeometry = null;
+            _pathLayout = null;
+            return null;
+        }
     }
 
     // Tries the path again once its backoff has passed, without a frame asking (GlassPath bounds the tries; none left, no timer).
@@ -448,8 +469,9 @@ internal sealed class GlassSurface : IDisposable
     {
         _pathWait?.Stop();
         if (_disposed || !_visible || _shape is null) return;
-        try { Place(Frame(_owner, _need)); }
-        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException) { Dispose(); }
+        // A place the window cannot take (its owner gone) hides the glass, as for Show.
+        try { if (!Place(Frame(_owner, _need))) Lose(); }
+        catch (Exception error) when (Refused(error)) { Lose(); }
     }
 
     private static void Set(CompositionRoundedRectangleGeometry geometry, GlassBoundaryMath.RoundedClip clip)
