@@ -66,16 +66,27 @@ internal static class EdgeRingChecks
                     ShoulderRadius = 16, MaterialOpacity = 1, Edge = edge };
                 island.Measure(new Size(w, h)); island.Arrange(new Rect(0, 0, w, h)); island.UpdateLayout();
                 int pw = (int)Math.Ceiling(w * scale), ph = (int)Math.Ceiling(h * scale);
-                var bitmap = new RenderTargetBitmap(pw, ph, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-                bitmap.Render(island);
-                var column = new byte[ph * 4];
-                bitmap.CopyPixels(new Int32Rect(pw / 2, 0, 1, ph), column, 4, 0);
+                byte[] Column(IslandBorder shown)
+                {
+                    var bitmap = new RenderTargetBitmap(pw, ph, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                    bitmap.Render(shown);
+                    var pixels = new byte[ph * 4];
+                    bitmap.CopyPixels(new Int32Rect(pw / 2, 0, 1, ph), pixels, 4, 0);
+                    return pixels;
+                }
+                var column = Column(island);
+                // The same island without its edge or rim: what it draws besides the light (the faint input fill under the outline)
+                // is taken off, so only the edge's own light is counted.
+                var bare = new IslandBorder { Width = w, Height = h, Background = null, CornerRadius = new CornerRadius(0, 0, 24, 24),
+                    ShoulderRadius = 16, MaterialOpacity = 1, RimWidth = 0 };
+                bare.Measure(new Size(w, h)); bare.Arrange(new Rect(0, 0, w, h)); bare.UpdateLayout();
+                var under = Column(bare);
                 // Pixel i counts inward from the bottom outline (the island's bottom is on a whole pixel at these sizes).
                 int dark = 0, worst = 0;
                 double drawn = 0, profile = 0;
                 for (int i = 0; i < Math.Ceiling(widthPx) + 2 && i < ph; i++)
                 {
-                    int alpha = column[(ph - 1 - i) * 4 + 3];
+                    int alpha = Math.Max(0, column[(ph - 1 - i) * 4 + 3] - under[(ph - 1 - i) * 4 + 3]);
                     double from = i, to = Math.Min(i + 1, widthPx);
                     double lit = to > from ? Mean(from, to, widthPx) * (to - from) * 255 : 0;
                     if (alpha == 0 && lit >= 2) { dark++; worst = Math.Max(worst, (int)Math.Round(lit)); }
