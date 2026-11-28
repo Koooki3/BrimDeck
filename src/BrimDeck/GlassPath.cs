@@ -157,16 +157,17 @@ internal static class GlassPath
 
     private static void Check(int result) => Marshal.ThrowExceptionForHR(result);
 
-    // A COM method through the object's vtable; delegates kept per function, as every path shares its type's vtable.
-    private static readonly Dictionary<IntPtr, Delegate> Methods = [];
-    private static T Slot<T>(IntPtr instance, int slot) where T : Delegate
+    // A COM method through the object's vtable; delegates kept per function and signature, as every path shares its type's
+    // vtable (one function may serve slots of several signatures: folded identical code, a shared thunk).
+    private static readonly Dictionary<(IntPtr, Type), Delegate> Methods = [];
+    internal static T Slot<T>(IntPtr instance, int slot) where T : Delegate
     {
         var method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(instance), slot * IntPtr.Size);
         lock (Methods)
         {
-            if (Methods.TryGetValue(method, out var known)) return (T)known;
+            if (Methods.TryGetValue((method, typeof(T)), out var known)) return (T)known;
             var created = Marshal.GetDelegateForFunctionPointer<T>(method);
-            Methods[method] = created;
+            Methods[(method, typeof(T))] = created;
             return created;
         }
     }

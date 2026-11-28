@@ -24,6 +24,7 @@ internal static class GlassPathChecks
         Concurrent(check, source);
         GC.KeepAlive(source);
         Faults(check);
+        SharedMethod(check);
         Lost(check);
         Replaced(check);
     }
@@ -362,6 +363,41 @@ internal static class GlassPathChecks
             foreach (var surface in surfaces) surface.Dispose();
             owner.Dispose();
             GlassEffect.Clock = clockBefore;
+        }
+    }
+
+    // V6 N04: the vtable calls keep their delegates by the function's address. Two slots may share one function (a linker folds
+    // identical code, a thunk serves several methods): each signature asked for it gets a delegate of its own type, not the
+    // first one's cast (an InvalidCastException, which GlassPath would take for a refusal for good).
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int Answer(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int AnswerToo(IntPtr self);
+    private static void SharedMethod(Action<string, bool> check)
+    {
+        // A native function (a managed one's pointer would hand back its own delegate): GetCurrentProcessId, which ignores the
+        // instance it is given on x64.
+        var function = NativeLibrary.GetExport(NativeLibrary.Load("kernel32.dll"), "GetCurrentProcessId");
+        var table = Marshal.AllocHGlobal(2 * IntPtr.Size);
+        var instance = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(table, 0, function);
+            Marshal.WriteIntPtr(table, IntPtr.Size, function);
+            Marshal.WriteIntPtr(instance, table);
+            string result;
+            try
+            {
+                int first = GlassPath.Slot<Answer>(instance, 0)(instance), second = GlassPath.Slot<AnswerToo>(instance, 1)(instance);
+                int again = GlassPath.Slot<Answer>(instance, 1)(instance);
+                result = $"{first}/{second}/{again}";
+            }
+            catch (Exception error) { result = error.GetType().Name; }
+            int id = Environment.ProcessId;
+            check($"One function in two slots, asked for with two signatures, is called through each ({result})", result == $"{id}/{id}/{id}");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(instance);
+            Marshal.FreeHGlobal(table);
         }
     }
 
