@@ -138,6 +138,7 @@ try
     ExpandBounceTests.Run(Check);
     SurfaceTransparencyTests.Run(Check);
     GlassMaterialTests.Run(Check);
+    GlassRimFadeTests.Run(Check);
     GlassClarityTests.Run(Check);
     GlassLookTests.Run(Check);
     GlassSampleValidityTests.Run(Check);

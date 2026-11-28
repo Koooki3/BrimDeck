@@ -25,6 +25,13 @@ public static class GlassMaterial
         return opening * Math.Min(clarity, body);
     }
 
+    // The edge of a body the user's background transparency lets the desktop through (surfaceOpacity: the body's opacity, 1 at
+    // the default 0 %): it fades with the body in proportion, so a hidden body is not ringed by a bright line (V6-E02). It only
+    // dims, an opaque body keeps the edge value for value, and only the edge's light changes, not its width. The show and hide
+    // fade and the user's rim transparency are laid on by IslandBorder (material x RimOpacity), so they are not counted here.
+    public static double RimStrength(int transparency, double openness, double veil, double surfaceOpacity)
+        => RimStrength(transparency, openness, veil) * (double.IsNaN(surfaceOpacity) ? 1 : Math.Clamp(surfaceOpacity, 0, 1));
+
 
     // The readability floor a new reading leaves: a reading that asks for more thickens the glass to it at once (the spring
     // then carries the material there); one that asks for less thins it only as far as the reading before also allows, so one

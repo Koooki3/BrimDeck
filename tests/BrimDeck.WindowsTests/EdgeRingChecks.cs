@@ -23,6 +23,7 @@ internal static class EdgeRingChecks
         OnePass(check);
         LightRange(check);
         Reach(check);
+        Fade(check);
     }
 
     // The bevel at every display scale (V6-E03): the rings reach the bevel's width and carry its light, however many device pixels
@@ -193,5 +194,68 @@ internal static class EdgeRingChecks
         check($"an opening's {frames} frames draw the island once each ({again} drawn again after the layout)", again == 0);
         check($"each frame's one pass draws the rings for its own height ({stale} frames drew stale rings)", stale == 0);
         check("the drawn edge rings are StreamGeometry", island.Ring(0) is StreamGeometry);
+    }
+
+    // V6-E02: the edge on a see-through body. Shaped as the window shapes it (GlassMaterial.RimStrength with the body's opacity,
+    // 1 - background transparency / 100) and drawn by IslandBorder at 100 % and 150 %: at 0 % the pixels are the old edge's
+    // exactly; as the transparency rises no pixel gets brighter and the edge's light falls; at 100 % only the island's own faint
+    // input fill is left (the bare island without edge or rim).
+    private static void Fade(Action<string, bool> check)
+    {
+        foreach (double scale in new[] { 1d, 1.5 })
+            foreach (var (state, openness, veil) in new[] { ("collapsed", 0d, GlassMaterial.DefaultCollapsedVeil), ("open", 1d, GlassMaterial.DefaultExpandedVeil) })
+            {
+                const double w = 420, h = 260;
+                var (peak, baseline) = GlassBoundaryMath.Light(0);
+                byte[] Draw(double? strength)
+                {
+                    var island = new IslandBorder { Width = w, Height = h, Background = null, CornerRadius = new CornerRadius(0, 0, 24, 24),
+                        ShoulderRadius = 16, MaterialOpacity = 1 };
+                    if (strength is { } s)
+                    {
+                        var edge = new GlassEdge();
+                        edge.Stops([Colors.White, Colors.White]);
+                        edge.Shape(GlassBoundaryMath.BevelWidth(openness), 1 / scale, peak, baseline, s);
+                        island.Edge = edge;
+                    }
+                    else island.RimWidth = 0;
+                    island.Measure(new Size(w, h)); island.Arrange(new Rect(0, 0, w, h)); island.UpdateLayout();
+                    var bitmap = new RenderTargetBitmap((int)Math.Ceiling(w * scale), (int)Math.Ceiling(h * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                    bitmap.Render(island);
+                    var pixels = new byte[bitmap.PixelWidth * bitmap.PixelHeight * 4];
+                    bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0);
+                    return pixels;
+                }
+                static long Light(byte[] pixels, byte[] bare)
+                {
+                    long sum = 0;
+                    for (int i = 3; i < pixels.Length; i += 4) sum += Math.Max(0, pixels[i] - bare[i]);
+                    return sum;
+                }
+                var old = Draw(GlassMaterial.RimStrength(50, openness, veil));
+                var bare = Draw(null);
+                var at0 = Draw(GlassMaterial.RimStrength(50, openness, veil, 1 - 0 / 100d));
+                int same = 0;
+                for (int i = 0; i < old.Length; i++) if (old[i] != at0[i]) same++;
+                check(FormattableString.Invariant($"at {scale * 100:0} % {state}: background transparency 0% draws the old edge pixel for pixel ({same} bytes differ)"), same == 0);
+
+                long oldLight = Light(old, bare), previous = oldLight;
+                int brighter = 0, rising = 0;
+                foreach (int percent in new[] { 25, 50, 75, 100 })
+                {
+                    var shown = Draw(GlassMaterial.RimStrength(50, openness, veil, 1 - percent / 100d));
+                    for (int i = 0; i < old.Length; i++) if (shown[i] > old[i]) brighter++;
+                    long light = Light(shown, bare);
+                    if (light > previous) rising++;
+                    previous = light;
+                    if (percent == 50)
+                        check(FormattableString.Invariant($"at {scale * 100:0} % {state}: background transparency 50% halves the edge's light ({light} of {oldLight})"),
+                            Math.Abs(light - oldLight / 2d) <= oldLight * .02 + 64);
+                    if (percent == 100)
+                        check(FormattableString.Invariant($"at {scale * 100:0} % {state}: background transparency 100% leaves no edge light ({light} of {oldLight})"), light == 0);
+                }
+                check(FormattableString.Invariant($"at {scale * 100:0} % {state}: a higher background transparency never brightens a pixel or the edge ({brighter} brighter bytes, {rising} rises)"),
+                    brighter == 0 && rising == 0);
+            }
     }
 }

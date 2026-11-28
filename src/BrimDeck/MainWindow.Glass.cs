@@ -754,14 +754,15 @@ public partial class MainWindow
     }
 
     // The edge's rings and strengths for the island at this height (the opening it shows), the palette and the veil now (the
-    // edge fades with the body as it clears); true when the rings changed.
+    // edge fades with the body as it clears, and as the background transparency lets the desktop through it; a change of the
+    // transparency queues the glass, which shapes the edge anew); true when the rings changed.
     private bool ShapeGlassEdge(GlassEdge edge, double height)
     {
         double openness = GlassOpenness(height);
         long now = Environment.TickCount64;
         double palette = _glassPalette.Evaluate(now).Position, dark = _glassDarkVeil.Evaluate(now).Position;
         double veil = dark + (_glassLightVeil.Evaluate(now).Position - dark) * Math.Clamp(palette, 0, 1);
-        double strength = GlassMaterial.RimStrength(Settings.GlassTransparency, openness, veil);
+        double strength = GlassMaterial.RimStrength(Settings.GlassTransparency, openness, veil, SurfaceOpacityForGlassFrame());
         var (peak, baseline) = GlassBoundaryMath.Light(palette);
         return edge.Shape(GlassBoundaryMath.BevelWidth(openness), 1 / VisualTreeHelper.GetDpi(Island).PixelsPerDip, peak, baseline, strength);
     }
