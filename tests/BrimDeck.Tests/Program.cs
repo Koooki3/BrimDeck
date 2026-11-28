@@ -149,6 +149,7 @@ try
     FluidMotionTests.Run(Check);
     GlassGraphTests.Run(Check);
     GlassHotPathTests.Run(Check);
+    GlassAlphaReadabilityTests.Run(Check);
     GlassLightTests.Run(Check);
     GlassBoundaryMathTests.Run(Check);
     Check("Automatic liquid glass resolves to a built-in variant with the supplied system mode",

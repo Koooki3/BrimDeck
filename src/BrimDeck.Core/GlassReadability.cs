@@ -6,6 +6,12 @@ namespace BrimDeck.Core;
 //   A palette turn swaps the text once, at the frame where the new palette's text reads at least as well as the old one's
 // over the glass as it is then (SwapNow): that is the frame where the weaker of the two is best, instead of a fixed share of
 // the material's travel. The text never fades between its two colours (a half-way grey reads worse than either).
+//   The glass's own alpha (V6-I01: the panel's background transparency, which the glass sprite's opacity carries into DWM) is
+// counted where it is given (surfaceAlpha): the reader sees the recipe's glass at that alpha over the desktop, the rest the
+// desktop itself, ground = a Shown(b) + (1 - a) b. ASSUMPTION: DWM is taken to blend the sprite in sRGB-encoded values (as it
+// does for SDR in general); a linear-light blend (HDR / advanced colour) would move the numbers, not their direction. No WGC
+// read-back has calibrated it. Alpha 1 is the old model exactly (the default transparency, 0 %); a lower alpha only informs
+// the prediction and the swap, it never thickens the veil (GlassRecipe.LuminosityFor stays the opaque glass's guard).
 public static class GlassReadability
 {
     public readonly record struct Rgba(double R, double G, double B, double A = 1)
@@ -46,10 +52,15 @@ public static class GlassReadability
         => Worst(darkLook, GlassRecipe.Coefficients(darkVeil, lightVeil, palette), backdrops);
 
     public static double Worst(bool darkLook, GlassRecipe.Amounts amounts, params ReadOnlySpan<double> backdrops)
+        => Worst(darkLook, amounts, backdrops, 1);
+
+    // The same with the glass shown at surfaceAlpha over the backdrops (the backdrops come as a span, not params, so a call
+    // with grey values alone can never bind here).
+    public static double Worst(bool darkLook, GlassRecipe.Amounts amounts, ReadOnlySpan<double> backdrops, double surfaceAlpha)
     {
-        if (backdrops.IsEmpty) return Weakest(darkLook, Ground(.5, amounts));
+        if (backdrops.IsEmpty) return Weakest(darkLook, Ground(.5, amounts, surfaceAlpha));
         double least = double.MaxValue;
-        foreach (double b in backdrops) least = Math.Min(least, Weakest(darkLook, Ground(b, amounts)));
+        foreach (double b in backdrops) least = Math.Min(least, Weakest(darkLook, Ground(b, amounts, surfaceAlpha)));
         return least;
     }
 
@@ -59,23 +70,31 @@ public static class GlassReadability
         => SwapNow(showingDark, goalDark, GlassRecipe.Coefficients(darkVeil, lightVeil, palette), backdrops);
 
     public static bool SwapNow(bool showingDark, bool goalDark, GlassRecipe.Amounts amounts, params ReadOnlySpan<double> backdrops)
+        => SwapNow(showingDark, goalDark, amounts, backdrops, 1);
+
+    // The same with the glass shown at surfaceAlpha over the backdrops.
+    public static bool SwapNow(bool showingDark, bool goalDark, GlassRecipe.Amounts amounts, ReadOnlySpan<double> backdrops, double surfaceAlpha)
     {
         if (showingDark == goalDark) return false;
         if (backdrops.IsEmpty) backdrops = [.5];
         double current = double.MaxValue, goal = double.MaxValue;
         foreach (double b in backdrops)
         {
-            var ground = Ground(b, amounts);
+            var ground = Ground(b, amounts, surfaceAlpha);
             current = Math.Min(current, Weakest(showingDark, ground));
             goal = Math.Min(goal, Weakest(goalDark, ground));
         }
         return goal >= current;
     }
 
-    // The glass over a grey backdrop (an unreadable reading taken as mid grey).
-    private static (double R, double G, double B) Ground(double backdrop, GlassRecipe.Amounts amounts)
+    // The glass over a grey backdrop (an unreadable reading taken as mid grey), at its alpha over that backdrop (sRGB-encoded,
+    // see above). Alpha 1, or one that is not a number, is the opaque glass as the model always took it.
+    private static (double R, double G, double B) Ground(double backdrop, GlassRecipe.Amounts amounts, double surfaceAlpha)
     {
         double g = double.IsFinite(backdrop) ? Math.Clamp(backdrop, 0, 1) : .5;
-        return GlassRecipe.Shown((g, g, g), amounts);
+        var glass = GlassRecipe.Shown((g, g, g), amounts);
+        if (!double.IsFinite(surfaceAlpha) || surfaceAlpha >= 1) return glass;
+        double a = Math.Max(surfaceAlpha, 0), rest = (1 - a) * g;
+        return (a * glass.R + rest, a * glass.G + rest, a * glass.B + rest);
     }
 }

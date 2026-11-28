@@ -42,11 +42,13 @@ internal sealed class GlassSurface : IDisposable
     internal enum Backend { None, Opaque, Fallback, Graph }
     // The material as the backend draws it, for the readability guard: the request on the graph, the stepped weights (all five)
     // on the fallback, and on the opaque ground the thickest veils (a grey backdrop under a full veil shows the look's own colour,
-    // which is what the ground is painted).
-    internal readonly record struct AppliedMaterial(Backend Backend, Material Material);
+    // which is what the ground is painted). SpriteOpacity: the opacity the glass visual was last given (Show; Present keeps it),
+    // which DWM composites the glass with over the desktop: the panel's background transparency and its show and hide fades.
+    internal readonly record struct AppliedMaterial(Backend Backend, Material Material, double SpriteOpacity = 1);
 
     private Material? _requested;
     private AppliedMaterial _applied;
+    private double _spriteOpacity = 1;
     private CompositionEffectBrush? _graph;
     private bool _graphReady;
     private long _graphSince;
@@ -64,7 +66,7 @@ internal sealed class GlassSurface : IDisposable
     private bool _visible, _disposed;
     private Dispatcher? _dispatcher;
     internal bool Visible => _visible;
-    internal AppliedMaterial Applied => _visible ? _applied : default;
+    internal AppliedMaterial Applied => _visible ? _applied with { SpriteOpacity = _spriteOpacity } : default;
     // Diagnostics and tests: the brush the glass draws with now, and the clip it is cut by.
     internal CompositionBrush? Brush => _sprite?.Brush;
     internal CompositionClip? Clip => _sprite?.Clip;
@@ -91,7 +93,7 @@ internal sealed class GlassSurface : IDisposable
         if (_disposed || _sprite is null || !_visible) return false;
         try
         {
-            applied = Apply(material);
+            applied = Apply(material) with { SpriteOpacity = _spriteOpacity };
             return applied.Backend != Backend.None;
         }
         catch (Exception error) when (Refused(error)) { Dispose(); return false; }
@@ -325,7 +327,9 @@ internal sealed class GlassSurface : IDisposable
 
             applied = Apply(material);
             if (applied.Backend == Backend.None) { Hide(); return false; }
-            _sprite!.Opacity = (float)Math.Clamp(opacity, 0, 1);
+            float shown = (float)Math.Clamp(opacity, 0, 1);
+            _sprite!.Opacity = shown;
+            applied = applied with { SpriteOpacity = _spriteOpacity = shown };
             // The window covers its owner (the panel's window, which holds the island at every size), and the glass inside it is a
             // visual placed and clipped to the outline: an opening or closing, or a new shape, changes only the visual and its clip,
             // in one composition commit, with no window message on any frame. Resizing the window on every frame cost a few

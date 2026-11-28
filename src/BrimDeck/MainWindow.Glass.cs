@@ -310,7 +310,7 @@ public partial class MainWindow
             return;
         }
         if (!_glassActive) { _glassActive = true; ApplySurface(); }
-        GlassTurnStep(applied.Material, now);
+        GlassTurnStep(applied, now);
         GlassRenderingNeeded();
         ApplyGlassOptics();
         if (_glassProbe is { IsEnabled: false } probe)
@@ -324,6 +324,8 @@ public partial class MainWindow
     // the opening, GlassOpening); a target that moved retargets its spring from where it is (faster when thickening). A veil at
     // rest whose target moved only with the opening follows the opening shown exactly, frame by frame, instead of a spring
     // catching up after it. Snap: at rest on the target at once (reduced motion, a first frame).
+    // The veils' guard (GlassRecipe.LuminosityFor) is the opaque glass's on purpose: a background transparency the user set is
+    // counted by the readability prediction and the text swap (GlassTurnStep, V6-I01), never answered with a thicker veil.
     private void GlassTargets(long now, bool snap)
     {
         int transparency = Settings.GlassTransparency;
@@ -366,21 +368,23 @@ public partial class MainWindow
         if (!_glassSurface.Present(material, out var applied)) { CloseGlass(); return; }
         // The edge follows the veil (its brushes' strengths, in place; the same height keeps its rings).
         if (_glassEdge is { } edge && ShapeGlassEdge(edge, Island.ActualHeight)) Island.InvalidateVisual();
-        GlassTurnStep(applied.Material, now);
+        GlassTurnStep(applied, now);
         GlassRenderingNeeded();
     }
 
     // A turn's text swap, by the leading panel only and only for the group's current epoch (the panels of a shared look follow
-    // its published palette; a follower whose palette arrives first waits for it), and its end.
-    private void GlassTurnStep(GlassSurface.Material material, long now)
+    // its published palette; a follower whose palette arrives first waits for it), and its end. The glass is judged as the backend
+    // draws it and at the opacity it is composited with (V6-I01: the background transparency lets the desktop through).
+    private void GlassTurnStep(GlassSurface.AppliedMaterial applied, long now)
     {
+        var material = applied.Material;
         if (!_glassTurning) return;
         if (PanelThemes.NormalizeId(Settings.PanelTheme) != PanelThemes.GlassAuto) { EndGlassTurn(); return; }
         var group = GlassGroup;
         bool showingDark = Look.Current.IsDark, arrived = !_glassPalette.Moving;
         bool leads = ReferenceEquals(group.Leader, this) && _glassTurnEpoch == group.Epoch;
         var amounts = GlassRecipe.Coefficients(material.DarkVeil, material.LightVeil, material.Palette, material.Tint, material.Saturation);
-        if (!arrived && !_glassHurried && GlassReadability.Worst(showingDark, amounts, _glassTails.Bright, _glassTails.Dark) < GlassReadable)
+        if (!arrived && !_glassHurried && GlassReadability.Worst(showingDark, amounts, [_glassTails.Bright, _glassTails.Dark], applied.SpriteOpacity) < GlassReadable)
         {
             _glassHurried = true;
             _glassPalette.Retarget(_glassPalette.Target, now, GlassPaletteHurry);
@@ -388,7 +392,7 @@ public partial class MainWindow
         // The leader swaps at the readable frame (at the latest when its palette arrived); a leader hidden mid-way hands the turn
         // to the next panel (HideGlass elects it), which publishes the same epoch's goal.
         if (leads && showingDark != _glassGoalDark && (!Animates || arrived || GlassReadability.SwapNow(showingDark, _glassGoalDark,
-                amounts, _glassTails.Bright, _glassTails.Dark))
+                amounts, [_glassTails.Bright, _glassTails.Dark], applied.SpriteOpacity))
             && group.TryPublish(this, _glassTurnEpoch, _glassGoalDark))
             PublishGlassPalette(_glassGoalDark, coordinated: true);
         if (!arrived) return;

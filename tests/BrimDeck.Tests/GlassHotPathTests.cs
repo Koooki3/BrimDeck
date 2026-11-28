@@ -65,6 +65,9 @@ internal static class GlassHotPathTests
             if (GlassReadability.SwapNow(i % 2 == 0, i % 2 != 0, t, 1 - t, t, .9, .1)) sink += 1;
             var amounts = GlassRecipe.Coefficients(t, 1 - t, t, t * .3, 1 + t * .4);
             sink += amounts.Slope + GlassReadability.Worst(false, amounts, .9, .1);
+            // What GlassTurnStep runs: the glass's alpha counted (V6-I01).
+            sink += GlassReadability.Worst(true, amounts, [.9, .1], 1 - t);
+            if (GlassReadability.SwapNow(i % 2 == 0, i % 2 != 0, amounts, [.9, .1], 1 - t)) sink += 1;
         }
         for (int i = 0; i < 2000; i++) Frame(i);
         long before = GC.GetAllocatedBytesForCurrentThread();
