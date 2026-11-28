@@ -41,6 +41,18 @@ public sealed class GlassReachHistory
         return _added <= Capacity && double.IsFinite(farthest) ? farthest : double.PositiveInfinity;
     }
 
+    // The part of an area's depth (from..open, along the island's height) its capture shows: the depth laid on the screen's
+    // depth axis (from at fromAt, open at openAt, physical pixels, either direction) and cut to the pixels the capture kept
+    // (low..high on that axis). Null when none of it is left.
+    public static (double From, double Open)? Captured(double from, double open, double fromAt, double openAt, double low, double high)
+    {
+        if (!(open > from) || !double.IsFinite(fromAt) || !double.IsFinite(openAt) || fromAt == openAt || !(high > low)) return null;
+        double perUnit = (openAt - fromAt) / (open - from);
+        double a = from + (low - fromAt) / perUnit, b = from + (high - fromAt) / perUnit;
+        double shownFrom = Math.Max(from, Math.Min(a, b)), shownOpen = Math.Min(open, Math.Max(a, b));
+        return shownOpen > shownFrom ? (shownFrom, shownOpen) : null;
+    }
+
     // The share of an area's depth (from..open, along the island's height) the panel, with its margin, may have covered during
     // the capture (0: none of it; 1: all, or it cannot be told).
     public double Covered(long began, long ended, double margin, double from, double open)
