@@ -22,5 +22,27 @@ internal static class WindowCompositionTests
         check("Composition: any other value chooses by the theme",
             WindowComposition.Choose("auto", true, true, false) == WindowSurface.Layered
             && WindowComposition.Choose("auto", false, true, false) == WindowSurface.Composed);
+
+        // A theme's rebuild is queued while every panel is closed; before it runs a panel opens (a hover, the hotkey) or a
+        // preview starts. It waits for the panel to close, which asks again.
+        var rebuild = new SurfaceRebuild();
+        bool queued = rebuild.Ask(mismatch: true, urgent: false, open: false);
+        bool ran = rebuild.Run(mismatch: true, urgent: false, open: true);
+        bool again = rebuild.Ask(mismatch: true, urgent: false, open: false);
+        check($"Composition: a rebuild queued while closed waits when a panel opened before it ran (queued {queued}, ran {ran}, asked again on close {again})",
+            queued && !ran && again && rebuild.Run(true, false, false));
+
+        // Software drawing asked while the theme's rebuild is queued: that run makes the open panel again, as urgent.
+        rebuild = new SurfaceRebuild();
+        rebuild.Ask(true, urgent: false, open: false);
+        bool second = rebuild.Ask(true, urgent: true, open: true);
+        check("Composition: an urgent change asked while a rebuild is queued joins it and runs open or not",
+            !second && rebuild.Run(true, urgent: false, open: true));
+
+        // The want went back before the run (a tier change undone, the theme chosen back): nothing is made again.
+        rebuild = new SurfaceRebuild();
+        rebuild.Ask(true, urgent: true, open: false);
+        check("Composition: a queued rebuild no longer needed makes nothing", !rebuild.Run(mismatch: false, urgent: true, open: false));
+        check("Composition: an open panel waits for a theme's rebuild", !new SurfaceRebuild().Ask(true, urgent: false, open: true));
     }
 }

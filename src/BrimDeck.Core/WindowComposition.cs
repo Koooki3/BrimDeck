@@ -20,3 +20,31 @@ public static class WindowComposition
         return liquid ? WindowSurface.Layered : WindowSurface.Composed;
     }
 }
+
+// When the panels are made again for another composition (App.Composition). mismatch: a panel's window is not composed as
+// wanted now; urgent: it cannot stay as it is (software drawing, a remote session) and is made again open or not; open: a
+// panel is open or previewed. The rebuild runs later than it is asked for, so it looks again as it runs: a panel opened or a
+// preview started meanwhile keeps a theme's rebuild waiting (closing asks again), and an urgent ask that found one queued
+// makes that one urgent.
+public sealed class SurfaceRebuild
+{
+    private bool _queued, _urgent;
+
+    // Whether to queue a rebuild now.
+    public bool Ask(bool mismatch, bool urgent, bool open)
+    {
+        if (!mismatch || !urgent && open) return false;
+        _urgent |= urgent;
+        if (_queued) return false;
+        _queued = true;
+        return true;
+    }
+
+    // The queued rebuild, as it runs: whether to make the panels again now.
+    public bool Run(bool mismatch, bool urgent, bool open)
+    {
+        urgent |= _urgent;
+        _queued = _urgent = false;
+        return mismatch && (urgent || !open);
+    }
+}

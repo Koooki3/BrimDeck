@@ -16,8 +16,6 @@ namespace BrimDeck;
 // window, which works, only less quickly), and is looked at again as a panel closes or a preview ends.
 public partial class App
 {
-    private bool _surfaceQueued;
-
     private void WatchSurface()
     {
         RenderCapability.TierChanged += TierChanged;
@@ -42,23 +40,29 @@ public partial class App
     internal void CheckSurface(bool urgent = false)
     {
         if (Exiting || _offscreen || Deck is null || !Deck.IsLoaded) return;
-        bool composed = BrimDeck.MainWindow.WantedSurface == WindowSurface.Composed;
-        if (Decks.All(deck => deck.DwmComposed == composed)) return;
-        // A composed window that can no longer be shown as one is never left waiting.
-        urgent |= !composed && !BrimDeck.MainWindow.DrawsWithCard || BrimDeck.MainWindow.RemoteSession;
-        if (!urgent && Decks.Any(deck => deck.IsExpanded || deck.Previewing)) return;
-        if (_surfaceQueued) return;
-        _surfaceQueued = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, () => { _surfaceQueued = false; RebuildPanels(); });
+        if (!_surfaceRebuild.Ask(SurfaceMismatch(ref urgent), urgent, PanelOpen)) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, RebuildPanels);
     }
 
+    // Whether a panel's window is not composed as wanted now; urgent too when a composed window can no longer be shown as one
+    // (it is never left waiting).
+    private bool SurfaceMismatch(ref bool urgent)
+    {
+        bool composed = BrimDeck.MainWindow.WantedSurface == WindowSurface.Composed;
+        urgent |= !composed && !BrimDeck.MainWindow.DrawsWithCard || BrimDeck.MainWindow.RemoteSession;
+        return !Decks.All(deck => deck.DwmComposed == composed);
+    }
+    private bool PanelOpen => Decks.Any(deck => deck.IsExpanded || deck.Previewing);
+    private readonly SurfaceRebuild _surfaceRebuild = new();
+
     // Makes every panel's window again: the main panel takes over the old one's data (no new refresh, no boot), the other
-    // monitors' panels are opened again from it, and the notification area icon moves to the new window.
+    // monitors' panels are opened again from it, and the notification area icon moves to the new window. Everything is looked
+    // at again as it runs: a panel opened or a preview started since it was queued keeps it waiting.
     private void RebuildPanels()
     {
-        if (Exiting || Deck is null) return;
-        bool composed = BrimDeck.MainWindow.WantedSurface == WindowSurface.Composed;
-        if (Decks.All(deck => deck.DwmComposed == composed)) return;
+        bool urgent = false;
+        bool mismatch = !Exiting && Deck is not null && SurfaceMismatch(ref urgent);
+        if (!_surfaceRebuild.Run(mismatch, urgent, mismatch && PanelOpen) || Deck is null) return;
         SurfaceRebuilds++;
         var old = Deck;
         foreach (var id in _otherDecks.Keys.ToList()) { var other = _otherDecks[id]; _otherDecks.Remove(id); other.Retire(); }
