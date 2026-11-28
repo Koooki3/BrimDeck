@@ -226,13 +226,21 @@ public static class GlassBoundaryMath
     // middle, the last one up to the width. Rings tile without overlapping, so every pixel takes one ring's alpha once; the
     // antialiased line between two rings blends their neighbouring values, which reads as the continuous curve. Returns the
     // number of rings written (at most alphas.Length).
-    public static int Bands(double widthSteps, double peak, double baseline, Span<double> alphas)
+    public static int Bands(double widthSteps, double peak, double baseline, Span<double> alphas) => Bands(widthSteps, peak, baseline, alphas, out _);
+
+    // ring: each ring's width in steps. A width of more steps than there are rings widens every ring alike to width / alphas.Length
+    // steps, so the rings still reach the width and the light still falls to nothing at its end; cut off at alphas.Length steps
+    // instead, the edge would stop where the profile can still have a third of its peak (V6-E03: 8 rings for the open panel's 9.6
+    // device pixels at 300 %). Within alphas.Length steps a ring is one step.
+    public static int Bands(double widthSteps, double peak, double baseline, Span<double> alphas, out double ring)
     {
+        ring = 1;
         if (!(widthSteps > 0) || alphas.Length == 0) return 0;
-        int count = Math.Min(alphas.Length, (int)Math.Ceiling(widthSteps - 1e-9));
+        if (widthSteps > alphas.Length) ring = widthSteps / alphas.Length;
+        int count = Math.Min(alphas.Length, (int)Math.Ceiling(widthSteps / ring - 1e-9));
         for (int k = 0; k < count; k++)
         {
-            double inner = Math.Min(k + 1, widthSteps), middle = (k + inner) / 2;
+            double outer = k * ring, inner = Math.Min(outer + ring, widthSteps), middle = (outer + inner) / 2;
             alphas[k] = Profile(middle / widthSteps, peak, baseline);
         }
         return count;

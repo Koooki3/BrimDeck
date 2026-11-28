@@ -22,6 +22,69 @@ internal static class EdgeRingChecks
         Rings(check);
         OnePass(check);
         LightRange(check);
+        Reach(check);
+    }
+
+    // The bevel at every display scale (V6-E03): the rings reach the bevel's width and carry its light, however many device pixels
+    // the width takes. The open panel's 3.2 DIP is 9.6 pixels at 300 %; with 8 rings at most the edge stopped where the profile
+    // still had about a third of its peak, a dark line along the inside of the edge. Shaped as the window shapes it (GlassEdge.Shape
+    // at one device pixel a step), then drawn by IslandBorder at that scale: down the bottom edge's middle, no pixel the profile
+    // lights by 2 levels or more is left dark, and the light drawn is the profile's within 5 % (8 % where the two rings of the
+    // capsule's 2 pixels at 100 % and 2.5 at 125 % sample it, as since V4).
+    private static void Reach(Action<string, bool> check)
+    {
+        var (peak, baseline) = GlassBoundaryMath.Light(0);
+        double Mean(double from, double to, double width)
+        {
+            const int n = 400;
+            double sum = 0;
+            for (int i = 0; i < n; i++) sum += GlassBoundaryMath.Profile((from + (to - from) * (i + .5) / n) / width, peak, baseline);
+            return sum / n;
+        }
+        // The shaped edge over a continuous sweep of scales and openings: the rings' span is the bevel's width.
+        int short_ = 0; double worstShort = 0;
+        for (int percent = 100; percent <= 500; percent++)
+            foreach (double openness in new[] { 0, .25, .5, .75, 1 })
+            {
+                var swept = new GlassEdge();
+                double widthDip = GlassBoundaryMath.BevelWidth(openness), step = 100d / percent;
+                swept.Shape(widthDip, step, peak, baseline, 1);
+                double reach = Math.Min(swept.Count * swept.Step, swept.Width);
+                if (reach < widthDip - step / 100 - 1e-9) { short_++; worstShort = Math.Max(worstShort, (widthDip - reach) / step); }
+            }
+        check(FormattableString.Invariant($"from 100 % to 500 % the edge's rings span the bevel's width ({short_} of 2005 shapes short, by up to {worstShort:0.00} px)"), short_ == 0);
+
+        foreach (double scale in new[] { 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5 })
+            foreach (var (state, openness) in new[] { ("collapsed", 0d), ("open", 1d) })
+            {
+                var edge = new GlassEdge();
+                edge.Stops([Colors.White, Colors.White]);
+                double widthDip = GlassBoundaryMath.BevelWidth(openness), widthPx = widthDip * scale;
+                edge.Shape(widthDip, 1 / scale, peak, baseline, 1);
+                const double w = 420, h = 260;
+                var island = new IslandBorder { Width = w, Height = h, Background = null, CornerRadius = new CornerRadius(0, 0, 24, 24),
+                    ShoulderRadius = 16, MaterialOpacity = 1, Edge = edge };
+                island.Measure(new Size(w, h)); island.Arrange(new Rect(0, 0, w, h)); island.UpdateLayout();
+                int pw = (int)Math.Ceiling(w * scale), ph = (int)Math.Ceiling(h * scale);
+                var bitmap = new RenderTargetBitmap(pw, ph, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                bitmap.Render(island);
+                var column = new byte[ph * 4];
+                bitmap.CopyPixels(new Int32Rect(pw / 2, 0, 1, ph), column, 4, 0);
+                // Pixel i counts inward from the bottom outline (the island's bottom is on a whole pixel at these sizes).
+                int dark = 0, worst = 0;
+                double drawn = 0, profile = 0;
+                for (int i = 0; i < Math.Ceiling(widthPx) + 2 && i < ph; i++)
+                {
+                    int alpha = column[(ph - 1 - i) * 4 + 3];
+                    double from = i, to = Math.Min(i + 1, widthPx);
+                    double lit = to > from ? Mean(from, to, widthPx) * (to - from) * 255 : 0;
+                    if (alpha == 0 && lit >= 2) { dark++; worst = Math.Max(worst, (int)Math.Round(lit)); }
+                    drawn += alpha; profile += lit;
+                }
+                double ratio = drawn / Math.Max(profile, 1e-9);
+                check(FormattableString.Invariant($"at {scale * 100:0} % {state} ({widthPx:0.0} px bevel, {edge.Count} rings): no lit pixel of the bevel left dark ({dark}, the brightest {worst} levels), light drawn {ratio:0.000} of the profile's"),
+                    dark == 0 && Math.Abs(ratio - 1) <= (widthPx <= 2.5 ? .085 : .05));
+            }
     }
 
     // The light around the island from each liquid glass theme's rim gradient, as the edge's brushes carry it: one side may be

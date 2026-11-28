@@ -351,11 +351,16 @@ public sealed class IslandBorder : Border
 // anew only for new rings (Shape returns true); a new height is shaped for (Fit) as it is drawn.
 internal sealed class GlassEdge
 {
-    public const int MaxBands = 8;
+    // A ring for each device pixel of the open panel's bevel at Windows' largest scale (3.2 DIP at 500 %); at 100 % to 250 % the
+    // bevel takes at most 8. Rings a pixel wide keep their boundaries on whole pixels along the straight edges; wider rings put
+    // them inside pixels, where two rings' antialiased edges share a pixel and lose some of its light (about 2 % of the edge's at
+    // 300 %), so only a bevel wider still widens them (GlassBoundaryMath.Bands).
+    public const int MaxBands = 16;
     public readonly LinearGradientBrush[] Brushes = new LinearGradientBrush[MaxBands];
     private readonly GradientStopCollection _stops = [];
     private readonly double[] _alphas = new double[MaxBands];
     public int Count { get; private set; }
+    // One ring's width in DIP: a device pixel, or more where the bevel is wider than MaxBands pixels (GlassBoundaryMath.Bands).
     public double Step { get; private set; }
     public double Width { get; private set; }
     // Shapes the edge (Shape) for the island's height as it is drawn; MainWindow.Glass sets it, as the bevel's width follows the
@@ -372,11 +377,12 @@ internal sealed class GlassEdge
     public bool Shape(double widthDip, double step, double peak, double baseline, double strength)
     {
         if (!(widthDip > 0) || !(step > 0)) widthDip = 0;
-        int count = widthDip > 0 ? GlassBoundaryMath.Bands(widthDip / step, peak, baseline, _alphas) : 0;
+        double ring = 1;
+        int count = widthDip > 0 ? GlassBoundaryMath.Bands(widthDip / step, peak, baseline, _alphas, out ring) : 0;
         // The width is kept to a hundredth of a step, so a light or palette frame at rest never redraws the rings.
-        double width = Math.Min(Math.Round(widthDip / step * 100) / 100, count) * step;
-        bool changed = count != Count || step != Step || Math.Abs(width - Width) > 1e-9;
-        Count = count; Step = step; Width = width;
+        double width = Math.Min(Math.Round(widthDip / step * 100) / 100, count * ring) * step;
+        bool changed = count != Count || ring * step != Step || Math.Abs(width - Width) > 1e-9;
+        Count = count; Step = ring * step; Width = width;
         for (int k = 0; k < MaxBands; k++)
         {
             double opacity = k < count ? Math.Clamp(_alphas[k] * strength, 0, 1) : 0;

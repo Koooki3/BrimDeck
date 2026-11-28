@@ -220,6 +220,27 @@ internal static class GlassBoundaryMathTests
         }
         check("The edge's rings rise once and fall once, a ring per pixel of the width", single);
         check("No width, no rings", GlassBoundaryMath.Bands(0, peak, baseline, alphas) == 0 && GlassBoundaryMath.Bands(double.NaN, peak, baseline, alphas) == 0);
+        // Past as many steps as there are rings (V6-E03: 9.6 pixels open at 300 %), the rings widen alike and still reach the width,
+        // and the light at its end falls as it does at eight steps: swept by hundredths, the light the rings carry (each ring's
+        // alpha times its width, over the width) changes by no step, and the innermost ring is never brighter than at eight.
+        Span<double> wide = stackalloc double[8];
+        int count8 = GlassBoundaryMath.Bands(8, peak, baseline, wide, out _);
+        double last8 = wide[count8 - 1], previous = double.NaN, jump = 0, brightestLast = 0;
+        bool reaches = true;
+        for (int i = 200; i <= 1600; i++)
+        {
+            double width = i / 100d;
+            int n = GlassBoundaryMath.Bands(width, peak, baseline, wide, out double ring);
+            double carried = 0;
+            for (int k = 0; k < n; k++) carried += wide[k] * (Math.Min((k + 1) * ring, width) - k * ring);
+            carried /= width;
+            reaches &= n <= 8 && n * ring >= width - 1e-9 && (width > 8 || ring == 1);
+            if (width > 8) brightestLast = Math.Max(brightestLast, wide[n - 1]);
+            if (!double.IsNaN(previous)) jump = Math.Max(jump, Math.Abs(carried - previous));
+            previous = carried;
+        }
+        check(FormattableString.Invariant($"From 2 steps (the capsule at 100 %) to 16 the rings reach the width, one step each up to 8; their light changes by at most {jump / peak:0.0000} of the peak per hundredth of a step, the innermost past 8 at most {brightestLast / last8:0.00} of the one at 8"),
+            reaches && jump / peak < .005 && brightestLast <= last8 + 1e-12);
         check("The bevel widens from the capsule to the open panel, eased at both ends",
             GlassBoundaryMath.BevelWidth(0) == GlassBoundaryMath.CollapsedBevel && GlassBoundaryMath.BevelWidth(1) == GlassBoundaryMath.ExpandedBevel
             && GlassBoundaryMath.BevelWidth(-1) == GlassBoundaryMath.CollapsedBevel && (GlassBoundaryMath.BevelWidth(e) - GlassBoundaryMath.CollapsedBevel) / e < 1e-6);
