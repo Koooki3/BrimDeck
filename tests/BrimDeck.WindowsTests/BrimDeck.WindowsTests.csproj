@@ -30,9 +30,14 @@
     <Compile Include="..\..\src\BrimDeck\Native\PasteInput.cs" Link="PasteInput.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\RightFileDrag.cs" Link="RightFileDrag.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\DropRelay.cs" Link="DropRelay.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\HelperRights.cs" Link="HelperRights.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PointerPressObserver.cs" Link="PointerPressObserver.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PanelKeyboard.cs" Link="PanelKeyboard.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\DisplayPower.cs" Link="DisplayPower.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\NoticeProtection.cs" Link="NoticeProtection.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\TaskbarFlashWatch.cs" Link="TaskbarFlashWatch.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\NoticeBannerRegistry.cs" Link="NoticeBannerRegistry.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\ProtocolLaunch.cs" Link="ProtocolLaunch.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\FrameRates.cs" Link="FrameRates.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\ProcessSnapshot.cs" Link="ProcessSnapshot.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\Displays.cs" Link="Displays.cs" />
@@ -53,6 +58,7 @@
     <Compile Include="..\..\src\BrimDeck\Native\EncoDeckBatteries.cs" Link="EncoDeckBatteries.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PhoneLinkBatteries.cs" Link="PhoneLinkBatteries.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\AppIdentity.cs" Link="AppIdentity.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\AppWindowSystem.cs" Link="AppWindowSystem.cs" />
     <Compile Include="..\..\src\BrimDeck\MainWindow.Shadow.cs" Link="MainWindow.Shadow.cs" />
     <Compile Include="..\..\src\BrimDeck\LayoutRetry.cs" Link="LayoutRetry.cs" />
     <Compile Include="..\..\src\BrimDeck\InkCentredLabel.cs" Link="InkCentredLabel.cs" />
@@ -75,6 +81,7 @@
     <Compile Include="..\..\src\BrimDeck\CompactStylePreview.cs" Link="CompactStylePreview.cs" />
     <Compile Include="..\..\src\BrimDeck\UI.cs" Link="UI.cs" />
     <Compile Include="..\..\src\BrimDeck\PanelTheme.cs" Link="PanelTheme.cs" />
+    <Compile Include="..\..\src\BrimDeck\TextClarity.cs" Link="TextClarity.cs" />
     <Compile Include="..\..\src\BrimDeck\SettingsPalette.cs" Link="SettingsPalette.cs" />
     <Compile Include="..\..\src\BrimDeck\PageToolTips.cs" Link="PageToolTips.cs" />
     <!-- Which controls show their own hover, so a theme's hover mark leaves them alone (HoverOwnerChecks), with the music
@@ -83,5 +90,9 @@
     <Compile Include="..\..\src\BrimDeck\Feedback.cs" Link="Feedback.cs" />
     <Compile Include="..\..\src\BrimDeck\MusicControls.cs" Link="MusicControls.cs" />
     <Page Include="..\..\src\BrimDeck\MusicResources.xaml" Link="MusicResources.xaml" />
+    <!-- The notices page's header, row and fade panels (laid out by WPF in NoticePanelTests). -->
+    <Compile Include="..\..\src\BrimDeck\NoticePanels.cs" Link="NoticePanels.cs" />
+    <!-- The notices' sounds: how a clip and a file are read, and on a machine with an output device, that one plays. -->
+    <Compile Include="..\..\src\BrimDeck\Native\NoticeSoundPlayer.cs" Link="NoticeSoundPlayer.cs" />
   </ItemGroup>
 </Project>

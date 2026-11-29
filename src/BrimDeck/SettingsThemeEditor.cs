@@ -26,7 +26,7 @@ public sealed partial class SettingsWindow
     private static (string Chinese, string English, string[] Keys)[] TokenGroups =>
     [
         ("文字", "Text", ["textPrimary", "textSecondary", "textTertiary", "menuDetail"]),
-        ("强调与状态", "Accent and states", ["accent", "onAccent", "danger", "liked", "rangeFill"]),
+        ("强调与状态", "Accent and states", ["accent", "onAccent", "danger", "success", "caution", "liked", "rangeFill"]),
         ("时间与律动条", "Clock and equalizer", ["clock", "equalizer"]),
         ("面板与收起形态", "Panel and collapsed view", ["surface", "rim", "shadow", "indicator", "indicatorProgress", "coverPlaceholder", "coverOutline"]),
         ("控件", "Controls", ["hairline", "track", "ringTrack", "fill", "fillSelected", "hover", "pressed", "outline", "input", "scrollThumb", "switchFill", "seekRail", "rowDivider", "rowHover"]),
@@ -271,7 +271,7 @@ public sealed partial class SettingsWindow
     }
     private string OverwriteColor => CautionColor;
     // Amber, for what asks for care: overwriting a theme, a reading that was stopped.
-    private string CautionColor => _palette.Dark ? "#E8B04B" : "#B7791F";
+    private string CautionColor => _palette.Caution;
 
     // The chosen theme of the user's while it has unsaved changes. Its frame stays the chosen card's color, so it is still seen as
     // the theme in use.

@@ -6,6 +6,9 @@
 ; Update:    the installed version is saved and uninstalled (keeping data), then the new one is installed. When the
 ;            new one cannot be installed, the saved version is put back and, after an in-app update, started again.
 ; Uninstall: one dialog with an unchecked "delete user data" box -> uninstall -> "uninstalled" message.
+; PATH:      installing adds the application folder to PATH (the user's, or the machine's when installing for all users),
+;            uninstalling takes it out; an update leaves PATH alone unless the folder changed. BrimDeck's settings say
+;            when the folder is not in PATH and offer to add it.
 
 #ifndef AppVersion
   #error Define AppVersion, for example /DAppVersion=0.2.0
@@ -43,6 +46,11 @@
 #endif
 #ifndef AppUserModelId
   #define AppUserModelId "BrimDeck.Desktop"
+#endif
+; The value of the Environment key that holds PATH: the application folder is added to it, so that a terminal finds
+; brim.exe (SetCommandPath). The installer test names another value and so never touches the real PATH.
+#ifndef PathValue
+  #define PathValue "Path"
 #endif
 #ifndef Compression
   #define Compression "lzma2/max"
@@ -131,6 +139,13 @@ en.Uninstalled={#AppName} was uninstalled.
 [Dirs]
 Name: "{app}"; AfterInstall: SecureAppDir
 
+; Earlier versions had the WSL agent as one linux-x64 file in {app}\wsl; it now lies in {app}\wsl\<rid> for each processor and C
+; library (linux-x64, linux-arm64, linux-musl-x64, linux-musl-arm64), so that ARM64 Windows, whose distributions are
+; aarch64, and musl distributions such as Alpine get one too. The old file goes even if the earlier version's uninstall
+; left it behind; BrimDeck itself only falls back to it while {app}\wsl\linux-x64 is missing.
+[InstallDelete]
+Type: files; Name: "{app}\wsl\brimdeck-agent"
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -150,9 +165,13 @@ var
   DesktopShortcut: Boolean;
   DesktopCheck, LaunchCheck: TNewCheckBox;
   DeleteUserData: Boolean;
+  // The banners BrimDeck turned off could not all be given back (RestoreNoticeBanners): its ledger is kept for another try.
+  BannersPending: Boolean;
   // The installed version as PrepareToInstall found and saved it: its folder, the copy of it, and the values of its
   // uninstall entry. DeinitializeSetup puts it back unless Installed.
   PreviousDir, BackupDir: String;
+  // PATH was written (SetCommandPath): running programs are told once Setup or the uninstaller has done everything else.
+  PathChanged: Boolean;
   TextNames, TextValues, NumberNames: TArrayOfString;
   NumberValues: array of Cardinal;
   Installed: Boolean;
@@ -428,6 +447,151 @@ begin
   List[GetArrayLength(List) - 1] := Value;
 end;
 
+// ----- PATH -----
+// brim.exe, BrimDeck's command line, lies in the application folder; with that folder in PATH a terminal finds "brim".
+// An install for all users changes the machine's PATH, any other the current user's. Only the folder's own entry is added
+// or taken out: every other entry stays as it is written, in its place. A change that fails is logged and not shown:
+// BrimDeck's settings say when its folder is not in PATH and offer to add it (BrimCommand, CommandPath).
+// An update's uninstall (/UPGRADE) leaves PATH alone, so an update into the same folder writes nothing; one into another
+// folder takes the earlier folder out as it adds the new one.
+function SendEnvironmentChange(Window: HWND; Msg: UINT; WParam: UINT_PTR; LParam: String; Flags, Timeout: UINT; var MsgResult: DWORD_PTR): INT_PTR;
+  external 'SendMessageTimeoutW@user32.dll stdcall';
+
+// Tells running programs (Explorer, and so every terminal opened from now on) to read their environment again. A window
+// that does not answer is passed over (SMTO_ABORTIFHUNG), each within a second.
+procedure TellEnvironmentChanged;
+var
+  MsgResult: DWORD_PTR;
+begin
+  if not PathChanged then
+    Exit;
+  PathChanged := False;
+  // HWND_BROADCAST, WM_SETTINGCHANGE.
+  SendEnvironmentChange($FFFF, $001A, 0, 'Environment', $0002, 1000, MsgResult);
+end;
+
+function PathRoot: Integer;
+begin
+  if IsAdminInstallMode then
+    Result := HKLM
+  else
+    Result := HKCU;
+end;
+
+function PathKey: String;
+begin
+  if IsAdminInstallMode then
+    Result := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+  else
+    Result := 'Environment';
+end;
+
+// PATH is taken apart with Length, Copy and indexing only. Pos, Trim, Uppercase and Lowercase of this Inno Setup (7.1) go
+// through the system's code page: Pos counts a Chinese character twice, so that it names a place four characters late in
+// a PATH with a folder such as "D:\工具 目录", and Trim turns characters outside the code page into "?". Either would
+// write a damaged PATH back. CompareText, RemoveQuotes and RemoveBackslashUnlessRoot keep every character (all measured
+// with Thai and Chinese folders; the installer test has such entries in its PATH).
+
+// Text without the spaces at its ends.
+function Unspaced(const Text: String): String;
+var
+  First, Last: Integer;
+  Again: Boolean;
+begin
+  First := 1;
+  Last := Length(Text);
+  repeat
+    Again := False;
+    if First <= Last then
+      if Text[First] = ' ' then
+      begin
+        First := First + 1;
+        Again := True;
+      end;
+  until not Again;
+  repeat
+    Again := False;
+    if Last >= First then
+      if Text[Last] = ' ' then
+      begin
+        Last := Last - 1;
+        Again := True;
+      end;
+  until not Again;
+  Result := Copy(Text, First, Last - First + 1);
+end;
+
+function SameFolder(const Entry, Folder: String): Boolean;
+begin
+  Result := CompareText(RemoveBackslashUnlessRoot(RemoveQuotes(Unspaced(Entry))), RemoveBackslashUnlessRoot(Folder)) = 0;
+end;
+
+// Value without the entries that name Folder (and without empty entries); Found says whether there was one. A ";" inside
+// quotes belongs to its entry.
+function PathWithout(const Value, Folder: String; var Found: Boolean): String;
+var
+  Entry: String;
+  I, Start: Integer;
+  Quoted, Ends: Boolean;
+begin
+  Result := '';
+  Found := False;
+  Quoted := False;
+  Start := 1;
+  for I := 1 to Length(Value) + 1 do
+  begin
+    Ends := I > Length(Value);
+    if not Ends then
+    begin
+      if Value[I] = '"' then
+        Quoted := not Quoted;
+      if not Quoted then
+        Ends := Value[I] = ';';
+    end;
+    if Ends then
+    begin
+      Entry := Copy(Value, Start, I - Start);
+      Start := I + 1;
+      if Unspaced(Entry) <> '' then
+      begin
+        if SameFolder(Entry, Folder) then
+          Found := True
+        else if Result = '' then
+          Result := Entry
+        else
+          Result := Result + ';' + Entry;
+      end;
+    end;
+  end;
+end;
+
+// Adds Folder to PATH as its last entry, or takes it out. A PATH that is already as wanted is not written at all.
+procedure SetCommandPath(const Folder: String; Add: Boolean);
+var
+  Value, Others: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(PathRoot, PathKey, '{#PathValue}', Value) then
+    Value := '';
+  Others := PathWithout(Value, Folder, Found);
+  if Add = Found then
+    Exit;
+  if Add then
+  begin
+    if Others = '' then
+      Others := Folder
+    else
+      Others := Others + ';' + Folder;
+  end;
+  if RegWriteExpandStringValue(PathRoot, PathKey, '{#PathValue}', Others) then
+  begin
+    PathChanged := True;
+    Log('PATH: ' + Folder + ' added: ' + IntToStr(Ord(Add)));
+  end
+  else
+    Log('PATH could not be changed for ' + Folder + '; BrimDeck''s settings will say that brim is not in PATH.');
+end;
+
 // Saves the version installed in Dir. False when a file could not be copied; nothing is kept then.
 function SaveInstalledVersion(const Dir: String): Boolean;
 var
@@ -578,9 +742,17 @@ begin
     if BackupDir <> '' then
       DelTree(BackupDir, True, True, True);
     RegWriteStringValue(HKA, '{#UninstallKey}', 'UninstallString', '"' + ExpandConstant('{uninstallexe}') + '" /SILENT /UI');
+    // A terminal finds brim.exe from now on (one opened earlier keeps the PATH it started with). The folder of the version
+    // this one replaced goes when it is another one.
+    if (PreviousDir <> '') and not SameFolder(PreviousDir, ExpandConstant('{app}')) then
+      SetCommandPath(PreviousDir, False);
+    SetCommandPath(ExpandConstant('{app}'), True);
   end
   else if CurStep = ssDone then
+  begin
     FinishShortcuts;
+    TellEnvironmentChanged;
+  end;
 end;
 
 // ----- Uninstall -----
@@ -678,6 +850,64 @@ begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#RunValue}');
 end;
 
+// Dynamic notices can turn off other applications' Windows banners (NoticeBanners). BrimDeck gives them back when it exits;
+// this gives back any it could not (a crash, a killed process), from its ledger in the data folder, before the program files
+// go. The uninstaller runs as the user (or, for an all-users install, elevated as the same user), whose HKCU holds them. After
+// an over-the-shoulder elevation by another account it finds that account's (empty) data folder and does nothing. When not
+// everything could be given back, the ledger (notice-banners.json and its .bak) stays even if user data is deleted, so that a
+// later install restores the rest or the user can read what was changed.
+procedure RestoreNoticeBanners;
+var
+  ResultCode: Integer;
+begin
+  BannersPending := FileExists(ExpandConstant('{#DataDir}\notice-banners.json')) or FileExists(ExpandConstant('{#DataDir}\notice-banners.json.bak'));
+  if not BannersPending then
+    Exit;
+  if FileExists(ExpandConstant('{app}\{#MainExe}')) and Exec(ExpandConstant('{app}\{#MainExe}'), '--restore-banners "' + ExpandConstant('{#DataDir}') + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    BannersPending := False
+  else
+    Log('Some Windows banners could not be given back; notice-banners.json is kept (code ' + IntToStr(ResultCode) + ').');
+end;
+
+// Deletes the data folder but, while banners are pending, its ledger. The ledger is never moved: everything else in the folder
+// is deleted around it, so no failed move can lose it.
+procedure DeleteDataFolder;
+var
+  Dir: String;
+  Found: TFindRec;
+  Names: TStringList;
+  I: Integer;
+begin
+  Dir := ExpandConstant('{#DataDir}');
+  if not BannersPending then
+  begin
+    DelTree(Dir, True, True, True);
+    Exit;
+  end;
+  Names := TStringList.Create;
+  try
+    if FindFirst(Dir + '\*', Found) then
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') and (CompareText(Found.Name, 'notice-banners.json') <> 0)
+          and (CompareText(Found.Name, 'notice-banners.json.bak') <> 0) then
+          Names.Add(Found.Name);
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+    for I := 0 to Names.Count - 1 do
+      if DirExists(Dir + '\' + Names[I]) then
+        DelTree(Dir + '\' + Names[I], True, True, True)
+      else
+        DeleteFile(Dir + '\' + Names[I]);
+  finally
+    Names.Free;
+  end;
+  Log('The data folder was deleted except notice-banners.json, kept for the banners not given back.');
+end;
+
 // Enhanced sensors set up a service in Program Files (BrimDeck's SensorSetup); it goes with BrimDeck, removed by BrimDeck itself
 // with one administrator prompt. PawnIO is the user's own install and stays.
 procedure RemoveSensorService;
@@ -692,11 +922,22 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if (CurUninstallStep = usUninstall) and not HasParam('/UPGRADE') then
   begin
+    // An update's uninstall leaves PATH alone: the new version looks after it (CurStepChanged).
+    SetCommandPath(ExpandConstant('{app}'), False);
     RemoveStartupEntry;
+    RestoreNoticeBanners;
     RemoveSensorService;
   end
   else if (CurUninstallStep = usPostUninstall) and DeleteUserData and not HasParam('/UPGRADE') then
-    DelTree(ExpandConstant('{#DataDir}'), True, True, True)
-  else if (CurUninstallStep = usDone) and HasParam('/UI') then
-    MsgBox(CustomMessage('Uninstalled'), mbInformation, MB_OK);
+  begin
+    DeleteDataFolder;
+    // Earlier versions kept the recent notices in the install folder; a copy never started since may still have them there.
+    DelTree(ExpandConstant('{app}\notices'), True, True, True);
+  end
+  else if CurUninstallStep = usDone then
+  begin
+    TellEnvironmentChanged;
+    if HasParam('/UI') then
+      MsgBox(CustomMessage('Uninstalled'), mbInformation, MB_OK);
+  end;
 end;

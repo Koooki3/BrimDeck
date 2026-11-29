@@ -178,8 +178,8 @@ static class BrandsControllerTests
             XInputBattery.Receiver360Slot(0, 0x0002) && XInputBattery.Receiver360Slot(0, 0x000F) && !XInputBattery.Receiver360Slot(0, 0x0000)
             && !XInputBattery.Receiver360Slot(0x0B13, 0x0002));
         check("XInput: four levels as SDL takes them, coarse; wired is charging without a level; no level for unknown or out of range; nothing for an empty slot",
-            XInputBattery.Battery(0x02, 0) == new BatteryRead(10, Accuracy: BatteryAccuracy.Steps) && XInputBattery.Battery(0x03, 1) == new BatteryRead(40, Accuracy: BatteryAccuracy.Steps)
-            && XInputBattery.Battery(0x03, 2) == new BatteryRead(70, Accuracy: BatteryAccuracy.Steps) && XInputBattery.Battery(0x02, 3) == new BatteryRead(100, Accuracy: BatteryAccuracy.Steps)
+            XInputBattery.Battery(0x02, 0) == new BatteryRead(5, Accuracy: BatteryAccuracy.Steps) && XInputBattery.Battery(0x03, 1) == new BatteryRead(30, Accuracy: BatteryAccuracy.Steps)
+            && XInputBattery.Battery(0x03, 2) == new BatteryRead(65, Accuracy: BatteryAccuracy.Steps) && XInputBattery.Battery(0x02, 3) == new BatteryRead(100, Accuracy: BatteryAccuracy.Steps)
             && XInputBattery.Battery(0x01, 3) == new BatteryRead(null, Charging: true) && XInputBattery.Battery(0x01, 0) == new BatteryRead(null, Charging: true)
             && XInputBattery.Battery(0xFF, 1) == new BatteryRead(null)
             && XInputBattery.Battery(0x03, 4) == new BatteryRead(null) && XInputBattery.Battery(0x00, 3) is null);

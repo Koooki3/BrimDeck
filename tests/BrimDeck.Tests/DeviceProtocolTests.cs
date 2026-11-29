@@ -40,16 +40,16 @@ static class DeviceProtocolTests
         check("HID++: an event (software id 0) is not a reply", Hidpp.Match([0x11, 1, 0x08, 0x00, 50, 0, 0], 1, 0x08, 0) == (null, null));
         check("HID++: receivers hold six devices, a cable one", Hidpp.Indices(Hidpp.IsReceiver(0xC52B, "USB Receiver")).Count == 6 && Hidpp.Indices(Hidpp.IsReceiver(0xC08B, "G502 HERO")).SequenceEqual(new byte[] { 0xFF })
             && Hidpp.IsReceiver(0xC548, "") && Hidpp.IsReceiver(0x1234, "LIGHTSPEED Receiver"));
-        check("HID++: 0x1004 with a state of charge, charging", Hidpp.Unified([55, 4, 1, 0], [0x0F, 0x03]) == new BatteryRead(55, true));
-        check("HID++: 0x1004 without one maps its steps", Hidpp.Unified([0, 2, 0, 0], [0x0F, 0x01]) == new BatteryRead(20, false, BatteryAccuracy.Steps)
-            && Hidpp.Unified([0, 8, 3, 0], [0x0F, 0x01]) == new BatteryRead(100, true, BatteryAccuracy.Steps));
-        check("HID++: 0x1000 level and status", Hidpp.Status([70, 50, 0]) == new BatteryRead(70) && Hidpp.Status([90, 50, 1]).Charging && Hidpp.Status([0, 0, 3]).Percent == 100
-            && Hidpp.Status([0, 0, 0]).Percent is null);
+        check("HID++: 0x1004 with a state of charge, charging", Hidpp.Unified([55, 4, 1, 0]) == new BatteryRead(55, true));
+        check("HID++: 0x1004 without one maps its steps", Hidpp.Unified([0, 2, 0, 0]) == new BatteryRead(20, false, BatteryAccuracy.Steps)
+            && Hidpp.Unified([0, 8, 3, 0]) == new BatteryRead(90, true, BatteryAccuracy.Steps));
+        check("HID++: 0x1000 level and status", Hidpp.Status([70, 50, 0]) == new BatteryRead(70) && Hidpp.Status([90, 50, 1]) is { Charging: true } && Hidpp.Status([95, 0, 3]) == new BatteryRead(95, true)
+            && Hidpp.Status([0, 0, 0]) is null);
         // The events as a G502 X LIGHTSPEED on a C547 receiver sent them, the cable put in and pulled out (slot 1, 0x1004 at index 6).
         byte[] plugged = [0x11, 0x01, 0x06, 0x00, 0x5A, 0x08, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         check("HID++: a battery event is read as its feature's status reply",
-            Hidpp.Event(plugged) is { Device: 1, Feature: 6, Event: 0 } e && Hidpp.Unified(e.Parameters, [0x0F, 0x03]) == new BatteryRead(90, true)
-            && Hidpp.Unified(Hidpp.Event([0x11, 0x01, 0x06, 0x00, 0x5A, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])!.Value.Parameters, [0x0F, 0x03]) == new BatteryRead(90));
+            Hidpp.Event(plugged) is { Device: 1, Feature: 6, Event: 0 } e && Hidpp.Unified(e.Parameters) == new BatteryRead(90, true)
+            && Hidpp.Unified(Hidpp.Event([0x11, 0x01, 0x06, 0x00, 0x5A, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])!.Value.Parameters) == new BatteryRead(90));
         check("HID++: a reply to a program (software id), a short report and a HID++ 1.0 notice are not events",
             Hidpp.Event([0x11, 0x01, 0x06, 0x1E, 0x5A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is null && Hidpp.Event([0x10, 0x01, 0x06, 0x00, 0, 0, 0]) is null
             && Hidpp.Event([0x11, 0x01, 0x41, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is null);
@@ -63,10 +63,10 @@ static class DeviceProtocolTests
             && BatteryService.Charging([0x00, 0x02, 0x00]) == true && BatteryService.Charging([0x00, 0x00, 0x00]) is null && BatteryService.Charging([0x00]) is null);
         check("HID++: 0x1001 millivolts big endian on the curve", Hidpp.Voltage([0x0F, 0x50, 0x00]) is { Percent: 70, Charging: false, Accuracy: BatteryAccuracy.Voltage } && Hidpp.Voltage([0x10, 0x5A, 0x80]) is { Percent: 100, Charging: true });
         check("HID++: the voltage curve's ends and a point between", Hidpp.VoltageToPercent(4300) == 100 && Hidpp.VoltageToPercent(3400) == 0 && Hidpp.VoltageToPercent(3811) == 50);
-        check("HID++: 0x1F20 headsets, full and charging by bit", Hidpp.Adc([0x0F, 0xA0, 0x07]) is { Percent: 100, Charging: true } && Hidpp.Adc([0x0F, 0xA0, 0x01]) is { Charging: false, Accuracy: BatteryAccuracy.Voltage }
+        check("HID++: 0x1F20 headsets, charging by bit", Hidpp.Adc([0x0F, 0xA0, 0x07]) is { Percent: 81, Charging: true } && Hidpp.Adc([0x0F, 0xA0, 0x01]) is { Charging: false, Accuracy: BatteryAccuracy.Voltage }
             && Hidpp.Adc([0x0F, 0x50, 0x03]) is { Percent: 70, Charging: true });
         check("HID++: 0x1F20 without a valid measurement (the headset off) is no reading, not 0 %", Hidpp.Adc([0, 0, 0]) is null && Hidpp.Adc([0x0F, 0xA0, 0x02]) is null);
-        check("HID++ 1.0: register 0x0D and 0x07", Hidpp.Mileage([80, 0, 0x40]) == new BatteryRead(80, true) && Hidpp.Level([5, 0x00]) is { Percent: 50, Accuracy: BatteryAccuracy.Steps } && Hidpp.Level([3, 0x22]).Percent == 100
+        check("HID++ 1.0: register 0x0D and 0x07", Hidpp.Mileage([80, 0, 0x50]) == new BatteryRead(80, true) && Hidpp.Level([5, 0x00]) is { Percent: 50, Accuracy: BatteryAccuracy.Steps } && Hidpp.Level([3, 0x22]) is { Percent: 20, Charging: true }
             && Hidpp.RegisterRequest(2, 0x0D).SequenceEqual(new byte[] { 0x10, 2, 0x81, 0x0D, 0, 0, 0 }));
         check("HID++: device types", Hidpp.Kind(0) == DeviceKind.Keyboard && Hidpp.Kind(3) == DeviceKind.Mouse && Hidpp.Kind(5) == DeviceKind.Mouse && Hidpp.Kind(8) == DeviceKind.Headphones && Hidpp.Kind(7) == DeviceKind.Other);
     }
@@ -78,7 +78,7 @@ static class DeviceProtocolTests
             && request[88] == (0x02 ^ 0x07 ^ 0x80) && request[89] == 0 && request.Skip(8).Take(80).All(b => b == 0));
         var reply = Razer.Request(0x1F, Razer.Battery); reply[0] = Razer.Success; reply[9] = 0xFF; reply[88] = Razer.Checksum(reply);
         check("Razer: a successful reply and its level", Razer.Reply(reply, Razer.Battery) == (Razer.Success, 0xFF) && Razer.Percent(0xFF) == 100 && Razer.Percent(0) == 0 && Razer.Percent(128) == 50
-            && Razer.Percent(152) == 59 && Razer.Percent(150) == 58);
+            && Razer.Percent(152) == 60 && Razer.Percent(150) == 59);
         var garbled = (byte[])reply.Clone(); garbled[10] ^= 1;
         check("Razer: a bad checksum or another command is no reply", Razer.Reply(garbled, Razer.Battery) is null && Razer.Reply(reply, Razer.ChargingState) is null && Razer.Reply(reply[..89], Razer.Battery) is null);
         check("Razer: the catalog's models and transaction ids", Razer.Find(0x00C1) is { Transaction: 0x1F, Name: "Razer Viper V3 Pro" } && Razer.Find(0x007D) is { Transaction: 0x3F }
@@ -176,15 +176,15 @@ static class DeviceProtocolTests
         for (int i = 2; i < realtek.Length; i++) realtek[i] = (byte)((i - 2 < payload.Length ? payload[i - 2] : 0) ^ 0xFF);
         check("MCHOSE RealTek: the inverted request and an inverted reply", Dongles.MchoseRealtekRequest(false)[..4].SequenceEqual(new byte[] { 0x11, 0xF9, 0xFF, 0xFF })
             && Dongles.MchoseRealtekRequest(false).Length == 21 && Dongles.MchoseRealtekRequest(true).Length == 65 && Dongles.MchoseRealtekRequest(true)[0] == 0x12
-            && Dongles.MchoseRealtekBattery(realtek) == (new BatteryRead(93, true), 0x0031) && Dongles.MchoseRealtekBattery(Dongles.MchoseRealtekRequest(false)) is null);
-        check("MCHOSE RealTek: a level of 0 is asleep, a payload decoded all zero (asleep or the request read back) none, charge status 2 (charged) not charging",
-            Dongles.MchoseRealtekBattery(Inverted(0x11, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x09, 0, 0])) == (new BatteryRead(null, Asleep: true), 0x0031)
-            && Dongles.MchoseRealtekBattery(Inverted(0x11, [])) is null && Dongles.MchoseRealtekBattery(Inverted(0x12, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x00, 100, 2])) == (new BatteryRead(100), 0x0031)
-            && Dongles.MchoseRealtekBattery(Inverted(0x11, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x09, 101, 0])) is null);
+            && Dongles.MchoseRealtekBattery(realtek, 0x5253) == (new BatteryRead(93, true), 0x0031) && Dongles.MchoseRealtekBattery(Dongles.MchoseRealtekRequest(false), 0x5253) is null);
+        check("MCHOSE RealTek: a level of 0 is asleep, a payload decoded all zero (asleep or the request read back) none, a level out of range none",
+            Dongles.MchoseRealtekBattery(Inverted(0x11, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x09, 0, 0]), 0x5253) == (new BatteryRead(null, Asleep: true), 0x0031)
+            && Dongles.MchoseRealtekBattery(Inverted(0x11, []), 0x5253) is null
+            && Dongles.MchoseRealtekBattery(Inverted(0x11, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x09, 101, 0]), 0x5253) is null);
         // mchose-battery-tray's A7 reply as its notes print it: model 0x0070, 97 % at the level's place.
         var a7 = Bytes("11 F9 AC AD 8F FF F9 FA FC FD F6 9E FF 62 FF");
         check("MCHOSE A7: its receiver takes the RealTek exchange; the sample's level and model", Dongles.Find(0x5253, 0x1021, 0xFF01, "", 65) == Dongles.Protocol.MchoseRealtek
-            && Dongles.Find(0x5253, 0x1021, 0xFF02, "", 65) is null && Dongles.MchoseRealtekBattery(a7) == (new BatteryRead(97), 0x0070)
+            && Dongles.Find(0x5253, 0x1021, 0xFF02, "", 65) is null && Dongles.MchoseRealtekBattery(a7, 0x5253) == (new BatteryRead(97), 0x0070)
             && Dongles.MchoseRealtekModel(0x0070) == "MCHOSE A7" && Dongles.MchoseRealtekModel(0x00B0) == "MCHOSE L7 Pro" && Dongles.MchoseRealtekModel(0x1234) is null);
         check("MCHOSE 7 series: any 0x5253 receiver on its configuration collection (the K7 Ultra's id is not known), and nothing else there",
             Dongles.Find(0x5253, 0x1099, 0xFF01, "", 21) == Dongles.Protocol.MchoseRealtek
@@ -195,14 +195,14 @@ static class DeviceProtocolTests
             && Dongles.MchoseReads(0x4245, "Mouse", 0xFF01, 0x10, 0, 65).SequenceEqual([Dongles.MchoseRead.Gmouse, Dongles.MchoseRead.Status])
             && Dongles.MchoseReads(0x4011, "MCHOSE K99 Keyboard", 0xFF70, 0x71, 0, 64).SequenceEqual([Dongles.MchoseRead.Status])
             && Dongles.MchoseReads(0x1015, "", 0xFF01, 1, 65, 65).SequenceEqual([Dongles.MchoseRead.Status])
-            && Dongles.MchoseReads(0x6008, "V9 Turbo", 0xFF00, 1, 0, 64).SequenceEqual([Dongles.MchoseRead.Audio, Dongles.MchoseRead.Status])
-            && Dongles.MchoseReads(0x6045, "X9", 0xFF90, 1, 0, 64).SequenceEqual([Dongles.MchoseRead.Audio, Dongles.MchoseRead.Status])
+            && Dongles.MchoseReads(0x600D, "V9 Turbo", 0xFF00, 1, 0, 64).SequenceEqual([Dongles.MchoseRead.Audio, Dongles.MchoseRead.Status]) && Dongles.MchoseReads(0x600A, "V9 Turbo", 0xFF00, 1, 0, 64).SequenceEqual([Dongles.MchoseRead.Status])
+            && Dongles.MchoseReads(0x6045, "X9", 0xFF90, 1, 0, 64).SequenceEqual([Dongles.MchoseRead.Status])
             && Dongles.MchoseReads(0x1012, "MCHOSE MagDock Mouse", 0xFF01, 1, 65, 65).Count == 0
-            && Dongles.MchoseReads(0x6008, "V9 Turbo", 0x000C, 1, 0, 64).Count == 0 && Dongles.MchoseReads(0x1016, "MCHOSE V7", 0xFF02, 1, 0, 8).Count == 0);
+            && Dongles.MchoseReads(0x600A, "V9 Turbo", 0x000C, 1, 0, 64).Count == 0 && Dongles.MchoseReads(0x1016, "MCHOSE V7", 0xFF02, 1, 0, 8).Count == 0);
         check("MCHOSE 0x3837: a read goes only where the collection declares its report id",
             Dongles.MchoseReads(0x1014, "", 0xFF01, 1, 0, 64, new HashSet<byte> { 0x4D }, new HashSet<byte>()).SequenceEqual([Dongles.MchoseRead.Frame4D])
             && Dongles.MchoseReads(0x100B, "", 0xFF01, 1, 21, 64, new HashSet<byte>(), new HashSet<byte> { 0x11, 0x12 }).SequenceEqual([Dongles.MchoseRead.Realtek])
-            && Dongles.MchoseReads(0x6008, "V9 Turbo", 0xFF00, 1, 0, 64, new HashSet<byte> { 0x55 }, new HashSet<byte>()).SequenceEqual([Dongles.MchoseRead.Audio, Dongles.MchoseRead.Status])
+            && Dongles.MchoseReads(0x600D, "V9 Turbo", 0xFF00, 1, 0, 64, new HashSet<byte> { 0x55 }, new HashSet<byte>()).SequenceEqual([Dongles.MchoseRead.Audio, Dongles.MchoseRead.Status])
             && Dongles.MchoseReads(0x4245, "Mouse", 0xFF01, 0x10, 0, 65, new HashSet<byte> { 0x00 }, new HashSet<byte>()).SequenceEqual([Dongles.MchoseRead.Gmouse])
             && Dongles.MchoseReads(0x1014, "", 0xFF01, 1, 65, 64, new HashSet<byte> { 0x06 }, new HashSet<byte> { 0x06 }).Count == 0
             && Dongles.MchoseReads(0x1014, "", 0xFF01, 1, 65, 64, new HashSet<byte>(), new HashSet<byte>()).Count == 0);
@@ -229,10 +229,10 @@ static class DeviceProtocolTests
             && Dongles.MchoseConfig([.. k87sBattery[..3], 0x53, .. k87sBattery[4..40], 0x00, .. k87sBattery[41..]]) is null);
         check("MCHOSE: the A5 V2 Ultra on its cable (41E4:1101) takes the RealTek exchange on 0xFF01 only, and its reply's vendor is accepted",
             Dongles.Find(0x41E4, 0x1101, 0xFF01, "", 21) == Dongles.Protocol.MchoseRealtek && Dongles.Find(0x41E4, 0x1101, 0xFF02, "", 21, -1, 1, 20, 20) is null
-            && Dongles.MchoseRealtekBattery(Inverted(0x11, [0xE4, 0x41, 0x11, 0x01, 1, 0, 0, 0, 0x08, 64, 0])) == (new BatteryRead(64), 0x0111));
+            && Dongles.MchoseRealtekBattery(Inverted(0x11, [0xE4, 0x41, 0x11, 0x01, 1, 0, 0, 0, 0x08, 64, 0]), 0x41E4) == (new BatteryRead(64), 0x0111));
         check("MCHOSE 0x3837: Find sends a collection that takes one of the reads to them, and the rest to none",
-            Dongles.Find(0x3837, 0x100B, 0xFF01, "2.4G Receiver", 65) == Dongles.Protocol.Mchose && Dongles.Find(0x3837, 0x6008, 0xFF00, "V9 Turbo", 0, -1, 1, 64, 64) == Dongles.Protocol.Mchose
-            && Dongles.Find(0x3837, 0x1012, 0xFF01, "MCHOSE MagDock Mouse", 65) is null && Dongles.Find(0x3837, 0x6008, 0x000C, "V9 Turbo", 0, -1, 1, 8, 8) is null);
+            Dongles.Find(0x3837, 0x100B, 0xFF01, "2.4G Receiver", 65) == Dongles.Protocol.Mchose && Dongles.Find(0x3837, 0x600A, 0xFF00, "V9 Turbo", 0, -1, 1, 64, 64) == Dongles.Protocol.Mchose
+            && Dongles.Find(0x3837, 0x1012, 0xFF01, "MCHOSE MagDock Mouse", 65) is null && Dongles.Find(0x3837, 0x600A, 0x000C, "V9 Turbo", 0, -1, 1, 8, 8) is null);
         check("MCHOSE status read on 0x55: the request, a level, charging, full, asleep, and another report is none",
             Dongles.MchoseStatusRequest().Length == 64 && Dongles.MchoseStatusRequest()[..4].SequenceEqual(new byte[] { 0x55, 0x65, 0x01, 0x00 })
             && Dongles.MchoseStatus([0x55, 0x65, 40, 2]) == new BatteryRead(40) && Dongles.MchoseStatus([0x55, 0x65, 40, 3]) == new BatteryRead(40, true)
@@ -250,15 +250,15 @@ static class DeviceProtocolTests
             && Dongles.MchoseAudio(Bytes("55 AA 01 00 03 00 01 0C 01 4D 00 00")) is null && Dongles.MchoseAudio(Dongles.MchoseAudioRequest()) is null);
         check("MCHOSE 41E4 keyboards: M HUB's battery command with its sum (5E), the K87's answer (HaloBattery, 100 %), and the request read back is none",
             Dongles.MchoseKeyboardRequest().SequenceEqual(Bytes("134A0100" + new string('0', 30) + "5E"))
-            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 64 01 00 00 00 00 00 00 00 00 00 00 00 00 C5")) == new BatteryRead(100)
-            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 34 01 00 00 00 00 00 00 00 00 00 00 00 00 95")) == new BatteryRead(52)
-            && Dongles.MchoseKeyboardBattery(Dongles.MchoseKeyboardRequest()) is null);
+            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 64 01 00 00 00 00 00 00 00 00 00 00 00 00 C5"), true) == new BatteryRead(100)
+            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 34 01 00 00 00 00 00 00 00 00 00 00 00 00 95"), true) == new BatteryRead(52)
+            && Dongles.MchoseKeyboardBattery(Dongles.MchoseKeyboardRequest(), true) is null);
         check("MCHOSE 41E4 keyboards: a wrong sum, a short frame, level 0 and a level out of range are none",
-            Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 64 01 00 00 00 00 00 00 00 00 00 00 00 00 C4")) is null
-            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 34 01 00")) is null
-            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 00 01 00 00 00 00 00 00 00 00 00 00 00 00 61")) is null
-            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 65 01 00 00 00 00 00 00 00 00 00 00 00 00 C6")) is null
-            && Dongles.MchoseKeyboardBattery(Bytes("06 00 02 64 64 64")) is null);
+            Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 64 01 00 00 00 00 00 00 00 00 00 00 00 00 C4"), true) is null
+            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 34 01 00"), true) is null
+            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 00 01 00 00 00 00 00 00 00 00 00 00 00 00 61"), true) is null
+            && Dongles.MchoseKeyboardBattery(Bytes("13 4A 01 00 02 65 01 00 00 00 00 00 00 00 00 00 00 00 00 C6"), true) is null
+            && Dongles.MchoseKeyboardBattery(Bytes("06 00 02 64 64 64"), true) is null);
         check("MCHOSE 41E4 keyboards: only the receiver's 0xFF02 collection, where it declares report 0x13", Dongles.Find(0x41E4, 0x2001, 0xFF02, "", 0, -1, 1, 20, 20) == Dongles.Protocol.MchoseKeyboard
             && Dongles.Find(0x41E4, 0x2001, 0xFF02, "", 0, -1, 1, 20, 20, outputIds: new HashSet<byte> { 0x13 }) == Dongles.Protocol.MchoseKeyboard
             && Dongles.Find(0x41E4, 0x2001, 0xFF02, "", 0, -1, 1, 20, 20, outputIds: new HashSet<byte> { 0x06 }) is null
@@ -314,7 +314,7 @@ static class DeviceProtocolTests
         check("ASUS: the Delta II headset, report 0xCC, and its charging state", Asus.Request(delta)[..3].SequenceEqual(new byte[] { 0xCC, 0x12, 0x07 })
             && Asus.Reply(delta, level) is BatteryRead { Percent: 89 } && Asus.Reply(delta, notReady) == Asus.Refused
             && Asus.ChargingRequest(delta)![..3].SequenceEqual(new byte[] { 0xCC, 0x12, 0x08 }) && Asus.Charging(delta, [0xCC, 0x12, 0x08, 0, 0, 1]) == true);
-        check("ASUS: each model on its interface and collection", Dongles.Find(0x0B05, 0x197F, 0xFF01, "", 0, 0, 1, 65, 65) == Dongles.Protocol.Asus
+        check("ASUS: each model on its interface and collection, a mouse on interface 0 only", Dongles.Find(0x0B05, 0x197F, 0xFF01, "", 0, 0, 1, 65, 65) == Dongles.Protocol.Asus
             && Dongles.Find(0x0B05, 0x197F, 0xFF01, "", 0, 1, 1, 65, 65) is null && Dongles.Find(0x0B05, 0x197F, 0x0001, "", 0, 0, 2, 8, 0) is null
             && Dongles.Find(0x0B05, 0x1AD0, 0xFF01, "", 0, 2, 1, 65, 65, collection: 3) == Dongles.Protocol.Asus
             && Dongles.Find(0x0B05, 0x1AD0, 0xFF00, "", 0, 2, 1, 65, 65, collection: 2) is null && Dongles.Find(0x0B05, 0x1ACE, 0xFF01, "", 0, 2, 1, 65, 65, collection: 3) is null);
@@ -367,6 +367,20 @@ static class DeviceProtocolTests
             && Pushes.Battery(Pushes.Kind.Rapoo, unlinked) == new BatteryRead(null, Asleep: true) && Pushes.Battery(Pushes.Kind.Rapoo, cable) == new BatteryRead(95, true)
             && Pushes.Battery(Pushes.Kind.Rapoo, settling) is null && Pushes.Find(0x24AE, 0x1B13, 0xFF00, 0x0002, 1, 19) == Pushes.Kind.Rapoo
             && Pushes.Find(0x24AE, 0x1B13, 0xFF00, 0x000E, 1, 33) is null && Pushes.Name(Pushes.Kind.Rapoo, rapoo) == "Rapoo Mouse");
+        // Captured from the VT7's 2.4 GHz receiver on FF00:0002 (interface 1, collection 9).
+        var vt7 = Bytes("07 10 02 02 08 02 08 01 2C 00 03 08 01 13 46 01 02 00 C1");
+        check("Rapoo VT7: its receiver's status report reads 44% and both connection modes have the model name",
+            Pushes.Find(0x24AE, 0x1413, 0xFF00, 0x0002, 1, vt7.Length) == Pushes.Kind.Rapoo
+            && Pushes.Battery(Pushes.Kind.Rapoo, vt7) == new BatteryRead(44)
+            && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1413) == "Rapoo VT7"
+            && Pushes.Name(Pushes.Kind.Rapoo, null, 0x4613) == "Rapoo VT7");
+        check("Rapoo: every mouse of the web driver's table named on its receiver and on its cable; another id, or none, the brand's mouse",
+            Pushes.RapooMice.Count == 148 && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1B13) == "Rapoo VT2S Air MAX V2"
+            && Pushes.Name(Pushes.Kind.Rapoo, null, 0x4B13) == "Rapoo VT2S Air MAX V2" && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1460) == "Rapoo VT7 V2"
+            && Pushes.Name(Pushes.Kind.Rapoo, null, 0x46A9) == "Rapoo VT9 PRO V2" && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1A00) == "Rapoo VT7 SE"
+            && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1406) == "Rapoo Mouse" && Pushes.Name(Pushes.Kind.Rapoo, null) == "Rapoo Mouse"
+            && Pushes.RapooMice.Keys.All(id => id is >= 0x1400 and < 0x1C00 or >= 0x4600 and < 0x4C00) && !Pushes.RapooMice.Keys.Intersect(Pushes.RapooKeyboards).Any()
+            && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x1924) == "Rapoo V700DIY-98");
         check("AULA G9: the percent and charging; 0 and 0 is none", Pushes.Battery(Pushes.Kind.AulaG9, Bytes("AB 47 4D 86 00 00 50 02")) == new BatteryRead(80, true)
             && Pushes.Battery(Pushes.Kind.AulaG9, Bytes("AB 47 4D 86 00 00 00 00")) is null && Pushes.KindOf(Pushes.Kind.AulaG9) == DeviceKind.Headphones);
         var steam = new byte[15]; steam[0] = 0x43; steam[1] = 2; steam[2] = 55;
@@ -461,9 +475,9 @@ static class DeviceProtocolTests
             && Dongles.Find(0x3554, 0xFA09, 0xFF04, "", 8) is null);
         static byte[] Summed(params byte[] head) { var frame = new byte[20]; head.CopyTo(frame, 0); frame[19] = (byte)frame.Take(19).Sum(b => b); return frame; }
         check("AULA F87 PRO: the 0x0A answer's level; the echo, other commands and a wrong checksum are none",
-            Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 87, 0x01)) == new BatteryRead(87)
-            && Dongles.AulaBattery(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03)) is null && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x07, 87)) is null
-            && Dongles.AulaBattery([0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 87, 0x01, 0, 0]) is null);
+            Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 87, 0x01), null) == new BatteryRead(87)
+            && Dongles.AulaBattery(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03), null) is null && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x07, 87), null) is null
+            && Dongles.AulaBattery([0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 87, 0x01, 0, 0], null) is null);
         check("ATK/VXE: the battery request with its checksum", Dongles.BitMouseRequest(0x07).Take(8).SequenceEqual(new byte[] { 0x08, 0x7D, 0x72, 0x02, 0x00, 0x01, 0x07, 0x01 }));
         check("ATK/VXE: a reply's level; an asleep mouse or a cabled placeholder is none",
             Dongles.BitMouseBattery([0x08, 0x72, 0x00, 0x00, 0x01, 0x07, 0x01, 87, 0x10, 0x0F]) == new BatteryRead(87)
@@ -474,12 +488,12 @@ static class DeviceProtocolTests
         check("Compx: the battery request, its checksum 0x49", compx.Length == 17 && compx[0] == 0x08 && compx[1] == 0x04 && compx[16] == 0x49 && compx.Sum(b => b) % 256 == 0x55);
         check("Compx: a reply; charging only at 1", Dongles.CompxBattery([0x08, 0x04, 0, 0, 0, 1, 63, 1, 0x0F, 0xA0, 0, 0, 0, 0, 0, 0, 0]) == new BatteryRead(63, true)
             && Dongles.CompxBattery([0x08, 0x04, 0, 0, 0, 1, 63, 2]) == new BatteryRead(63) && Dongles.CompxBattery([0x08, 0x03, 0, 0, 0, 0, 63, 0]) is null);
-        var vgn = new byte[64]; vgn[0] = 0x04; vgn[3] = 0x1A; vgn[8] = 41; vgn[9] = 0;
+        var vgn = new byte[64]; vgn[0] = 0x04; vgn[3] = 0x1A; vgn[4] = 0x06; vgn[8] = 41; vgn[9] = 0;
         check("VGN keyboards: the request and a reply", Dongles.VgnRequest().Take(5).SequenceEqual(new byte[] { 0x04, 0, 0, 0x1A, 0x06 }) && Dongles.VgnBattery(vgn) == new BatteryRead(41));
         // The ATK Z87 Pro's dongle (373B:1012) answers that frame on its 0xFF1C collection; the reply below is the one it gave.
         var atk = (byte[])vgn.Clone(); atk[8] = 92;
         check("ATK keyboards: the Z87 Pro's dongle read with VGN's frame, its model name given over the dongle's",
-            Dongles.VgnBattery(atk) == new BatteryRead(92) && Dongles.Find(0x373B, 0x1012, 0xFF1C, "ATK Z87 Dongle", 0, 1, 0x0092, 64, 64) == Dongles.Protocol.Vgn
+            Dongles.EvisionKeyboardBattery(atk) == new BatteryRead(92) && Dongles.Find(0x373B, 0x1012, 0xFF1C, "ATK Z87 Dongle", 0, 1, 0x0092, 64, 64) == Dongles.Protocol.Vgn
             && Dongles.Find(0x373B, 0x1012, 0xFF1B, "ATK Z87 Dongle", 0, 1, 0x0092, 64, 64) is null
             && Dongles.AtkKeyboard(0x1012) == "ATK Z87 Pro" && Dongles.AtkKeyboard(0x1013) == "ATK Z87 Pro" && Dongles.AtkKeyboard(0x1014) is null);
         var endgame = new byte[32]; endgame[0] = 0xA1; endgame[1] = 0x01; endgame[16] = 77;
@@ -502,9 +516,35 @@ static class DeviceProtocolTests
             && Dongles.InphicBattery(inphic) == new BatteryRead(66, true) && Dongles.InphicBattery(With(inphic, 0x13, 1)) == new BatteryRead(66, true)
             && Dongles.InphicBattery(With(inphic, 0x13, 0)) == new BatteryRead(66) && Dongles.InphicBattery(With(inphic, 0x13, 3)) == new BatteryRead(66)
             && Dongles.InphicBattery(With(inphic, 6, 0)) is null && Dongles.InphicBattery(With(inphic, 0x12, 101)) is null);
-        check("Inphic: Machenike's mice on 248A:5B2E and 5B2F, read only on the 33-byte feature collection",
+        {
+            var m7 = With(With(inphic, 0x12, 100), 8, (byte)'M'); "M263"u8.ToArray().CopyTo(m7, 8);
+            check("Machenike's mice (model code M263, M230, M285): charging with no level (the firmware's 100 on the cable), full as 100, on battery as read; IN9 as before",
+                Dongles.InphicBattery(With(m7, 0x13, 1)) == new BatteryRead(null, true) && Dongles.InphicBattery(With(m7, 0x13, 2)) == new BatteryRead(100, true)
+                && Dongles.InphicBattery(With(With(m7, 0x13, 0), 0x12, 59)) == new BatteryRead(59)
+                && Dongles.InphicBattery(With(Coded(m7, "M909"), 0x13, 1)) == new BatteryRead(100, true)
+                && Dongles.InphicBattery(With(Coded(m7, "M230"), 0x13, 1)) == new BatteryRead(null, true)
+                && Dongles.InphicBattery(With(Coded(m7, "M285"), 0x13, 2)) == new BatteryRead(100, true));
+        }
+        static byte[] Coded(byte[] frame, string code) { var copy = (byte[])frame.Clone(); System.Text.Encoding.ASCII.GetBytes(code).CopyTo(copy, 8); return copy; }
+        check("Inphic: the mouse named by the model code at 8 to 11 (Machenike's M7 Pro, M720, M840, Inphic's IN9); another code or a short answer is no name",
+            Dongles.InphicModel(Coded(inphic, "M263")) == "Machenike M7 Pro" && Dongles.InphicModel(Coded(inphic, "M230")) == "Machenike M720"
+            && Dongles.InphicModel(Coded(inphic, "M285")) == "Machenike M840" && Dongles.InphicModel(Coded(inphic, "M909")) == "Inphic IN9"
+            && Dongles.InphicModel(Coded(inphic, "M264")) is null && Dongles.InphicModel(inphic) is null && Dongles.InphicModel(inphic[..11]) is null);
+        check("Inphic: Machenike's mice on 248A:5B2E and 5B2F, read on a feature collection of at least 33 bytes",
             Dongles.Find(0x248A, 0x5B2E, 0xFF00, "", 33) == Dongles.Protocol.Inphic && Dongles.Find(0x248A, 0x5B2F, 0xFF00, "", 33) == Dongles.Protocol.Inphic
             && Dongles.Find(0x248A, 0x5B2F, 0x0001, "", 0) is null);
+        {
+            var sent = new List<byte>(); int fetches = 0; byte next = 0;
+            var empty = new byte[33]; empty[0] = 0x0C; empty[2] = 0x20;
+            // The answer lands at the third fetch of the first round: fetched again, not given up.
+            var late = Dongles.InphicExchange(s => { sent.Add(s); return true; }, () => ++fetches < 3 ? empty : inphic, _ => { }, () => ++next);
+            int fetchesLate = fetches; sent.Clear(); fetches = 0;
+            // Never there: two rounds of four fetches, each round with a new sequence number.
+            var never = Dongles.InphicExchange(s => { sent.Add(s); return true; }, () => { fetches++; return empty; }, _ => { }, () => ++next);
+            check("Inphic: an answer not there yet is fetched again; with none, the request is sent once more with the next sequence number, then given up",
+                late?.Read == new BatteryRead(66, true) && late?.Reply == inphic && fetchesLate == 3 && never is null && fetches == 8 && sent.SequenceEqual(new byte[] { 2, 3 })
+                && Dongles.InphicExchange(_ => false, () => inphic, _ => { }, () => 1) is null);
+        }
         check("MCHOSE: the device info request with its checksum", Dongles.MchoseRequest()[..9].SequenceEqual(new byte[] { 0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08 }));
         // mitsimi/mchose-tray's capture from a K7 V2 Ultra+ (3837:1014): 83 %, not charging, and that frame changed (its XOR
         // recomputed) for the other states.
@@ -517,10 +557,10 @@ static class DeviceProtocolTests
             frame[24] = check;
             return frame;
         }
-        check("MCHOSE 0x4D: the K7 V2 Ultra+'s answer (83 %); charge status 1 charging, 2 (on the cable, not charging) not; no link asleep",
+        check("MCHOSE 0x4D: the K7 V2 Ultra+'s answer (83 %); charge status 1 charging, 2 (on the cable, not charging) not; no link no reading",
             Dongles.MchoseBattery(Bytes("4d 01 01 10 00 09 00 00 37 38 26 40 04 00 00 00 00 10 02 00 53 00 08 e4 d8")) == new BatteryRead(83)
             && Dongles.MchoseBattery(Frame4D(2, 1, 91)) == new BatteryRead(91, true) && Dongles.MchoseBattery(Frame4D(1, 2, 100)) == new BatteryRead(100)
-            && Dongles.MchoseBattery(Frame4D(0, 0, 0)) == new BatteryRead(null, Asleep: true) && Dongles.MchoseBattery(Frame4D(0, 0, 83)) == new BatteryRead(null, Asleep: true));
+            && Dongles.MchoseBattery(Frame4D(0, 0, 0)) is null && Dongles.MchoseBattery(Frame4D(0, 0, 83)) is null);
         var badSum = Frame4D(2, 0, 83); badSum[24] ^= 1;
         var unsummed = Frame4D(2, 0, 83); unsummed[2] = 0; unsummed[24] = 0;
         check("MCHOSE 0x4D: the error a collection that lacks the command gives (kmizmal's V7: payload FE, length 1), a wrong XOR, busy, the request read back, level 0 and out of range are none; flags 0 needs no XOR",
@@ -556,9 +596,9 @@ static class DeviceProtocolTests
             && Dongles.AjazzBattery(Dongles.AjazzParseInfo(awake)!.Value) == new BatteryRead(92)
             && Dongles.AjazzParseInfo([0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is null
             && Dongles.AjazzParseInfo([0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 101, 1]) is null);
-        check("AJAZZ: passive 0xC0 online/offline", Dongles.AjazzParseStatus([0xC0, 1, 55]) == (true, 55)
-            && Dongles.AjazzParseStatus([0x00, 0xC0, 0, 40]) == (false, 40)
-            && Dongles.AjazzParseStatus([0xC0, 1, 200]) == (true, null));
+        check("AJAZZ: passive 0xC0 online/offline", Dongles.AjazzParseStatus([0xC0, 1, 55]) == (true, 55, false)
+            && Dongles.AjazzParseStatus([0x00, 0xC0, 0, 40]) == (false, 40, false)
+            && Dongles.AjazzParseStatus([0xC0, 1, 200]) == (true, null, false));
         check("AJAZZ: on its cable a mouse is never asleep, whatever the connected byte says",
             Dongles.AjazzBattery(Dongles.AjazzParseInfo(asleep)!.Value, cable: true) == new BatteryRead(82));
         // The mouse on its cable, with its receiver plugged in too: the receiver reports it not connected.
@@ -573,17 +613,18 @@ static class DeviceProtocolTests
 
     private static void HeadsetReplies(Action<string, bool> check)
     {
-        check("Headsets: the HyperX requests go to the vendor collections only", Headsets.Channel(Headsets.Kind.CloudAlpha).UsagePage == Headsets.VendorPages);
-        check("Headsets: models found by vendor and product", Headsets.Find(0x1038, 0x12AD) == Headsets.Kind.Arctis7 && Headsets.Find(0x1038, 0x2202) == Headsets.Kind.Nova7Steps
+        check("Headsets: the HyperX requests go to the vendor collections only", Headsets.Reads(Headsets.Kind.CloudAlpha, -1, 0xFF00, 1)
+            && !Headsets.Reads(Headsets.Kind.CloudAlpha, -1, 0x000C, 1) && !Headsets.Reads(Headsets.Kind.CloudAlpha, -1, 0x0001, 6));
+        check("Headsets: models found by vendor and product", Headsets.Find(0x1038, 0x12AD) == Headsets.Kind.Arctis7Linked && Headsets.Find(0x1038, 0x2202) == Headsets.Kind.Nova7Steps
             && Headsets.Find(0x03F0, 0x098D) == Headsets.Kind.CloudAlpha && Headsets.Find(0x3837, 0x6045) is null && Headsets.Find(0x3837, 0x1012) is null);
         check("Headsets: Nova 7P, 220A in steps, 22A7 and 2298 in percent", Headsets.Find(0x1038, 0x220A) == Headsets.Kind.Nova7Steps
             && Headsets.Find(0x1038, 0x22A7) == Headsets.Kind.Nova7Percent && Headsets.Find(0x1038, 0x2298) == Headsets.Kind.Nova7Percent);
         check("Headsets: requests", Headsets.Request(Headsets.Kind.Arctis7).SequenceEqual(new byte[] { 0x06, 0x18 }) && Headsets.Request(Headsets.Kind.CloudII).Length == 52
             && Headsets.Request(Headsets.Kind.NovaPro)[..2].SequenceEqual(new byte[] { 0x06, 0xB0 }));
-        check("Headsets: Arctis 7 and Arctis 9", Headsets.Battery(Headsets.Kind.Arctis7, [0x06, 0x18, 72]) == new BatteryRead(72)
-            && Headsets.Battery(Headsets.Kind.Arctis9, [0, 0, 0, 0x9A, 1]) == new BatteryRead(100, true) && Headsets.Battery(Headsets.Kind.Arctis9, [0, 0, 0, 0x64, 0]) == new BatteryRead(0));
+        check("Headsets: Arctis 7 and Arctis 9", Headsets.Battery(Headsets.Kind.Arctis7, [0x06, 0x18, 72, 0]) == new BatteryRead(72)
+            && Headsets.Battery(Headsets.Kind.Arctis9, [0xAA, 0x01, 0, 0x9A, 1]) == new BatteryRead(100, true) && Headsets.Battery(Headsets.Kind.Arctis9, [0xAA, 0x01, 0, 0x64, 0]) == new BatteryRead(0));
         check("Headsets: a value out of its range is no level, never an empty battery",
-            Headsets.Battery(Headsets.Kind.Arctis7, [0x06, 0x18, 200]) is null && Headsets.Battery(Headsets.Kind.Arctis7, [0x01, 0, 0]) is null && Headsets.Battery(Headsets.Kind.Arctis9, [0x02, 0, 0, 0x10, 0]) is null
+            Headsets.Battery(Headsets.Kind.Arctis7, [0x01, 0, 0, 0]) is null && Headsets.Battery(Headsets.Kind.Arctis9, [0x02, 0, 0, 0x10, 0]) is null
             && Headsets.Battery(Headsets.Kind.Nova7Steps, [0xB0, 0, 9, 3]) is null);
         check("Headsets: Nova 7 in percent and in steps, off is none", Headsets.Battery(Headsets.Kind.Nova7Percent, [0xB0, 0, 64, 3]) == new BatteryRead(64)
             && Headsets.Battery(Headsets.Kind.Nova7Steps, [0xB0, 0, 3, 1]) == new BatteryRead(75, true, BatteryAccuracy.Steps) && Headsets.Battery(Headsets.Kind.Nova7Percent, [0xB0, 0, 64, 0]) is null);
@@ -600,7 +641,7 @@ static class DeviceProtocolTests
         check("Headsets: HyperX Cloud III and II Core, the capture's 48 % and its charging state", Headsets.Find(0x03F0, 0x0995) == Headsets.Kind.CloudIII
             && Headsets.Request(Headsets.Kind.CloudIII) is [0x66, 0x89, ..] and { Length: 62 } && Headsets.Battery(Headsets.Kind.CloudIII, Bytes("66 89 0e d7 30 00")) == new BatteryRead(48)
             && Headsets.Battery(Headsets.Kind.CloudIII, Bytes("66 89 00 00 30 00")) is null && Headsets.Charging(Headsets.Kind.CloudIII, Bytes("66 8a 00 00")) == false
-            && Headsets.Charging(Headsets.Kind.CloudIII, Bytes("66 0c 01 00")) == true && Headsets.Channel(Headsets.Kind.CloudIII).UsagePage == 0xFF13);
+            && Headsets.Charging(Headsets.Kind.CloudIII, Bytes("66 0c 01 00")) == true && Headsets.Reads(Headsets.Kind.CloudIII, -1, 0xFF13, 1) && !Headsets.Reads(Headsets.Kind.CloudIII, -1, 0xFF00, 1));
         check("Headsets: HyperX Cloud III S asks for a value (01 at 3), its reply and its own notice", Headsets.Find(0x03F0, 0x02CC) == Headsets.Kind.CloudIIIS
             && Headsets.Request(Headsets.Kind.CloudIIIS)[..6].SequenceEqual(new byte[] { 0x0C, 0x02, 0x03, 0x01, 0x00, 0x06 })
             && Headsets.Battery(Headsets.Kind.CloudIIIS, Bytes("0c 02 03 01 00 06 37")) == new BatteryRead(55) && Headsets.Battery(Headsets.Kind.CloudIIIS, Bytes("0c 02 03 01 00 06 ff")) is null

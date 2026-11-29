@@ -5,7 +5,7 @@ namespace BrimDeck.Core;
 
 // A named set of the panel's own settings: its looks, pages and what the collapsed row shows. What belongs to the whole app
 // (startup, language, hotkeys, the applications and their keys, the players' full control, the clipboard's recording, the
-// displays and the profile rules) is shared by every profile (Profiles.GlobalKeys). Every profile keeps its settings in Values,
+// displays, the profile rules, and the dynamic notices apart from their page) is shared by every profile (Profiles.GlobalKeys). Every profile keeps its settings in Values,
 // written as settings.json writes them. The current profile's settings are also the ordinary ones in settings.json; every change
 // to them is the profile's at once (Profiles.Keep).
 public sealed class DeckProfile
@@ -31,8 +31,8 @@ public sealed class ProfileRuleDisplay
 }
 
 // Switches profiles while an app runs or is in front. The first rule in the list that holds applies: it may make another profile
-// current (Profile) and hide or change the panels of some displays (Displays). When it stops holding, the profile it replaced
-// comes back, unless the user chose a profile meanwhile.
+// current (Profile), hide or change the panels of some displays (Displays) and turn mouse pass-through on (ClickThrough). When it
+// stops holding, the profile it replaced comes back, unless the user chose a profile meanwhile, and so does pass-through.
 public sealed class ProfileRule
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -43,7 +43,9 @@ public sealed class ProfileRule
     public ProfileTrigger Trigger { get; set; }
     public Guid? Profile { get; set; }
     public List<ProfileRuleDisplay> Displays { get; set; } = [];
-    public ProfileRule Copy() => new() { Id = Id, Enabled = Enabled, Name = Name, Path = Path, Trigger = Trigger, Profile = Profile, Displays = [.. Displays.Select(d => d.Copy())] };
+    // Mouse pass-through goes on while the rule holds (DeckSettings.ClickThroughByRule).
+    public bool ClickThrough { get; set; }
+    public ProfileRule Copy() => new() { Id = Id, Enabled = Enabled, Name = Name, Path = Path, Trigger = Trigger, Profile = Profile, Displays = [.. Displays.Select(d => d.Copy())], ClickThrough = ClickThrough };
     public bool Matches(string? processName, string? imagePath) => ScreenPolicy.Matches(new FullscreenRule(Name, Path), processName, imagePath);
 }
 
@@ -63,8 +65,8 @@ public static class Profiles
         nameof(DeckSettings.ClickThroughHotkey), nameof(DeckSettings.SettingsHotkey), nameof(DeckSettings.Page1Hotkey), nameof(DeckSettings.Page2Hotkey),
         nameof(DeckSettings.Page3Hotkey), nameof(DeckSettings.Page4Hotkey), nameof(DeckSettings.Page5Hotkey), nameof(DeckSettings.Page6Hotkey),
         nameof(DeckSettings.Page7Hotkey), nameof(DeckSettings.Page8Hotkey), nameof(DeckSettings.Page9Hotkey), nameof(DeckSettings.Page10Hotkey),
-        nameof(DeckSettings.RefreshHotkey), nameof(DeckSettings.CycleStyleHotkey), nameof(DeckSettings.LineStyleHotkey), nameof(DeckSettings.NextProfileHotkey),
-        nameof(DeckSettings.ClickThrough), nameof(DeckSettings.ClickThroughPanel), nameof(DeckSettings.ClickThroughKeyboard), nameof(DeckSettings.ClickThroughHold),
+        nameof(DeckSettings.RefreshHotkey), nameof(DeckSettings.CycleStyleHotkey), nameof(DeckSettings.LineStyleHotkey), nameof(DeckSettings.NextProfileHotkey), nameof(DeckSettings.HoldClickThroughHotkey),
+        nameof(DeckSettings.ClickThrough), nameof(DeckSettings.ClickThroughByRule), nameof(DeckSettings.ClickThroughPanel), nameof(DeckSettings.ClickThroughKeyboard),
         nameof(DeckSettings.NeteaseFullControlEntry), nameof(DeckSettings.NeteaseAutoFullControl), nameof(DeckSettings.NeteaseFullControl),
         nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl), nameof(DeckSettings.IgnoredMediaApps),
         nameof(DeckSettings.Display), nameof(DeckSettings.DisplayMonitors),
@@ -75,7 +77,14 @@ public static class Profiles
         nameof(DeckSettings.SettingsWindowWidth), nameof(DeckSettings.SettingsWindowHeight), nameof(DeckSettings.SettingsWindowMaximized),
         nameof(DeckSettings.IncludeWsl), nameof(DeckSettings.Apps),
         nameof(DeckSettings.Profiles), nameof(DeckSettings.CurrentProfile), nameof(DeckSettings.ReturnProfile), nameof(DeckSettings.ProfileRules),
-        nameof(DeckSettings.FullscreenExceptions), nameof(DeckSettings.MouseWheelPages)
+        nameof(DeckSettings.FullscreenExceptions), nameof(DeckSettings.MouseWheelPages),
+        nameof(DeckSettings.NoticeWslDistros), nameof(DeckSettings.NoticeCommandAccess), nameof(DeckSettings.NoticeStyles), nameof(DeckSettings.NoticeStaySeconds), nameof(DeckSettings.NoticeSoundVolume), nameof(DeckSettings.NoticeStripIcons), nameof(DeckSettings.NoticeStripAgents), nameof(DeckSettings.NoticeAgentsMerged), nameof(DeckSettings.NoticeHoverStays),
+        nameof(DeckSettings.NoticeCodeCopy), nameof(DeckSettings.NoticeCodes), nameof(DeckSettings.NoticeRespectFocus), nameof(DeckSettings.NoticesPausedUntil),
+        nameof(DeckSettings.NoticeHistory), nameof(DeckSettings.NoticeHistoryHours), nameof(DeckSettings.NoticeHotkey),
+        nameof(DeckSettings.NoticeApps), nameof(DeckSettings.NoticeAppsListed), nameof(DeckSettings.NoticeClockUnlisted), nameof(DeckSettings.AgentHarnessesFound), nameof(DeckSettings.AgentApprovalsHeld), nameof(DeckSettings.AgentQuestionsHeld), nameof(DeckSettings.AgentHarnessesSeen), nameof(DeckSettings.AgentStyles), nameof(DeckSettings.AgentStyleOf), nameof(DeckSettings.MailAccounts),
+        nameof(DeckSettings.AgendaStripMode), nameof(DeckSettings.AgendaStripEvents), nameof(DeckSettings.AgendaStripTodos), nameof(DeckSettings.AgendaStripNote), nameof(DeckSettings.AgendaStripEventForm), nameof(DeckSettings.AgendaStripTodoForm),
+        nameof(DeckSettings.AgendaWeekStart), nameof(DeckSettings.AgendaEventMinutes), nameof(DeckSettings.AgendaRemindTimed), nameof(DeckSettings.AgendaRemindAllDay), nameof(DeckSettings.AgendaSnoozeMinutes),
+        nameof(DeckSettings.AgendaLeftTodos), nameof(DeckSettings.AgendaDoneTodos), nameof(DeckSettings.AgendaFromNotices)
     };
 
     public static bool IsProfileKey(string key) => !GlobalKeys.Contains(key);
@@ -230,6 +239,17 @@ public static class Profiles
             if (holds) return rule;
         }
         return null;
+    }
+
+    // Pass-through once this rule holds (null: none holds), from the current settings: a rule that asks for it turns it on, if it
+    // is off; with no such rule holding, what a rule turned on goes off, and what the user chose stays. The change goes into
+    // settings (a copy of current when null); null when nothing changes.
+    public static DeckSettings? RuleClickThrough(DeckSettings current, DeckSettings? settings, ProfileRule? rule)
+    {
+        bool through = rule?.ClickThrough == true;
+        if (through && !current.ClickThrough) { settings ??= current.Copy(); settings.ClickThrough = settings.ClickThroughByRule = true; }
+        else if (!through && current.ClickThroughByRule) { settings ??= current.Copy(); settings.ClickThrough = settings.ClickThroughByRule = false; }
+        return settings;
     }
 
     // The process name a running rule looks for: the one saved, else the executable's.

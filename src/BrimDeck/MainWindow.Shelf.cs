@@ -49,11 +49,12 @@ public partial class MainWindow
 
     // The details replace the page switch and the clock with their own header.
     internal bool ShelfHidesSwitch => _shelfDetail is not null;
-    // The panel stays open while a menu of the page is open, while the user types in it, and while files are dragged over it.
+    // The panel stays open while a menu of the page is open, while the user types in it, and while files are dragged over it; the
+    // planner page's typing and months hold it the same way (AgendaHolds).
     // Typing needs the foreground. Window.IsActive is false when Deactivated runs, but WPF clears the keyboard focus only on
     // WM_KILLFOCUS, which can come later: the search box still held it there and kept the panel open after a press elsewhere.
     internal bool ShelfHolds => _shelfMenu?.IsOpen == true || _shelfEdit is not null || _dropping || _draggingOut || _shareDrag is not null || _banding
-        || IsActive && _searchBox?.IsKeyboardFocusWithin == true;
+        || IsActive && _searchBox?.IsKeyboardFocusWithin == true || AgendaHolds;
     private ShelfData ShelfData => _app.Shelf.Data;
 
     private void InitializeShelf()
@@ -124,44 +125,14 @@ public partial class MainWindow
         int count = Settings.ShowsTransfer(EffectiveStyle) ? ShelfData.Files.Count : 0;
         _transferShown = count; _compactTransfer = null;
         if (count == 0) return null;
-        double s = CompactMusicLayout.SafeScale(scale), icon = CompactMusicLayout.Whole(14 * s), gap = CompactMusicLayout.Whole(3 * s);
-        // The number starts on a whole device pixel and the badge ends on one. Layout rounding moves a margin that lies between two
-        // pixels onto the next (17 DIPs are 25.5 pixels at 150% and become 26), which took the room from the number: a count of two
-        // digits no longer fit and, wrapping as every TextBlock does by default (App.xaml), stood on two lines cut by the badge.
-        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX, start = DevicePixels.Up(icon + gap, dpi);
-        var number = new TextBlock
-        {
-            Text = count.ToString(CultureInfo.InvariantCulture), FontFamily = UI.PanelFont, FontSize = CompactMusicLayout.Half(11.5 * s), FontWeight = FontWeights.SemiBold,
-            Foreground = UI.Brush(Look.Primary), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap
-        };
-        Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
-        number.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double digits = number.DesiredSize.Width;
-        number.Margin = new Thickness(start, 0, 0, 0);
-        var badge = new Grid { Width = DevicePixels.Up(start + digits, dpi), Height = CompactMusicLayout.Whole(16 * s), Background = Brushes.Transparent };
-        // The tray on the 16 unit grid of the row's other marks (PowerIcons), scaled to the icon's size with the same 1.35 DIP line,
-        // rather than a larger drawing stretched to fit, which thickened and blurred it.
-        double grid = icon / 16;
-        var tray = new Path
-        {
-            Data = Geometry.Parse("M 1.5,9 L 3.5,3.5 H 12.5 L 14.5,9 V 12.5 A 1,1 0 0 1 13.5,13.5 H 2.5 A 1,1 0 0 1 1.5,12.5 Z M 1.5,9 H 5.5 L 6.5,10.5 H 9.5 L 10.5,9 H 14.5"),
-            Stroke = UI.Brush(Look.Secondary), StrokeThickness = 1.35 / grid, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-            Width = 16, Height = 16, LayoutTransform = new ScaleTransform(grid, grid), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center
-        };
-        badge.Children.Add(tray); badge.Children.Add(number);
+        var badge = CompactStacks.Tray(count, scale, VisualTreeHelper.GetDpi(this).DpiScaleX, Look);
         string tip = Loc.T($"文件中转：{count} 个文件", count == 1 ? "File transfer: 1 file" : $"File transfer: {count} files");
         badge.ToolTip = tip; AutomationProperties.SetName(badge, tip);
         _compactTransfer = badge;
         return badge;
     }
     // Opened while the pointer is on the count, the panel opens on this page.
-    private bool PointerOnTransfer()
-    {
-        if (_compactTransfer is not { IsVisible: true } badge || PresentationSource.FromVisual(badge) is null) return false;
-        var rect = new Rect(badge.PointToScreen(new Point()), badge.PointToScreen(new Point(badge.ActualWidth, badge.ActualHeight)));
-        rect.Inflate(4, 6);
-        return rect.Contains(WindowsHost.Cursor());
-    }
+    private bool PointerOnTransfer() => PointerOnPart(_compactTransfer);
 
     // ---- The page ----
     // What the page's rows were last built for, besides the entries and what the page itself has chosen (the categories, the
@@ -177,7 +148,7 @@ public partial class MainWindow
     private void RenderShelf(bool lazy = false)
     {
         RefreshStatus();
-        UsageContent.Visibility = Visibility.Collapsed; MusicContent.Visibility = Visibility.Collapsed; MonitorContent.Visibility = Visibility.Collapsed; DevicesContent.Visibility = Visibility.Collapsed;
+        UsageContent.Visibility = Visibility.Collapsed; MusicContent.Visibility = Visibility.Collapsed; MonitorContent.Visibility = Visibility.Collapsed; DevicesContent.Visibility = Visibility.Collapsed; AgendaContent.Visibility = Visibility.Collapsed; NoticesContent.Visibility = Visibility.Collapsed;
         ShelfContent.Visibility = Visibility.Visible;
         ModelToolbar.Visibility = Visibility.Collapsed; ApplicationPages.Visibility = Visibility.Collapsed;
         double width = ContentCanvas.Width, height = ContentCanvas.Height;
@@ -309,7 +280,7 @@ public partial class MainWindow
     }
     // A list or text with nothing to scroll lets the wheel through to the panel (PanelWheel: the volume or the pages); one that
     // scrolls keeps it. A scroll viewer marks every wheel handled, so this takes the mark back when there is nothing to scroll.
-    private static T PassWheel<T>(T viewer) where T : ScrollViewer
+    internal static T PassWheel<T>(T viewer) where T : ScrollViewer
     {
         viewer.AddHandler(MouseWheelEvent, new MouseWheelEventHandler((_, e) => { if (viewer.ScrollableHeight < 1) e.Handled = false; }), true);
         return viewer;
@@ -1250,8 +1221,7 @@ public partial class MainWindow
     // with the file transfer in front, not on the page of the part under the pointer, so no other page shows first; the drag that
     // follows finds the page ready and builds nothing again while the panel is still opening. A press that began on the island is no
     // drag coming in; a drag that never reaches the window (not files) leaves the drop after a moment, as a drag taken away does.
-    private bool DragArriving => !_islandPressed && (PasteInput.KeyDown(0x01) || PasteInput.KeyDown(0x02))
-        && DeckPages.Shown(Settings, DeckPage.Clipboard) && Settings.ShelfShown != ShelfShown.Clipboard;
+    private bool DragArriving => !_islandPressed && (PasteInput.KeyDown(0x01) || PasteInput.KeyDown(0x02)) && TakesDrops;
     private void OpenForDrag()
     {
         _hoverPart = null;

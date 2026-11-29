@@ -393,7 +393,7 @@ internal sealed class BluetoothBatteries(Dispatcher dispatcher, Action<DeviceSou
             bool needLevel = !_levelNotifies || Level is null;
             bool needStatus = _status is not null && !_statusNotifies;
             if (!(needLevel || needStatus)) return;
-            if (!force && !retry && Environment.TickCount64 - _readAt < (long)DevicePolling.Gatt.TotalMilliseconds) return;
+            if (!force && !retry && !DevicePolling.Gatt.Due(_readAt)) return;
             _busy = true;
             try { await Read(all: false); } catch { }
             _busy = false;

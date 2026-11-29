@@ -29,6 +29,13 @@ public partial class App : Application
     public DoubaoQuotaAccount DoubaoQuota { get; private set; } = null!;
     public Pricing Prices { get; private set; } = null!;
     public AppUpdates Updates { get; internal set; } = null!;
+    // Dynamic notices (NoticeCenter): created before the panels, which take their turns on the island through it.
+    internal NoticeCenter Notices { get; private set; } = null!;
+    internal AgentCenter Agents { get; private set; } = null!;
+    // The connected mailboxes, whose new mail comes as notices (MailCenter).
+    internal MailCenter Mail { get; private set; } = null!;
+    // The planner's events, to-dos and notes (agenda.json), shared by every panel.
+    internal AgendaCenter Agenda { get; private set; } = null!;
     // The main panel. It owns the tray icon, reads the usage data and takes the settings preview; every other chosen
     // monitor gets a panel that shows the same data.
     public MainWindow Deck { get; private set; } = null!;
@@ -44,6 +51,8 @@ public partial class App : Application
     internal LyricsService Lyrics { get; private set; } = null!;
     // The clipboard history and the file transfer, shared by every panel (ShelfService).
     internal ShelfService Shelf { get; private set; } = null!;
+    // Only while BrimDeck runs as administrator and the shell does not (DropHelper).
+    internal Native.DropHelper? DropHelper { get; private set; }
     internal ClipboardSyncService ClipboardSync { get; private set; } = null!;
     // A window being dragged by its title bar or edge; the panels do not open on it (see MainWindow.TrackPointer).
     internal WindowDrags WindowDrags { get; private set; } = null!;
@@ -56,6 +65,8 @@ public partial class App : Application
     private readonly HashSet<MainWindow> _presentingPower = [];
     // The wireless devices' batteries, shared by every panel; created when first wanted (UpdateDeviceDemand).
     internal DeviceBatteries? Devices { get; private set; }
+    // Recent charge readings, collected while DeviceBatteryEstimates is on, for time-left / time-to-full on the devices page.
+    internal DeviceBatteryPace DevicePace { get; } = new();
     internal event Action? DevicesChanged;
     private readonly HashSet<MainWindow> _devicePages = [], _deviceStrips = [];
     // The panels whose collapsed row shows readings or is only hidden for now (the panel open, a notice in it, PresentMonitor): the
@@ -102,12 +113,18 @@ public partial class App : Application
         RecordCrashes();
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck");
         Store = new SettingsStore(folder); Settings = Store.Load();
+        // Before the first window: WPF loads d3d9.dll when it first renders.
+        if (Settings.AvoidDirect3D9) Native.Direct3D9Block.Install();
         ReturnFromRule(); Profiles.Keep(Settings);
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);
         // So is a first try of a device's read that the last run ended in (DeviceReadStore), with the reads kept for each device.
         DeviceReadStore.Start(folder);
         DeviceReadSwitches.Use(Settings.DeviceChoices);
+        // Recent charge readings for time estimates, kept across runs and shared by every profile (DeviceBatteryPaceStore). Loaded
+        // with the setting off too, so turning it back on goes on from what was kept.
+        DeviceBatteryPaceStore.Start(folder);
+        DevicePace.Load(DeviceBatteryPaceStore.Read(), DateTimeOffset.UtcNow);
         UseLanguage(); UseFont();
         PanelTheme.Use(Settings);
         ScheduleDaylight();
@@ -130,12 +147,17 @@ public partial class App : Application
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
         Usage = new UsageService(new DesktopSources(MiMo, DoubaoQuota), secrets: Secrets, quotaCache: Path.Combine(folder, ClaudeQuotaCache.FileName),
             kimiQuotaCache: Path.Combine(folder, KimiQuotaCache.FileName), cursorPriceCache: Path.Combine(folder, CursorPrices.FileName));
+        Notices = new NoticeCenter(this);
+        Agents = new AgentCenter(Notices);
+        Mail = new MailCenter(this);
+        Agenda = new AgendaCenter(Store.DirectoryPath, Dispatcher);
         // A source read in the background (Qoder) that ended after its round asks for another round to show it; the first reading
-        // of a source always does, a later one only while the panel syncs by itself.
+        // of a source always does, a later one only while the panel syncs by itself. That round only shows the result: it does
+        // not start the Antigravity CLI again.
         Usage.BackgroundReadFinished += first => Dispatcher.BeginInvoke(() =>
         {
             if (Exiting || Deck is not { } deck) return;
-            _ = first ? deck.RefreshAsync() : deck.RefreshAutomaticallyAsync(queueIfBusy: true);
+            _ = first ? deck.RefreshAsync(backgroundCompletion: true) : deck.RefreshAutomaticallyAsync(queueIfBusy: true, backgroundCompletion: true);
         });
         LastSeen = new UsageLastSeen(Path.Combine(folder, UsageLastSeen.FileName));
         WindowDrags = new WindowDrags();
@@ -146,6 +168,10 @@ public partial class App : Application
         // From here each step is on its own (Step): the app keeps running after an error at the start, and one step failing
         // used to skip every later one, which left a panel with no tray icon, no saving and no answer to a second start.
         Step(Deck.Show);
+        Step(Notices.ApplySettings);
+        // The planner's reminders are notices: given once the notices take them in.
+        Step(() => Agenda.Notices = Notices);
+        Step(Mail.ApplySettings);
         Step(InitializeHotkeys);
         Step(() => _dataKey = DataKey());
         Step(ApplyProfileRules);
@@ -162,6 +188,12 @@ public partial class App : Application
         });
         _save.Tick += (_, _) => FlushSettings();
         Step(ApplyTray);
+        // Run as administrator, BrimDeck takes files dragged from the shell through a helper with the shell's rights (DropHelper).
+        Step(() =>
+        {
+            DropHelper = Native.DropHelper.StartIfNeeded(Dispatcher);
+            if (DropHelper is not null) DropHelper.Message += message => (DropHelper.Owner as BrimDeck.MainWindow)?.HelperDrag(message);
+        });
         Step(() =>
         {
             _settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
@@ -225,8 +257,14 @@ public partial class App : Application
     // Adds or removes the tray icon to match the settings.
     private void ApplyTray()
     {
-        if (Settings.ShowTrayIcon && _tray is null) _tray = new TrayIcon(Deck, OpenSettings, ExitApplication, ToggleHidden, () => UserHidden, ToggleClickThrough, () => Settings.ClickThrough,
-            () => Settings.Profiles.Count < 2 ? [] : Settings.Profiles.Select(profile => (Profiles.Name(profile), profile.Id == Settings.CurrentProfile, (Action)(() => ChooseProfile(profile.Id)))).ToList());
+        if (Settings.ShowTrayIcon && _tray is null)
+            _tray = new TrayIcon(Deck, OpenSettings, ExitApplication, ToggleHidden, () => UserHidden, ToggleClickThrough, () => Settings.ClickThrough,
+                () => Settings.Profiles.Count < 2 ? [] : Settings.Profiles.Select(profile => (Profiles.Name(profile), profile.Id == Settings.CurrentProfile, (Action)(() => ChooseProfile(profile.Id)))).ToList())
+            {
+                NoticeEntry = () => !Settings.NoticesEnabled ? null
+                    : Notices.Paused ? (Loc.T("恢复通知提醒", "Resume notices"), () => Notices.Pause(null))
+                    : (Loc.T("暂停通知提醒 1 小时", "Pause notices for 1 hour"), () => Notices.Pause(TimeSpan.FromHours(1)))
+            };
         else if (!Settings.ShowTrayIcon && _tray is not null) { _tray.Dispose(); _tray = null; }
     }
     // The panel ends a collapsed preview when the pointer reaches it. The settings window clears its own preview state; the
@@ -265,6 +303,12 @@ public partial class App : Application
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
                 { _settingsWindow?.SaveStatus(Loc.T("密钥文件无法更新，请检查本机设置目录后重试。", "The key file could not be updated. Check the local settings folder and try again."), true); return; }
             }
+        }
+        // A mailbox that was removed takes its saved code or sign-in with it.
+        foreach (var removed in Settings.MailAccounts.Where(account => settings.MailAccounts.All(next => next.Id != account.Id)).ToList())
+        {
+            try { Secrets.Delete(removed.Id); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { NoticeCenter.Log(ex); }
         }
         bool syncEnabled = settings.UsageAutoSync && !Settings.UsageAutoSync;
         // A panel whose collapsed style changes morphs its surface into the new form (MainWindow.MorphShape).
@@ -307,6 +351,10 @@ public partial class App : Application
         // A panel whose collapsed row changes asks again as it is built (PresentMonitor).
         UpdateMonitorExtras();
         ApplyToDecks(styles);
+        Notices.ApplySettings();
+        Mail.ApplySettings();
+        // The planner's to-dos left on earlier days move to today once the setting says so (AgendaCenter.ApplySettings).
+        Agenda.ApplySettings();
         var dataKey = DataKey(); bool dataChanged = dataKey != _dataKey; _dataKey = dataKey;
         QueueSave();
         CollapsedChanged();
@@ -439,7 +487,7 @@ public partial class App : Application
         }
         // Switching the setting off leaves full control on until BrimDeck restarts.
         if (Settings.AppleMusicFullControl && Media is { AppleMusicFullControl: false } media) media.EnableAppleMusicFullControl();
-        if (Media is not null) { Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; }
+        if (Media is not null) { Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
     }
     private void RaiseMediaChanged() => MediaChanged?.Invoke();
     // Audio levels are read while any panel shows music: the player's while it shows a song's bars, the whole system's while
@@ -540,7 +588,18 @@ public partial class App : Application
             DeviceReadSwitches.Use(Settings.DeviceChoices);
             QueueSave();
         }
+        if (Settings.DeviceBatteryEstimates && Devices is { } paceDevices)
+        {
+            DevicePace.Observe(paceDevices.Showing, DateTimeOffset.UtcNow);
+            if (DevicePace.Dirty) ThreadPool.QueueUserWorkItem(_ => DeviceBatteryPaceStore.Save(DevicePace));
+        }
         DevicesChanged?.Invoke();
+    }
+    // Clear readings in the settings: the only way the kept readings go, for every profile at once.
+    internal void ClearDevicePace()
+    {
+        DevicePace.Clear();
+        DeviceBatteryPaceStore.Erase();
     }
     // Temperatures and drives are read for an open page with them on; also for a collapsed row showing them: the processor's and
     // the graphics adapter's temperatures for a ring showing its own, the drives for the drive reading, and their temperatures when
@@ -652,7 +711,7 @@ public partial class App : Application
     public void ExitApplication()
     {
         if (Exiting) return;
-        Exiting = true; Lifetime.Cancel(); _settingsWindow?.RememberSize(); FlushSettings();
+        Exiting = true; Lifetime.Cancel(); _settingsWindow?.RememberSize(); FlushSettings(); Notices?.Flush(); Agenda?.Flush();
         _settingsWindow?.Hide();
         var decks = Decks.ToList();
         int waiting = decks.Count;
@@ -670,10 +729,13 @@ public partial class App : Application
     }
     protected override void OnExit(ExitEventArgs e)
     {
-        Exiting = true; Lifetime.Cancel(); _save.Stop(); _trim?.Stop(); _release?.Stop(); FinishWriting(); StopBackgroundUpdates(); DisplayPower.Uninstall(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
-        ClipboardSync?.Dispose();
+        // The notices save their last state before the settings are written for the last time.
+        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); _save.Stop(); _trim?.Stop(); _release?.Stop(); FinishWriting(); StopBackgroundUpdates(); DisplayPower.Uninstall(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
+        ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { Shelf.Exit(); Shelf.Dispose(); }
-        Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish(); Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);
+        Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
+        DeviceBatteryPaceStore.Finish(DevicePace);
+        Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);
     }
     [DllImport("shell32", CharSet = CharSet.Unicode)] private static extern int SetCurrentProcessExplicitAppUserModelID(string id);
 }

@@ -24,9 +24,9 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 
 | 品牌 | 范围 |
 | --- | --- |
-| 罗技、迈从（MCHOSE）、ATK、Endgame Gear、VAXEE、雷柏（Rapoo）、Keychron、Finalmouse | 整个品牌 |
+| 罗技、迈从（MCHOSE）、ATK、Endgame Gear、VAXEE、雷柏（Rapoo）、Keychron、Finalmouse、狼蛛（AULA，含 X5、X6、X7、X9、L5、L9、V3、V5、V9、M9 Pro、SC800、SC880、SC900 V2、GT 系列） | 整个品牌 |
 | 雷蛇、华硕 ROG、赛睿（SteelSeries）、海盗船（Corsair）、HyperX | 已知的无线型号 |
-| VXE、VGN、Pulsar、LAMZU、G-Wolves、WLmouse、Ninjutso、LINGBAO、NZXT、HECATE、达尔优（Dareu）、英菲克（Inphic）、黑爵（AJAZZ）、Attack Shark、多彩（DELUX）、Glorious、Darmoshark、前行者（EWEADN）、狼蛛（AULA）、雷神 ML903、玄派 玄熊猫 P1、Scyrox、Cougar、红龙（Redragon）、Hitscan、iRocks、Vancer、Incott、Ryunix、京东京造 JZM5、RIDLAG、摩豹（Motospeed）X6、重力星球（GravaStar，含 Mercury 系列与 S1 Pro、R1）、IQUNIX Q101 | 已知型号 |
+| VXE、VGN、Pulsar、LAMZU、G-Wolves、WLmouse、Ninjutso、LINGBAO、NZXT、HECATE、达尔优（Dareu）、英菲克（Inphic）、黑爵（AJAZZ）、Attack Shark、多彩（DELUX）、Glorious、Darmoshark、前行者（EWEADN）、雷神 ML903、玄派 玄熊猫 P1、Scyrox、Cougar、红龙（Redragon）、Hitscan、iRocks、Vancer、Incott、Ryunix、京东京造 JZM5、RIDLAG、摩豹（Motospeed）X6、重力星球（GravaStar，含 Mercury 系列与 S1 Pro、R1）、IQUNIX Q101 | 已知型号 |
 
 **键盘**
 
@@ -34,14 +34,14 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 | --- | --- |
 | 罗技（经接收器或数据线连接） | 整个品牌 |
 | 雷蛇、华硕 ROG | 已知的无线型号 |
-| 迈从（含 K87S、G87 V2、K99 V3、G75 V2、G98 V3、K87 V3）、狼蛛（含 F87、F87 Pro、F99、F99 Pro、F75、F108 Pro）、凌豹 K98、珂芝（含 K75、I75、I98、Z75）、VGN（含 V108、V98 Pro V3、V87 V2、N75 V2 的有线与 2.4G，V98Pro V4、V87Pro V2、V108Pro，以及 N87、Neon75）、VXE V87pro、重力星球（含 Mercury K98 Pro、K1 系列、V75 Ultra）、WOBKEY（Rainy75 V2、Rainy98）、ATK（含 Z87 Pro、S87、S99、TV88、TV99、TV108、V100、A87 Pro、A98 Pro、A87 Ultra、YOGO 75）、CHERRY PIXIU75、海盗船（K65 PLUS、K57）、Alienware Pro、URX Core75、Lofree Flow Lite84、MonsGeek、Akko、Epomaker（含部分 TH 系列与 G84 PRO）、黑爵 AK870、CAROTMAS Mars68、GANSS、前行者 X87、Teevolution、RK R98Pro V2，以及与 MonsGeek 采用同一平台的其他品牌接收器、与重力星球 K1 采用同一方案的其他品牌键盘 | 已知型号 |
+| 迈从（含 K87S、G87 V2、K99 V3、G75 V2、G98 V3、K87 V3）、狼蛛（含 F87、F87 Pro、F87 Pro V2、F99、F99 Pro、F75、F75 HE、F75 V2、F108 Pro、HERO 系列、MINI 60/68 HE 系列、NOVA 系列、Neos75）、凌豹 K98、珂芝（含 K75、I75、I98、Z75）、VGN（含 V108、V98 Pro V3、V87 V2、N75 V2 的有线与 2.4G，V98Pro V4、V87Pro V2、V108Pro，以及 N87、Neon75）、VXE V87pro、重力星球（含 Mercury K98 Pro、K1 系列、V75 Ultra）、WOBKEY（Rainy75 V2、Rainy98）、ATK（含 Z87 Pro、S87、S99、TV88、TV99、TV108、V100、A87 Pro、A98 Pro、A87 Ultra、YOGO 75）、CHERRY PIXIU75 与 MX 2.0S WL Pro、海盗船（K65 PLUS、K57）、Alienware Pro、URX Core75、Lofree Flow Lite84、MonsGeek、Akko、Epomaker（含部分 TH 系列、G84 PRO 与 HE80）、黑爵 AK870、CAROTMAS Mars68、GANSS、前行者 X87、Teevolution、RK R98Pro V2，以及与 MonsGeek 采用同一平台的其他品牌接收器、与重力星球 K1 采用同一方案的其他品牌键盘、与狼蛛 HERO 采用同一方案的其他品牌有线键盘 | 已知型号 |
 
 **耳机**
 
 | 品牌 | 范围 |
 | --- | --- |
 | Jabra、FIFINE、西伯利亚 | 整个品牌 |
-| 罗技（含 G PRO X 2）、赛睿（含 GameBuds X）、HyperX、海盗船（含 Virtuoso、HS80、Void 系列）、雷蛇、索尼 INZONE 与 PULSE Explore、华硕 ROG、ASTRO A50、Audeze Maxwell、Skullcandy PLYR、AKG N9、迈从（含 V9 PRO、G9 PRO）、狼蛛（G9、A9）、JBL Quantum 910、PULSE 3D、ATK（N9 Pro、N9 Ultra、N9 V2 系列）、联想、寸渊影弑、漫步者 Halo Space、竹林鸟（烛龙 ZG4、朱雀 ZG3）、EPOS（H3PRO Hybrid、GSP 670、GSP 370、GTW 270 Hybrid）、IQUNIX ITX Pro | 已知型号 |
+| 罗技（含 G PRO X 2）、赛睿（含 GameBuds X）、HyperX、海盗船（含 Virtuoso、HS80、Void 系列）、雷蛇、索尼 INZONE 与 PULSE Explore、华硕 ROG、ASTRO A50、Audeze Maxwell、Skullcandy PLYR、AKG N9、迈从（含 V9 PRO、G9 PRO）、狼蛛（G9、A9）、JBL Quantum 910、PULSE 3D、ATK（N9 Pro、N9 Ultra、N9 V2 系列）、联想、寸渊影弑、漫步者 Halo Space、竹林鸟（烛龙 ZG4、朱雀 ZG3）、EPOS（H3PRO Hybrid、GSP 670、GSP 370、GTW 270 Hybrid）、IQUNIX ITX Pro、水月雨 GM01 Pro | 已知型号 |
 
 **手柄**
 
@@ -64,6 +64,7 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 ## 显示与设置
 
 - **电量阈值**：电量不高于预警阈值（默认 25%）时显示为偏低，使用预警色；不高于告警阈值（默认 15%）时显示为低电量，使用告警色。充电时显示闪电标记。
+- **电量时间估计**（默认关闭）：开启后，BrimDeck 会在本机保存设备的近期电量读数（`%LocalAppData%\BrimDeck`），用来估计还能用多久、充满还需多久，重启后仍然有效。展开的设备页在读数足够前显示“正在收集电量数据…”，之后显示估计。读数由所有配置共用，关闭此选项或切换配置时保留，点击“清除历史读数”才会删除。不会上传任何数据。按电量档位的读数不做估计。
 - **设备列表**：可以改名、拖动排序、设置各状态的颜色，分别选择是否在展开页和收起时显示，以及是否读取电量。调整过列表后，断开的设备仍保留在列表中，不再需要时可以“忘记”。
 - **收起时**：在“设置 › 收起外观 › 显示内容”中为刘海或胶囊开启“设备电量”后，每个设备显示为一个电量环，可以选择是否同时显示数字。
 
@@ -78,7 +79,7 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 - [aj179-linux](https://github.com/Rockeyxx/aj179-linux)（黑爵）
 - [HaloBattery](https://github.com/HeyOkay/HaloBattery)、[vigil-watt](https://github.com/evren-oct/vigil-watt)、[mousedock](https://github.com/late-autumn-gif/mousedock)、[Voltide](https://github.com/sdparklab/Voltide)（多个品牌的鼠标、键盘、耳机与手柄）
 - [mouse-battery-tray](https://github.com/incconutwo/mouse-battery-tray)（incconutwo）、[mouse-battery-tray](https://github.com/misaka310/mouse-battery-tray)（misaka310）
-- [rapoo-tray](https://github.com/Iris-0109/rapoo-tray)、[mousectl](https://github.com/D3m0nZOnFire/mousectl)（雷柏）
+- [rapoo-tray](https://github.com/Iris-0109/rapoo-tray)、[mousectl](https://github.com/D3m0nZOnFire/mousectl)、[rapoo-software-linux](https://github.com/pedro3z0/rapoo-software-linux)（雷柏）
 - [rivalcfg](https://github.com/flozz/rivalcfg)（赛睿鼠标）
 - [SDL](https://github.com/libsdl-org/SDL)（飞智、8BitDo、NVIDIA SHIELD、Xbox 360 手柄）
 - [betop-battery](https://github.com/oitsukiii/betop-battery)（北通）

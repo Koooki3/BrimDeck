@@ -124,14 +124,14 @@ public partial class MainWindow
         return DevicesLayout.For(ContentCanvas.Width - 2 * _header.ContentSide, height - _header.Row - MonitorBottom(height), ShownDevices.Count, _devicesView is not null ? _devicesLayout : null);
     }
     private string DevicesKey() => string.Join("|", CurrentDevicesLayout(), Settings.MonitorPalette, Settings.MonitorPalette == MonitorPalette.Custom ? Settings.MonitorCustomColors.Key : "",
-        Inks.Key, Loc.Language, Look.Generation, SystemParameters.HighContrast);
+        Inks.Key, Loc.Language, Look.Generation, SystemParameters.HighContrast, Settings.DeviceBatteryEstimates);
 
     // handover: a page on screen crossfades into the new build; false replaces it at once.
     private void RenderDevices(bool handover = true)
     {
         bool shown = handover && DevicesContent.Visibility == Visibility.Visible && _devicesView is not null && DevicesContent.Children.Contains(_devicesView);
         RefreshStatus();
-        UsageContent.Visibility = Visibility.Collapsed; MusicContent.Visibility = Visibility.Collapsed; MonitorContent.Visibility = Visibility.Collapsed; ShelfContent.Visibility = Visibility.Collapsed;
+        UsageContent.Visibility = Visibility.Collapsed; MusicContent.Visibility = Visibility.Collapsed; MonitorContent.Visibility = Visibility.Collapsed; ShelfContent.Visibility = Visibility.Collapsed; NoticesContent.Visibility = Visibility.Collapsed; AgendaContent.Visibility = Visibility.Collapsed;
         DevicesContent.Visibility = Visibility.Visible;
         ModelToolbar.Visibility = Visibility.Collapsed; ApplicationPages.Visibility = Visibility.Collapsed; ClockLabel.Visibility = Visibility.Visible;
         double width = ContentCanvas.Width, height = ContentCanvas.Height;
@@ -144,7 +144,7 @@ public partial class MainWindow
         var layout = CurrentDevicesLayout();
         _devicesKey = key; _devicesLayout = layout;
         var old = shown ? _devicesView : null;
-        _devicesView = new DevicesView(layout, Inks);
+        _devicesView = new DevicesView(layout, Inks, Settings.DeviceBatteryEstimates ? _app.DevicePace : null);
         _devicesView.Update(ShownDevices, DevicesSettled, motion: false);
         if (old is not null) MonitorCrossfade.Swap(DevicesContent, _devicesView, old, MonitorMotion);
         else { DevicesContent.Children.Clear(); DevicesContent.Children.Add(_devicesView); }

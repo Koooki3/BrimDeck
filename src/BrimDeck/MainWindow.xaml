@@ -36,10 +36,10 @@
       <Border x:Name="HoverExtension" Background="#01000000" Height="0" VerticalAlignment="Top" HorizontalAlignment="Stretch"/>
       <local:IslandBorder x:Name="Island" HorizontalAlignment="Left" VerticalAlignment="Top" Width="238" Height="32"
               Background="Black" BorderThickness="0" CornerRadius="0,0,12,12" ShoulderRadius="16" MaterialOpacity="1" ClipToBounds="True">
-        <!-- The layered window and the island's rounded clip would leave text in grayscale; the surface beneath is always opaque,
-             so ClearType is safe here. Text under a fade, a mask or another clip falls back to grayscale until that ends. -->
+        <!-- The layered window, the island's rounded clip, the scroll views, text boxes and fades inside would leave text in
+             grayscale; TextClarity gives every element the ClearType hint (a see-through surface turns it back to grayscale). -->
         <!-- Turned back upright when the panel hangs from another edge than the top (MainWindow.Edge.cs). -->
-        <Grid x:Name="IslandContent" RenderOptions.ClearTypeHint="Enabled">
+        <Grid x:Name="IslandContent" local:TextClarity.ClearType="True">
           <Border x:Name="MusicIndicator" Height="4" HorizontalAlignment="Left" VerticalAlignment="Center" Background="#FF55555A" CornerRadius="2" Visibility="Collapsed" IsHitTestVisible="False"/>
           <!-- Compact music, quotas and the clock share the fixed content area; quota alerts take precedence. -->
           <Grid x:Name="Compact" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
@@ -57,9 +57,12 @@
               <Grid Grid.Row="1" x:Name="UsageContent" Margin="6,0,6,10"/>
               <Grid Grid.Row="1" x:Name="MonitorContent" Visibility="Collapsed"/>
               <Grid Grid.Row="1" x:Name="MusicContent" Visibility="Collapsed"/>
+              <Grid Grid.Row="1" x:Name="NoticesContent" Visibility="Collapsed"/>
               <!-- The clipboard and file transfer page (MainWindow.Shelf.cs); its full-content view spans the header row too. -->
               <Grid Grid.Row="1" x:Name="ShelfContent" Visibility="Collapsed"/>
               <Grid Grid.Row="1" x:Name="DevicesContent" Visibility="Collapsed"/>
+              <!-- The planner: a month and the chosen day's events, to-dos or note (MainWindow.Agenda.cs). -->
+              <Grid Grid.Row="1" x:Name="AgendaContent" Visibility="Collapsed"/>
               <!-- What a rebuilt usage or media page replaced, while it leaves (PageHandover). It spans the header row too and is
                    placed where the old content was: the next page's header row may be taller or shorter. -->
               <Grid Grid.Row="0" Grid.RowSpan="2" x:Name="LeavingContent"/>
@@ -98,13 +101,45 @@
                 <Button x:Name="DevicesPageButton" Style="{StaticResource PanelIconButton}" Width="28" Height="24" Margin="1,0,0,0" Click="DevicesPage_Click">
                   <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M 4.5,7 H 17 A 2,2 0 0 1 19,9 V 15 A 2,2 0 0 1 17,17 H 4.5 A 2,2 0 0 1 2.5,15 V 9 A 2,2 0 0 1 4.5,7 Z M 21.5,10.5 V 13.5 M 6.5,10.5 V 13.5 M 10,10.5 V 13.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox>
                 </Button>
+                <!-- Recent notices; the dot shows notices not seen yet in BrimDeck. The bell is drawn in a 16 DIP box with the 1 DIP
+                     strokes and square ends of the gear's icon font: a bar, a dome on two sides and a clapper ring. The dot sits in the
+                     box's top right corner, and the bell is cut 1 DIP around it (UpdateNoticeBadge). -->
+                <Button x:Name="NoticesPageButton" Style="{StaticResource PanelIconButton}" Width="28" Height="24" Margin="1,0,0,0" Click="NoticesPage_Click" Visibility="Collapsed">
+                  <Grid Width="16" Height="16">
+                    <Path x:Name="NoticesBell" Data="M 2,12.5 H 14 M 3.5,12.5 V 6 A 4.5,4.5 0 0 1 12.5,6 V 12.5 M 6.5,13 A 1.5,1.5 0 0 0 9.5,13" Stretch="None"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1"/>
+                    <Path x:Name="NoticesBadge" Fill="{DynamicResource PanelAccent}" Visibility="Collapsed" IsHitTestVisible="False">
+                      <Path.Data><EllipseGeometry Center="14,2" RadiusX="2" RadiusY="2"/></Path.Data>
+                    </Path>
+                  </Grid>
+                </Button>
+                <!-- The planner (MainWindow.Agenda.cs): a calendar page with a tick. -->
+                <Button x:Name="AgendaPageButton" Style="{StaticResource PanelIconButton}" Width="28" Height="24" Margin="1,0,0,0" Click="AgendaPage_Click">
+                  <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M8 2.5V6M16 2.5V6M5 4.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM3 10h18M9 15.5l2 2 4-4" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox>
+                </Button>
+                <!-- The pages the switch has no room for, listed one per row (MainWindow.PageSwitch.cs). It shows three dots, or the chosen
+                     page's icon while that page is one of them, and a chevron. -->
+                <Button x:Name="PageMoreButton" Style="{StaticResource PanelIconButton}" Width="40" Height="24" Margin="1,0,0,0" Click="PageMore_Click" Visibility="Collapsed">
+                  <StackPanel Orientation="Horizontal">
+                    <Grid Width="16" Height="16">
+                      <ContentControl x:Name="PageMoreGlyph" Focusable="False" IsTabStop="False"/>
+                      <Path x:Name="PageMoreBadge" Fill="{DynamicResource PanelAccent}" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Path.Data><EllipseGeometry Center="14,2" RadiusX="2" RadiusY="2"/></Path.Data>
+                      </Path>
+                    </Grid>
+                    <Path Data="M 0.5,0.5 L 3.5,3.5 L 6.5,0.5" Width="7" Height="4" Margin="3,1,0,0" VerticalAlignment="Center"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </StackPanel>
+                </Button>
                  </StackPanel>
                  </Grid>
                 </Border>
                 <StackPanel x:Name="ApplicationPages" Margin="82,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
-                <Grid x:Name="ModelToolbar" Margin="10,0,96,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+                <Grid x:Name="ModelToolbar" Margin="10,0,132,0" Visibility="Collapsed" VerticalAlignment="Center"/>
                 <!-- The clipboard page's own header parts: the full-content view's back, title and arrows, and the open search box. -->
                 <Grid x:Name="ShelfToolbar" Visibility="Collapsed" VerticalAlignment="Stretch"/>
+                <!-- The notices page's source filter and its open search box (MainWindow.NoticeFilter.cs). -->
+                <Grid x:Name="NoticeToolbar" Visibility="Collapsed" VerticalAlignment="Stretch"/>
                 <!-- Give the gear its own column so a rounded media label width cannot shift it at fractional DPI. -->
                 <Grid x:Name="ToolbarActions" Margin="0,0,20,0">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -128,7 +163,25 @@
                                    Foreground="{Binding Foreground, ElementName=MediaSourceButton}" VerticalAlignment="Center" Visibility="Collapsed"/>
                       </Grid>
                     </Button>
-                    <Button x:Name="SyncButton" Style="{StaticResource PanelGlyphButton}" Margin="10,0,4,0" VerticalAlignment="Center" Click="Sync_Click">
+                    <!-- The model details' switch between the table and the usage trend chart (ModelDetails.cs); shown with the details' toolbar.
+                         Three outlined bars drawn like the sync arrows: an 18 DIP box, the same stroke, from 3 to 21 both ways. -->
+                    <Button x:Name="ModelChartButton" Style="{StaticResource PanelGlyphButton}" Margin="10,0,2,0" VerticalAlignment="Center" Click="ModelChart_Click"
+                            Visibility="{Binding Visibility, ElementName=ModelToolbar}">
+                      <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
+                        <Path Data="M 4,13 H 6 A 1,1 0 0 1 7,14 V 20 A 1,1 0 0 1 6,21 H 4 A 1,1 0 0 1 3,20 V 14 A 1,1 0 0 1 4,13 Z M 11,3 H 13 A 1,1 0 0 1 14,4 V 20 A 1,1 0 0 1 13,21 H 11 A 1,1 0 0 1 10,20 V 4 A 1,1 0 0 1 11,3 Z M 18,8 H 20 A 1,1 0 0 1 21,9 V 20 A 1,1 0 0 1 20,21 H 18 A 1,1 0 0 1 17,20 V 9 A 1,1 0 0 1 18,8 Z"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65" StrokeLineJoin="Round"/>
+                      </Canvas></Viewbox>
+                    </Button>
+                    <!-- Beside the chart button the sync button keeps the gap the gear keeps, not the gap before the group. -->
+                    <Button x:Name="SyncButton" VerticalAlignment="Center" Click="Sync_Click">
+                      <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource PanelGlyphButton}">
+                          <Setter Property="Margin" Value="10,0,4,0"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Visibility, ElementName=ModelChartButton}" Value="Visible"><Setter Property="Margin" Value="0,0,4,0"/></DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Button.Style>
                       <Grid Width="24" Height="24">
                       <!-- Countdown to the next automatic sync: a static ring filled once a second, 12 o'clock, counterclockwise. -->
                       <Path x:Name="SyncTrack" Stroke="{DynamicResource PanelTrack}" StrokeThickness="1.2" Visibility="Collapsed">
@@ -147,6 +200,11 @@
                       </Grid>
                     </Button>
                     <Button x:Name="ShelfSearchButton" Style="{StaticResource PanelGlyphButton}" Margin="0,0,4,0" VerticalAlignment="Center" Click="ShelfSearch_Click" Visibility="Collapsed">
+                      <Viewbox Width="15" Height="15"><Canvas Width="24" Height="24"><Path Data="M 10.5,3.5 A 7,7 0 1 1 10.5,17.5 A 7,7 0 1 1 10.5,3.5 Z M 15.6,15.6 L 21,21" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
+                    </Button>
+                    <!-- The notices page's search, drawn as the clipboard page's; 28 wide as the gear, so that the source filter keeps room
+                         beside the clock at the narrowest panel (NoticeToolbarFit). -->
+                    <Button x:Name="NoticeSearchButton" Style="{StaticResource PanelGlyphButton}" Width="28" Margin="0,0,4,0" VerticalAlignment="Center" Click="NoticeSearch_Click" Visibility="Collapsed">
                       <Viewbox Width="15" Height="15"><Canvas Width="24" Height="24"><Path Data="M 10.5,3.5 A 7,7 0 1 1 10.5,17.5 A 7,7 0 1 1 10.5,3.5 Z M 15.6,15.6 L 21,21" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
                     </Button>
                   </StackPanel>

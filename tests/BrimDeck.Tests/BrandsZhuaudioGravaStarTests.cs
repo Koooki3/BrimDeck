@@ -89,14 +89,14 @@ static class BrandsZhuaudioGravaStarTests
             && BrimDeck.Core.Zhuaudio.Battery(Hex("05 EE 80 00 09 00 FF 01 05 FE 07 65 00 00 AA", 64)) is null
             && BrimDeck.Core.Zhuaudio.Battery(Hex("05 EE 80 00 09 00 FF 01 05 FE 07 4B 00 00 00", 64)) is null
             && BrimDeck.Core.Zhuaudio.Battery(BrimDeck.Core.Zhuaudio.PropertyRequest(0x07)) is null);
-        (int Vendor, int Product)[] cmedia = [(0x0D8C, 0x0334), (0x20F8, 0xA962), (0x20F8, 0xA963), (0x20F8, 0xA964), (0x046A, 0x01ED), (0x0E6A, 0x0110), (0x4C4A, 0x4255)];
-        check("ZhuAudio C-Media: the seven pairs of the ZG3 driver's INF take 55 65 01 on a vendor collection declaring report 0x55 with 64 bytes, and no older reader does; other reports, pages, lengths and pairs are not taken",
+        (int Vendor, int Product)[] cmedia = [(0x20F8, 0xA962), (0x20F8, 0xA963), (0x20F8, 0xA964), (0x046A, 0x01ED), (0x4C4A, 0x4255)];
+        check("ZhuAudio C-Media: the five pairs of the ZG3 driver's INF take 55 65 01 on a vendor collection declaring report 0x55 with 64 bytes, and no older reader does; other reports, pages, lengths and pairs are not taken",
             cmedia.All(p => Brand(Shape(p.Vendor, p.Product, 0xFF90, 1, 64, 64, [0x55])) == "ZhuAudio C-Media"
                 && Dongles.Find(p.Vendor, p.Product, 0xFF90, "", 0, -1, 1, 64, 64, -1, new HashSet<byte> { 0x55 }) is null && Headsets.Find(p.Vendor, p.Product) is null
                 && Brand(Shape(p.Vendor, p.Product, 0xFF90, 1, 64, 64, [0x01])) is null && Brand(Shape(p.Vendor, p.Product, 0x000C, 1, 64, 64, [0x55])) is null
                 && Brand(Shape(p.Vendor, p.Product, 0xFF90, 1, 64, 32, [0x55])) is null)
             && Brand(Shape(0x0D8C, 0x0352, 0xFF90, 1, 64, 64, [0x55])) is null
-            && BrandFamilies.Find(Shape(0x0D8C, 0x0334, 0xFF90, 1, 64, 64, [0x55]))!.Value.Ways[0].Request.SequenceEqual(Hex("55 65 01", 64)));
+            && BrandFamilies.Find(Shape(0x20F8, 0xA962, 0xFF90, 1, 64, 64, [0x55]))!.Value.Ways[0].Request.SequenceEqual(Hex("55 65 01", 64)));
         check("ZhuAudio C-Media: 55 65 <level> <state> as XearONE reads it: 2 on battery, 3 charging, 4 full, 1A not linked (asleep); 0x20 (no battery), the request read back, 0 and over 100 are none",
             BrimDeck.Core.Zhuaudio.CmediaBattery(Hex("55 65 50 02", 64)) == new BatteryRead(80)
             && BrimDeck.Core.Zhuaudio.CmediaBattery(Hex("55 65 50 03", 64)) == new BatteryRead(80, true)
@@ -125,28 +125,76 @@ static class BrandsZhuaudioGravaStarTests
             AtkOfficial.BytechRequest(0x01, 0x01)[63] == 0x76
             && AtkOfficial.BytechBattery(Hex("01 87 00 00 01 00 02 50 10", 64)) == new BatteryRead(80, true)
             && AtkOfficial.BytechBattery(Hex("01 87 00 00 01 00 02 50 01", 64)) == new BatteryRead(80));
+
+        var hero = BrandFamilyTests.Shape(0x372E, 0x103E, 0xFF60, 0x61, -1, 64, 64, 0, [0x09], null, "HERO 68 XS");
+        check("Bytech 372E: AULA's HERO cable 103E and any other 372E id on VIA's raw collection with a nonzero output report take the Bytech read with that id; the K98 Pro's cables and receiver stay GravaStar's",
+            BrandFamilies.Find(hero) is { Family.Brand: "Bytech keyboard (372E)" } h && h.Ways is [{ Name: "bytech.battery" } w] && w.Request.SequenceEqual(AtkOfficial.BytechRequest(0x09, 0x09))
+            && Brand(Shape(0x372E, 0x1100, 0xFF60, 0x61, 64, 64, [0x01])) == "Bytech keyboard (372E)"
+            && Brand(Shape(0x372E, 0x10E5, 0xFF60, 0x61, 64, 64, [0x01])) == "GravaStar keyboard" && Brand(Shape(0x372E, 0x106C, 0xFF60, 0x61, 20, 20, [0x01])) == "GravaStar 8K receiver");
+        check("Bytech 372E: a plain VIA board (report 0 alone) is not taken at all; nor another page, a short output report, EWEADN's beiyin ids (1026, 101F) or another vendor",
+            Brand(hero with { OutputIds = new HashSet<byte> { 0x00 } }) is null && Brand(hero with { OutputIds = new HashSet<byte>() }) is null
+            && Brand(hero with { UsagePage = 0xFF00 }) is null && Brand(hero with { OutputLength = 20 }) is null
+            && Brand(hero with { Product = 0x1026 }) is null && Brand(hero with { Product = 0x101F }) is null && Brand(hero with { Vendor = 0x372F }) is null);
+        var heroFamily = BrandFamilies.Find(hero)!.Value.Family;
+        check("Bytech 372E: a HERO board is named with the brand in front (its product string has none), one that has it and other ids by their product string; it is a keyboard",
+            heroFamily.DisplayName(hero) == "AULA HERO 68 XS" && heroFamily.DisplayName(hero with { Name = "AULA HERO 75 HE" }) is null
+            && heroFamily.DisplayName(hero with { Product = 0x1100 }) is null && heroFamily.Kind(hero) == DeviceKind.Keyboard);
+        check("Bytech 372E: the UUID question is 82 01 00 01 00 06 and six zeros with its check at 63; the packet builder gives the battery request byte for byte; the answer's six bytes from 7 are the UUID, big-endian",
+            Bytech372E.UuidRequest(0x09).AsSpan(0, 13).SequenceEqual(Hex("09 82 01 00 01 00 06 00 00 00 00 00 00"))
+            && Bytech372E.UuidRequest(0x09)[63] == (byte)(0xFF - (0x09 + 0x82 + 0x01 + 0x01 + 0x06) % 256)
+            && Bytech372E.Packet(0x09, 0x87, 0x00).SequenceEqual(AtkOfficial.BytechRequest(0x09, 0x09))
+            && Bytech372E.Uuid(Hex("09 82 01 00 01 00 06 12 00 00 00 00 10", 64)) == 0x120000000010UL
+            && Bytech372E.Uuid(Hex("09 87 00 00 01 00 02 50 10", 64)) is null && Bytech372E.Uuid(Hex("09 82 01 00 01 00 06", 64)) is null
+            && Bytech372E.ModelOf(0x12000000000A) == "AULA HERO 68 Air" && Bytech372E.ModelOf(0x11000000000F) == "AULA Keyboard" && Bytech372E.ModelOf(0x99) == "");
     }
 
     // A K98 Pro 8K receiver as GS HUB's transport describes it: it acknowledges each frame it gets, and once the last frame
-    // of a message is in, answers with reply split the same way. linked: a link notice sent first (null none); ack: whether
-    // it acknowledges at all.
-    private sealed class Receiver8K(string key, byte reportId, byte[] reply, bool? linked = null, bool ack = true) : IHidExchange
+    // of a message is in, answers with reply split the same way (uuid instead for the UUID question 0x82; null: no answer).
+    // linked: a link notice sent first (null none); ack: whether it acknowledges at all.
+    private sealed class Receiver8K(string key, byte reportId, byte[] reply, bool? linked = null, bool ack = true, byte[]? uuid = null) : IHidExchange
     {
         public readonly List<byte[]> Written = [];
+        public int UuidAsked;
         private readonly Queue<byte[]> _inbox = new();
         private int _sync = 3;
         private bool _noticed;
+        private byte _command;
         public string Key => key;
         public void Write(byte[] report)
         {
             Written.Add(report);
             if (GravaStar.ParseFrame(report) is not { Ack: false } frame) return;
+            if (frame.Number == 1 && frame.Piece.Length > 1) _command = frame.Piece[1];
             if (!_noticed && linked is { } l) { _noticed = true; _inbox.Enqueue(BrandFamilies.Frame(20, reportId, 0x0A, 0x01, 0x00, 0x04, 0x02, (byte)(l ? 1 : 0))); }
             if (!ack) return;
             _inbox.Enqueue(GravaStar.AckOf(reportId, report));
-            if (frame.Number == frame.Count && linked != false) foreach (var f in GravaStar.Frames(reportId, reply, ref _sync)) _inbox.Enqueue(f);
+            if (frame.Number != frame.Count || linked == false) return;
+            if (_command == 0x82) UuidAsked++;
+            var answer = _command == 0x82 ? uuid : reply;
+            if (answer is not null) foreach (var f in GravaStar.Frames(reportId, answer, ref _sync)) _inbox.Enqueue(f);
         }
         public byte[]? Read(int timeoutMs) => _inbox.Count > 0 ? _inbox.Dequeue() : null;
+    }
+
+    // A receiver that answers the battery, then fails on the UUID question's first write (pulled out, a write timing out).
+    private sealed class FailingUuid(string key, byte[] reply) : IHidExchange
+    {
+        private readonly Receiver8K _inner = new(key, 0x01, reply);
+        public string Key => key;
+        public void Write(byte[] report)
+        {
+            if (GravaStar.ParseFrame(report) is { Ack: false, Number: 1 } frame && frame.Piece.Length > 1 && frame.Piece[1] == 0x82) throw new TimeoutException();
+            _inner.Write(report);
+        }
+        public byte[]? Read(int timeoutMs) => _inner.Read(timeoutMs);
+    }
+
+    // The answer to the UUID question (report id 1): 82 01 00 01 00 06 and the six bytes.
+    private static byte[] UuidReply(ulong uuid)
+    {
+        var r = Hex("01 82 01 00 01 00 06", 64);
+        for (int i = 0; i < 6; i++) r[7 + i] = (byte)(uuid >> (8 * (5 - i)));
+        return r;
     }
 
     private static void GravaStar8K(Action<string, bool> check)
@@ -165,21 +213,41 @@ static class BrandsZhuaudioGravaStarTests
             && GravaStar.ParseFrame([.. frames[0][..19], (byte)(frames[0][19] + 1)]) is null);
 
         var reply = Hex("01 87 00 00 01 00 02 50 10", 64);
+        var hero = UuidReply(0x120000000010);
         string key = Guid.NewGuid().ToString();
-        var receiver = new Receiver8K(key, 0x01, reply);
+        var receiver = new Receiver8K(key, 0x01, reply, uuid: hero);
         var read = GravaStar.ReceiverBattery(receiver, 0x01);
         var acks = receiver.Written.Where(w => GravaStar.ParseFrame(w) is { Ack: true }).ToList();
-        check("GravaStar 8K: the answer comes back joined (80 %, charging), every frame of it acknowledged, and only the request's frames and those acknowledgements sent",
-            read == new BatteryRead(80, true) && acks.Count == 5 && receiver.Written.Count == 10);
-        var again = new Receiver8K(key, 0x01, reply);
-        GravaStar.ReceiverBattery(again, 0x01);
-        check("GravaStar 8K: the sync goes on from one read to the next on the same collection, and starts afresh on another",
-            GravaStar.ParseFrame(again.Written[0]) is { Sync: 6 }
-            && GravaStar.ParseFrame(new Func<byte[]>(() => { var other = new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply); GravaStar.ReceiverBattery(other, 0x01); return other.Written[0]; })()) is { Sync: 1 });
-        check("GravaStar 8K: an answer without the report id in front parses too; a keyboard not linked is asleep; a receiver that acknowledges nothing gives no reading after three tries of the first frame",
-            GravaStar.ReceiverBattery(new Receiver8K(Guid.NewGuid().ToString(), 0x01, Hex("87 00 00 01 00 02 50 00", 63)), 0x01) == new BatteryRead(80)
-            && GravaStar.ReceiverBattery(new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, linked: false), 0x01) == new BatteryRead(null, Asleep: true)
+        check("GravaStar 8K: the answer comes back joined (80 %, charging), every frame of it acknowledged; then the UUID is asked once the same way, and only those frames and acknowledgements are sent",
+            read is { Percent: 80, Charging: true } && acks.Count == 10 && receiver.Written.Count == 20 && receiver.UuidAsked == 1);
+        check("GravaStar 8K: AULA's UUID 0x120000000010 names the HERO 68 XS",
+            read?.Model == "AULA HERO 68 XS");
+        var again = new Receiver8K(key, 0x01, reply, uuid: hero);
+        var second = GravaStar.ReceiverBattery(again, 0x01);
+        check("GravaStar 8K: the sync goes on from one read to the next on the same collection (after the UUID's five frames), and starts afresh on another; the UUID is not asked again and its model stays",
+            GravaStar.ParseFrame(again.Written[0]) is { Sync: 3 } && again.UuidAsked == 0 && second?.Model == "AULA HERO 68 XS"
+            && GravaStar.ParseFrame(new Func<byte[]>(() => { var other = new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, uuid: hero); GravaStar.ReceiverBattery(other, 0x01); return other.Written[0]; })()) is { Sync: 1 });
+        check("GravaStar 8K: GS HUB's K98 Pro UUIDs name the K98 Pro; an unlisted UUID names no brand",
+            GravaStar.ReceiverBattery(new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, uuid: UuidReply(0x14000000000C)), 0x01)?.Model == "GravaStar Mercury K98 Pro"
+            && GravaStar.ReceiverBattery(new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, uuid: UuidReply(0x150000000019)), 0x01)?.Model == "GravaStar Mercury K98 Pro"
+            && GravaStar.ReceiverBattery(new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, uuid: UuidReply(0x130000000001)), 0x01)?.Model == "8K Wireless Keyboard");
+        check("GravaStar 8K: an answer without the report id in front parses too; a keyboard not linked is asleep (no UUID asked); a receiver that acknowledges nothing gives no reading after three tries of the first frame",
+            GravaStar.ReceiverBattery(new Receiver8K(Guid.NewGuid().ToString(), 0x01, Hex("87 00 00 01 00 02 50 00", 63), uuid: Hex("82 01 00 01 00 06 12 00 00 00 00 10", 63)), 0x01)
+                is { Percent: 80, Charging: false, Model: "AULA HERO 68 XS" }
+            && new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, linked: false, uuid: hero) is var off && GravaStar.ReceiverBattery(off, 0x01) == new BatteryRead(null, Asleep: true) && off.UuidAsked == 0
             && new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply, ack: false) is var silent && GravaStar.ReceiverBattery(silent, 0x01) is null && silent.Written.Count == 3);
+        check("GravaStar 8K: a UUID question that fails to be written leaves the level read standing",
+            GravaStar.ReceiverBattery(new FailingUuid(Guid.NewGuid().ToString(), reply), 0x01) is { Percent: 80, Charging: true, Model: null });
+        long now = 0;
+        var mute = new Receiver8K(Guid.NewGuid().ToString(), 0x01, reply);
+        var first = GravaStar.ReceiverBattery(mute, 0x01, () => now += 50);
+        GravaStar.ReceiverBattery(mute, 0x01, () => now += 50);
+        int askedAfterTwo = mute.Written.Count(w => GravaStar.ParseFrame(w) is { Ack: false, Number: 1, Count: 5 });
+        GravaStar.ReceiverBattery(mute, 0x01, () => now += 50);
+        check("GravaStar 8K: a keyboard that never answers the UUID question shows the neutral name and is asked it twice at most",
+            first is { Percent: 80, Model: null } && mute.Written.Count(w => GravaStar.ParseFrame(w) is { Ack: false, Number: 1, Count: 5 }) == askedAfterTwo + 1
+            && askedAfterTwo == 4
+            && BrandFamilies.Find(Shape(0x372E, 0x106C, 0xFF60, 0x61, 20, 20, [0x01]))!.Value.Family.DisplayName(Shape(0x372E, 0x106C, 0xFF60, 0x61, 20, 20, [0x01])) == "8K Wireless Keyboard");
         var dongle = Shape(0x372E, 0x106C, 0xFF60, 0x61, 20, 20, [0x01]);
         check("GravaStar 8K: the receiver's 20-byte VIA raw collection with a nonzero report takes the converse read; 64-byte or report 0 collections do not",
             BrandFamilies.Find(dongle) is { Family.Brand: "GravaStar 8K receiver" } d8k && d8k.Ways is [{ Transport: WayTransport.Converse, Converse: not null }]

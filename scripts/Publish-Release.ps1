@@ -24,8 +24,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Sensor service publish failed.' }
     $sensors = Copy-Item -LiteralPath (Join-Path $sensorsPath 'BrimDeck.Sensors.exe') -Destination $outputPath -PassThru
     $sensorsSha256 = (Get-FileHash -LiteralPath $sensors.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    # brim-notify for Windows shares the application's self-contained runtime. It is published first, so that the application's
+    # own publish (precompiled, ReadyToRun) writes the shared files last.
+    dotnet publish src/BrimDeck.Notify/BrimDeck.Notify.csproj -c Release -r win-x64 --self-contained true -p:Version=$Version -o $publishPath
+    if ($LASTEXITCODE -ne 0) { throw 'brim-notify publish failed.' }
+    # brim.exe, BrimDeck's command line: the same program under the name that makes it read brim's commands.
+    dotnet publish src/BrimDeck.Cli/BrimDeck.Cli.csproj -c Release -r win-x64 --self-contained true -p:Version=$Version -o $publishPath
+    if ($LASTEXITCODE -ne 0) { throw 'brim publish failed.' }
     dotnet publish src/BrimDeck/BrimDeck.csproj -c Release -r win-x64 --self-contained true -p:Version=$Version -p:PublishSingleFile=false -p:SensorsSha256=$sensorsSha256 -o $publishPath
     if ($LASTEXITCODE -ne 0) { throw 'Application publish failed.' }
+    # The WSL agent: one trimmed Linux file per processor and C library, copied into a distribution only when the user switches
+    # it on for dynamic notices. BrimDeck picks wsl\<rid>\brimdeck-agent by what the distribution runs (WslPlatform.Rids).
+    foreach ($rid in 'linux-x64', 'linux-arm64', 'linux-musl-x64', 'linux-musl-arm64') {
+        $agentPath = Join-Path $publishPath "wsl\$rid"
+        dotnet publish src/BrimDeck.WslAgent/BrimDeck.WslAgent.csproj -c Release -r $rid -p:Version=$Version -o $agentPath
+        if ($LASTEXITCODE -ne 0) { throw "WSL agent publish failed ($rid)." }
+        # Only the agent itself is shipped; the protocol library's symbols are left out.
+        Get-ChildItem -LiteralPath $agentPath -File | Where-Object Name -ne 'brimdeck-agent' | Remove-Item
+    }
     $iscc = & (Join-Path $PSScriptRoot 'Get-InnoSetup.ps1')
     & $iscc -qp "-dAppVersion=$Version" "-dSourceDir=$publishPath" "-o$outputPath" installer/BrimDeck.iss
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }

@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using BrimDeck.Core.Agenda;
+using BrimDeck.Core.Notices;
 
 namespace BrimDeck.Core;
 
@@ -11,7 +13,9 @@ public enum ScreenEdge { Top, Bottom, Left, Right }
 // What the notch or the line hangs from on its edge where a taskbar is: the screen's edge, over the taskbar, or the taskbar's inner
 // edge. Without a taskbar on that edge the two are the same line. See DeckSettings.Dock.
 public enum EdgeAnchor { Screen, Taskbar }
-public enum WindowBehavior { Normal, Line, Hide }
+// PassThrough keeps the style, as Normal does, with mouse pass-through on (MainWindow.ClickThrough). It comes last so that the
+// numbers saved for the others stay as they were.
+public enum WindowBehavior { Normal, Line, Hide, PassThrough }
 // What hovering or clicking the indicator opens (DeckSettings.LineOpens): the panel, or first the capsule or the notch in its place.
 public enum IndicatorOpens { Panel, Capsule, Notch }
 // BackgroundFullscreen: a full-screen window on the panel's monitor that is not the foreground window.
@@ -68,9 +72,9 @@ public sealed record IgnoredMediaApp(string AppId = "", string Name = "", string
 public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42 }
 public enum SettingsTheme { System, Light, Dark }
 // Pages are saved as numbers, so new members go at the end; their order in the page switch is DeckSettings.PageOrder.
-public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices }
+public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda }
 // Hover: the page of the collapsed part under the pointer (MainWindow.Hover.cs); over a part that names none, the last page.
-public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover }
+public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda }
 // What the mouse wheel does over the expanded panel. Saved as numbers, so new members go at the end.
 public enum MouseWheelAction { None, Pages, Volume }
 // What a double click on an end of the collapsed notch or capsule does: turn its auto width on or off, or start moving it
@@ -89,20 +93,58 @@ public enum EqualizerMode { Flow = 0, Spectrum = 1 }
 // as numbers, so new members go at the end; a file without it, or with a number not listed, is Single.
 public enum QuotaRingStyle { Nested = 0, Single = 1 }
 // The parts of the collapsed notch and capsule that are put in order, left to right. The cover stays at the left; Music places
-// only the title or lyric. Saved as numbers, so new members go at the end.
-public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices }
+// only the title or lyric. Saved as numbers, so new members go at the end. Agents is no longer a part of its own: the coding
+// agents show within Notices (the notices, MainWindow.CompactAttention.cs); a saved order that names it drops it. Agenda: the
+// planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs).
+public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda }
 public static class CompactParts
 {
-    // The order of new settings and of restoring the defaults: the equalizer and the clock come last.
-    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Equalizer, CompactPart.Clock];
+    // The order of new settings and of restoring the defaults: the equalizer and the clock come last, the clock at the very end.
+    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Equalizer, CompactPart.Clock];
     // The order in which parts missing from a saved file are added after its own. A file saved before the equalizer and the clock
-    // were put in order adds them after its parts, the clock last, where they stood; the devices' batteries (1.3.0) join last.
-    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices];
+    // were put in order adds them after its parts, the clock last, where they stood; the devices' batteries (1.3.0) and then the
+    // notices' count join last, and after them the planner's part.
+    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda];
     // Each known part once, in the saved order; a part missing from the file takes its place after the others.
-    public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part)).Concat(Missing).Distinct()];
+    public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part != CompactPart.Agents).Concat(Missing).Distinct()];
 }
-// Saved settings keep the number, so a new style goes at the end.
-public enum ClockStyle { Minimal, Stacked, Digits, Dots, Segment, Neon, Serif, Wide, Condensed, Pixel, Rounded }
+// Saved settings keep the number, so a new style goes at the end. 1 was the two-line style, the time over the date; the date is
+// now a setting of its own (ClockDate), and SettingsMigrations turns that style into the minimal one with the date below.
+public enum ClockStyle { Minimal = 0, Digits = 2, Dots, Segment, Neon, Serif, Wide, Condensed, Pixel, Rounded }
+public static class ClockStyles
+{
+    // A style named in a theme file. "stacked", the two-line style of earlier theme files, reads as the minimal style.
+    public static bool TryParse(string? name, out ClockStyle style)
+    {
+        style = ClockStyle.Minimal;
+        if (string.Equals(name, "stacked", StringComparison.OrdinalIgnoreCase)) return true;
+        return !string.IsNullOrEmpty(name) && char.IsAsciiLetter(name[0]) && Enum.TryParse(name, true, out style) && Enum.IsDefined(style);
+    }
+}
+// The date beside the time (DeckSettings.ClockDate). Above and below put it on a line of its own and set the time smaller.
+// Saved as numbers, so new members go at the end.
+public enum ClockDatePosition { Right, Left, Above, Below }
+public enum ClockDateFormat { MonthDaySlash, MonthDayDash, MonthDayWords, YearSlash, YearDash, YearWords }
+public enum ClockWeekday { After, Before, Hidden }
+public static class ClockDates
+{
+    // The date as the clock shows it. The dash formats keep two digits for the month and the day, as ISO dates do.
+    public static string Text(DateTime date, ClockDateFormat format, ClockWeekday weekday, bool english)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        string day = format switch
+        {
+            ClockDateFormat.MonthDayDash => date.ToString("MM-dd", invariant),
+            ClockDateFormat.MonthDayWords => english ? date.ToString("MMM d", invariant) : $"{date.Month}月{date.Day}日",
+            ClockDateFormat.YearSlash => english ? date.ToString("M/d/yyyy", invariant) : date.ToString("yyyy/M/d", invariant),
+            ClockDateFormat.YearDash => date.ToString("yyyy-MM-dd", invariant),
+            ClockDateFormat.YearWords => english ? date.ToString("MMM d, yyyy", invariant) : $"{date.Year}年{date.Month}月{date.Day}日",
+            _ => date.ToString("M/d", invariant)
+        };
+        string name = english ? date.ToString("ddd", invariant) : "周" + "日一二三四五六"[(int)date.DayOfWeek];
+        return weekday switch { ClockWeekday.Before => name + " " + day, ClockWeekday.Hidden => day, _ => day + " " + name };
+    }
+}
 // Every clock style takes this one color. Gradient spreads ClockGradient across the digits, Custom is ClockCustomColor,
 // and Cover follows the color picked from the playing song's cover. Saved as numbers, so new members go at the end.
 public enum ClockColor { White, Amber, Cyan, Pink, Lime, Gradient, Cover, Custom }
@@ -147,8 +189,8 @@ public sealed class AppEntry
     // Claude and Grok Bot rows only: read the quota from the account API. When off, the row sends no request and shows the
     // quota the desktop app (Claude or Grok Bot) recorded on this PC. Each row has its own choice.
     public bool QuotaOnline { get; set; } = true;
-    // Antigravity rows only: when neither the Antigravity app nor Antigravity IDE gives the quota, run "agy -p /usage" at most
-    // every five minutes and show what the signed-in Antigravity CLI reports. Antigravity is read once for all its rows, so
+    // Antigravity rows only: when neither the Antigravity app nor Antigravity IDE gives the quota, run "agy -p /usage" once
+    // per sync and show what the signed-in Antigravity CLI reports. Antigravity is read once for all its rows, so
     // the CLI is run while any enabled row has this on. Off by default.
     public bool AntigravityCli { get; set; }
     // New API, Sub2API and custom rows: also send requests, and so the API key, over plain HTTP to any address, such as a
@@ -411,7 +453,8 @@ public sealed class DeckSettings
     public double CapsuleWidth { get; set; } = CollapsedLimits.CapsuleWidthDefault;
     public double CapsuleHeight { get; set; } = CollapsedLimits.CapsuleHeightDefault;
     public double CapsuleOffsetX { get; set; } = CollapsedLimits.OffsetDefault;
-    // Distance from the top of the work area. Saved up to 4000; each monitor stops the capsule at the bottom of its work area.
+    // Distance from the top of the work area, negative over a top taskbar. Saved from -4000 to 4000; each monitor keeps the capsule
+    // between its own top and bottom (CollapsedGeometry.CapsuleTopRange).
     public double CapsuleTop { get; set; } = CollapsedLimits.CapsuleTopDefault;
     public double LineLength { get; set; } = CollapsedLimits.LineLengthDefault;
     // In half-DIP steps.
@@ -444,6 +487,8 @@ public sealed class DeckSettings
     public string CycleStyleHotkey { get; set; } = "";
     public string LineStyleHotkey { get; set; } = "";
     public string NextProfileHotkey { get; set; } = "";
+    // Held: clicks pass through only while it is down (App.HoldPassThrough). It may be a single key such as Esc or CapsLock.
+    public string HoldClickThroughHotkey { get; set; } = "";
     public string Hotkey(HotkeyKind kind) => (kind switch
     {
         HotkeyKind.Hide => HideHotkey, HotkeyKind.Expand => ExpandHotkey, HotkeyKind.Resize => ResizeHotkey, HotkeyKind.Move => MoveHotkey,
@@ -451,7 +496,9 @@ public sealed class DeckSettings
         HotkeyKind.Page2 => Page2Hotkey, HotkeyKind.Page3 => Page3Hotkey, HotkeyKind.Page4 => Page4Hotkey,
         HotkeyKind.Page5 => Page5Hotkey, HotkeyKind.Page6 => Page6Hotkey, HotkeyKind.Page7 => Page7Hotkey, HotkeyKind.Page8 => Page8Hotkey,
         HotkeyKind.Page9 => Page9Hotkey, HotkeyKind.Page10 => Page10Hotkey, HotkeyKind.Refresh => RefreshHotkey,
-        HotkeyKind.CycleStyle => CycleStyleHotkey, HotkeyKind.LineStyle => LineStyleHotkey, HotkeyKind.NextProfile => NextProfileHotkey, _ => ""
+        HotkeyKind.CycleStyle => CycleStyleHotkey, HotkeyKind.LineStyle => LineStyleHotkey, HotkeyKind.NextProfile => NextProfileHotkey,
+        HotkeyKind.HoldClickThrough => HoldClickThroughHotkey,
+        HotkeyKind.Notices => NoticeHotkey, _ => ""
     }) ?? "";
     public void SetHotkey(HotkeyKind kind, string value)
     {
@@ -477,16 +524,19 @@ public sealed class DeckSettings
             case HotkeyKind.CycleStyle: CycleStyleHotkey = value; break;
             case HotkeyKind.LineStyle: LineStyleHotkey = value; break;
             case HotkeyKind.NextProfile: NextProfileHotkey = value; break;
+            case HotkeyKind.HoldClickThrough: HoldClickThroughHotkey = value; break;
+            case HotkeyKind.Notices: NoticeHotkey = value; break;
         }
     }
     // Mouse pass-through: hovering does not open the panel and every click goes to the window beneath; only the shortcuts open
     // it. ClickThroughPanel lets the open panel take clicks as usual; ClickThroughKeyboard lets a panel opened by a shortcut take
-    // the keyboard and Esc, which it otherwise leaves to the window in use (a game). ClickThroughHold makes the pass-through
-    // hotkey momentary (held) instead of toggling sticky ClickThrough; the switch and tray menu still toggle sticky mode.
+    // the keyboard and Esc, which it otherwise leaves to the window in use (a game).
     public bool ClickThrough { get; set; }
+    // A profile rule turned ClickThrough on (ProfileRule.ClickThrough): it goes off again when no rule that asks for it holds,
+    // or when BrimDeck starts again. The user turning pass-through on or off clears it, so their choice stays.
+    public bool ClickThroughByRule { get; set; }
     public bool ClickThroughPanel { get; set; }
     public bool ClickThroughKeyboard { get; set; }
-    public bool ClickThroughHold { get; set; }
     public bool MusicPage { get; set; } = true;
     public double MusicWidth { get; set; } = 440;
     public double MusicHeight { get; set; } = 200;
@@ -527,8 +577,16 @@ public sealed class DeckSettings
     public List<string> ClockGradient { get; set; } = [.. ClockColors.Sunset];
     public bool Clock24Hour { get; set; } = true;
     public bool ClockSeconds { get; set; }
+    // The date beside the clock, in the clock's style (ClockDates).
+    public bool ClockDate { get; set; }
+    public ClockDatePosition ClockDatePosition { get; set; }
+    public ClockDateFormat ClockDateFormat { get; set; }
+    public ClockWeekday ClockWeekday { get; set; }
     public CompactMusicText MusicText { get; set; }
+    // A track change shows the new title and artist across the whole island, as a notice does (IslandNotice); with
+    // MusicTrackNoticeInPart, in the music part's place only, while the island shows that part.
     public bool MusicTrackNotice { get; set; } = true;
+    public bool MusicTrackNoticeInPart { get; set; }
     // A song taken as instrumental (Lyrics.Instrumental) shows its title in the collapsed lyric's place instead of "♪".
     public bool MusicInstrumentalTitle { get; set; }
     // With auto width (CompactAutoWidth), the collapsed middle text's room follows the length of what it shows, within
@@ -544,7 +602,7 @@ public sealed class DeckSettings
     public bool MusicPageCover { get; set; } = true;
     public bool MusicIndicatorProgress { get; set; } = true;
     public bool LyricsEnabled { get; set; } = true;
-    public bool MusicSimulatedKaraoke { get; set; } = true;
+    public bool MusicSimulatedKaraoke { get; set; }
     // Where the lyrics sit on the page, chosen apart from the cover: under the artist in the titles' column, or in a column of
     // their own right of the titles (the cover then stands above the titles). Without the cover the titles' column may sit at the
     // page's left edge or be centred.
@@ -621,6 +679,9 @@ public sealed class DeckSettings
     // The panel window can be captured on its own by recording apps (OBS window capture). Off, the window keeps the no-activate
     // style that recording apps cannot capture, and that keeps it out of Alt+Tab.
     public bool WindowCapture { get; set; }
+    // WPF is kept from loading d3d9.dll and draws in software (Direct3D9Block), so NVIDIA Advanced Optimus can switch the laptop
+    // panel between GPUs while BrimDeck runs. It costs CPU and memory, and it applies from the next start.
+    public bool AvoidDirect3D9 { get; set; }
     public WindowBehavior Maximized { get; set; } = WindowBehavior.Line;
     public WindowBehavior Borderless { get; set; } = WindowBehavior.Hide;
     public WindowBehavior Exclusive { get; set; } = WindowBehavior.Hide;
@@ -730,6 +791,42 @@ public sealed class DeckSettings
     public bool DevicesPage { get; set; } = true;
     public double DevicesWidth { get; set; } = 460;
     public double DevicesHeight { get; set; } = 200;
+    // The planner page ("计划"): a month and the chosen day's events, to-dos or note (AgendaCenter). AgendaView: which of the
+    // three it shows, kept from day to day; AgendaBlocks: the events as blocks on a time line rather than as a list.
+    public bool AgendaPage { get; set; } = true;
+    public double AgendaWidth { get; set; } = 760;
+    public double AgendaHeight { get; set; } = 330;
+    public AgendaView AgendaView { get; set; }
+    public bool AgendaBlocks { get; set; }
+    // The notch and the capsule each show the planner's part (CompactPart.Agenda): today's event, to-dos and note, as chosen
+    // below; shown only while there is any. On by default.
+    public bool NotchAgenda { get; set; } = true;
+    public bool CapsuleAgenda { get; set; } = true;
+    // What the planner's part shows. The three switches choose the kinds it may show; AgendaStripMode, whether one of them at a
+    // time (Auto, AgendaStrip.Shown) or all that have something. The event shows its time with or without its title, the to-dos
+    // their number or the first one's words.
+    public AgendaStripMode AgendaStripMode { get; set; }
+    public bool AgendaStripEvents { get; set; } = true;
+    public bool AgendaStripTodos { get; set; } = true;
+    public bool AgendaStripNote { get; set; } = true;
+    public AgendaStripEventForm AgendaStripEventForm { get; set; }
+    public AgendaStripTodoForm AgendaStripTodoForm { get; set; }
+    // The planner's habits. AgendaWeekStart: the first day of its weeks. AgendaEventMinutes: how long a new event lasts
+    // (AgendaCalendar.EventLengths). AgendaRemindTimed and AgendaRemindAllDay: a new event's reminder, in minutes before its start
+    // as AgendaEvent.Remind counts them, null for none (AgendaReminders). AgendaSnoozeMinutes: how long the island's button puts a
+    // reminder off (AgendaReminders.SnoozeChoices). AgendaLeftTodos: what becomes of unfinished to-dos of earlier days.
+    // AgendaDoneTodos: where a day's ticked to-dos show. AgendaFromNotices: a notice that names a time offers to add it as an
+    // event; off, the time is not looked for, and the notice can still be added by hand.
+    public AgendaWeekStart AgendaWeekStart { get; set; }
+    public int AgendaEventMinutes { get; set; } = AgendaCalendar.DefaultEventLength;
+    public int? AgendaRemindTimed { get; set; } = AgendaReminders.DefaultTimed;
+    public int? AgendaRemindAllDay { get; set; } = AgendaReminders.DefaultAllDay;
+    public int AgendaSnoozeMinutes { get; set; } = AgendaReminders.DefaultSnooze;
+    public AgendaLeftTodos AgendaLeftTodos { get; set; }
+    public AgendaDoneTodos AgendaDoneTodos { get; set; }
+    public bool AgendaFromNotices { get; set; } = true;
+    // A new event's reminder as the settings have it: for a timed event or for an all-day one.
+    public int? AgendaRemind(bool allDay) => allDay ? AgendaRemindAllDay : AgendaRemindTimed;
     // The devices' order, names and where each shows (DeviceLists), by their key (DeviceBattery.Key). Empty until the user changes
     // the list; a device not in it shows everywhere, after those that are.
     public List<DeviceChoice> DeviceChoices { get; set; } = [];
@@ -738,9 +835,38 @@ public sealed class DeckSettings
     // At or under these charges a battery shows as low and as getting low (Devices.Level).
     public int DeviceLowPercent { get; set; } = Devices.DefaultLowPercent;
     public int DeviceWarningPercent { get; set; } = Devices.DefaultWarningPercent;
+    // Remembers recent battery readings on this PC (DeviceBatteryPace / device-battery-pace.json) to estimate time left and
+    // time to full on the devices page. Off by default; collects and keeps no readings while off.
+    public bool DeviceBatteryEstimates { get; set; }
     // The notch and the capsule each show the devices' batteries (CompactPart.Devices).
     public bool NotchDevices { get; set; }
     public bool CapsuleDevices { get; set; }
+    // The notch and the capsule each show the notices (CompactPart.Notices): the unread notices and, with NoticeStripAgents,
+    // the coding agents' sessions; shown only while there is any. On by default.
+    public bool NotchNotices { get; set; } = true;
+    public bool CapsuleNotices { get; set; } = true;
+    // The coding agents found on this PC the last time the settings looked (AgentHarnesses ids), listed again without looking.
+    public List<string> AgentHarnessesFound { get; set; } = [];
+    // The coding agents (AgentHarnesses ids) whose approvals, and whose questions, are answered on the island although the tool
+    // then shows no prompt of its own while the island waits (AgentHarness.HoldsApprovals, HoldsQuestions). A tool not listed
+    // asks in its own window as it always does, and the island only tells that it waits.
+    public List<string> AgentApprovalsHeld { get; set; } = [];
+    public List<string> AgentQuestionsHeld { get; set; } = [];
+    // The coding agents (AgentHarnesses ids) a session of which has reported since their hooks were last installed or
+    // updated: the settings page says "connected" for these, and what is still to do in the tool for the others.
+    public List<string> AgentHarnessesSeen { get; set; } = [];
+    // How the coding agents' moments show on the island (BrimDeck.Core.Agents.AgentStyle): the default first, then the
+    // user's own. AgentStyleOf names the style of each tool that does not use the default, by AgentHarnesses id.
+    public List<BrimDeck.Core.Agents.AgentStyle> AgentStyles { get; set; } = [BrimDeck.Core.Agents.AgentStyle.Default()];
+    public Dictionary<string, string> AgentStyleOf { get; set; } = new(StringComparer.Ordinal);
+
+    // The style a tool's moments show with: its own choice, else the default. A tool the settings do not know (one connected
+    // by hand) uses the default.
+    public BrimDeck.Core.Agents.AgentStyle AgentStyleFor(string? harness)
+    {
+        var styles = AgentStyles is { Count: > 0 } ? AgentStyles : [BrimDeck.Core.Agents.AgentStyle.Default()];
+        return harness is not null && AgentStyleOf is not null && AgentStyleOf.TryGetValue(harness, out var id) && styles.FirstOrDefault(style => style.Id == id) is { } chosen ? chosen : styles[0];
+    }
     // The expanded page shows a line under memory and network with the frame rate of the program in front, its name and its display's
     // refresh rate (FrameRates). Off by default; read only while the page is open, and only where the user may read Windows' frame
     // events (the Performance Log Users group, or BrimDeck elevated).
@@ -797,6 +923,67 @@ public sealed class DeckSettings
     public bool QuotaAlerts { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
+    // Dynamic notices (see Notices/). Each profile has two switches of its own, both on by default: arriving notices show on its
+    // collapsed island (NoticeIsland, "提示新通知" under 收起外观), and the expanded panel has the notices page (NoticesPage, under
+    // 展开外观). Each screen's panel follows the switches of the profile it shows. Notices are received while
+    // any switch of any profile is on (NoticesEnabled); each source has its own switch besides.
+    public bool NoticeIsland { get; set; } = true;
+    [JsonIgnore] public bool NoticesEnabled => NoticeIsland || NoticesPage || (Profiles ?? []).Any(profile => profile.Id != CurrentProfile && profile.Values is { } values
+        && (Switched(values, nameof(NoticeIsland)) || Switched(values, nameof(NoticesPage))));
+    private static bool Switched(JsonObject values, string name) => values[name] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue(out bool on) && on;
+    // The WSL distributions whose notices are received (by name). None by default: not every PC has WSL, and the agent is
+    // copied into a distribution only once the user chooses it.
+    public List<string> NoticeWslDistros { get; set; } = [];
+    // brim notify list and remove reach every notice, an application's notifications included, and remove takes a Windows one
+    // out of Windows' notification center too. Off by default: any program of the user can run brim (NoticeEntries).
+    public bool NoticeCommandAccess { get; set; }
+    // How each level looks on the island (the settings' first notices page); an application may have its own (NoticeAppRule.Styles).
+    public NoticeLevelStyles NoticeStyles { get; set; } = new();
+    // How long a level-3 notice stays on the island at most, in seconds (its sender may ask for less), MinNoticeStay to
+    // MaxNoticeStay.
+    public int NoticeStaySeconds { get; set; } = 60;
+    public const int MinNoticeStay = 10, MaxNoticeStay = 180;
+    // How loud the notices' sounds play, 0 to 100 (NoticeSounds.Gain); 0 plays none.
+    public int NoticeSoundVolume { get; set; } = NoticeSounds.DefaultVolume;
+    // The collapsed count of unread notices (CompactPart.Notices) shows the icons of the applications they came from before the
+    // number; off, a bell.
+    public bool NoticeStripIcons { get; set; } = true;
+    // The notices' part shows the coding agents' sessions too, before the unread notices. On by default.
+    public bool NoticeStripAgents { get; set; } = true;
+    // The sessions' icons and the applications' icons stack in one group, the one that most needs the user in front, with one
+    // word or number after it; off, two groups side by side, each with its own words.
+    public bool NoticeAgentsMerged { get; set; }
+    // With the panel opening on hover, a notice on the notch or the capsule does not open it while the pointer rests on it, so that
+    // the notice's buttons can be clicked (NoticeActions.OnIsland); once the notice is gone the island opens on hover again. Off
+    // by default; the indicator and a notice in one part's place have no buttons and keep opening.
+    public bool NoticeHoverStays { get; set; }
+    // Recognises a verification code in a notice and offers a button that copies it, on the island and on the notices page (see
+    // NoticeCodes). On by default: the words are read on this machine only, and only a click writes the clipboard.
+    public bool NoticeCodeCopy { get; set; } = true;
+    // With NoticeCodeCopy on, the code is also hidden behind dots wherever the notice is shown. Off by default.
+    public bool NoticeCodes { get; set; }
+    // Whether a recognised code is hidden: both switches on.
+    [JsonIgnore] public bool CodesHidden => NoticeCodeCopy && NoticeCodes;
+    // Holds notices back during a Windows focus session or presentation mode.
+    public bool NoticeRespectFocus { get; set; } = true;
+    // Notices are held back until this time (BrimDeck's own pause); null when not paused.
+    public DateTimeOffset? NoticesPausedUntil { get; set; }
+    // The recent notices are saved for NoticeHistoryHours; with NoticeHistory off they are kept in memory only, until BrimDeck exits.
+    public bool NoticeHistory { get; set; } = true;
+    public int NoticeHistoryHours { get; set; } = 24;
+    public string NoticeHotkey { get; set; } = "";
+    public bool NoticesPage { get; set; } = true;
+    public double NoticesWidth { get; set; } = 460;
+    public double NoticesHeight { get; set; } = 280;
+    public List<NoticeAppRule> NoticeApps { get; set; } = [];
+    // The applications listed for a new user (DefaultNoticeApps) have been added: they are added once, so one the user removes
+    // stays removed. False in a file saved before the list existed, whose rules then gain them.
+    public bool NoticeAppsListed { get; set; }
+    // The Windows Clock row that versions before 1.3.3 listed for a new user has been taken out (OldDefaultClock). It goes once, and
+    // only while still as it was listed, so a Clock row the user changed or adds again stays.
+    public bool NoticeClockUnlisted { get; set; }
+    // The mailboxes whose new mail comes as notices (MailCenter); what signs each in is kept in secrets.dat, not here.
+    public List<BrimDeck.Core.Mail.MailAccount> MailAccounts { get; set; } = [];
     // The named profiles (DeckProfile, Profiles). The current one's settings are the ordinary members of this class; ReturnProfile is
     // the profile a rule replaced while it holds (ProfileRule), to come back to when it stops holding or BrimDeck starts again.
     public List<DeckProfile> Profiles { get; set; } = [];
@@ -815,11 +1002,20 @@ public sealed class DeckSettings
     public bool ShowsMusic(CompactStyle style) => style switch { CompactStyle.Notch => NotchMusic, CompactStyle.Capsule => CapsuleMusic, _ => false };
     // The indicator shows neither the equalizer nor the clock.
     public bool ShowsEqualizer(CompactStyle style) => style switch { CompactStyle.Notch => NotchEqualizer, CompactStyle.Capsule => CapsuleEqualizer, _ => false };
+    // Bars shown at all times are chosen for the style, or for the one a window rule turns the indicator into.
+    [JsonIgnore] public bool EqualizerAlwaysShown => EqualizerAlways && (ShowsEqualizer(Style) || IslandFromIndicator is { } island && ShowsEqualizer(island));
     // The indicator is too thin for text, so it never shows the clock.
     public bool ShowsClock(CompactStyle style) => style switch { CompactStyle.Notch => NotchClock, CompactStyle.Capsule => CapsuleClock, _ => false };
     // The indicator is too thin for readings, as for the clock.
     public bool ShowsMonitor(CompactStyle style) => style switch { CompactStyle.Notch => NotchMonitor, CompactStyle.Capsule => CapsuleMonitor, _ => false };
     public bool ShowsDevices(CompactStyle style) => style switch { CompactStyle.Notch => NotchDevices, CompactStyle.Capsule => CapsuleDevices, _ => false };
+    // The coding agents show within the notices' part (NoticeStripAgents). The notices' count needs the notices page, which a
+    // click on it opens.
+    public bool ShowsAgents(CompactStyle style) => NoticeStripAgents && style switch { CompactStyle.Notch => NotchNotices, CompactStyle.Capsule => CapsuleNotices, _ => false };
+    public bool ShowsNotices(CompactStyle style) => DeckPages.Shown(this, DeckPage.Notices) && style switch { CompactStyle.Notch => NotchNotices, CompactStyle.Capsule => CapsuleNotices, _ => false };
+    // The planner's part needs the planner page, which a click on it opens, and a kind to show.
+    public bool ShowsAgenda(CompactStyle style) => DeckPages.Shown(this, DeckPage.Agenda) && (AgendaStripEvents || AgendaStripTodos || AgendaStripNote)
+        && style switch { CompactStyle.Notch => NotchAgenda, CompactStyle.Capsule => CapsuleAgenda, _ => false };
     // The file transfer's count needs the page and its column: with either hidden, nothing can be dropped there.
     public bool ShowsTransfer(CompactStyle style) => ClipboardPage && ShelfShown != ShelfShown.Clipboard && style switch { CompactStyle.Notch => NotchTransfer, CompactStyle.Capsule => CapsuleTransfer, _ => false };
     // The page's columns are stacked as cards only while it shows both.
@@ -909,8 +1105,18 @@ public sealed class DeckSettings
         copy._notchOrder = [.. _notchOrder]; copy._capsuleOrder = [.. _capsuleOrder]; copy._pageOrder = [.. _pageOrder];
         copy.ClockGradient = [.. ClockGradient ?? [.. ClockColors.Sunset]];
         copy.DisplayMonitors = [.. DisplayMonitors ?? []];
+        copy.AgentHarnessesFound = [.. AgentHarnessesFound ?? []];
+        copy.AgentApprovalsHeld = [.. AgentApprovalsHeld ?? []];
+        copy.AgentQuestionsHeld = [.. AgentQuestionsHeld ?? []];
+        copy.AgentHarnessesSeen = [.. AgentHarnessesSeen ?? []];
+        copy.AgentStyles = [.. (AgentStyles ?? []).Select(style => style.Copy())];
+        copy.AgentStyleOf = new(AgentStyleOf ?? [], StringComparer.Ordinal);
+        copy.MailAccounts = (MailAccounts ?? []).Select(account => account.Copy()).ToList();
         copy.ThemeChoices = (ThemeChoices ?? []).ToDictionary(pair => pair.Key, pair => pair.Value.Copy());
         copy.FullscreenRules = FullscreenRules.Select(rule => rule with { }).ToList();
+        copy.NoticeWslDistros = [.. NoticeWslDistros ?? []];
+        copy.NoticeApps = (NoticeApps ?? []).Select(rule => rule.Copy()).ToList();
+        copy.NoticeStyles = (NoticeStyles ?? new()).Copy();
         copy.IgnoredMediaApps = [.. IgnoredMediaApps ?? []];
         copy.DeviceChoices = [.. (DeviceChoices ?? []).Select(device => device.Copy())];
         copy.Profiles = [.. (Profiles ?? []).Select(profile => profile.Copy())];
@@ -919,12 +1125,22 @@ public sealed class DeckSettings
     }
     public void Normalize()
     {
+        AgentHarnessesFound = [.. (AgentHarnessesFound ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
+        AgentApprovalsHeld = [.. (AgentApprovalsHeld ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
+        AgentQuestionsHeld = [.. (AgentQuestionsHeld ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
+        AgentHarnessesSeen = [.. (AgentHarnessesSeen ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
+        AgentStyles = BrimDeck.Core.Agents.AgentStyle.Normalize(AgentStyles);
+        // A tool keeps its choice only while that style exists and is not the default, which needs no entry.
+        AgentStyleOf = (AgentStyleOf ?? []).Where(pair => pair.Key is { Length: > 0 } && pair.Value != BrimDeck.Core.Agents.AgentStyle.DefaultId && AgentStyles.Any(style => style.Id == pair.Value))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        MailAccounts = BrimDeck.Core.Mail.MailAccount.Normalize(MailAccounts);
         // Saved per-theme choices: one entry per theme id as the panel names it, each with its lists present.
         ThemeChoices = (ThemeChoices ?? []).Where(pair => pair.Value is not null && pair.Key.Length > 0).GroupBy(pair => PanelThemes.NormalizeId(pair.Key))
             .ToDictionary(group => group.Key, group =>
             {
                 var choices = group.Last().Value;
                 choices.Apps ??= []; choices.ClockGradient ??= []; choices.ClockCustomColor ??= ClockColors.DefaultCustom;
+                if (!Enum.IsDefined(choices.ClockStyle)) choices.ClockStyle = ClockStyle.Minimal;
                 return choices;
             });
         var seen = new HashSet<Guid>();
@@ -948,6 +1164,20 @@ public sealed class DeckSettings
         MonitorWidth = double.IsFinite(MonitorWidth) ? Math.Clamp(MonitorWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : MonitorSizes.Default.Width;
         DevicesWidth = double.IsFinite(DevicesWidth) ? Math.Clamp(DevicesWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 460;
         DevicesHeight = double.IsFinite(DevicesHeight) ? Math.Clamp(DevicesHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 200;
+        AgendaWidth = double.IsFinite(AgendaWidth) ? Math.Clamp(AgendaWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 760;
+        AgendaHeight = double.IsFinite(AgendaHeight) ? Math.Clamp(AgendaHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 330;
+        if (!Enum.IsDefined(AgendaView)) AgendaView = AgendaView.Events;
+        if (!Enum.IsDefined(AgendaStripMode)) AgendaStripMode = AgendaStripMode.Auto;
+        if (!Enum.IsDefined(AgendaStripEventForm)) AgendaStripEventForm = AgendaStripEventForm.Title;
+        if (!Enum.IsDefined(AgendaStripTodoForm)) AgendaStripTodoForm = AgendaStripTodoForm.Count;
+        if (!Enum.IsDefined(AgendaWeekStart)) AgendaWeekStart = AgendaWeekStart.Monday;
+        if (!AgendaCalendar.EventLengths.Contains(AgendaEventMinutes)) AgendaEventMinutes = AgendaCalendar.DefaultEventLength;
+        // A reminder out of range for its kind of event is none, as an event's own is (AgendaReminders.Normalize).
+        AgendaRemindTimed = AgendaReminders.Normalize(AgendaRemindTimed, false);
+        AgendaRemindAllDay = AgendaReminders.Normalize(AgendaRemindAllDay, true);
+        if (!AgendaReminders.SnoozeChoices.Contains(AgendaSnoozeMinutes)) AgendaSnoozeMinutes = AgendaReminders.DefaultSnooze;
+        if (!Enum.IsDefined(AgendaLeftTodos)) AgendaLeftTodos = AgendaLeftTodos.Ask;
+        if (!Enum.IsDefined(AgendaDoneTodos)) AgendaDoneTodos = AgendaDoneTodos.Stay;
         DeviceChoices = [.. (DeviceChoices ?? []).OfType<DeviceChoice>().Where(device => !string.IsNullOrWhiteSpace(device.Key)).DistinctBy(device => device.Key).Take(256)];
         foreach (var device in DeviceChoices)
         {
@@ -1011,6 +1241,9 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(MusicLyricsAlign)) MusicLyricsAlign = MusicLyricsAlign.Left;
         if (!Enum.IsDefined(ClockStyle)) ClockStyle = ClockStyle.Minimal;
         if (!Enum.IsDefined(ClockColor)) ClockColor = ClockColor.White;
+        if (!Enum.IsDefined(ClockDatePosition)) ClockDatePosition = ClockDatePosition.Right;
+        if (!Enum.IsDefined(ClockDateFormat)) ClockDateFormat = ClockDateFormat.MonthDaySlash;
+        if (!Enum.IsDefined(ClockWeekday)) ClockWeekday = ClockWeekday.After;
         ClockCustomColor = AppPresets.NormalizeColor(ClockCustomColor) is { Length: > 0 } custom ? custom : ClockColors.DefaultCustom;
         var stops = (ClockGradient ?? []).Select(AppPresets.NormalizeColor).ToList();
         ClockGradient = stops.Count == 3 && stops.All(stop => stop.Length > 0) ? stops : [.. ClockColors.Sunset];
@@ -1092,8 +1325,53 @@ public sealed class DeckSettings
         DisplayMonitors = (DisplayMonitors ?? []).OfType<ChosenDisplay>().Where(d => !string.IsNullOrWhiteSpace(d.Id))
             .Select(d => d with { Id = d.Id.Trim(), Name = (d.Name ?? "").Trim() }).DistinctBy(d => d.Id).ToList();
         if (Display == DisplayPlacement.Chosen && DisplayMonitors.Count == 0) Display = DisplayPlacement.Primary;
+        NoticeWslDistros = (NoticeWslDistros ?? []).Where(name => name is not null).Select(name => name.Trim()).Where(NoticeIntake.IsDistroName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        NoticeStaySeconds = Math.Clamp(NoticeStaySeconds, MinNoticeStay, MaxNoticeStay);
+        NoticeStyles ??= new();
+        NoticeStyles.Normalize();
+        NoticeSoundVolume = Math.Clamp(NoticeSoundVolume, 0, 100);
+        NoticeHistoryHours = Math.Clamp(NoticeHistoryHours, 1, 24 * 30);
+        NoticesWidth = double.IsFinite(NoticesWidth) ? Math.Clamp(NoticesWidth, 440, 1200) : 460;
+        NoticesHeight = double.IsFinite(NoticesHeight) ? Math.Clamp(NoticesHeight, 140, 400) : 280;
+        NoticeApps = (NoticeApps ?? []).Where(rule => rule is not null && !string.IsNullOrWhiteSpace(rule.Key)).DistinctBy(rule => rule.Key).Take(500).ToList();
+        if (!NoticeAppsListed)
+        {
+            foreach (var listed in DefaultNoticeApps()) if (NoticeRule(listed.Key) is null) NoticeApps.Add(listed);
+            NoticeAppsListed = true;
+        }
+        foreach (var rule in NoticeApps)
+        {
+            rule.Name = (rule.Name ?? "").Trim();
+            rule.AccentColor = AppPresets.NormalizeColor(rule.AccentColor);
+            // The levels are fixed: a level chosen before only says whether the notices show on the island.
+            rule.Level = rule.Level == NoticeLevel.Silent ? NoticeLevel.Silent : NoticeLevel.Auto;
+            rule.Styles?.Normalize();
+            // Looks put aside are only kept while the general ones are followed.
+            if (rule.Styles is not null) rule.SavedStyles = null;
+            rule.SavedStyles?.Normalize();
+        }
+        if (!NoticeClockUnlisted)
+        {
+            NoticeApps.RemoveAll(rule => rule.Key == OldDefaultClock && rule.Enabled && rule.Level == NoticeLevel.Auto && rule.Styles is null && rule.AccentColor == "");
+            NoticeClockUnlisted = true;
+        }
         Core.Profiles.Normalize(this);
     }
+    public NoticeAppRule? NoticeRule(string appKey) => NoticeApps.FirstOrDefault(rule => rule.Key == appKey);
+    // Whether a source's notices are received: a taskbar-flash chat while it is listed, any other source (a Windows application
+    // included) unless switched off.
+    public bool NoticeReceives(string appKey) => NoticeRule(appKey) is { } rule ? rule.Enabled : !NoticeKeys.ListedOnly(appKey);
+    // What a new user's list of applications holds: QQ (its notifications' application id is "QQ") and WeChat's, DingTalk's
+    // and Feishu's taskbar flash (ChatFlash). The Windows Clock was listed too while an unlisted Windows application's notices were not
+    // received; they are now, so it is no longer listed, and a file listed then loses it once (NoticeClockUnlisted).
+    private const string OldDefaultClock = "windows:Microsoft.WindowsAlarms_8wekyb3d8bbwe!App";
+    public static IReadOnlyList<NoticeAppRule> DefaultNoticeApps() =>
+    [
+        new() { Key = NoticeKeys.Windows("QQ"), Name = "QQ" },
+        new() { Key = "flash:wechat", Name = Loc.T("微信", "WeChat") },
+        new() { Key = "flash:dingtalk", Name = Loc.T("钉钉", "DingTalk") },
+        new() { Key = "flash:feishu", Name = Loc.T("飞书", "Feishu") }
+    ];
 }
 
 // appVersion is the running application's version; it defaults to the entry assembly's version.
