@@ -2,19 +2,20 @@ using System.Text.Json;
 
 namespace BrimDeck.Core.Notices;
 
-// "Turn off other apps' notification banners": while BrimDeck shows Windows notifications on the island, Windows' own banner
-// (the pop-up at the bottom right) would show each one a second time. Windows keeps that choice per application as the DWORD
-// ShowBanner under HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\<AppUserModelId>, the value
-// Settings › System › Notifications › <app> › "Show notification banners" writes: 0 is off; 1 or no value is on. Windows does
-// not document it; it takes effect at once. The notification itself still goes to the notification center, where BrimDeck
-// reads it.
+// "系统横幅", per application: Windows' own banner (the pop-up at the bottom right) of an application's notifications. Windows
+// keeps that choice per application as the DWORD ShowBanner under
+// HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\<AppUserModelId>, the value Settings › System ›
+// Notifications › <app> › "Show notification banners" writes: 0 is off; 1 or no value is on. Windows does not document it; it
+// takes effect at once. The notification itself still goes to the notification center, where BrimDeck reads it.
 //
-// BrimDeck changes nothing else: only that value, only under HKCU. Before it writes, it records what was there (no key, no
-// value, 0, 1, or a value of another kind) in its own ledger (BannerLedger), and restores exactly that when the switch goes
-// off, an application is set to off or muted in BrimDeck, notices or the Windows source are switched off, Windows no longer
-// lets BrimDeck read notifications, BrimDeck exits, or BrimDeck is uninstalled (BrimDeck.exe --restore-banners). The ledger is
-// written to the disk before the registry, with each new record marked pending until its value is written, so a crash between
-// the two never leaves a change BrimDeck does not know about, nor one it mistakes for the user's; the next start finishes the job.
+// The "应用" page shows that switch as Windows has it and changes it there directly (Shown, SetShown), as Windows Settings
+// does: the change stays when BrimDeck exits. Only that value is written, only under HKCU.
+//
+// Earlier versions turned banners off only while BrimDeck ran, recording what was there in a ledger (BannerLedger) and
+// restoring it on exit. A ledger left behind (BrimDeck stopped before it could restore) is still given back, at the next
+// start and by the uninstaller (BrimDeck.exe --restore-banners); the ledger is written to the disk before the registry, with
+// each record marked pending until its value is written, so a crash between the two never left a change BrimDeck does not
+// know about.
 public readonly record struct BannerReading(bool KeyExists, int? ShowBanner, int? Enabled, BannerValue? Other = null)
 {
     // The user switched the application's notifications off in Windows: none reach the notification center, so BrimDeck could
@@ -148,23 +149,29 @@ public static class NoticeBanners
         return appId.Split('\\').All(part => part.Length > 0 && part.Trim().Length > 0 && part is not "." and not "..");
     }
 
-    // The applications whose banners BrimDeck should turn off now: every known one (candidates: the Start menu's applications,
-    // those Windows already keeps notification settings for, and those notices arrived from) while the switch, notices and the
-    // Windows source are on and Windows lets BrimDeck read notifications. Not BrimDeck itself (own), not one the user set to off
-    // or muted in BrimDeck (Muted, or the Silent level: its notices only show in Windows), and not one whose banner the user
-    // turned on again (Released).
-    public static HashSet<string> Wanted(DeckSettings settings, bool windowsReadable, IEnumerable<string> candidates, IEnumerable<string> own, BannerLedger ledger)
+    // Whether Windows shows this application's banners: null when its notifications are off in Windows altogether (then there
+    // is no banner to switch). Throws IOException, UnauthorizedAccessException or SecurityException when the registry cannot be read.
+    public static bool? Shown(IBannerRegistry registry, string appId)
     {
-        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!settings.NoticesEnabled || !settings.NoticeWindowsSource || !settings.NoticeHideBanners || !windowsReadable) return wanted;
-        var skip = new HashSet<string>(own, StringComparer.OrdinalIgnoreCase);
-        foreach (var appId in candidates)
+        var reading = registry.Read(appId);
+        return reading.NotificationsOff ? null : !reading.BannerOff;
+    }
+
+    // Switches Windows' banner of this application, as Windows Settings does: off writes 0; on deletes the value, which Windows
+    // reads as on. True when the registry then reads as asked (a value Windows or a policy does not keep is reported as failed).
+    // An application whose notifications are off in Windows is not touched.
+    public static bool SetShown(IBannerRegistry registry, string appId, bool shown)
+    {
+        if (!Usable(appId)) return false;
+        try
         {
-            if (!Usable(appId) || skip.Contains(appId) || ledger.IsReleased(appId)) continue;
-            if (settings.NoticeRule(NoticeKeys.Windows(appId)) is { } rule && (!rule.Enabled || rule.Muted || rule.Level == NoticeLevel.Silent)) continue;
-            wanted.Add(appId);
+            var reading = registry.Read(appId);
+            if (reading.NotificationsOff) return false;
+            if (reading.BannerOff == !shown) return true;
+            registry.Write(appId, shown ? null : 0);
+            return registry.Read(appId).BannerOff == !shown;
         }
-        return wanted;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
 
     // Brings Windows in line with what is wanted: restores what is no longer wanted, then records and turns off what is. The

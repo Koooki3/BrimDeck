@@ -41,16 +41,22 @@ internal static class MusicVisuals
         var Look = look ?? PanelTheme.Main;
         double corner = Look.Corner(radius);
         var content = new Grid { Background = UI.Brush(Look.Hex("coverPlaceholder")) };
-        bool keepsUnder = under is not null && !ReferenceEquals(under, image);
+        bool keepsUnder = under is not null && image is not null && !ReferenceEquals(under, image);
         if (keepsUnder) content.Children.Add(new Image { Source = under, Stretch = Stretch.UniformToFill });
         Image? foreground = null;
         if (image is not null) { foreground = new Image { Source = image, Stretch = Stretch.UniformToFill }; content.Children.Add(foreground); }
-        else if (!keepsUnder) content.Children.Add(Icon("music", size * .34, look: Look));
+        else content.Children.Add(Icon("music", size * .34, look: Look));
         if (outlined) content.Children.Add(new Rectangle { Stroke = UI.Brush(Look.Hex("coverOutline")), StrokeThickness = 1, RadiusX = corner, RadiusY = corner, Margin = new Thickness(.5), IsHitTestVisible = false });
         content.Clip = new RectangleGeometry(new Rect(0, 0, size, size), corner, corner);
         var border = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(corner), Child = content };
         if (keepsUnder) border.Tag = foreground;
         return border;
+    }
+    // Takes away the picture a cover kept under its new one (Cover's `under`), once the new one has faded in.
+    internal static void DropUnder(Border cover)
+    {
+        if (cover.Tag is Image foreground && cover.Child is Grid content && content.Children.Count > 0 && content.Children[0] is Image under && !ReferenceEquals(under, foreground))
+            content.Children.Remove(under);
     }
     // The color taken from the cover, or the theme's equalizer color when there is no cover or it gives none.
     internal static Brush Accent(BitmapSource? source, PanelLook? look = null) => Accent(source, out _, look);
@@ -73,22 +79,27 @@ internal static class MusicVisuals
                 b += pixels[i] * w; g += pixels[i + 1] * w; r += pixels[i + 2] * w; weight += w;
             }
             if (weight == 0) return UI.Brush(Look.Hex("equalizer"));
-            r /= weight * 255; g /= weight * 255; b /= weight * 255;
-            double maxChannel = Math.Max(r, Math.Max(g, b)), minChannel = Math.Min(r, Math.Min(g, b));
-            double light = (maxChannel + minChannel) / 2, delta = maxChannel - minChannel;
-            double saturation = delta == 0 ? 0 : delta / (1 - Math.Abs(2 * light - 1));
-            double hue = delta == 0 ? 0 : maxChannel == r ? ((g - b) / delta + (g < b ? 6 : 0)) / 6
-                : maxChannel == g ? ((b - r) / delta + 2) / 6 : ((r - g) / delta + 4) / 6;
-            bool dark = Look.Current.IsDark;
-            saturation = Math.Max(.35, saturation); light = dark ? Math.Clamp(light, .62, .78) : Math.Clamp(light, .30, .42);
-            double chroma = (1 - Math.Abs(2 * light - 1)) * saturation, x = chroma * (1 - Math.Abs(hue * 6 % 2 - 1)), m = light - chroma / 2;
-            (r, g, b) = (hue * 6) switch
-            { < 1 => (chroma, x, 0d), < 2 => (x, chroma, 0d), < 3 => (0d, chroma, x), < 4 => (0d, x, chroma), < 5 => (x, 0d, chroma), _ => (chroma, 0d, x) };
-            r += m; g += m; b += m;
-            var accent = Look.Readable(Color.FromRgb((byte)(r * 255), (byte)(g * 255), (byte)(b * 255)));
+            var accent = Toned(r / (weight * 255), g / (weight * 255), b / (weight * 255), Look);
             var brush = new SolidColorBrush(accent); brush.Freeze(); cover = accent; return brush;
         }
         catch (Exception) { return UI.Brush(Look.Hex("equalizer")); }
+    }
+    // A picture's color (channels 0 to 1) made an accent of the panel: its hue kept, with enough saturation, and light enough on a
+    // dark panel or dark enough on a light one.
+    internal static Color Toned(double r, double g, double b, PanelLook Look)
+    {
+        double maxChannel = Math.Max(r, Math.Max(g, b)), minChannel = Math.Min(r, Math.Min(g, b));
+        double light = (maxChannel + minChannel) / 2, delta = maxChannel - minChannel;
+        double saturation = delta == 0 ? 0 : delta / (1 - Math.Abs(2 * light - 1));
+        double hue = delta == 0 ? 0 : maxChannel == r ? ((g - b) / delta + (g < b ? 6 : 0)) / 6
+            : maxChannel == g ? ((b - r) / delta + 2) / 6 : ((r - g) / delta + 4) / 6;
+        bool dark = Look.Current.IsDark;
+        saturation = Math.Max(.35, saturation); light = dark ? Math.Clamp(light, .62, .78) : Math.Clamp(light, .30, .42);
+        double chroma = (1 - Math.Abs(2 * light - 1)) * saturation, x = chroma * (1 - Math.Abs(hue * 6 % 2 - 1)), m = light - chroma / 2;
+        (r, g, b) = (hue * 6) switch
+        { < 1 => (chroma, x, 0d), < 2 => (x, chroma, 0d), < 3 => (0d, chroma, x), < 4 => (0d, x, chroma), < 5 => (x, 0d, chroma), _ => (chroma, 0d, x) };
+        r += m; g += m; b += m;
+        return Look.Readable(Color.FromRgb((byte)(r * 255), (byte)(g * 255), (byte)(b * 255)));
     }
     // Coordinates from the element's own width. A relative brush spans everything the element draws,
     // including rings scrolled out of view, so its fades would follow the content instead of the edges.
@@ -123,6 +134,10 @@ internal sealed class MusicEqualizer : FrameworkElement
     // does only moves its own rectangle in the retained drawing. The drawing is built again only for a new size, color or scale.
     private RectangleGeometry[]? _bars;
     private Brush? _barsColor;
+    // Whether the bars stand about the collapsed row's midline (CompactLine.Middle of their height) rather than the exact half of
+    // their height: the row's equalizer does, so the bars at rest are level with the rings and the figures beside them.
+    public bool OnRowLine { get; init; }
+    private double Middle(double height, double dpi) => OnRowLine ? CompactLine.Middle(height, dpi) : double.NaN;
     private void Redraw(bool force = false)
     {
         var size = RenderSize;
@@ -136,7 +151,7 @@ internal sealed class MusicEqualizer : FrameworkElement
             using var dc = _drawing.Open();
             for (int i = 0; i < count; i++)
             {
-                var (x, y, w, h) = EqualizerLayout.Bar(i, Bars, levels[i], size.Width, size.Height, BarWidth, dpi);
+                var (x, y, w, h) = EqualizerLayout.Bar(i, Bars, levels[i], size.Width, size.Height, BarWidth, dpi, Middle(size.Height, dpi));
                 _bars[i] = new RectangleGeometry(new Rect(x, y, w, h), radius, radius);
                 dc.DrawGeometry(Color, null, _bars[i]);
             }
@@ -144,7 +159,7 @@ internal sealed class MusicEqualizer : FrameworkElement
         }
         for (int i = 0; i < count; i++)
         {
-            var (x, y, w, h) = EqualizerLayout.Bar(i, Bars, levels[i], size.Width, size.Height, BarWidth, dpi);
+            var (x, y, w, h) = EqualizerLayout.Bar(i, Bars, levels[i], size.Width, size.Height, BarWidth, dpi, Middle(size.Height, dpi));
             var rect = new Rect(x, y, w, h);
             if (_bars[i].Rect != rect) _bars[i].Rect = rect;
         }
@@ -197,7 +212,7 @@ internal sealed class MusicMarquee : FrameworkElement
         set
         {
             if (_text == value) return;
-            _text = value; _scroll.Follow(value); ResetText(); AutomationProperties.SetName(this, value);
+            _text = value; if (_scroll.Follow(value) && _restFirst) { _restFirst = false; _scroll.Rest(); } ResetText(); AutomationProperties.SetName(this, value);
             // The collapsed row sizes the title's room to its text (TextWidth), so a new line places the row again.
             (VisualTreeHelper.GetParent(this) as UIElement)?.InvalidateArrange();
         }
@@ -242,7 +257,7 @@ internal sealed class MusicMarquee : FrameworkElement
             _backdrop = value;
             if (value is not { } color) return;
             _left.Color = _right.Color = Color.FromArgb(0, color.R, color.G, color.B);
-            _glyphs = new Glyphs(this); RenderOptions.SetClearTypeHint(_glyphs, ClearTypeHint.Enabled);
+            _glyphs = new Glyphs(this);
             AddVisualChild(_glyphs); ClipToBounds = true;
         }
     }
@@ -258,9 +273,9 @@ internal sealed class MusicMarquee : FrameworkElement
         {
             if (!value || _glyphs is not null) return;
             _inkFade = true;
-            // Text drawn with a gradient brush under a forced ClearType hint came out white whatever its color (seen on light
-            // themes with a gradient or glass), so here WPF chooses: grayscale for the fading text.
-            _glyphs = new Glyphs(this); RenderOptions.SetClearTypeHint(_glyphs, ClearTypeHint.Auto);
+            // No forced ClearType hint: text drawn with a gradient brush under one came out white whatever its color (seen on light
+            // themes with a gradient or glass), so WPF chooses, grayscale for the fading text.
+            _glyphs = new Glyphs(this);
             AddVisualChild(_glyphs); ClipToBounds = true;
         }
     }
@@ -295,11 +310,20 @@ internal sealed class MusicMarquee : FrameworkElement
     private const double SoftEdge = .35;
     // The left edge of each character of Text as the line is laid out, and the line's end (Edges).
     private double[]? _edges;
-    // The share of the line's color the words still to come are drawn in (KaraokeFaded).
+    // The share of the line's color the words still to come are drawn in.
     private const double FadedShare = .35;
-    // The faded color the words still to come are drawn in (KaraokeFaded), cached for the color it is.
-    private Brush? _karaokeFaded;
-    private Color? _karaokeColor;
+    // The sweep's edge (SweepBrush): a gradient from the line's color to the faded color, one SoftEdge wide, that pads both ways,
+    // so it lights everything behind it and fades everything ahead. It is drawn on the characters from the first one the edge
+    // touches to the line's end, and moved along the line by _sweepShift. Moving a brush the drawing already holds is passed
+    // to the compositor alone: the text is not laid out or drawn again on each frame, only when the first lit-up character
+    // changes, and only over a fading surface (InkFade), whose lit part keeps the ink brush with its fading ends.
+    private LinearGradientBrush? _sweepBrush;
+    private readonly TranslateTransform _sweepShift = new();
+    private Color? _sweepColor;
+    private double _sweepSoft = double.NaN;
+    // Where the line starts in the drawing and the first character drawn with the sweep's brush, as the last draw left them.
+    private double _drawnOrigin, _drawnScale = 1;
+    private int _drawnFirst = -1;
     // Every frame the window samples the player's continuous position and hands the target here. The drawn position eases
     // toward it with a first-order low-pass (KaraokeTracker in the reference): the time constant is a quarter of the word
     // being sung, bounded to 40-200 ms, so a coarse or jittering player report never jerks the highlight. A seek or a new
@@ -322,8 +346,45 @@ internal sealed class MusicMarquee : FrameworkElement
         double tau = sweep.Rate > 0 ? Math.Clamp(.25 / sweep.Rate, .04, .2) : .08;
         double eased = _sweep + (sweep.Sung - _sweep) * (1 - Math.Exp(-dt / tau));
         if (Math.Abs(eased - sweep.Sung) < .002) eased = sweep.Sung;
-        if (changed || eased != _sweep) { _sweep = eased; Painter.InvalidateVisual(); }
+        if (changed || eased != _sweep) { _sweep = eased; MoveSweep(); }
     }
+    // Carries the drawn sweep to _sweep: by moving its brush while the same characters take it, by drawing the line again otherwise.
+    private void MoveSweep()
+    {
+        int total = Text.Length;
+        if (!_faded || _formatted is null || _edges is not { } edges || edges.Length != total + 1 || _drawnFirst < 0) { Painter.InvalidateVisual(); return; }
+        var (first, from) = SweepAt(edges);
+        if (LitByInk && first != _drawnFirst) { Painter.InvalidateVisual(); return; }
+        PlaceSweep(from);
+    }
+    // The first character the sweep's edge touches (the line's length once it has passed the end) and where the edge starts,
+    // from the start of the line.
+    private (int First, double From) SweepAt(double[] edges)
+    {
+        int total = edges.Length - 1;
+        double sung = Math.Clamp(_sweep, 0, total), soft = SweepSoft;
+        int front = Math.Min((int)Math.Floor(sung), total - 1);
+        // Where the sweep stands: as far into the character being sung as it is sung. Over the line the edge moves a little
+        // further, from wholly before the first character to wholly past the last, so the line starts all faded and ends all lit.
+        double at = edges[front] + (sung - front) * (edges[front + 1] - edges[front]) + soft * (sung / total - .5);
+        double from = at - soft / 2;
+        int first = 0;
+        while (first < total && edges[first + 1] <= from) first++;
+        // A range may not cut a surrogate pair in two, or the pair is drawn as two broken halves.
+        if (first > 0 && first < total && char.IsLowSurrogate(Text[first])) first--;
+        return (first, from);
+    }
+    private double SweepSoft => Math.Max(1, FontSize * SoftEdge);
+    // Moves the edge to start at from, on whole device pixels: a smaller step is not seen and would only make the compositor
+    // draw the line again.
+    private void PlaceSweep(double from)
+    {
+        double x = Math.Round((_drawnOrigin + from) * _drawnScale) / _drawnScale;
+        if (_sweepShift.X != x) _sweepShift.X = x;
+    }
+    // Whether the part behind the edge is drawn in a brush of its own rather than the sweep's: the line must then be drawn
+    // again whenever the edge reaches another character.
+    private bool LitByInk => _ink is not null || Foreground is not SolidColorBrush;
     // origin: where the line starts in the drawing, which the sweep's gradient is placed by.
     private void ApplyKaraoke(FormattedText text, double origin)
     {
@@ -333,34 +394,24 @@ internal sealed class MusicMarquee : FrameworkElement
         {
             // The words went away (another line, or a preview that has none): the line takes its own color back, as the draw
             // before it left the fades of its sweep on the text the cache holds.
+            _drawnFirst = -1;
             if (!_faded) return;
             text.SetForegroundBrush(_ink ?? Foreground, 0, total); _faded = false;
             return;
         }
         _faded = true;
-        // How far the line is drawn sung, and how much of the character the sweep is on: the characters it has passed keep the
-        // line's color, those ahead of it are faded, so the line is legible in full while each lights up as it is sung. The base
-        // is re-applied first: the text held back by the cache still carries the fades of the draw before this one.
-        double sung = Math.Clamp(_sweep, 0, total);
+        // How far the line is drawn sung: the characters the sweep has passed keep the line's color, those ahead of it are
+        // faded, so the line is legible in full while each lights up as it is sung. The base is re-applied first: the text held
+        // back by the cache still carries the brushes of the draw before this one.
+        var (first, from) = SweepAt(Edges(text));
+        // With one brush for the whole line, the sweep's brush lights the part behind the edge too, so it covers the line from
+        // its start and the line is never drawn again while the sweep crosses it. The ink brush of a fading surface (or a
+        // foreground of more than one color) lights the characters before the edge instead.
+        if (!LitByInk) first = 0;
         text.SetForegroundBrush(_ink ?? Foreground, 0, total);
-        if (sung >= total) return;
-        var edges = Edges(text);
-        int front = Math.Min((int)Math.Floor(sung), total - 1);
-        double soft = Math.Max(1, FontSize * SoftEdge);
-        // Where the sweep stands: as far into the character being sung as it is sung. Over the line the edge moves a little
-        // further, from wholly before the first character to wholly past the last, so the line starts all faded and ends all lit.
-        double at = edges[front] + (sung - front) * (edges[front + 1] - edges[front]) + soft * (sung / total - .5);
-        double from = at - soft / 2, to = at + soft / 2;
-        // Only the characters under the edge take its gradient: behind them the line is lit, ahead of them faded. A range may
-        // not cut a surrogate pair in two, or the pair is drawn as two broken halves.
-        int first = 0;
-        while (first < total - 1 && edges[first + 1] <= from) first++;
-        int last = first;
-        while (last < total && edges[last] < to) last++;
-        if (first > 0 && char.IsLowSurrogate(Text[first])) first--;
-        if (last < total && char.IsLowSurrogate(Text[last])) last++;
-        if (last < total) text.SetForegroundBrush(KaraokeFaded, last, total - last);
-        if (last > first) text.SetForegroundBrush(SweepEdge(origin + from, origin + to), first, last - first);
+        if (first < total) text.SetForegroundBrush(SweepBrush, first, total - first);
+        _drawnOrigin = origin; _drawnFirst = first; _drawnScale = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        PlaceSweep(from);
     }
     // The left edge of each character of Text in the laid-out line (and the line's end last), from the start of the line. A
     // surrogate pair's halves split its width, as the sweep counts them as two characters. Kept until the text is laid out again.
@@ -386,24 +437,19 @@ internal sealed class MusicMarquee : FrameworkElement
     // The line's own color, which the lit part is drawn in: the ink brush's where it fades at the ends (InkFade), the
     // foreground's otherwise.
     private Color InkColor => (_ink as SolidColorBrush)?.Color ?? (Foreground as SolidColorBrush)?.Color ?? Colors.White;
-    // The sweep's edge from from to to in the drawing: the line's color before it, the faded color after it.
-    private Brush SweepEdge(double from, double to)
-    {
-        var color = InkColor;
-        var brush = new LinearGradientBrush(new GradientStopCollection { new(color, 0), new(FadedColor(color), 1) },
-            new Point(from, 0), new Point(to, 0)) { MappingMode = BrushMappingMode.Absolute };
-        brush.Freeze();
-        return brush;
-    }
-    private Brush KaraokeFaded
+    // The sweep's edge, one SoftEdge wide from where _sweepShift puts it: the line's color before it, the faded color after it.
+    // It is left unfrozen, so moving it reaches the drawing that holds it; made again for another color or font size.
+    private Brush SweepBrush
     {
         get
         {
-            Color color = FadedColor(InkColor);
-            if (_karaokeColor == color && _karaokeFaded is not null) return _karaokeFaded;
-            var faded = new SolidColorBrush(color); faded.Freeze();
-            _karaokeFaded = faded; _karaokeColor = color;
-            return faded;
+            Color color = InkColor;
+            double soft = SweepSoft;
+            if (_sweepBrush is not null && _sweepColor == color && _sweepSoft == soft) return _sweepBrush;
+            _sweepBrush = new LinearGradientBrush(new GradientStopCollection { new(color, 0), new(FadedColor(color), 1) },
+                new Point(0, 0), new Point(soft, 0)) { MappingMode = BrushMappingMode.Absolute, Transform = _sweepShift };
+            _sweepColor = color; _sweepSoft = soft;
+            return _sweepBrush;
         }
     }
     // The color the words still to come are drawn in: the line's color at FadedShare, or under high contrast the system's gray
@@ -436,7 +482,7 @@ internal sealed class MusicMarquee : FrameworkElement
     }
     public void SetScrolling(bool enabled) { _scrolling = enabled; UpdateAnimation(); }
     // A new size or scale keeps the line's place (MarqueeScroll); only a new line starts it again.
-    private void ResetText() { _formatted = null; _faded = false; _sweepReady = false; Painter.InvalidateVisual(); }
+    private void ResetText() { _formatted = null; _faded = false; _drawnFirst = -1; _sweepReady = false; Painter.InvalidateVisual(); }
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     { base.OnDpiChanged(oldDpi, newDpi); ResetText(); }
     private double EdgeStop => _fadeWidth > 0 ? Math.Min(.5, EdgeWidth / _fadeWidth) : 0;
@@ -446,6 +492,17 @@ internal sealed class MusicMarquee : FrameworkElement
     // when that changes, so the window can move the bars on those frames.
     public bool IsGliding => _hooked;
     public event Action<bool>? Gliding;
+    // With Laps set (a collapsed row's line of its own, such as the planner's), the line scrolls MarqueeScroll.Laps whole cycles and
+    // then rests at its start until the text changes or Replay is called; Rested starts it there. A line handed a Scroll keeps that
+    // scroll's own limit.
+    public bool Laps { get => _scroll.Limited; init { if (_sharedScroll) return; _scroll = new MarqueeScroll { Limited = value }; _scroll.Follow(_text); } }
+    public bool Rested { get => _scroll.Rested; init { _restFirst = value; if (value && _text.Length > 0) { _scroll.Rest(); _restFirst = false; } } }
+    private bool _restFirst;
+    // Raised once the laps are done, so the window can keep the text resting when the row is built again.
+    public event Action? Finished;
+    // Where the text's baseline lies below the element's top, on a whole device pixel: the collapsed row's lines stand on the
+    // row's baseline (CompactLine), level with the figures beside it. Without one the line box is centred in the height.
+    public double? Baseline { get; init; }
     private void SetHooked(bool hooked)
     {
         if (_hooked == hooked) return;
@@ -493,7 +550,7 @@ internal sealed class MusicMarquee : FrameworkElement
         _scroll.Advance(Motion.FrameTime, _overflow, Speed);
         Apply();
         // Its laps done, the line lets go of the clock for good (UpdateAnimation no longer runs it) until it is replayed or changes.
-        if (_scroll.Rested) { UpdateAnimation(); return false; }
+        if (_scroll.Rested) { UpdateAnimation(); Finished?.Invoke(); return false; }
         double rest = _scroll.RestLeft;
         if (rest <= RestWake + .15) return true;
         _scroll.Wait();
@@ -562,7 +619,7 @@ internal sealed class MusicMarquee : FrameworkElement
         dc.PushTransform(_shift);
         double x = overflow == 0 && CenterWhenFits ? Snap((size.Width - text.Width) / 2) : 0;
         ApplyKaraoke(text, x);
-        dc.DrawText(text, new Point(x, Snap((size.Height - text.Height) / 2 + text.Baseline) - text.Baseline));
+        dc.DrawText(text, new Point(x, (Baseline ?? Snap((size.Height - text.Height) / 2 + text.Baseline)) - text.Baseline));
         dc.Pop();
         if (_glyphs is null) dc.Pop(); else if (_fade is not null) dc.DrawRectangle(_fade, null, new Rect(size));
         UpdateAnimation();
@@ -801,10 +858,10 @@ internal sealed class QuotaCarousel : GlideCarousel
         for (int i = 0; i < items.Count; i++)
         {
             var ring = Ring(items[i], size, thickness, rowScale, Look);
-            // Keep the row's centre even when an odd diameter leaves a half-DIP above and below it.
-            // Centring a separate, rounded-height carousel moved the rings half a pixel off the readings.
+            // Centred on the row's midline (CompactLine), as the dials and the devices' rings are, off the layout's rounding: a ring
+            // with an odd number of pixels across then keeps half a pixel above and below it rather than a whole one on one side.
             ring.UseLayoutRounding = false;
-            Canvas.SetTop(ring, (Height - size) / 2);
+            Canvas.SetTop(ring, CompactLine.Middle(Height, dpi) - size / 2);
             Canvas.SetLeft(ring, i * step); strip.Children.Add(ring);
         }
         ToolTip = string.Join("\n", items.Select(i => i.Tip));

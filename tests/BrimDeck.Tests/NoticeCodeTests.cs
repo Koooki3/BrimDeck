@@ -3,8 +3,7 @@ using BrimDeck.Core;
 using BrimDeck.Core.Notices;
 
 // Verification codes in notices (N5): what is recognised and what is not (Chinese and English), where the code stands, the mask,
-// a text built to make the patterns slow, the setting, what the history keeps, and when the clipboard is emptied. Fixed clocks and
-// a clipboard that is a variable.
+// a text built to make the patterns slow, the setting and what the history keeps.
 internal static class NoticeCodeTests
 {
     public static void Run(string root, Action<string, bool> check)
@@ -15,11 +14,11 @@ internal static class NoticeCodeTests
         {
             Recognised(check);
             Rejected(check);
+            Corpus(check);
             Spans(check);
             Words(check);
             Adversarial(check);
             Setting(root, check);
-            Guard(check);
         }
         finally { Loc.Use(language); }
     }
@@ -56,6 +55,7 @@ internal static class NoticeCodeTests
         ("", "[Apple] Your Apple ID Code is: 482 913. Don't share it with anyone.", "482 913"),
         ("", "Your PIN code is 739104", "739104"),
         ("", "PIN: 7391", "7391"),
+        ("", "Your PIN is 7391", "7391"),
         ("", "Your verification code is QXTRPA.", "QXTRPA"),
         ("", "验证码为：AbCdEf。", "AbCdEf"),
         ("Sign-in", "One-time code:\nQXTRPA\nExpires in 5 minutes.", "QXTRPA"),
@@ -102,8 +102,6 @@ internal static class NoticeCodeTests
         ("", "Verification code: QXTRPA@example.com"),
         ("", "Your promo code: SUMMER"),
         ("", "Please verify your email and click CONTINUE."),
-        // Below the threshold on purpose: a four-digit number said only with "is" is not shown as a code.
-        ("", "Your PIN is 7391"),
         ("", ""),
         ("", "Hello, how are you today?"),
     ];
@@ -116,9 +114,11 @@ internal static class NoticeCodeTests
             && Positive.Any(c => Cjk(c.Body)) && Positive.Any(c => Ascii(c.Body)) && Negative.Any(c => Cjk(c.Body)) && Negative.Any(c => Ascii(c.Body)));
         var missed = Positive.Where(c => VerificationCode.Find(c.Title, c.Body)?.Code != c.Code).Select(c => c.Title + " | " + c.Body).ToList();
         check("Every code in the positive table is found" + (missed.Count > 0 ? ": " + string.Join(" || ", missed) : ""), missed.Count == 0);
-        check("A code written in groups is pasted together, one with letters keeps its hyphen",
+        check("A code written in groups is pasted together, one with letters keeps its hyphen, a capital prefix before digits is left out",
             VerificationCode.Find("", "您的验证码为 123 456")?.CopyText == "123456" && VerificationCode.Find("验证码 K7Q2-9XMP", "")?.CopyText == "K7Q2-9XMP"
-            && VerificationCode.Find("", "验证码：834921")?.CopyText == "834921");
+            && VerificationCode.Find("", "验证码：834921")?.CopyText == "834921"
+            && VerificationCode.Find("", "G-583920 is your Google verification code.") is { Code: "G-583920", CopyText: "583920" }
+            && VerificationCode.Find("", "Your access code is 5 0 2 9 1 8.")?.CopyText == "502918");
         var again = VerificationCode.Find("", "您的验证码是：834921，请勿泄露");
         check("Reading the same words twice gives the same answer", again == VerificationCode.Find("", "您的验证码是：834921，请勿泄露") && again is not null);
     }
@@ -130,6 +130,17 @@ internal static class NoticeCodeTests
         check("Null words are no words", VerificationCode.Find(null, null) is null);
         check("Two different letter codes are not guessed between", VerificationCode.Find("", "Verification code: QXTRPA\nSecurity code: JZKWRT") is null);
         check("The same letter code twice is that code", VerificationCode.Find("", "Verification code: QXTRPA\nSecurity code: QXTRPA")?.Code == "QXTRPA");
+    }
+
+    // The larger set (NoticeCodeCorpus): every code found as written, nothing found where there is none.
+    private static void Corpus(Action<string, bool> check)
+    {
+        var cases = NoticeCodeCorpus.Cases;
+        var missed = cases.Where(c => c.Code is not null && VerificationCode.Find(c.Title, c.Body)?.Code != c.Code).Select(c => c.Title + " | " + c.Body).ToList();
+        var wrong = cases.Where(c => c.Code is null && VerificationCode.Find(c.Title, c.Body) is not null).Select(c => c.Title + " | " + c.Body).ToList();
+        check("The larger set holds a hundred cases, with and without codes", cases.Length >= 100 && cases.Count(c => c.Code is null) >= 40);
+        check("Every code in the larger set is found" + (missed.Count > 0 ? ": " + string.Join(" || ", missed) : ""), missed.Count == 0);
+        check("Nothing in the larger set without a code is taken for one" + (wrong.Count > 0 ? ": " + string.Join(" || ", wrong) : ""), wrong.Count == 0);
     }
 
     private static void Spans(Action<string, bool> check)
@@ -174,12 +185,11 @@ internal static class NoticeCodeTests
         check("A notice read back from the history has no code left to copy", NoticeCodes.Words(saved, true) is { HasCode: false });
 
         var window = Note("银行", "您的验证码是：482913");
-        check("The island line hides the code at every level that shows words",
-            NoticeText.Presented(window, NoticePrivacy.Full, CodeMask.Dots).Summary == "您的验证码是：••••••"
-            && NoticeText.Presented(window, NoticePrivacy.Full).Summary == "您的验证码是：482913"
-            && NoticeText.Presented(Note("验证码 482913", ""), NoticePrivacy.TitleOnly, CodeMask.Dots).Title == "验证码 ••••••"
-            && NoticeText.Presented(window, NoticePrivacy.AppOnly, CodeMask.Dots) == NoticeText.Presented(window, NoticePrivacy.AppOnly));
-        check("The spoken line has no dots", !NoticeText.Presented(window, NoticePrivacy.Full, CodeMask.Spoken).Summary.Contains('•') && !NoticeText.Presented(window, NoticePrivacy.Full, CodeMask.Spoken).Summary.Contains("482913"));
+        check("The island line hides the code in the title and the summary",
+            NoticeText.Presented(window, CodeMask.Dots).Summary == "您的验证码是：••••••"
+            && NoticeText.Presented(window).Summary == "您的验证码是：482913"
+            && NoticeText.Presented(Note("验证码 482913", ""), CodeMask.Dots).Title == "验证码 ••••••");
+        check("The spoken line has no dots", !NoticeText.Presented(window, CodeMask.Spoken).Summary.Contains('•') && !NoticeText.Presented(window, CodeMask.Spoken).Summary.Contains("482913"));
     }
 
     private static void Adversarial(Action<string, bool> check)
@@ -215,62 +225,20 @@ internal static class NoticeCodeTests
 
     private static void Setting(string root, Action<string, bool> check)
     {
-        check("Recognising codes is off by default", !new DeckSettings().NoticeCodes);
+        check("Recognising codes is on by default, hiding them off", new DeckSettings().NoticeCodeCopy && !new DeckSettings().NoticeCodes && !new DeckSettings().CodesHidden);
+        check("Codes are hidden only while they are recognised too",
+            new DeckSettings { NoticeCodes = true }.CodesHidden && !new DeckSettings { NoticeCodes = true, NoticeCodeCopy = false }.CodesHidden);
         var store = new SettingsStore(Path.Combine(root, "notice-code-settings"), "1.2.0");
-        check("An older settings file reads with codes off", !store.Load().NoticeCodes);
-        store.Save(new DeckSettings { NoticesEnabled = true, NoticeCodes = true });
+        check("An older settings file reads with codes recognised and not hidden", store.Load() is { NoticeCodeCopy: true, NoticeCodes: false });
+        var notice = new Notice { Title = "GitHub", Body = "你的验证码是 482913，10 分钟内有效。" };
+        check("The code to copy is found while the words are shown as they are", NoticeCodes.Code(notice, true)?.CopyText == "482913" && NoticeCodes.Words(notice, false).Body == notice.Body);
+        check("Recognising switched off offers no code", NoticeCodes.Code(notice, false) is null);
+        store.Save(new DeckSettings { NoticeIsland = true, NoticeCodeCopy = false });
+        check("Recognising switched off stays off", !store.Load().NoticeCodeCopy);
+        store.Save(new DeckSettings { NoticeIsland = true, NoticeCodes = true });
         var back = store.Load();
         check("The setting survives saving and loading and copying", back.NoticeCodes && back.Copy().NoticeCodes && System.Text.Json.JsonDocument.Parse(File.ReadAllText(store.FilePath)).RootElement.GetProperty("NoticeCodes").GetBoolean());
-        store.Save(new DeckSettings { NoticesEnabled = true, NoticeCodes = false });
+        store.Save(new DeckSettings { NoticeIsland = true, NoticeCodes = false });
         check("Switched off again, it stays off", !store.Load().NoticeCodes);
-    }
-
-    // The clipboard as a variable.
-    private sealed class FakeClipboard : ICodeClipboard
-    {
-        public string? Text; public int BusyReads, BusyClears, Clears;
-        public bool TryRead(out string? text) { text = Text; if (BusyReads > 0) { BusyReads--; return false; } return true; }
-        public bool TryClear() { if (BusyClears > 0) { BusyClears--; return false; } Text = null; Clears++; return true; }
-    }
-
-    private static void Guard(Action<string, bool> check)
-    {
-        var now = new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero);
-        var board = new FakeClipboard();
-        var guard = new CodeClipboardGuard(() => now, board);
-        check("The wait is sixty seconds", CodeClipboardGuard.ClearAfter == TimeSpan.FromSeconds(60));
-        check("Before anything was copied the guard does nothing", guard.Tick() == CodeClearResult.Idle && !guard.Armed);
-        board.Text = "834921"; guard.Arm("834921");
-        check("It waits out the time", guard.Tick() == CodeClearResult.Waiting && guard.Due == now.AddSeconds(60));
-        now = now.AddMilliseconds(59_900);
-        check("Not a moment early", guard.Tick() == CodeClearResult.Waiting && board.Text == "834921");
-        now = now.AddMilliseconds(100);
-        check("At sixty seconds a clipboard still holding the code is emptied", guard.Tick() == CodeClearResult.Cleared && board.Text is null && board.Clears == 1 && !guard.Armed);
-        check("Then it is done", guard.Tick() == CodeClearResult.Idle && board.Clears == 1);
-
-        board.Text = "834921"; guard.Arm("834921"); board.Text = "something else the user copied"; now = now.AddSeconds(61);
-        check("A clipboard holding anything else is left alone", guard.Tick() == CodeClearResult.Kept && board.Text == "something else the user copied" && board.Clears == 1 && !guard.Armed);
-
-        board.Text = "834921"; guard.Arm("834921"); now = now.AddSeconds(30); guard.Arm("111222"); board.Text = "111222"; now = now.AddSeconds(31);
-        check("A second copy restarts the time and replaces the first code", guard.Tick() == CodeClearResult.Waiting && board.Text == "111222");
-        now = now.AddSeconds(30);
-        check("The second code is the one cleared", guard.Tick() == CodeClearResult.Cleared && board.Text is null);
-
-        board.Text = "834921\n"; guard.Arm("834921"); now = now.AddSeconds(60);
-        check("The text must match exactly, not nearly", guard.Tick() == CodeClearResult.Kept && board.Text == "834921\n");
-        board.Text = null; guard.Arm("834921"); now = now.AddSeconds(60);
-        check("An empty clipboard is left as it is", guard.Tick() == CodeClearResult.Kept && board.Clears == 2);
-
-        board.Text = "834921"; board.BusyReads = 2; guard.Arm("834921"); now = now.AddSeconds(60);
-        check("A busy clipboard is asked again, and then cleared", guard.Tick() == CodeClearResult.Retry && guard.Tick() == CodeClearResult.Retry && guard.Tick() == CodeClearResult.Cleared && board.Text is null);
-        board.Text = "834921"; board.BusyClears = 1; guard.Arm("834921"); now = now.AddSeconds(60);
-        check("A clipboard that refuses to be emptied is asked again", guard.Tick() == CodeClearResult.Retry && guard.Tick() == CodeClearResult.Cleared);
-        board.Text = "834921"; board.BusyReads = 100; guard.Arm("834921"); now = now.AddSeconds(60);
-        int tries = 0; CodeClearResult last;
-        do { last = guard.Tick(); tries++; } while (last == CodeClearResult.Retry && tries < 50);
-        check("A clipboard that stays busy is given up after a few tries, the code left where it is", last == CodeClearResult.Kept && tries == CodeClipboardGuard.MaxBusy && board.Text == "834921" && !guard.Armed);
-        board.Text = "834921"; board.BusyReads = 0; guard.Arm("834921"); guard.Disarm(); now = now.AddSeconds(120);
-        check("A disarmed guard never clears", guard.Tick() == CodeClearResult.Idle && board.Text == "834921");
-        guard.Arm(""); check("An empty code arms nothing", !guard.Armed);
     }
 }

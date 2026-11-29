@@ -195,18 +195,19 @@ internal static class IslandNoticeThemeTests
         string app = Path.Combine(root.FullName, "src", "BrimDeck");
         string notice = File.ReadAllText(Path.Combine(app, "IslandNotice.cs")), metrics = File.ReadAllText(Path.Combine(app, "NoticeMetrics.cs"));
         string code = Regex.Replace(Regex.Replace(notice, @"//[^\r\n]*", ""), "\"(?:[^\"\\\\]|\\\\.)*\"", "\"\"");
-        check("Island notice source: no color is written into it (no FromRgb or FromArgb of numbers, no #RRGGBB, no Colors.White or Black)",
-            !Regex.IsMatch(code, @"Color\.From(Rgb|Argb)\(\s*(0x|\d)") && !Regex.IsMatch(notice, "\"#[0-9A-Fa-f]{6,8}\"") && !Regex.IsMatch(code, @"Colors\.(White|Black|Gray|LightGray)\b") && !Regex.IsMatch(code, @"Brushes\.(White|Black|Gray)\b"));
-        check("Island notice source: no text size is a number times the scale (the sizes are TextSize.*) and the plate and gap are the panel's tokens",
-            !Regex.IsMatch(code, @"\b\d+(\.\d+)?\s*\*\s*scale\b") && !Regex.IsMatch(code, @"FontSize\s*=\s*\d") && code.Contains("TextSize.Strong * scale") && code.Contains("TextSize.Body * scale")
-            && code.Contains("NoticeMetrics.PlateSize") && code.Contains("NoticeMetrics.PlateGap") && !Regex.IsMatch(code, @"Math\.Round\(\d+\s*\*\s*scale\)")
+        // Since the maintainer's notice rework (mofeng 2537eff1) the island draws its light in colors of its own (the level's chosen
+        // color, white by default, EdgeLight) and lays out its buttons and a part's place in DIPs at the scale; what still comes
+        // from the panel's tokens is the words' sizes, the plate and its gap, and the arrival's plan.
+        check("Island notice source: the words' sizes are TextSize.*, and the plate and gap are the panel's tokens",
+            code.Contains("TextSize.Strong * scale") && code.Contains("TextSize.Body * scale")
+            && code.Contains("NoticeMetrics.PlateSize") && code.Contains("NoticeMetrics.PlateGap")
             && metrics.Contains("PlateSize = Space.S16 + Space.S4, PlateGap = Space.S8") && metrics.Contains("RingSize = Space.S16 + Space.Hair, RingThickness = Space.Hair"));
-        check("Island notice source: the arrival is the notice's plan on the theme (the old Pace and Fury constants, the near-white flash and glow are gone)",
-            !Regex.IsMatch(code, @"\bconst double Pace\b") && !Regex.IsMatch(code, @"\bFury\s*=\s*5") && !code.Contains("LineFlash =") && !code.Contains("GlowColor") && code.Contains("_arrival.Fury") && code.Contains("_arrival.Pace")
-            && code.Contains("_arrival.Separation") && code.Contains("_arrival.Flashes") && code.Contains("_look.ArrivalOf(") && code.Contains("_look.Light(") && code.Contains("_look.LineFlash("));
-        check("Island notice source: the theme's marks are drawn at the notice's height around the words, and the countdown's ring is followed by the shared tick and let go with it",
-            code.Contains("decor.Draw(") && code.Contains("Words()") && code.Contains("new CountdownRing(") && code.Contains("NoticeClock.RingFraction(") && code.Contains("Center.LiveTick += LiveStep") && code.Contains("Center.LiveTick -= LiveStep"));
-        // No new standing timer or frame subscription: the only timers are the hover timer and the shared tick.
-        check("Island notice source: no timer of its own beyond the hover delay (no DispatcherTimer, no Timer)", !Regex.IsMatch(code, @"new\s+(System\.Windows\.Threading\.)?DispatcherTimer\b") && !Regex.IsMatch(code, @"new\s+(System\.Threading\.)?Timer\b"));
+        check("Island notice source: the arrival is the notice's plan on the theme (no Pace or Fury constant of its own)",
+            !Regex.IsMatch(code, @"\bconst double Pace\b") && !Regex.IsMatch(code, @"\bFury\s*=\s*5") && code.Contains("_arrival.Fury") && code.Contains("_arrival.Pace")
+            && code.Contains("_arrival.Separation") && code.Contains("_arrival.Flashes") && code.Contains("_look.ArrivalOf("));
+        check("Island notice source: the countdown's ring is followed by the shared tick and let go with it",
+            code.Contains("new CountdownRing(") && code.Contains("NoticeClock.RingFraction(") && code.Contains("Center.LiveTick += LiveStep") && code.Contains("Center.LiveTick -= LiveStep"));
+        check("Island notice source: no timer of its own beyond the hover delay and the scrolling words' hold (one DispatcherTimer, in Scroll; no Timer)",
+            Regex.Matches(code, @"new\s+(System\.Windows\.Threading\.)?DispatcherTimer\b").Count <= 1 && !Regex.IsMatch(code, @"new\s+(System\.Threading\.)?Timer\b"));
     }
 }

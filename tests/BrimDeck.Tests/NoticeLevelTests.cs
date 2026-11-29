@@ -3,7 +3,7 @@ using BrimDeck.Core;
 using BrimDeck.Core.Notices;
 using BrimDeck.Protocol;
 
-// Notice levels, alignment, showing on every screen, and what the protocol and brim-notify carry of them.
+// Notice levels, alignment, and what the protocol and brim-notify carry of them.
 internal static class NoticeLevelTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 17, 12, 0, 0, TimeSpan.Zero);
@@ -12,7 +12,6 @@ internal static class NoticeLevelTests
     {
         Resolve(check);
         Hub(check);
-        Screens(check);
         Look(check);
         SettingsValues(root, check);
         Wire(check);
@@ -22,22 +21,18 @@ internal static class NoticeLevelTests
     private static Notice Made(NoticeCategory category = NoticeCategory.Message, NoticePriority priority = NoticePriority.Normal, NoticeLevel level = NoticeLevel.Auto,
         bool call = false, NoticeTiming? timing = null) => new() { AppKey = "windows:Chat", Title = "t", Category = category, Priority = priority, Level = level, Call = call, Timing = timing };
 
-    private static NoticeLevel Of(Notice notice, NoticeAppRule? rule = null, NoticeLevel fallback = NoticeLevel.Glow) => NoticeLevels.Resolve(notice, rule, fallback, T0);
+    private static NoticeLevel Of(Notice notice, NoticeAppRule? rule = null) => NoticeLevels.Resolve(notice, rule, T0);
 
     private static void Resolve(Action<string, bool> check)
     {
-        check("Level: an ordinary message takes the default level, one of Plain, Glow and Lively", Of(Made()) == NoticeLevel.Glow && Of(Made(), fallback: NoticeLevel.Lively) == NoticeLevel.Lively
-            && Of(Made(), fallback: NoticeLevel.Plain) == NoticeLevel.Plain && Of(Made(), fallback: NoticeLevel.Persistent) == NoticeLevel.Glow && Of(Made(), fallback: NoticeLevel.Silent) == NoticeLevel.Glow
-            && Of(Made(), fallback: NoticeLevel.Auto) == NoticeLevel.Glow);
-        check("Level: high priority, errors, warnings, tasks and results are lively", Of(Made(priority: NoticePriority.High), fallback: NoticeLevel.Plain) == NoticeLevel.Lively
-            && new[] { NoticeCategory.Error, NoticeCategory.Warning, NoticeCategory.Task, NoticeCategory.Success }.All(category => Of(Made(category), fallback: NoticeLevel.Plain) == NoticeLevel.Lively));
-        check("Level: low priority and plain information are plain", Of(Made(priority: NoticePriority.Low), fallback: NoticeLevel.Lively) == NoticeLevel.Plain
-            && Of(Made(NoticeCategory.Info), fallback: NoticeLevel.Lively) == NoticeLevel.Plain && Of(Made(NoticeCategory.Info, NoticePriority.High)) == NoticeLevel.Lively);
-        check("Level: the sender's level comes before the category and the default", Of(Made(NoticeCategory.Info, level: NoticeLevel.Lively)) == NoticeLevel.Lively
+        check("Level: an ordinary message flashes (level 2)", Of(Made()) == NoticeLevel.Glow);
+        check("Level: the category and the priority do not change the level", Of(Made(priority: NoticePriority.High)) == NoticeLevel.Glow
+            && new[] { NoticeCategory.Error, NoticeCategory.Warning, NoticeCategory.Task, NoticeCategory.Success, NoticeCategory.Info }.All(category => Of(Made(category)) == NoticeLevel.Glow));
+        check("Level: the sender's level is kept (the older Lively is level 2)", Of(Made(NoticeCategory.Info, level: NoticeLevel.Lively)) == NoticeLevel.Glow
             && Of(Made(NoticeCategory.Error, level: NoticeLevel.Plain)) == NoticeLevel.Plain && Of(Made(level: NoticeLevel.Silent)) == NoticeLevel.Silent
-            && Of(Made(level: NoticeLevel.Glow), fallback: NoticeLevel.Lively) == NoticeLevel.Glow && Of(Made(level: NoticeLevel.Persistent)) == NoticeLevel.Persistent);
-        check("Level: a call, a ringing alarm, a countdown that ended and an event's reminder stay until handled, whatever the sender asked",
-            Of(Made(call: true, priority: NoticePriority.High)) == NoticeLevel.Persistent
+            && Of(Made(level: NoticeLevel.Glow)) == NoticeLevel.Glow && Of(Made(level: NoticeLevel.Persistent)) == NoticeLevel.Persistent);
+        check("Level: a call, a ringing alarm, a countdown that ended and an event's reminder stay until handled, whatever the sender asked or its priority",
+            Of(Made(call: true, priority: NoticePriority.High)) == NoticeLevel.Persistent && Of(Made(call: true, priority: NoticePriority.Low)) == NoticeLevel.Persistent
             && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Alarm }, level: NoticeLevel.Plain)) == NoticeLevel.Persistent
             && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Countdown, Native = true, Stage = 1 }, level: NoticeLevel.Silent)) == NoticeLevel.Persistent
             && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Event })) == NoticeLevel.Persistent);
@@ -45,19 +40,26 @@ internal static class NoticeLevelTests
             Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Countdown, Native = true, EndsAt = T0.AddMinutes(5) })) == NoticeLevel.Glow
             && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Stopwatch, Native = true, StartsAt = T0 })) == NoticeLevel.Glow
             && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Mail })) == NoticeLevel.Glow);
-        check("Level: a call or an alarm of an application set to low priority does not stay", Of(Made(call: true, priority: NoticePriority.Low)) == NoticeLevel.Plain
-            && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Alarm }, priority: NoticePriority.Low)) == NoticeLevel.Plain);
-        var plain = new NoticeAppRule { Key = "windows:Chat", Level = NoticeLevel.Plain };
-        check("Level: the user's level for the application comes first", Of(Made(call: true, priority: NoticePriority.High), plain) == NoticeLevel.Plain
-            && Of(Made(level: NoticeLevel.Persistent), plain) == NoticeLevel.Plain && Of(Made(NoticeCategory.Error), new NoticeAppRule { Level = NoticeLevel.Silent }) == NoticeLevel.Silent
-            && Of(Made(NoticeCategory.Info), new NoticeAppRule { Level = NoticeLevel.Lively }) == NoticeLevel.Lively && Of(Made(level: NoticeLevel.Silent), new NoticeAppRule { Level = NoticeLevel.Glow }) == NoticeLevel.Glow);
-        check("Level: a rule without a level, or with one that is not the user's to choose, decides nothing", Of(Made(NoticeCategory.Error), new NoticeAppRule()) == NoticeLevel.Lively
-            && Of(Made(), new NoticeAppRule { Level = NoticeLevel.Persistent }) == NoticeLevel.Glow && new NoticeAppRule().Level == NoticeLevel.Auto);
+        check("Level: a level left in an application's rule from before decides nothing", Of(Made(), new NoticeAppRule { Level = NoticeLevel.Plain }) == NoticeLevel.Glow
+            && Of(Made(), new NoticeAppRule { Level = NoticeLevel.Persistent }) == NoticeLevel.Glow && Of(Made(level: NoticeLevel.Plain), new NoticeAppRule { Level = NoticeLevel.Persistent }) == NoticeLevel.Plain);
+        check("Level: an application set to list only keeps even its calls and alarms off the island", Of(Made(call: true), new NoticeAppRule { Level = NoticeLevel.Silent }) == NoticeLevel.Silent
+            && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Alarm }), new NoticeAppRule { Level = NoticeLevel.Silent }) == NoticeLevel.Silent);
+        check("Level: a rule without a level decides nothing", Of(Made(NoticeCategory.Error), new NoticeAppRule()) == NoticeLevel.Glow && new NoticeAppRule().Level == NoticeLevel.Auto);
         var gone = Made(level: NoticeLevel.Persistent); gone.SourcePresent = false;
         var endedCall = Made(call: true); endedCall.SourcePresent = false;
-        check("Level: with nothing left to handle (gone from its source, its time stopped) a notice no longer stays", Of(gone) == NoticeLevel.Lively && Of(endedCall) == NoticeLevel.Lively
-            && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Stopwatch, Native = true, Stopped = true }, level: NoticeLevel.Persistent)) == NoticeLevel.Lively
+        check("Level: with nothing left to handle (gone from its source, its time stopped) a notice no longer stays", Of(gone) == NoticeLevel.Glow && Of(endedCall) == NoticeLevel.Glow
+            && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Stopwatch, Native = true, Stopped = true }, level: NoticeLevel.Persistent)) == NoticeLevel.Glow
             && Of(Made(timing: new NoticeTiming { Kind = NoticeTimeKind.Alarm, Stopped = true })) == NoticeLevel.Glow);
+        var settings = new NoticeLevelStyles();
+        var own = new NoticeAppRule { Styles = new() { Flash = new() { Seconds = 12 } } };
+        check("Look: an application's own looks come before the settings'; Lively is level 2's look", NoticeLevelStyles.Of(NoticeLevel.Glow, own, settings).Seconds == 12
+            && NoticeLevelStyles.Of(NoticeLevel.Glow, null, settings) == settings.Flash && NoticeLevelStyles.Of(NoticeLevel.Lively, null, settings) == settings.Flash
+            && NoticeLevelStyles.Of(NoticeLevel.Plain, new NoticeAppRule(), settings) == settings.Text && NoticeLevelStyles.Of(NoticeLevel.Persistent, null, settings) == settings.Stay);
+        var chat = new NoticeAppRule { Styles = new() { Call = new() { Color = "#5DC98C" } } };
+        check("Look: a call that stays shows with the application's call look, else level 3's; a call no longer staying shows as its level",
+            NoticeLevelStyles.Of(NoticeLevel.Persistent, chat, settings, call: true) == chat.Styles.Call && NoticeLevelStyles.Of(NoticeLevel.Persistent, chat, settings) == chat.Styles.Stay
+            && NoticeLevelStyles.Of(NoticeLevel.Persistent, null, settings, call: true) == settings.Stay && NoticeLevelStyles.Of(NoticeLevel.Glow, chat, settings, call: true) == chat.Styles.Flash
+            && chat.Copy().Styles!.Call is { Color: "#5DC98C" } copied && copied != chat.Styles.Call);
 
         // An application's alarms count together toward the urgent limit, whatever their titles.
         var coordinator = new AttentionCoordinator();
@@ -87,7 +89,7 @@ internal static class NoticeLevelTests
         var quiet = hub.Receive(new NoticeInput { Origin = NoticeOrigin.Windows, AppKey = "windows:Quiet", AppName = "Quiet", InstanceKey = "q", Title = "Hi", Call = true }, T0);
         check("Hub: the Silent level for an application shows as Muted does, also for its calls", quiet.Receipt == NoticeReceipt.Accepted && !quiet.Present);
         rules["cli:deploy"] = new NoticeAppRule { Key = "cli:deploy", Level = NoticeLevel.Lively };
-        check("Hub: the user's level for the application comes before a sender's silent", hub.Receive(Cli("s2", level: NoticeLevel.Silent), T0).Present);
+        check("Hub: a level left in the application's rule from before does not override a sender's silent", !hub.Receive(Cli("s2", level: NoticeLevel.Silent), T0).Present);
         rules.Remove("cli:deploy");
 
         var stay = hub.Receive(Cli("p1", "job", NoticeLevel.Persistent, NoticeAlign.Right), T0);
@@ -99,7 +101,7 @@ internal static class NoticeLevelTests
         int changes = 0; hub.Changed += () => changes++;
         var closed = hub.Receive(Cli("p3", "job", stop: true), T0.AddSeconds(2));
         check("Hub: closing a notice by its key marks it gone from its sender, so it no longer stays", closed.Receipt == NoticeReceipt.Updated && closed.Notice == notice && !closed.Present
-            && !notice.SourcePresent && changes == 1 && Of(notice) == NoticeLevel.Lively && hub.Notices.Contains(notice));
+            && !notice.SourcePresent && changes == 1 && Of(notice) == NoticeLevel.Glow && hub.Notices.Contains(notice));
         check("Hub: closing it again, or an unknown key, finds nothing", hub.Receive(Cli("p4", "job", stop: true), T0.AddSeconds(3)) is { Receipt: NoticeReceipt.Filtered, Reason: "no-timer" }
             && hub.Receive(Cli("p5", "nope", stop: true), T0.AddSeconds(3)) is { Receipt: NoticeReceipt.Filtered, Reason: "no-timer" });
         var again = hub.Receive(Cli("p6", "job", NoticeLevel.Persistent), T0.AddSeconds(4));
@@ -131,16 +133,6 @@ internal static class NoticeLevelTests
         check("Hub: a countdown of an application set to Silent does not ring when it is due", timers.FireDue(T0.AddMinutes(1)).Count == 0 && timers.Notices.Single().Timing!.Stage == 1);
     }
 
-    private static void Screens(Action<string, bool> check)
-    {
-        NoticeRouting.Candidate[] panels = [new("main", 1, true, true), new("second", 2, false, true), new("hidden", 3, false, false)];
-        check("Screens: All shows on every panel that can show notices", NoticeRouting.Lanes(panels, 2, NoticeScreen.All).SequenceEqual(["main", "second"])
-            && NoticeRouting.Lanes(panels, 3, NoticeScreen.All).SequenceEqual(["main", "second"]) && NoticeRouting.Lanes([], 1, NoticeScreen.All).Count == 0);
-        check("Screens: the screen in use and the main panel's each name one panel, or none", NoticeRouting.Lanes(panels, 2, NoticeScreen.Foreground).SequenceEqual(["second"])
-            && NoticeRouting.Lanes(panels, 3, NoticeScreen.Foreground).Count == 0 && NoticeRouting.Lanes(panels, 2, NoticeScreen.Main).SequenceEqual(["main"]));
-        check("Screens: All is saved after the choices there were", (int)NoticeScreen.Foreground == 0 && (int)NoticeScreen.Main == 1 && (int)NoticeScreen.All == 2);
-    }
-
     private static void Look(Action<string, bool> check)
     {
         IslandForm[] forms = [IslandForm.Capsule, IslandForm.Notch, IslandForm.Line];
@@ -148,6 +140,16 @@ internal static class NoticeLevelTests
             && NoticeLevels.Effect(NoticeLevel.Plain, false, IslandForm.Notch) == NoticeEffect.Still && NoticeLevels.Effect(NoticeLevel.Plain, false, IslandForm.Line) == NoticeEffect.Brighten);
         check("Effect: glow flashes the backlight; lively and persistent move the liquid as well", forms.All(form => NoticeLevels.Effect(NoticeLevel.Glow, false, form) == NoticeEffect.Glow
             && NoticeLevels.Effect(NoticeLevel.Lively, false, form) == NoticeEffect.Liquid && NoticeLevels.Effect(NoticeLevel.Persistent, false, form) == NoticeEffect.Liquid));
+        check("Effect: a notice's look chooses between the backlight alone and the liquid for levels 2 and 3", forms.All(form => NoticeLevels.Effect(NoticeLevel.Glow, false, form, liquid: true) == NoticeEffect.Liquid
+            && NoticeLevels.Effect(NoticeLevel.Persistent, false, form, liquid: false) == NoticeEffect.Glow && NoticeLevels.Effect(NoticeLevel.Lively, false, form, liquid: false) == NoticeEffect.Glow)
+            && NoticeLevels.Effect(NoticeLevel.Plain, false, IslandForm.Capsule, liquid: true) == NoticeEffect.Still && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Capsule, liquid: true) == NoticeEffect.Still);
+        check("Effect: a look without the light plays the liquid alone; without the liquid either, the backlight", forms.All(form => NoticeLevels.Effect(NoticeLevel.Glow, false, form, liquid: true, light: false) == NoticeEffect.LiquidOnly
+            && NoticeLevels.Effect(NoticeLevel.Persistent, false, form, liquid: true, light: false) == NoticeEffect.LiquidOnly && NoticeLevels.Effect(NoticeLevel.Glow, false, form, liquid: false, light: false) == NoticeEffect.Glow)
+            && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Capsule, liquid: true, light: false) == NoticeEffect.Still && NoticeLevels.Effect(NoticeLevel.Lively, false, IslandForm.Capsule, light: false) == NoticeEffect.Liquid);
+        var unlit = new DeckSettings { NoticeStyles = new() { Flash = new() { Liquid = false, Light = false }, Stay = new() { Liquid = true, Light = false } } };
+        unlit.Normalize();
+        check("Effect: a saved look with neither the liquid nor the light shows the light; the liquid alone is kept", unlit.NoticeStyles.Flash.Light && !unlit.NoticeStyles.Flash.Liquid
+            && unlit.NoticeStyles.Stay.Liquid && !unlit.NoticeStyles.Stay.Light && unlit.NoticeStyles.Copy().Stay is { Liquid: true, Light: false } && new NoticeStyle().Light);
         check("Effect: a notice shown beyond the rate limit plays as a plain one", NoticeLevels.Effect(NoticeLevel.Lively, true, IslandForm.Capsule) == NoticeEffect.Still
             && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Notch) == NoticeEffect.Still && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Line) == NoticeEffect.Brighten);
         check("Effect: the backlight alone plays until its second flash has faded", NoticeLevels.EffectLength(NoticeEffect.Glow, IslandForm.Capsule) == IslandLiquid.GlowLength
@@ -173,42 +175,30 @@ internal static class NoticeLevelTests
 
     private static void SettingsValues(string root, Action<string, bool> check)
     {
-        var defaults = new DeckSettings();
-        check("Settings: by default notices glow, sit in the middle and show on the screen in use", defaults.NoticeDefaultLevel == NoticeLevel.Glow && defaults.NoticeAlign == NoticeAlign.Center
-            && defaults.NoticeScreen == NoticeScreen.Foreground);
         var odd = new DeckSettings
         {
-            NoticeDefaultLevel = NoticeLevel.Persistent, NoticeAlign = (NoticeAlign)9, NoticeScreen = NoticeScreen.All,
-            NoticeApps = [new() { Key = "a", Level = NoticeLevel.Persistent }, new() { Key = "b", Level = NoticeLevel.Silent }, new() { Key = "c", Level = (NoticeLevel)40 }, new() { Key = "d", Level = NoticeLevel.Lively }]
+            NoticeAppsListed = true, NoticeStaySeconds = 5,
+            NoticeApps = [new() { Key = "a", Level = NoticeLevel.Persistent }, new() { Key = "b", Level = NoticeLevel.Silent }, new() { Key = "c", Level = (NoticeLevel)40 }, new() { Key = "d", Level = NoticeLevel.Plain }]
         };
         odd.Normalize();
-        check("Settings: the default level is Plain, Glow or Lively; an application's may also be Silent, never Persistent", odd.NoticeDefaultLevel == NoticeLevel.Glow && odd.NoticeAlign == NoticeAlign.Center
-            && odd.NoticeScreen == NoticeScreen.All && odd.NoticeApps.Select(rule => rule.Level).SequenceEqual([NoticeLevel.Auto, NoticeLevel.Silent, NoticeLevel.Auto, NoticeLevel.Lively]));
-        foreach (var level in new[] { NoticeLevel.Auto, NoticeLevel.Silent })
-        {
-            var other = new DeckSettings { NoticeDefaultLevel = level };
-            other.Normalize();
-            check($"Settings: {level} is not a default level", other.NoticeDefaultLevel == NoticeLevel.Glow);
-        }
+        check("Settings: an application's rule only keeps its notices off the island or not; a level chosen before is dropped",
+            odd.NoticeApps.Select(rule => rule.Level).SequenceEqual([NoticeLevel.Auto, NoticeLevel.Silent, NoticeLevel.Auto, NoticeLevel.Auto]));
+        var longer = new DeckSettings { NoticeStaySeconds = 999 };
+        longer.Normalize();
+        check("Settings: level 3 stays 60 seconds at most by default, 10 to 180", new DeckSettings().NoticeStaySeconds == 60 && odd.NoticeStaySeconds == 10 && longer.NoticeStaySeconds == 180);
         var copy = odd.Copy();
-        copy.NoticeApps[1].Level = NoticeLevel.Plain; copy.NoticeAlign = NoticeAlign.Right;
-        check("Settings: a copy carries the level and the alignment and shares no rule", copy.NoticeDefaultLevel == NoticeLevel.Glow && copy.NoticeScreen == NoticeScreen.All
-            && odd.NoticeApps[1].Level == NoticeLevel.Silent && odd.NoticeAlign == NoticeAlign.Center);
+        copy.NoticeApps[1].Level = NoticeLevel.Auto;
+        check("Settings: a copy shares no rule", odd.NoticeApps[1].Level == NoticeLevel.Silent);
         var store = new SettingsStore(Path.Combine(root, "notice-level-settings"), "1.2.0");
-        store.Save(new DeckSettings
-        {
-            NoticeDefaultLevel = NoticeLevel.Lively, NoticeAlign = NoticeAlign.Right, NoticeScreen = NoticeScreen.All,
-            NoticeApps = [new() { Key = "windows:X", Name = "X", Level = NoticeLevel.Plain }]
-        });
+        store.Save(new DeckSettings { NoticeStaySeconds = 120, NoticeApps = [new() { Key = "windows:X", Name = "X", Level = NoticeLevel.Silent }] });
         var back = store.Load();
-        check("Settings: the level, the alignment, every screen and an application's level survive saving", back.NoticeDefaultLevel == NoticeLevel.Lively && back.NoticeAlign == NoticeAlign.Right
-            && back.NoticeScreen == NoticeScreen.All && back.NoticeRule("windows:X")?.Level == NoticeLevel.Plain);
-        File.WriteAllText(store.FilePath, "{\"NoticesEnabled\":true,\"NoticeScreen\":1,\"NoticeApps\":[{\"Key\":\"windows:X\",\"Muted\":true}]}");
+        check("Settings: the longest stay and an application kept off the island survive saving", back.NoticeStaySeconds == 120 && back.NoticeRule("windows:X")?.Level == NoticeLevel.Silent);
+        File.WriteAllText(store.FilePath, "{\"NoticesEnabled\":true,\"NoticeScreen\":1,\"NoticeDefaultLevel\":5,\"NoticeApps\":[{\"Key\":\"windows:X\",\"Muted\":true}]}");
         var old = store.Load();
-        check("Settings: a file saved before they existed reads the defaults and keeps its screen choice", old.NoticeDefaultLevel == NoticeLevel.Glow && old.NoticeAlign == NoticeAlign.Center
-            && old.NoticeScreen == NoticeScreen.Main && old.NoticeRule("windows:X") is { Muted: true, Level: NoticeLevel.Auto });
-        check("Settings: the level and the alignment are kept for all profiles, as the other notice settings are", !Profiles.IsProfileKey(nameof(DeckSettings.NoticeDefaultLevel))
-            && !Profiles.IsProfileKey(nameof(DeckSettings.NoticeAlign)) && !Profiles.IsProfileKey(nameof(DeckSettings.NoticeScreen)));
+        check("Settings: a file saved before reads the defaults and gains the default applications", old.NoticeStaySeconds == 60
+            && old.NoticeRule("windows:X") is { Level: NoticeLevel.Auto } && old.NoticeRule("windows:QQ") is not null);
+        check("Settings: the looks and the longest stay are kept for all profiles, as the other notice settings are", !Profiles.IsProfileKey(nameof(DeckSettings.NoticeStaySeconds))
+            && !Profiles.IsProfileKey(nameof(DeckSettings.NoticeStyles)));
     }
 
     private static void Wire(Action<string, bool> check)
@@ -227,7 +217,7 @@ internal static class NoticeLevelTests
         check("Wire: an over-long level or alignment is cut like the other short fields", NoticeProtocol.Validate(longLevel) is null && longLevel.Level!.Length == NoticeTimes.MaxText
             && longLevel.Align!.Length == NoticeTimes.MaxText);
         check("Wire: every level and side is read, whatever its case", NoticeKeys.Level("silent") == NoticeLevel.Silent && NoticeKeys.Level("Plain") == NoticeLevel.Plain
-            && NoticeKeys.Level("GLOW") == NoticeLevel.Glow && NoticeKeys.Level(" lively ") == NoticeLevel.Lively && NoticeKeys.Level("persistent") == NoticeLevel.Persistent
+            && NoticeKeys.Level("GLOW") == NoticeLevel.Glow && NoticeKeys.Level(" lively ") == NoticeLevel.Glow && NoticeKeys.Level("flash") == NoticeLevel.Glow &&NoticeKeys.Level("persistent") == NoticeLevel.Persistent
             && NoticeKeys.Level("auto") == NoticeLevel.Auto && NoticeKeys.Level(null) == NoticeLevel.Auto && NoticeKeys.Align("left") == NoticeAlign.Left
             && NoticeKeys.Align("Center") == NoticeAlign.Center && NoticeKeys.Align("RIGHT") == NoticeAlign.Right && NoticeKeys.Align("") is null && NoticeKeys.Align(null) is null);
         check("Wire: a notice through a WSL agent carries them too", NoticeIntake.FromAgent(new NoticeMessage { Origin = "cli", Title = "t", Level = "glow", Align = "center" }, "Ubuntu", false, T0)

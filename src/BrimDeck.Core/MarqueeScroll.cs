@@ -50,6 +50,9 @@ public sealed class MarqueeScroll
         return true;
     }
 
+    // A Limited line starts resting at its start, as if it had scrolled its laps (a row built again for a line that had).
+    public void Rest() { if (!Limited) return; Home(); _laps = Laps; }
+
     // Stops counting time; the next frame goes on from where the line stands.
     public void Pause() { _last = double.NaN; _waiting = false; }
 

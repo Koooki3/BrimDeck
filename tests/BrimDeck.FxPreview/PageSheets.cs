@@ -55,7 +55,7 @@ internal static partial class PageSheets
         app.InitializeComponent();
         var settings = new DeckSettings
         {
-            Language = Loc.Chinese, Style = CompactStyle.Capsule, Animations = animations, NoticesEnabled = true, NoticesPage = true,
+            Language = Loc.Chinese, Style = CompactStyle.Capsule, Animations = animations, NoticesPage = true,
             UsagePage = true, MusicPage = true, MonitorPage = true, LyricsEnabled = true,
         };
         // BRIMDECK_PAGES_NARROW=1: every page at the narrowest width the panel allows (a narrow window, the least a user can make).

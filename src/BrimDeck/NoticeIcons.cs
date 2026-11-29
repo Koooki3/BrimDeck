@@ -47,6 +47,9 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
         return null;
     }
 
+    // Whether the icon is being read now (Get gave null and Loaded follows), not known to be missing.
+    public bool IsLoading(string? iconRef) => iconRef is not null && _loading.Contains(iconRef);
+
     private async Task LoadAsync(string iconRef)
     {
         BitmapSource? image = null;
@@ -82,6 +85,26 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
 
     private async Task<byte[]?> ReadAsync(string iconRef)
     {
+        // A coding tool's icon (AgentIcons): the first of its sources that gives one, kept as a Windows logo is, so its saved
+        // notices still show it once the tool is gone.
+        if (AgentIcons.Sources(iconRef) is { } sources)
+        {
+            var stored = StoredPath(iconRef);
+            foreach (var source in sources)
+            {
+                // The built-in icon, the last source, is not kept: it is there whenever asked for, and a tool installed later
+                // reads its own again. A copy kept from an earlier source comes before it (the tool removed since); a tool whose
+                // only source is the built-in icon shows that, not a copy an earlier version kept (Codex's white mark).
+                if (source.StartsWith("brand:", StringComparison.Ordinal))
+                    return (stored is not null && sources.Length > 1 ? ReadImageFile(stored) : null) ?? AppBrandIcons.Read(source[6..]);
+                var bytes = source.StartsWith("aumid:", StringComparison.Ordinal) ? await windowsLogo(source[6..])
+                    : source.StartsWith("exe:", StringComparison.Ordinal) ? await ReadProgram(source[4..]) : null;
+                if (bytes is null) continue;
+                if (stored is not null) TryWrite(stored, bytes);
+                return bytes;
+            }
+            return stored is not null ? ReadImageFile(stored) : null;
+        }
         if (iconRef.StartsWith("aumid:", StringComparison.Ordinal))
         {
             string appId = iconRef[6..];
@@ -94,16 +117,9 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
             }
             return stored is not null ? ReadImageFile(stored) : null;
         }
-        if (iconRef.StartsWith("file:", StringComparison.Ordinal))
-        {
-            // Checked again here, also for references from saved notices, and the drive must be a local one: a mapped
-            // network drive would reach a server as well.
-            string path = iconRef[5..];
-            if (!NoticeIntake.IsLocalWindowsPath(path)) return null;
-            try { if (new DriveInfo(path[..1]).DriveType is not (DriveType.Fixed or DriveType.Removable)) return null; }
-            catch (ArgumentException) { return null; }
-            return ThroughLinks(path) ? null : ReadImageFile(path);
-        }
+        if (iconRef.StartsWith("brand:", StringComparison.Ordinal)) return AppBrandIcons.Read(iconRef[6..]);
+        if (iconRef.StartsWith("file:", StringComparison.Ordinal)) return ReadLocal(iconRef[5..]);
+        if (iconRef.StartsWith("exe:", StringComparison.Ordinal)) return await ReadProgram(iconRef[4..]);
         if (WslDistribution(iconRef) is { } distro)
         {
             string icon = iconRef[(5 + distro.Length)..];
@@ -119,6 +135,29 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
             }
         }
         return null;
+    }
+
+    // An icon file on a local drive ("file:" references, and the icon an application id is registered with). Checked again
+    // here, also for references from saved notices, and the drive must be a local one: a mapped network drive would reach a
+    // server as well.
+    internal static byte[]? ReadLocal(string path)
+    {
+        if (!NoticeIntake.IsLocalWindowsPath(path)) return null;
+        try { if (new DriveInfo(path[..1]).DriveType is not (DriveType.Fixed or DriveType.Removable)) return null; }
+        catch (ArgumentException) { return null; }
+        return ThroughLinks(path) ? null : ReadImageFile(path);
+    }
+
+    // A program's own icon ("exe:" references, which only BrimDeck makes, for the chats it watches: ChatAppIcons). The same
+    // checks as for an icon file; the shell reads the icon from the program, which is not run.
+    private static async Task<byte[]?> ReadProgram(string path)
+    {
+        if (!NoticeIntake.IsLocalWindowsPath(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return null;
+        try { if (new DriveInfo(path[..1]).DriveType is not (DriveType.Fixed or DriveType.Removable)) return null; }
+        catch (ArgumentException) { return null; }
+        var file = new FileInfo(path);
+        if (!file.Exists || file.LinkTarget is not null || (file.Attributes & FileAttributes.ReparsePoint) != 0 || ThroughLinks(path)) return null;
+        return await ShellAppIcon.FilePngAsync(path);
     }
 
     // The distribution of a "wsl:<distribution>:<icon>" reference, if it names one by a valid distribution name: the name
@@ -318,9 +357,14 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
         return sample;
     }
 
-    // The icon's main color, made readable; null for icons without a clear color (white, grey or transparent ones).
-    private static Color? AccentOf(BitmapSource image)
-        => MusicVisuals.Accent(image) is SolidColorBrush { Color: var color } && !(color.R == color.G && color.G == color.B) ? color : null;
+    // The picture's main color (ColorMath.Dominant), made readable; null for pictures without a clear color (white, gray or
+    // transparent ones).
+    private static Color? AccentOf(BitmapSource sample)
+    {
+        var pixels = new byte[sample.PixelWidth * sample.PixelHeight * 4];
+        sample.CopyPixels(pixels, sample.PixelWidth * 4, 0);
+        return ColorMath.Dominant(pixels) is { } main ? MusicVisuals.Toned(main.R / 255d, main.G / 255d, main.B / 255d, PanelTheme.Main) : null;
+    }
 
     // A color for an application without one: the same application always gets the same color from the shared palette.
     public static Color Fallback(string appKey)
@@ -332,6 +376,19 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
         if (rule?.AccentColor is { Length: > 0 } chosen) return Remembered(chosen, text => (Color)ColorConverter.ConvertFromString(text));
         Get(notice.IconRef, out var accent);
         return accent ?? Fallback(notice.AppKey);
+    }
+
+    // The glow's color for a notice, as the music page takes its color from the cover: the color of the picture in front, which is
+    // the sender's avatar where the notice shows one (a chat's or a person's picture) and the application's icon otherwise. Null
+    // when that picture has no clear color (a gray, white or black one): the glow is then neutral, not a color the picture does not
+    // have. The letter shown while no picture has arrived gives its own color (AccentFor). A color the user chose for the
+    // application comes first.
+    public Color? GlowFor(Notice notice, NoticeAppRule? rule, bool showsPicture)
+    {
+        if (rule?.AccentColor is { Length: > 0 }) return AccentFor(notice, rule);
+        if (showsPicture && Get(notice.Picture, out var avatar) is not null) return avatar;
+        if (Get(notice.IconRef, out var icon) is not null) return icon;
+        return AccentFor(notice, rule);
     }
 
     private static Color Remembered(string key, Func<string, Color> make)

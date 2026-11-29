@@ -64,6 +64,9 @@ public static class NoticeCodes
         return words;
     }
 
+    // The code a button can copy, whether or not it is hidden; null with offered false (DeckSettings.NoticeCodeCopy off).
+    public static VerificationCodeHit? Code(Notice notice, bool offered) => offered ? Words(notice, true).Hit : null;
+
     private static NoticeWords Plain(string title, string body) => new(title, body, title, body, [], [], null);
 
     // Finds a code, hides it, and looks again, so that a second code (or the same one written another way) is hidden too; then

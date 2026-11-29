@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Text.Json;
@@ -77,14 +78,17 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
     private readonly string _directory;
     private readonly string _appPath;
     private readonly Func<ProcessStartInfo, bool> _launch;
+    private readonly DownloadRoutes? _routes;
     private UpdateManifest? _available;
 
     // appPath is the running executable; a portable copy replaces the folder it is in. betaManifest is the newest beta's
-    // update.json, read only when betas are asked for.
+    // update.json, read only when betas are asked for. routes picks the addresses a package is downloaded from; the manifests
+    // are always read from their own address, since they carry the size and SHA-256 every download is checked against.
     public InstallerUpdateBackend(HttpClient http, Uri manifest, Func<UpdateManifest, UpdatePackage, Uri> package, string currentVersion,
-        string directory, UpdateMode mode, Func<ProcessStartInfo, bool>? launch = null, string? appPath = null, Uri? betaManifest = null)
+        string directory, UpdateMode mode, Func<ProcessStartInfo, bool>? launch = null, string? appPath = null, Uri? betaManifest = null,
+        DownloadRoutes? routes = null)
     {
-        _http = http; _manifest = manifest; _betaManifest = betaManifest; _package = package; _directory = directory; Mode = mode;
+        _http = http; _manifest = manifest; _betaManifest = betaManifest; _package = package; _directory = directory; Mode = mode; _routes = routes;
         CurrentVersion = currentVersion;
         _appPath = appPath ?? Environment.ProcessPath ?? "";
         _launch = launch ?? (start => { using var process = Process.Start(start); return process is not null; });
@@ -158,11 +162,7 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
         value?.Delta ?? (value?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(30);
-    // A download cut off midway (the connection dropped, or 30 seconds without data) goes on from the bytes already received, up
-    // to MaxResumes times, waiting ResumeWait longer before each; a server that ignores the range sends the whole file again.
-    // Cancelling, a refused file (404) and a wrong size or checksum end it at once. The SHA-256 covers every byte as before.
-    public const int MaxResumes = 5;
-    public TimeSpan ResumeWait { get; init; } = TimeSpan.FromSeconds(2);
+    // Each address is tried in turn until one delivers the package intact; the progress starts again from 0 with each address.
     public async Task DownloadAsync(AppRelease release, Action<int> progress, CancellationToken cancellation)
     {
         var manifest = _available is { } available && available.Version == release.Version ? available
@@ -171,69 +171,85 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
         var package = manifest.Package(Mode) ?? throw new InvalidDataException("The release has no package for this copy.");
         Directory.CreateDirectory(_directory);
         var target = Path.Combine(_directory, package.File); var partial = target + ".partial";
-        var uri = _package(manifest, package);
+        var direct = _package(manifest, package);
+        var routes = _routes is null ? [direct] : await _routes.OrderAsync(direct, package.Size, cancellation).ConfigureAwait(false);
+        ExceptionDispatchInfo? failure = null;
+        foreach (var uri in routes)
+        {
+            try { await DownloadFromAsync(uri, package, partial, progress, cancellation).ConfigureAwait(false); failure = null; break; }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellation.IsCancellationRequested)
+            {
+                TryDelete(partial); failure = ExceptionDispatchInfo.Capture(ex);
+            }
+            catch { TryDelete(partial); throw; }
+        }
+        failure?.Throw();
+        File.Move(partial, target, true);
+        var pending = Path.Combine(_directory, PendingFile);
+        File.WriteAllText(pending + ".tmp", manifest.ToJson());
+        File.Move(pending + ".tmp", pending, true);
+    }
+
+    // A download from one address cut off midway (the connection dropped, or 30 seconds without data) goes on from the bytes
+    // already received, up to MaxResumes times, waiting ResumeWait longer before each; a server that ignores the range sends the
+    // whole file again. Cancelling, a refused file (404) and a wrong size or checksum end it at once, and DownloadAsync tries the
+    // next address. The SHA-256 covers every byte as before.
+    public const int MaxResumes = 5;
+    public TimeSpan ResumeWait { get; init; } = TimeSpan.FromSeconds(2);
+    private async Task DownloadFromAsync(Uri uri, UpdatePackage package, string partial, Action<int> progress, CancellationToken cancellation)
+    {
+        await using var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try
         {
-            await using (var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+            var buffer = new byte[81920]; long total = 0; int reported = -1;
+            for (int resumes = 0; ; resumes++)
             {
-                var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 try
                 {
-                    var buffer = new byte[81920]; long total = 0; int reported = -1;
-                    for (int resumes = 0; ; resumes++)
+                    // What a broken write may have left past the bytes counted is cut off.
+                    file.SetLength(total); file.Position = total;
+                    using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                    if (total > 0) request.Headers.Range = new RangeHeaderValue(total, null);
+                    using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    var headers = response.Content.Headers;
+                    if (total > 0 && response.StatusCode != HttpStatusCode.PartialContent)
                     {
-                        try
-                        {
-                            // What a broken write may have left past the bytes counted is cut off.
-                            file.SetLength(total); file.Position = total;
-                            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                            if (total > 0) request.Headers.Range = new RangeHeaderValue(total, null);
-                            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
-                            response.EnsureSuccessStatusCode();
-                            var headers = response.Content.Headers;
-                            if (total > 0 && response.StatusCode != HttpStatusCode.PartialContent)
-                            {
-                                // The range was not honoured: the whole file comes again.
-                                total = 0; hash.Dispose(); hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                                file.SetLength(0); file.Position = 0;
-                            }
-                            else if (total > 0 && (headers.ContentRange is not { From: { } from, Length: { } whole } || from != total || whole != package.Size))
-                                throw new InvalidDataException("Package size mismatch.");
-                            if (headers.ContentLength is { } length && length != package.Size - total) throw new InvalidDataException("Package size mismatch.");
-                            await using var source = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-                            // The client timeout ends with the response headers; a body that stops arriving fails after 30 seconds without data.
-                            using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-                            stall.CancelAfter(StallTimeout);
-                            int read;
-                            while ((read = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false)) > 0)
-                            {
-                                stall.CancelAfter(StallTimeout);
-                                if (total + read > package.Size) throw new InvalidDataException("Package size mismatch.");
-                                await file.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
-                                hash.AppendData(buffer, 0, read);
-                                total += read;
-                                var percent = (int)(total * 100 / package.Size);
-                                if (percent != reported) { reported = percent; progress(percent); }
-                            }
-                            // A body that ends early, as a dropped connection can, is resumed as well.
-                            if (total < package.Size) throw new IOException("The package ended early.");
-                            break;
-                        }
-                        catch (Exception ex) when (resumes < MaxResumes && !cancellation.IsCancellationRequested && Resumable(ex))
-                        {
-                            await Task.Delay(ResumeWait * (resumes + 1), cancellation).ConfigureAwait(false);
-                        }
+                        // The range was not honoured: the whole file comes again.
+                        total = 0; hash.Dispose(); hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                        file.SetLength(0); file.Position = 0;
                     }
-                    if (total != package.Size || !Matches(hash.GetHashAndReset(), package.Sha256)) throw new InvalidDataException("Package checksum mismatch.");
+                    else if (total > 0 && (headers.ContentRange is not { From: { } from, Length: { } whole } || from != total || whole != package.Size))
+                        throw new InvalidDataException("Package size mismatch.");
+                    if (headers.ContentLength is { } length && length != package.Size - total) throw new InvalidDataException("Package size mismatch.");
+                    await using var source = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+                    // The client timeout ends with the response headers; a body that stops arriving fails after 30 seconds without data.
+                    using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    stall.CancelAfter(StallTimeout);
+                    int read;
+                    while ((read = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false)) > 0)
+                    {
+                        stall.CancelAfter(StallTimeout);
+                        if (total + read > package.Size) throw new InvalidDataException("Package size mismatch.");
+                        await file.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
+                        hash.AppendData(buffer, 0, read);
+                        total += read;
+                        var percent = (int)(total * 100 / package.Size);
+                        if (percent != reported) { reported = percent; progress(percent); }
+                    }
+                    // A body that ends early, as a dropped connection can, is resumed as well.
+                    if (total < package.Size) throw new IOException("The package ended early.");
+                    break;
                 }
-                finally { hash.Dispose(); }
+                catch (Exception ex) when (resumes < MaxResumes && !cancellation.IsCancellationRequested && Resumable(ex))
+                {
+                    await Task.Delay(ResumeWait * (resumes + 1), cancellation).ConfigureAwait(false);
+                }
             }
-            File.Move(partial, target, true);
-            var pending = Path.Combine(_directory, PendingFile);
-            File.WriteAllText(pending + ".tmp", manifest.ToJson());
-            File.Move(pending + ".tmp", pending, true);
+            if (total != package.Size || !Matches(hash.GetHashAndReset(), package.Sha256)) throw new InvalidDataException("Package checksum mismatch.");
         }
-        catch { TryDelete(partial); throw; }
+        finally { hash.Dispose(); }
     }
 
     // What a resumed request may get past: the connection or the body breaking off, 30 seconds without data, and the server

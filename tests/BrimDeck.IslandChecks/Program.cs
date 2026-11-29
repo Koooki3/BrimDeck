@@ -25,6 +25,8 @@ internal static class Checks
     [STAThread]
     private static int Main(string[] args)
     {
+        // "line [folder]": the collapsed row's midline and baseline, measured on its parts drawn offscreen (CompactLineChecks).
+        if (args is ["line", ..]) return CompactLineChecks.Run(args.Length > 1 ? args[1] : null);
         try
         {
             int at = Array.IndexOf(args, "--rows");
@@ -32,7 +34,7 @@ internal static class Checks
             AppInstance.ForTest();
             var app = new App();
             app.InitializeComponent();
-            var settings = new DeckSettings { Language = Loc.English, Style = CompactStyle.Capsule, Animations = false, NoticesEnabled = true, NoticesPage = true };
+            var settings = new DeckSettings { Language = Loc.English, Style = CompactStyle.Capsule, Animations = false, NoticesPage = true };
             settings.Normalize();
             var deck = app.UseOffscreen(settings, new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1);
             app.Updates = new AppUpdates(new NoUpdates(), Path.Combine(Path.GetTempPath(), "BrimDeck.IslandChecks." + Environment.ProcessId));
@@ -69,7 +71,7 @@ internal static class Checks
         AppInstance.ForTest();
         var app = new App();
         app.InitializeComponent();
-        var settings = new DeckSettings { Language = Loc.English, Style = CompactStyle.Capsule, Animations = false, NoticesEnabled = true, NoticesPage = true, UsagePage = true, MusicPage = true, MonitorPage = true };
+        var settings = new DeckSettings { Language = Loc.English, Style = CompactStyle.Capsule, Animations = false, NoticesPage = true, UsagePage = true, MusicPage = true, MonitorPage = true };
         settings.Normalize();
         var deck = app.UseOffscreen(settings, new Rect(0, 0, 1920 * scale, 1080 * scale), new Rect(0, 0, 1920 * scale, 1032 * scale), scale);
         app.Updates = new AppUpdates(new NoUpdates(), Path.Combine(Path.GetTempPath(), "BrimDeck.IslandChecks." + Environment.ProcessId));

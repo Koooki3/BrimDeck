@@ -161,7 +161,7 @@ public static class NoticeGlyphs
     public static string GlyphRef(NoticeGlyph glyph) => GlyphRefPrefix + glyph;
     public static bool IsGlyphRef(string? iconRef) => iconRef?.StartsWith(GlyphRefPrefix, StringComparison.Ordinal) == true;
     public static NoticeGlyph? Own(NoticeOrigin origin, string? iconRef)
-        => origin == NoticeOrigin.BrimDeck && IsGlyphRef(iconRef) && Enum.TryParse<NoticeGlyph>(iconRef![GlyphRefPrefix.Length..], out var glyph)
+        => origin == NoticeOrigin.Internal && IsGlyphRef(iconRef) && Enum.TryParse<NoticeGlyph>(iconRef![GlyphRefPrefix.Length..], out var glyph)
             && Enum.IsDefined(glyph) && !char.IsDigit(iconRef[GlyphRefPrefix.Length]) ? glyph : null;
 
     // The glyph a notice's plate shows when it has no image: BrimDeck's own glyph, else the kind of application.

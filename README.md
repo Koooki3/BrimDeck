@@ -97,11 +97,12 @@ You can choose the quota providers and set the quota and usage source of each co
 
 Works with players that use Windows media controls, with extra support for NetEase Cloud Music, QQ Music, Apple Music and KuGou Music. See [Supported players](docs/en-US/music-players.md).
 
-### Live notices
+### Notices
 
 - When a notification arrives, the notch, capsule or indicator grows out of its place with the application's icon, title and summary; hover for the details, open the application or use the notice's buttons, and it returns to its shape. Notices take the panel theme.
 - Receives Windows app notifications, desktop notifications in WSL (off by default, per distribution) and notices sent with `brim-notify`, such as `brim-notify run -- dotnet test`, which reports the result when the command ends.
-- Never takes the focus or interrupts the open panel; nothing pops up while locked, in full screen, in a focus session or presenting, with one summary afterwards; notice history is kept encrypted on this PC for 24 hours, which can be switched off. Off by default; see [Live notices](docs/en-US/notices.md).
+- Mailboxes such as QQ Mail, NetEase Mail, Gmail and iCloud can be connected (IMAP with an authorization code), so new mail and the codes in it arrive as notices; see [Mailboxes](docs/en-US/mail.md).
+- Never takes the focus or interrupts the open panel; nothing pops up while locked, in full screen, in a focus session or presenting, with one summary afterwards; notice history is kept encrypted on this PC for 24 hours, which can be switched off. On by default; see [Notices](docs/en-US/notices.md).
 
 ### System monitor
 
@@ -125,7 +126,7 @@ The page is adapted from [ftop](https://github.com/Nongfsq/ftop) by Nongfsq (MIT
 - Shows the battery of the connected wireless mice, keyboards, headsets, controllers and pens; AirPods show each bud and the case.
 - A battery that is getting low takes the warning color and a low one the critical color; a charging one shows a bolt. Both thresholds can be adjusted.
 - Rename devices, change their order and colors, and choose separately whether each shows on the page and when collapsed.
-- With live notices on, a battery falling below the threshold notices once (Settings › Devices › Low battery notice).
+- With notices on, a battery falling below the threshold notices once (Settings › Devices › Low battery notice).
 - Batteries are only read: nothing on the devices or in Windows is changed.
 
 For the supported connections, brands and models, see [Supported devices](docs/en-US/devices.md).
@@ -231,3 +232,4 @@ BrimDeck is licensed under the [Apache License 2.0](LICENSE). Third-party licens
 
 - The system monitor page is adapted from [ftop](https://github.com/Nongfsq/ftop) by Nongfsq, licensed under the MIT License; thanks to its author.
 - Parts of the device battery protocols are ported from several open-source projects, listed in [Supported devices](docs/en-US/devices.md#acknowledgements); thanks to their authors.
+- The icons of third-party apps, mail services and AI coding tools built into BrimDeck (such as WeChat, QQ, Gmail, Outlook, Claude and Cursor) are trademarks of their respective owners. They are used only to show which app or service something belongs to, and are not covered by the Apache License 2.0.

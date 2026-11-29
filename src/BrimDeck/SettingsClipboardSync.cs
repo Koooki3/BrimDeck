@@ -14,7 +14,7 @@ namespace BrimDeck;
 // dot and a few words, has the one button that connects or disconnects it and, once connected, the switch that syncs.
 public sealed partial class SettingsWindow
 {
-    internal const int ClipboardSyncSettingsPage = 19;
+    internal const int ClipboardSyncSettingsPage = 18;
     private enum SyncKind { Lan, WeType, Doubao }
     // What a card shows that changes while the page is open.
     private sealed record SyncCard(Ellipse Dot, TextBlock Status, TextBlock Detail);

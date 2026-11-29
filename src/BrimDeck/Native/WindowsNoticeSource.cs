@@ -21,8 +21,10 @@ public enum NoticeSourceState
 }
 
 // The notifications Windows keeps for the current user (UserNotificationListener). Without package identity Windows does not
-// raise its change event for BrimDeck. A push notification log entry names the notification and its application, so the
-// loop reads that one notification and hands it over at once; the whole list is read in the background for baselines,
+// raise its change event for BrimDeck. When Windows writes its notification database (WindowsNoticeDatabase) the loop looks
+// up the ids after the newest and hands a new notification over as soon as Windows returns it. A push notification log entry
+// names the notification and its application, so the loop reads that one notification and hands it over at once (it comes
+// later than the database, and names what the lookup missed); the whole list is read in the background for baselines,
 // removals, the safety reading and when the log cannot be used (WindowsNoticeLoop decides which, this class does the Windows
 // side). A step that fails waits longer after each failure in a row. The first reading after starting or being granted access
 // is a baseline: notices already there are not shown again. The first after waking hands over what arrived meanwhile as
@@ -70,7 +72,8 @@ internal sealed class WindowsNoticeSource : IDisposable
         };
         public void OpenListener() => Listener = UserNotificationListener.Current;
         public void CloseListener() => Listener = null;
-        public WindowsNoticeNotificationRead ReadOne(uint id) => source.LookUp(this, id);
+        public WindowsNoticeNotificationRead ReadOne(uint id) => source.LookUp(this, id, wait: true);
+        public WindowsNoticeNotificationRead Peek(uint id) => source.LookUp(this, id, wait: false);
 
         public bool Probe(IEnumerable<uint> ids)
         {
@@ -118,6 +121,7 @@ internal sealed class WindowsNoticeSource : IDisposable
         public void Synced(int covers) => source.Synced?.Invoke(covers);
     }
     private Run? _run;
+    private WindowsNoticeDatabase? _database;
     // The pointer on an island counts for every source (Interacted), hence static.
     private static long s_lastInteraction;
     // win2 P2: readings Windows has not finished, even ones given up on, with when each started. A new one waits for them, so
@@ -154,12 +158,47 @@ internal sealed class WindowsNoticeSource : IDisposable
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or InvalidOperationException) { return UserNotificationListenerAccessStatus.Denied; }
     }
 
+    // How long taking a notification out of the notification center may take; the sender waits for the answer.
+    private static readonly TimeSpan RemoveLimit = TimeSpan.FromSeconds(3);
+
+    // Takes the notification a notice was read from ("windows:<AUMID>:<id>:<created ticks>", Read) out of Windows' notification
+    // center (brim notify remove, with the user's leave). Only while the notification with that id is still the one read: the
+    // same creation time and, where Windows names it, the same application, so that an id Windows gives again later never
+    // removes another notification. True once it is gone, including when it was gone already; false when it is another one,
+    // access is not allowed or Windows failed. Measured 2026-11-23 on Windows 11 26200: RemoveNotification works for BrimDeck
+    // running without package identity.
+    public async Task<bool> RemoveAsync(string instanceKey)
+    {
+        var parts = instanceKey.Split(':');
+        if (parts.Length < 4 || parts[0] != "windows" || !uint.TryParse(parts[^2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uint id)
+            || !long.TryParse(parts[^1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long ticks)) return false;
+        string appId = string.Join(':', parts[1..^2]);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                var listener = UserNotificationListener.Current;
+                if (listener.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed) return false;
+                var notification = listener.GetNotification(id);
+                if (notification is null) return true;
+                if (Safe(() => (DateTimeOffset?)notification.CreationTime)?.UtcTicks != ticks) return false;
+                var app = Safe(() => notification.AppInfo);
+                string? named = app is null ? null : Safe(() => app.AppUserModelId) ?? Safe(() => app.Id);
+                if (!string.IsNullOrEmpty(named) && !string.Equals(named, appId, StringComparison.OrdinalIgnoreCase)) return false;
+                listener.RemoveNotification(id);
+                return true;
+            }).WaitAsync(RemoveLimit);
+        }
+        catch (Exception ex) when (ex is TimeoutException or UnauthorizedAccessException || WindowsNoticeSnapshot.Unreadable(ex)) { return false; }
+    }
+
     public void Start()
     {
         if (_run is not null) return;
         var run = new Run(this);
         lock (_gate) { _run = run; _loop.Begin(run.Core, DateTimeOffset.UtcNow); }
         SystemEvents.PowerModeChanged += PowerModeChanged;
+        _database ??= WindowsNoticeDatabase.Start(DatabaseChanged);
         _ = Task.Run(() => LoopAsync(run));
     }
 
@@ -167,6 +206,7 @@ internal sealed class WindowsNoticeSource : IDisposable
     {
         if (_run is not { } run) return;
         SystemEvents.PowerModeChanged -= PowerModeChanged;
+        _database?.Dispose(); _database = null;
         // Cancelled under the lock, so the loop's last state report either comes before Off or not at all.
         lock (_gate) { _run = null; _loop.End(run.Core); run.Stop.Cancel(); }
         SetState(NoticeSourceState.Off, "");
@@ -221,6 +261,14 @@ internal sealed class WindowsNoticeSource : IDisposable
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
+    // Windows wrote its notification database: the loop looks up the ids after the newest at its next turn.
+    private void DatabaseChanged()
+    {
+        Run? run;
+        lock (_gate) run = _run;
+        if (run is not null && WindowsNoticeLoop.DatabaseChanged(run.Core)) Wake(run);
+    }
+
     // The log stopped delivering: the loop lets go of the subscription and takes it again (WindowsNoticeLoop.Step), reading in
     // full meanwhile.
     private void LogBroke(Run run)
@@ -261,8 +309,9 @@ internal sealed class WindowsNoticeSource : IDisposable
 
     // The notification a log entry named, looked up on a worker so that a lookup Windows does not answer (seen after waking)
     // is given up after LookupLimit and the loop starts over (life-L5). While one given up on is still out no other starts:
-    // InvalidOperationException makes the loop fall back to a full reading for that entry instead.
-    private WindowsNoticeNotificationRead LookUp(Run run, uint id)
+    // InvalidOperationException makes the loop fall back to a full reading for that entry instead. wait: a notification that is
+    // not there yet is looked for a few more times (LookUpNow); the probe after a database write does not wait, it comes again.
+    private WindowsNoticeNotificationRead LookUp(Run run, uint id, bool wait)
     {
         var listener = run.Listener ?? throw new InvalidOperationException("The notification listener was let go.");
         Task<WindowsNoticeNotificationRead> lookup;
@@ -271,7 +320,7 @@ internal sealed class WindowsNoticeSource : IDisposable
             var now = DateTimeOffset.UtcNow;
             _lookups.RemoveAll(r => r.Task.IsCompleted || now - r.Started >= WindowsNoticePace.ForgetAfter);
             if (!WindowsNoticePace.MayRead(_lookups.Select(r => r.Started), now)) throw new InvalidOperationException("An earlier notification lookup has not finished.");
-            lookup = Task.Run(() => LookUpNow(listener, id));
+            lookup = Task.Run(() => LookUpNow(listener, id, wait));
             _lookups.Add((lookup, now));
         }
         // A lookup given up on may still fail later; that is seen here rather than as an unobserved task exception.
@@ -284,14 +333,14 @@ internal sealed class WindowsNoticeSource : IDisposable
         return lookup.GetAwaiter().GetResult();
     }
 
-    private WindowsNoticeNotificationRead LookUpNow(UserNotificationListener listener, uint id)
+    private WindowsNoticeNotificationRead LookUpNow(UserNotificationListener listener, uint id, bool wait)
     {
         var notification = listener.GetNotification(id);
         // Windows writes the log entry a little before the listener can return the notification. Left to the full reading that
         // follows a miss (WindowsNoticeLogBatch.FailedReadReconcileInterval), every notice reached BrimDeck about 1.2 s after it
         // was made (measured 2026-11-17: thirteen notices, 0.6 to 1.4 s). A few short looks catch it sooner; one that is still
         // missing after them is left to that reading and to the looks the loop takes a second or so later.
-        for (int attempt = 0; notification is null && attempt < MissedLooks; attempt++)
+        for (int attempt = 0; wait && notification is null && attempt < MissedLooks; attempt++)
         {
             Thread.Sleep(MissedLookWait);
             notification = listener.GetNotification(id);
@@ -299,8 +348,9 @@ internal sealed class WindowsNoticeSource : IDisposable
         if (notification is null) return WindowsNoticeNotificationRead.Missing;
         if (notification.Id != id) throw new InvalidOperationException("The event id did not match the returned notification.");
         var input = Read(notification, id);
-        // The application Windows will not name (AppInfo is E_NOTIMPL for some senders) leaves no id to check against the log
-        // entry: the loop then reads the whole list, which leaves this one out (Read).
+        // The application Windows will not name (no AppInfo for some senders) is taken from the notification database (Read); one
+        // that still cannot be told leaves no id to check against the log entry, and the loop reads the whole list, which hands
+        // it over as an unknown application.
         var app = Safe(() => notification.AppInfo);
         var appUserModelId = input?.AppId;
         if (app is not null && string.IsNullOrWhiteSpace(appUserModelId)) appUserModelId = Safe(() => app.AppUserModelId);
@@ -357,42 +407,48 @@ internal sealed class WindowsNoticeSource : IDisposable
         foreach (var key in changes.Removed) Removed?.Invoke(key);
     }
 
-    // Null for a notification that is BrimDeck's own, whose application cannot be told, or that cannot be read. Windows answers
-    // AppInfo with E_NOTIMPL (NotImplementedException) for some senders, such as a toast sent by an unpackaged program under an
-    // unusual application id. Such a notice is left out like one with no application id: without the application its own
-    // toasts cannot be told apart (BrimDeck would show its own toast again), its banner cannot be turned off, it cannot be
-    // muted per application or opened, so a notice with a made-up application would behave unlike every other. What matters
-    // is that it is skipped alone: the rest of the list is read as usual (WindowsNoticeSnapshot).
+    // Null for a notification that is BrimDeck's own or that cannot be read. Windows gives no AppInfo (null, or E_NOTIMPL as
+    // NotImplementedException) for some senders, such as a toast sent by an unpackaged program under an id it never registered
+    // ("YaluDevAgent", measured 2026-11-23). The id is then taken from Windows' notification database (WindowsToastPicture.Sender),
+    // as Windows' notification center does, which names such a sender by its id. A notice whose application still cannot be told
+    // is shown all the same, as an unknown application (NoticeKeys.UnknownWindowsApp): with its letter for an icon, and without
+    // what needs the application (opening it, muting it on its own, its banner switch).
     private NoticeInput? Read(UserNotification notification, uint id)
     {
         try
         {
             var app = Safe(() => notification.AppInfo);
-            if (app is null) return null;
-            string appId = Safe(() => app.AppUserModelId) ?? Safe(() => app.Id) ?? "";
-            if (appId.Length == 0 || string.Equals(appId, OwnAppId, StringComparison.OrdinalIgnoreCase)) return null;
-            lock (_apps) _apps[appId] = app;
-            var registered = Registered(appId);
+            string appId = (app is null ? null : Safe(() => app.AppUserModelId) ?? Safe(() => app.Id)) ?? "";
+            var created = Safe(() => (DateTimeOffset?)notification.CreationTime);
+            if (appId.Length == 0) appId = WindowsToastPicture.Sender(id, created) ?? "";
+            if (string.Equals(appId, OwnAppId, StringComparison.OrdinalIgnoreCase)) return null;
+            bool known = appId.Length > 0;
+            if (known && app is not null) lock (_apps) _apps[appId] = app;
+            var registered = known ? Registered(appId) : (null, null);
             var visual = notification.Notification?.Visual;
             var binding = visual?.GetBinding(KnownNotificationBindings.ToastGeneric) ?? visual?.Bindings.FirstOrDefault();
             var texts = binding?.GetTextElements().Select(text => text.Text?.Trim() ?? "").Where(text => text.Length > 0).ToList() ?? [];
-            var who = WindowsNoticeApps.Identify(new(appId, Safe(() => app.DisplayInfo.DisplayName), registered.Name, texts), BrimDeck.Protocol.NoticeProtocol.MaxField);
-            var created = Safe(() => (DateTimeOffset?)notification.CreationTime) ?? DateTimeOffset.UtcNow;
+            var who = WindowsNoticeApps.Identify(new(appId, app is null ? null : Safe(() => app.DisplayInfo.DisplayName), registered.Name, texts), BrimDeck.Protocol.NoticeProtocol.MaxField);
+            var at = created ?? DateTimeOffset.UtcNow;
             return new NoticeInput
             {
                 Origin = NoticeOrigin.Windows, AppKey = who.AppKey, AppName = who.AppName, AppId = appId,
-                InstanceKey = $"windows:{appId}:{id}:{created.UtcTicks}",
+                InstanceKey = $"windows:{appId}:{id}:{at.UtcTicks}",
                 Title = BrimDeck.Protocol.NoticeProtocol.Clip(who.Title, BrimDeck.Protocol.NoticeProtocol.MaxTitle)!,
                 Body = BrimDeck.Protocol.NoticeProtocol.Clip(who.Body, BrimDeck.Protocol.NoticeProtocol.MaxBody)!,
-                IconRef = registered.Icon ?? "aumid:" + appId, Picture = WindowsToastPicture.Find(id, appId), CreatedAt = created, Category = who.Category, Call = who.Call, Capabilities = NoticeCapabilities.OpenApp
+                IconRef = known ? registered.Icon ?? "aumid:" + appId : null, Picture = known ? WindowsToastPicture.Find(id, appId) : null,
+                CreatedAt = at, Category = who.Category, Call = who.Call, Capabilities = known ? NoticeCapabilities.OpenApp : NoticeCapabilities.None
             };
         }
         catch (Exception ex) when (WindowsNoticeSnapshot.Unreadable(ex)) { return null; }
     }
 
     // A desktop program that sends notifications without a Start menu shortcut registers its name and icon under
-    // HKCU\Software\Classes\AppUserModelId (as ToastNotificationManagerCompat does); Windows' display information may have
-    // neither for it. Only an icon on a local drive is taken (NoticeIntake.IconRef); NoticeIcons checks it again when reading.
+    // Software\Classes\AppUserModelId (as ToastNotificationManagerCompat does), for the current user or, as Windows' own
+    // senders do (Windows.Defender.SecurityCenter: IconUri C:\Windows\system32\WindowsSecurityIcon.png), for the whole
+    // computer; Windows' display information may have neither for it. The user's value comes first. A name Windows keeps as a
+    // resource ("@C:\...dll,-12001") is not a name to show and is left out. Only an icon on a local drive is taken
+    // (NoticeIntake.IconRef); NoticeIcons checks it again when reading.
     private (string? Name, string? Icon) Registered(string appId)
     {
         lock (_registered) if (_registered.TryGetValue(appId, out var known)) return known;
@@ -400,13 +456,17 @@ internal sealed class WindowsNoticeSource : IDisposable
         // The id becomes part of a registry path: one that could climb out of the key is not looked up.
         if (appId.Length <= 256 && !appId.Contains("..", StringComparison.Ordinal) && !appId.Contains('/') && !appId.Any(char.IsControl))
         {
-            try
+            foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
             {
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId\" + appId);
-                if (key is not null)
-                    found = (key.GetValue("DisplayName") as string, NoticeIntake.IconRef(key.GetValue("IconUri") as string, NoticeOrigin.Windows, null));
+                try
+                {
+                    using var key = root.OpenSubKey(@"Software\Classes\AppUserModelId\" + appId);
+                    if (key is null) continue;
+                    if (found.Name is null && key.GetValue("DisplayName") is string name && !name.StartsWith('@')) found.Name = name;
+                    found.Icon ??= NoticeIntake.IconRef(key.GetValue("IconUri") as string, NoticeOrigin.Windows, null);
+                }
+                catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException or ArgumentException) { }
             }
-            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException or ArgumentException) { }
         }
         lock (_registered) { if (_registered.Count >= 256) _registered.Clear(); _registered[appId] = found; }
         return found;
@@ -415,12 +475,16 @@ internal sealed class WindowsNoticeSource : IDisposable
     private static T? Safe<T>(Func<T> read)
     {
         try { return read(); }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException or NotImplementedException) { return default; }
+        // InvalidCastException: what Windows' projection throws when the object lacks the interface asked for, such as the package of
+        // a desktop program's AppInfo.
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException or NotImplementedException or InvalidCastException) { return default; }
     }
 
     // The application's logo as Windows provides it for its notifications, as PNG (or other image) bytes. Desktop applications
-    // often give none; their icon then comes from the Apps folder, as the Start menu shows it (ShellAppIcon).
-    public async Task<byte[]?> LogoAsync(string appId) => await NotificationLogoAsync(appId) ?? await ShellAppIcon.PngAsync(appId);
+    // often give none; their icon then comes from the Apps folder, as the Start menu shows it (ShellAppIcon), and else from the
+    // icon registered for the id (Registered), for a notice saved before that was looked for.
+    public async Task<byte[]?> LogoAsync(string appId) => await NotificationLogoAsync(appId) ?? await ShellAppIcon.PngAsync(appId)
+        ?? (Registered(appId).Icon is { } icon && icon.StartsWith("file:", StringComparison.Ordinal) ? await Task.Run(() => NoticeIcons.ReadLocal(icon[5..])) : null);
 
     private async Task<byte[]?> NotificationLogoAsync(string appId)
     {
@@ -508,7 +572,7 @@ internal sealed class WindowsNoticeSource : IDisposable
         lock (_apps) _apps.TryGetValue(appId, out app);
         string? family = app is null ? null : Safe(() => app.PackageFamilyName);
         if (replay is { } toast && await ReplayAsync(appId, toast, !string.IsNullOrEmpty(family))) return true;
-        if (FocusOpenWindow(appId, app)) return true;
+        if (FocusOpenWindow(appId)) return true;
         if (!string.IsNullOrEmpty(family))
         {
             try
@@ -535,11 +599,15 @@ internal sealed class WindowsNoticeSource : IDisposable
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
     }
 
-    private static bool FocusOpenWindow(string appId, Windows.ApplicationModel.AppInfo? app)
+    // A packaged app's windows are told by the folder it is installed in. The AppInfo a notification carries cannot give it: asking
+    // it for its package throws InvalidCastException for every sender, packaged or not (Claude, Codex and QQ, 2026-11-26). The
+    // AppInfo Windows gives for the id itself can (Claude: its WindowsApps folder). Only a packaged app's id ("family!entry") is
+    // looked up; it also works for a notice kept from before BrimDeck started, whose AppInfo is not at hand.
+    private static bool FocusOpenWindow(string appId)
     {
         try
         {
-            string? folder = app is null ? null : Safe(() => app.Package?.InstalledLocation?.Path);
+            string? folder = appId.Contains('!') ? Safe(() => Windows.ApplicationModel.AppInfo.GetFromAppUserModelId(appId)?.Package?.InstalledLocation?.Path) : null;
             return NoticeAppWindows.TryFocus(NoticeAppWindows.Hint(appId, folder), new AppWindowSystem(), Environment.ProcessId);
         }
         catch (Exception ex) when (ex is COMException or System.ComponentModel.Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException or System.IO.IOException) { return false; }

@@ -18,7 +18,7 @@ internal static class NoticeLetter
     }
 
     // Whether a notice may show its picture: not when the user keeps it to the application's name.
-    public static bool ShowsPicture(Notice notice, DeckSettings settings) => notice.Picture is not null && (settings.NoticeRule(notice.AppKey)?.Privacy ?? settings.NoticePrivacy) != NoticePrivacy.AppOnly;
+    public static bool ShowsPicture(Notice notice, DeckSettings settings) => notice.Picture is not null;
 
     // The opacity (0 to 255) of the application's color on the plate.
     private const byte Tint = 40;
@@ -36,9 +36,14 @@ internal static class NoticeLetter
         return new ThemeColor(255, accent.R, accent.G, accent.B).EnsureContrast(plateOver, minimum);
     }
 
-    // bell: a summary of notices, which has no application. icon: BrimDeck's own glyph (a device's) or one for the kind of application
-    // (NoticeBadges.AppGlyph), shown instead of the initial.
-    public static FrameworkElement Plate(string? appName, double size, Color accent, bool bell = false, FrameworkElement? icon = null)
+    // A glyph that stands for an application's icon ("glyph:<kind>", NoticeGlyphs.Kinds): drawn on the plate in place of the letter.
+    // BrimDeck's own sources without an icon to show use it (a mailbox with its own server: MailProviders.EnvelopeIcon).
+    public static NoticeGlyph? GlyphOf(string? iconRef)
+        => iconRef is { Length: > 6 } && iconRef.StartsWith("glyph:", StringComparison.Ordinal) && NoticeGlyphs.Kinds.TryGetValue(iconRef[6..], out var glyph) ? glyph : null;
+
+    // bell: a summary of notices, which has no application. iconRef: the notice's icon, when it names a glyph (GlyphOf). icon:
+    // BrimDeck's own glyph (a device's) or one for the kind of application (NoticeBadges.AppGlyph), shown instead of the initial.
+    public static FrameworkElement Plate(string? appName, double size, Color accent, bool bell = false, string? iconRef = null, FrameworkElement? icon = null)
     {
         var plate = new Grid { Width = size, Height = size };
         plate.Children.Add(new Border
@@ -48,9 +53,9 @@ internal static class NoticeLetter
             BorderBrush = new SolidColorBrush(Color.FromArgb(46, accent.R, accent.G, accent.B)),
             BorderThickness = new Thickness(size >= 40 ? 1 : 0)
         });
-        if (bell)
+        if ((bell ? NoticeGlyph.Bell : GlyphOf(iconRef)) is { } kind)
         {
-            var glyph = NoticeBadges.Glyph(NoticeGlyph.Bell, Math.Round(size * .6), accent);
+            var glyph = NoticeBadges.Glyph(kind, Math.Round(size * .6), accent);
             glyph.HorizontalAlignment = HorizontalAlignment.Center; glyph.VerticalAlignment = VerticalAlignment.Center;
             plate.Children.Add(glyph);
             return plate;
@@ -61,11 +66,15 @@ internal static class NoticeLetter
         // The letter is text on the tinted plate, not on the panel: it is held to the text minimum (3:1 once it is large).
         double fontSize = Math.Round(size * .45);
         var ink = Ink(PanelTheme.Current, accent, fontSize >= 24 ? PanelThemes.GraphicContrast : PanelThemes.TextContrast);
-        plate.Children.Add(new TextBlock
-        {
-            Text = letter, FontFamily = UI.DisplayFont, FontSize = fontSize, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(PanelTheme.ToColor(ink)),
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-        });
+        // Drawn as the letter's outline, centred on the outline's own bounds: a TextBlock centres its line box, whose room above
+        // and below the letter differs, so the letter sat off the plate's middle.
+        var fill = new SolidColorBrush(PanelTheme.ToColor(ink));
+        var text = new FormattedText(letter, Loc.Culture, FlowDirection.LeftToRight, new Typeface(UI.DisplayFont, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
+            fontSize, fill, 1.0);
+        var outline = text.BuildGeometry(new Point(0, 0));
+        var bounds = outline.Bounds;
+        if (!bounds.IsEmpty) outline.Transform = new TranslateTransform(size / 2 - (bounds.X + bounds.Width / 2), size / 2 - (bounds.Y + bounds.Height / 2));
+        plate.Children.Add(new System.Windows.Shapes.Path { Data = outline, Fill = fill, Width = size, Height = size, Stretch = Stretch.None });
         return plate;
     }
 }

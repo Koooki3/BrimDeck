@@ -129,7 +129,7 @@ public static partial class PanelThemes
     private static string FillClock(string text, PanelPalette start, PanelThemeClock clock)
     {
         // Only the first "style" and "color": the clock's. The motion section further down has a "color" of its own.
-        if (Enum.TryParse<ClockStyle>(clock.Style, true, out var style)) text = FirstStyle().Replace(text, $"\"style\": \"{style.ToString().ToLowerInvariant()}\"", 1);
+        if (ClockStyles.TryParse(clock.Style, out var style)) text = FirstStyle().Replace(text, $"\"style\": \"{style.ToString().ToLowerInvariant()}\"", 1);
         if (ParseClockColor(clock.Color) is { } color) text = FirstColor().Replace(text, $"\"color\": \"{ClockColorKey(color)}\"", 1);
         if (clock.Custom.Length > 0) text = Regex.Replace(text, @"""custom"": ""#[0-9A-Fa-f]{6}""", $"\"custom\": \"{clock.Custom}\"");
         if (clock.Gradient is { Count: 3 } gradient) text = Regex.Replace(text, @"""gradient"": \[[^\]]*\]", "\"gradient\": " + ColorList(gradient));

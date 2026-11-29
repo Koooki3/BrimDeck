@@ -99,7 +99,7 @@ internal static class NoticeThemeFitTests
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BrimDeck.sln"))) dir = dir.Parent;
         if (dir is null) { check("The source tree is found for the notices page's sources", false); return; }
         string Source(string name) => File.ReadAllText(Path.Combine(dir.FullName, "src", "BrimDeck", name));
-        var files = new[] { "MainWindow.Notices.cs", "NoticeLetter.cs", "NoticeBadges.cs", "SettingsNotices.cs", "NoticePanels.cs" };
+        var files = new[] { "MainWindow.Notices.cs", "MainWindow.NoticeFilter.cs", "NoticeLetter.cs", "NoticeBadges.cs", "SettingsNotices.cs", "NoticePanels.cs" };
         // A color written out: "#RGB", "#RRGGBB", "#AARRGGBB", Color.FromRgb, a named Colors or Brushes member (Transparent aside).
         var literal = new System.Text.RegularExpressions.Regex(@"""#[0-9A-Fa-f]{3,8}""|\bColor\.FromRgb\(|\bColors\.(White|Black|Red|Green|Blue|Gray|Grey|Yellow|Orange|Purple|Pink|Cyan|Magenta|Brown|Silver|Gold)\b|\bBrushes\.(White|Black|Red|Green|Blue|Gray|Grey|Yellow|Orange|Purple|Pink|Cyan|Magenta|Brown|Silver|Gold)\b");
         var found = new List<string>();
@@ -116,6 +116,9 @@ internal static class NoticeThemeFitTests
             page.Contains("PanelTheme.Hex(\"success\")") && page.Contains("PanelTheme.Hex(\"caution\")") && page.Contains("PanelTheme.Hex(\"danger\")") && page.Contains("UnreadColor => UI.Accent"));
         check("A row's states take the selected, hover and pressed fills, each its own",
             page.Contains("selected ? \"fillSelected\"") && page.Contains("\"hover\"") && page.Contains("\"pressed\"") && !page.Contains("selected ? UI.Fill :"));
+        // The pill, icon toggle, page and "未读" buttons go through Feel; the header's source filter is the panel's segmented switch,
+        // which paints its own states.
+        check("The page's source filter is the panel's segmented switch", Source("MainWindow.NoticeFilter.cs").Contains("AgendaDraw.Segments(Look, "));
         check("Each of the page's four kinds of button goes through Feel, so each state has its own fill",
             System.Text.RegularExpressions.Regex.Matches(page, @"\bFeel\(button, ").Count == 4 && !page.Contains("face.Background = UI.Brush(UI.FillSelected); };"));
         check("The foot of the list and of a long text fade by a mask, not by a color laid over them",

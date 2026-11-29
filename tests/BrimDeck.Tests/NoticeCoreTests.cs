@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BrimDeck.Core;
 using BrimDeck.Core.Notices;
 using BrimDeck.Protocol;
@@ -13,8 +14,8 @@ internal static class NoticeCoreTests
         LateAndRestart(root, check);
         Coordinator(check);
         History(root, check);
-        Routing(check);
-        ClickTarget(check);
+        Switches(check);
+        AgentSources(check);
         Intake(check);
         Pages(check);
         SettingsValues(root, check);
@@ -54,18 +55,19 @@ internal static class NoticeCoreTests
         check("The same replace key from another application is a different notice", hub.Receive(Input("t4", app: "cli:other", replace: "build"), T0).Receipt == NoticeReceipt.Accepted);
         check("The same title and body are not taken for duplicates", hub.Receive(Input("x1"), T0).Receipt == NoticeReceipt.Accepted && hub.Receive(Input("x2"), T0).Receipt == NoticeReceipt.Accepted);
 
-        rules["windows:Muted"] = new NoticeAppRule { Key = "windows:Muted", Muted = true };
+        rules["windows:Muted"] = new NoticeAppRule { Key = "windows:Muted", Level = NoticeLevel.Silent };
         rules["windows:Off"] = new NoticeAppRule { Key = "windows:Off", Enabled = false };
-        rules["windows:Vip"] = new NoticeAppRule { Key = "windows:Vip", Priority = NoticePriority.High };
         var muted = hub.Receive(Input("m", app: "windows:Muted"), T0);
-        check("A muted application's notice is kept but not shown", muted.Receipt == NoticeReceipt.Accepted && !muted.Present);
+        check("An application set to list only: its notice is kept but not shown", muted.Receipt == NoticeReceipt.Accepted && !muted.Present);
         int before = hub.Notices.Count;
         check("A disabled application's notice is filtered out entirely", hub.Receive(Input("o", app: "windows:Off"), T0).Receipt == NoticeReceipt.Filtered && hub.Notices.Count == before);
-        check("Only the user's rule makes a notice high priority", hub.Receive(Input("v", app: "windows:Vip"), T0).Notice!.Priority == NoticePriority.High
-            && hub.Receive(Input("h", hint: NoticePriority.High), T0).Notice!.Priority == NoticePriority.Normal);
+        check("A sender cannot raise its own notice's priority", hub.Receive(Input("h", hint: NoticePriority.High), T0).Notice!.Priority == NoticePriority.Normal);
         var low = hub.Receive(Input("l", hint: NoticePriority.Low), T0);
         check("A low priority hint keeps the notice quiet", low.Notice!.Priority == NoticePriority.Low && !low.Present);
-        check("A high priority rule ignores a low hint", NoticeHub.EffectivePriority(rules["windows:Vip"], NoticePriority.Low) == NoticePriority.High);
+        check("An alert is high priority unless its sender lowered it", NoticeHub.AlertPriority(NoticePriority.Normal) == NoticePriority.High && NoticeHub.AlertPriority(NoticePriority.Low) == NoticePriority.Low);
+        var listed = new NoticeHub(key => null, key => key != "windows:Unlisted");
+        check("A source that is not received is filtered and still remembered, for the settings to offer it",
+            listed.Receive(Input("u", app: "windows:Unlisted"), T0).Receipt == NoticeReceipt.Filtered && listed.Notices.Count == 0 && listed.KnownApps.Any(app => app.Key == "windows:Unlisted"));
 
         hub.SourceRemoved("a");
         var gone = hub.FindInstance("a")!;
@@ -75,6 +77,11 @@ internal static class NoticeCoreTests
         check("Marking viewed lowers the count", gone.Viewed && unviewed == hub.Notices.Count(n => !n.Viewed));
         hub.MarkAllViewed();
         check("Marking all viewed clears the count", hub.UnviewedCount == 0);
+        int persisted = 0;
+        hub.Persist += _ => persisted++;
+        hub.DismissAgenda(gone.Id);
+        hub.DismissAgenda(gone.Id);
+        check("Closing a notice's planner strip marks it once and saves it", gone.AgendaDismissed && persisted == 1);
         check("Deleting removes one notice", hub.Delete(gone.Id) && hub.Find(gone.Id) is null && !hub.Delete("missing"));
         check("Known applications are remembered", hub.KnownApps.Any(app => app.Key == "cli:make"));
 
@@ -206,6 +213,26 @@ internal static class NoticeCoreTests
         check("They take over in the order they came; the notice replaced is not shown again", took is [{ Ended.Key: "a" }, { Started.Key: "b2" }]
             && turn.Queued("t").Single().Key == "c" && turn.NextDeadline(T0.AddSeconds(1.5)) == T0.AddSeconds(3));
         turn.Tick(T0.AddSeconds(3));
+        // The island plays the motion of the notice it shows (the backlight, the liquid) for longer than 1.5 s: the waiting notice
+        // takes over once that has played, not in the middle of it. An urgent one does not wait, and a presenter cannot hold the
+        // island for longer than MotionLimit.
+        var plays = new AttentionCoordinator();
+        plays.Submit(Item("t", AttentionKind.Notice, "a", "A"), T0);
+        plays.Playing("t", T0.AddSeconds(2.2), T0.AddSeconds(.2));
+        plays.Submit(Item("t", AttentionKind.Notice, "b", "B"), T0.AddSeconds(.5));
+        check("A waiting notice takes over only once the shown notice's motion has played", plays.NextDeadline(T0.AddSeconds(.5)) == T0.AddSeconds(2.2)
+            && plays.Tick(T0.AddSeconds(1.5)).Count == 0 && plays.Current("t")?.Key == "a" && plays.Tick(T0.AddSeconds(2.2)) is [{ Ended.Key: "a" }, { Started.Key: "b" }]);
+        plays.Playing("t", T0.AddSeconds(4.4), T0.AddSeconds(2.4));
+        plays.Submit(Item("t", AttentionKind.Notice, "a2", "A"), T0.AddSeconds(2.5));
+        plays.Submit(Item("t", AttentionKind.Notice, "b2", "B"), T0.AddSeconds(2.6));
+        check("Meanwhile a message of the conversation that shows merges into it and one of another waits", plays.Current("t") is { Key: "b2", Count: 2 }
+            && plays.Queued("t").Single().Key == "a2" && plays.Tick(T0.AddSeconds(3.7)).Count == 0);
+        var alarm = new AttentionItem { Lane = "t", Kind = AttentionKind.Notice, Key = "alarm", Group = "Clock", Duration = TimeSpan.FromSeconds(6), Urgent = true };
+        check("An urgent notice takes over in the middle of a motion", plays.Submit(alarm, T0.AddSeconds(3.8)) is [{ Ended.Key: "b2" }, { Started.Key: "alarm" }]);
+        plays.Playing("t", T0.AddSeconds(60), T0.AddSeconds(4));
+        check("A motion holds the island no longer than the limit", plays.NextDeadline(T0.AddSeconds(4)) == T0.AddSeconds(4) + AttentionCoordinator.MotionLimit);
+        plays.Playing("other", T0.AddSeconds(9), T0.AddSeconds(4));
+        check("A lane that shows nothing has no motion to wait for", plays.Current("other") is null && plays.Queued("other").Count == 0);
         var atOnce = turn.Submit(Item("t", AttentionKind.Notice, "d", "D"), T0.AddSeconds(6));
         check("A notice that has been up long enough gives way at once", turn.Current("t")?.Key == "d" && atOnce is [{ Ended.Key: "c" }, { Started.Key: "d" }]
             && turn.Queued("t").Count == 0 && turn.NextDeadline(T0.AddSeconds(6)) == T0.AddSeconds(12));
@@ -293,6 +320,33 @@ internal static class NoticeCoreTests
         for (int i = 0; i < AttentionCoordinator.RateLimit; i++) unhurried.Submit(Item("u" + i, AttentionKind.Notice, "n" + i, "G" + i), T0);
         var beyond = unhurried.Submit(new AttentionItem { Lane = "p", Kind = AttentionKind.Notice, Key = "stay", Level = NoticeLevel.Persistent, Duration = TimeSpan.FromSeconds(6) }, T0);
         check("A persistent notice is never subdued by the rate limit", beyond is [{ Started: { Persistent: true, Subdued: false } }]);
+
+        // Several screens: opening the panel on one ends the notices on all of them, including those waiting, even where the panel
+        // opened showed none (its profile shows no notices); another screen's quota alert stays.
+        static AttentionItem On(string lane, string key) => new()
+        {
+            Lane = lane, Kind = AttentionKind.Notice, Key = key, Group = key, Level = NoticeLevel.Persistent, Duration = TimeSpan.FromSeconds(6)
+        };
+        var opening = new AttentionCoordinator();
+        foreach (var lane in new[] { "a", "b" }) { opening.Submit(On(lane, "call"), T0); opening.Submit(On(lane, "alarm"), T0); }
+        opening.Submit(On("c", "alarm"), T0);
+        opening.Submit(Item("d", AttentionKind.Quota, "quota", seconds: 30), T0);
+        var opened = opening.SetBusy("a", true, T0.AddSeconds(1));
+        check("Opening the panel on one screen ends the notices on every screen and starts none of those waiting",
+            new[] { "a", "b", "c" }.All(lane => opening.Current(lane) is null && opening.Queued(lane).Count == 0) && opened.All(change => change.Started is null));
+        check("Another screen's quota alert stays", opening.Current("d")?.Key == "quota");
+        var other = new AttentionCoordinator();
+        other.Submit(On("b", "call"), T0);
+        other.SetBusy("a", true, T0.AddSeconds(1));
+        check("Opening a panel that showed no notice still ends the one on another screen", other.Current("b") is null);
+        var arriving = other.Submit(On("b", "late"), T0.AddSeconds(2));
+        check("While a panel is open, a notice that arrives shows on no other screen", arriving.Count == 0 && other.Current("b") is null && other.Queued("b").Count == 0 && other.AnyOpen);
+        other.Submit(Item("b", AttentionKind.Quota, "quota", seconds: 30), T0.AddSeconds(2));
+        check("Another screen's quota alert still shows while a panel is open", other.Current("b")?.Key == "quota");
+        other.Dismiss("b", T0.AddSeconds(3));
+        other.SetLeaving("a", true);
+        other.Submit(On("b", "after"), T0.AddSeconds(4));
+        check("Once the pointer has left the open panel, other screens show arriving notices again", other.Current("b")?.Key == "after" && !other.AnyOpen);
 
         var busy = new AttentionCoordinator();
         busy.Submit(Item("b", AttentionKind.Quota, "q1", seconds: 5), T0);
@@ -395,13 +449,13 @@ internal static class NoticeCoreTests
         var history = new NoticeHistory(folder, new NoticeHistory.PlainProtector());
         check("A missing history file is empty", history.Load(out var none, out _) == NoticeHistoryState.Empty && none.Count == 0);
         var notice = new Notice { InstanceKey = "k", AppKey = "wsl:Ubuntu:make", AppName = "make", Title = "构建", Body = "完成", ReceivedAt = T0, Category = NoticeCategory.Success, Progress = .5,
-            Actions = [new("open", "Open")], Viewed = true };
+            Actions = [new("open", "Open")], Viewed = true, AgendaDismissed = true };
         history.Save([notice], [new NoticeKnownApp { Key = "wsl:Ubuntu:make", Name = "make", LastSeen = T0 }]);
         var raw = File.ReadAllBytes(history.FilePath);
         check("The history file is written through the protector", raw.AsSpan(0, 4).SequenceEqual("BDN1"u8) && raw.AsSpan(4, 5).SequenceEqual("PLAIN"u8) && !File.Exists(history.FilePath + ".tmp"));
         var state = history.Load(out var notices, out var apps);
         check("Saved notices load back", state == NoticeHistoryState.Loaded && notices.Single().Title == "构建" && notices[0].Category == NoticeCategory.Success
-            && notices[0].Actions.Single().Key == "open" && notices[0].Viewed && apps.Single().Name == "make");
+            && notices[0].Actions.Single().Key == "open" && notices[0].Viewed && notices[0].AgendaDismissed && apps.Single().Name == "make");
         File.WriteAllBytes(history.FilePath, [.. "BDN1"u8, 1, 2, 3]);
         check("A file that cannot be decrypted is reported, not thrown", history.Load(out _, out _) == NoticeHistoryState.Unreadable);
         File.WriteAllBytes(history.FilePath, "garbage"u8.ToArray());
@@ -428,30 +482,65 @@ internal static class NoticeCoreTests
         history.Delete();
     }
 
-    private static void ClickTarget(Action<string, bool> check)
+    // The two switches of each profile (DeckSettings.NoticeIsland, NoticesPage) and the files saved while one switch every profile
+    // shared received notices (SettingsMigrations.NoticeSwitchesPerProfile).
+    private static void Switches(Action<string, bool> check)
     {
-        static Notice Made(NoticeOrigin origin, string appId, NoticeCapabilities caps) => new() { Origin = origin, AppId = appId, Capabilities = caps };
-        var windows = Made(NoticeOrigin.Windows, "Chat.App!App", NoticeCapabilities.OpenApp);
-        check("Click: by default a notice on the island opens the notices page", new DeckSettings().NoticeClick == NoticeClickTarget.Page
-            && NoticeClick.Decide(windows, new DeckSettings().NoticeClick) == NoticeClickAction.OpenPage);
-        check("Click: set to the source app, a Windows notice with an application opens it", NoticeClick.Decide(windows, NoticeClickTarget.SourceApp) == NoticeClickAction.OpenApp);
-        check("Click: a Windows notice without an application id opens the page", NoticeClick.Decide(Made(NoticeOrigin.Windows, "", NoticeCapabilities.OpenApp), NoticeClickTarget.SourceApp) == NoticeClickAction.OpenPage);
-        check("Click: a Windows notice that cannot be opened opens the page", NoticeClick.Decide(Made(NoticeOrigin.Windows, "Chat.App!App", NoticeCapabilities.None), NoticeClickTarget.SourceApp) == NoticeClickAction.OpenPage);
-        check("Click: a WSL notice opens the page, even with an open capability or actions", NoticeClick.Decide(Made(NoticeOrigin.Wsl, "", NoticeCapabilities.Actions), NoticeClickTarget.SourceApp) == NoticeClickAction.OpenPage
-            && NoticeClick.Decide(Made(NoticeOrigin.Wsl, "x", NoticeCapabilities.OpenApp | NoticeCapabilities.Actions), NoticeClickTarget.SourceApp) == NoticeClickAction.OpenPage);
-        check("Click: a brim-notify notice opens the page", NoticeClick.Decide(Made(NoticeOrigin.Cli, "", NoticeCapabilities.None), NoticeClickTarget.SourceApp) == NoticeClickAction.OpenPage);
-        check("Click: no notice opens the page", NoticeClick.Decide(null, NoticeClickTarget.SourceApp) == NoticeClickAction.OpenPage);
-        check("Click: with the page chosen, every kind opens the page", NoticeClick.Decide(windows, NoticeClickTarget.Page) == NoticeClickAction.OpenPage);
+        var fresh = new DeckSettings();
+        check("Switches: both are on for a new user, so notices are received", fresh.NoticeIsland && fresh.NoticesPage && fresh.NoticesEnabled);
+        check("Switches: either one alone receives notices", new DeckSettings { NoticesPage = false }.NoticesEnabled && new DeckSettings { NoticeIsland = false }.NoticesEnabled
+            && !new DeckSettings { NoticeIsland = false, NoticesPage = false }.NoticesEnabled);
+        var current = Guid.NewGuid();
+        var shared = new DeckSettings { NoticeIsland = false, NoticesPage = false, CurrentProfile = current,
+            Profiles = [new() { Id = current, Name = "A" }, new() { Name = "B", Values = new JsonObject { ["NoticeIsland"] = true, ["NoticesPage"] = false } }] };
+        check("Switches: a profile not in use that shows notices keeps them received", shared.NoticesEnabled && !shared.NoticeIsland);
+        shared.Profiles[1].Values = new JsonObject { ["NoticeIsland"] = false, ["NoticesPage"] = false };
+        check("Switches: with every switch of every profile off, none is received", !shared.NoticesEnabled);
+        check("Switches: both belong to each profile, and whether notices are received is not saved", Profiles.IsProfileKey(nameof(DeckSettings.NoticeIsland))
+            && Profiles.IsProfileKey(nameof(DeckSettings.NoticesPage)) && !JsonSerializer.SerializeToNode(new DeckSettings { NoticeIsland = true })!.AsObject().ContainsKey("NoticesEnabled"));
+
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), c = Guid.NewGuid();
+        string Old(bool received, bool island) => $$$"""
+            {"AppVersion":"1.3.3","NoticesEnabled":{{{(received ? "true" : "false")}}},"NoticeIsland":{{{(island ? "true" : "false")}}},"NoticeScreen":2,"NoticesPage":true,
+             "CurrentProfile":"{{{a}}}","Profiles":[{"Id":"{{{a}}}","Name":"A","Values":{"NoticesPage":true}},{"Id":"{{{b}}}","Name":"B","Values":{"NoticesPage":false}},
+             {"Id":"{{{c}}}","Name":"C","Values":{}}]}
+            """;
+        DeckSettings Read(string json) => SettingsMigrations.Read(json, new Version(1, 3, 3), out _);
+        var on = Read(Old(true, true));
+        check("Migration: with notices on, every profile shows them on the island and keeps its page", on.NoticeIsland && on.NoticesPage && on.NoticesEnabled
+            && Profiles.For(on, b) is { NoticeIsland: true, NoticesPage: false } && Profiles.For(on, c) is { NoticeIsland: true, NoticesPage: true });
+        var pageOnly = Read(Old(true, false));
+        check("Migration: the shared island switch off is off in every profile", !pageOnly.NoticeIsland && pageOnly.NoticesPage && Profiles.For(pageOnly, b) is { NoticeIsland: false, NoticesPage: false });
+        var never = Read(Old(false, true));
+        check("Migration: with notices off, both switches of every profile are off, as they read", !never.NoticeIsland && !never.NoticesPage && !never.NoticesEnabled
+            && Profiles.For(never, b) is { NoticeIsland: false, NoticesPage: false } && Profiles.For(never, c) is { NoticeIsland: false, NoticesPage: false });
+        var later = Read("""{"AppVersion":"1.3.3","NoticeIsland":false,"NoticesPage":true}""");
+        check("Migration: a file written without the shared switch is left as it is", later.NoticesPage && !later.NoticeIsland && later.NoticesEnabled);
     }
 
-    private static void Routing(Action<string, bool> check)
+    // The command line's sources a coding agent's hook sends under (NoticeKnownApp.Agent), which the "应用" page leaves to the
+    // "AI 编程工具" page, and the rules kept for them from before (SettingsMigrations.AgentNoticeRules).
+    private static void AgentSources(Action<string, bool> check)
     {
-        NoticeRouting.Candidate[] panels = [new("main", 1, true, true), new("second", 2, false, true), new("hidden", 3, false, false)];
-        check("A notice shows on the foreground window's monitor", NoticeRouting.Choose(panels, 2, NoticeScreen.Foreground) == "second");
-        check("Without a panel there, the main panel shows it", NoticeRouting.Choose(panels, 9, NoticeScreen.Foreground) == "main" && NoticeRouting.Choose(panels, null, NoticeScreen.Foreground) == "main");
-        check("A hidden panel on the foreground monitor keeps the notice back", NoticeRouting.Choose(panels, 3, NoticeScreen.Foreground) is null);
-        check("The main-monitor choice ignores the foreground", NoticeRouting.Choose(panels, 2, NoticeScreen.Main) == "main");
-        check("No panels, no lane", NoticeRouting.Choose([], 1, NoticeScreen.Foreground) is null);
+        var hub = new NoticeHub(_ => null);
+        hub.Receive(Input("a", app: "cli:Codex", replace: "agent-done:codex:s1"), T0);
+        hub.Receive(Input("b", app: "cli:deploy"), T0);
+        hub.Receive(Input("c", app: "cli:Codex"), T0.AddSeconds(1));
+        bool Agent(NoticeHub from, string key) => from.KnownApps.Single(app => app.Key == key).Agent;
+        check("Agent sources: a hook's notice marks its source, and a later plain one does not unmark it", Agent(hub, "cli:Codex") && !Agent(hub, "cli:deploy"));
+        var loaded = new NoticeHub(_ => null);
+        var asked = Input("d", app: "cli:My tool", replace: "agent:mytool:s2");
+        var notice = new NoticeHub(_ => null).Receive(asked, T0).Notice!;
+        loaded.Load([notice], [new NoticeKnownApp { Key = "cli:My tool", Name = "My tool", LastSeen = T0 }, new NoticeKnownApp { Key = "cli:deploy", Name = "deploy", LastSeen = T0 }], T0);
+        check("Agent sources: a history saved before the mark gets it from its notices", Agent(loaded, "cli:My tool") && !Agent(loaded, "cli:deploy"));
+
+        var read = SettingsMigrations.Read("""
+            {"AppVersion":"1.3.3","NoticeApps":[{"Key":"cli:Codex","Name":"Codex","Enabled":false},{"Key":"cli:deploy","Name":"deploy","Enabled":false},
+             {"Key":"cli:Ubuntu:Codex","Name":"Codex","Enabled":false},{"Key":"windows:Codex","Name":"Codex","Enabled":false}]}
+            """, new Version(1, 3, 3), out _);
+        var keys = read.NoticeApps.Select(rule => rule.Key).ToHashSet(StringComparer.Ordinal);
+        check("Agent sources: a rule kept for a built-in tool's hook goes, every other stays",
+            !keys.Contains("cli:Codex") && keys.Contains("cli:deploy") && keys.Contains("cli:Ubuntu:Codex") && keys.Contains("windows:Codex"));
     }
 
     private static void Intake(Action<string, bool> check)
@@ -476,51 +565,84 @@ internal static class NoticeCoreTests
 
     private static void Pages(Action<string, bool> check)
     {
-        var settings = new DeckSettings();
-        check("The notices page is hidden while notices are off", !DeckPages.Shown(settings, DeckPage.Notices) && DeckPages.Resolve(settings, DeckPage.Notices) == DeckPage.Usage);
-        settings.NoticesEnabled = true;
-        check("The notices page shows once notices are on, last in the switch", DeckPages.Visible(settings).SequenceEqual([DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Notices]));
-        settings.UsagePage = false; settings.MusicPage = false; settings.MonitorPage = false; settings.ClipboardPage = false; settings.DevicesPage = false;
+        check("The notices page shows by default", DeckPages.Shown(new DeckSettings(), DeckPage.Notices));
+        var settings = new DeckSettings { NoticesPage = false };
+        check("The notices page is hidden while its switch is off", !DeckPages.Shown(settings, DeckPage.Notices) && DeckPages.Resolve(settings, DeckPage.Notices) == DeckPage.Usage);
+        settings.NoticesPage = true;
+        check("The notices page shows once its switch is on, last in the switch", DeckPages.Visible(settings).SequenceEqual([DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Notices, DeckPage.Agenda]));
+        settings.UsagePage = false; settings.MusicPage = false; settings.MonitorPage = false; settings.ClipboardPage = false; settings.DevicesPage = false; settings.AgendaPage = false;
         check("With only the notices page it is the one shown", DeckPages.Resolve(settings, DeckPage.Usage) == DeckPage.Notices && DeckPages.Largest(settings) == (settings.NoticesWidth, settings.NoticesHeight));
         check("The notices page opens by choice", DeckPages.Opening(DefaultDeckPage.Notices) == DeckPage.Notices && DeckPages.Opening(DefaultDeckPage.Last) is null);
         check("The notices page is saved as number 5, after the clipboard and devices pages the upstream numbers keep (its opening choice after upstream's Hover)", (int)DeckPage.Clipboard == 3 && (int)DeckPage.Devices == 4 && (int)DeckPage.Notices == 5 && (int)DefaultDeckPage.Hover == 6 && (int)DefaultDeckPage.Notices == 7);
         DeckPages.SetSize(settings, DeckPage.Notices, 100, 9999);
         check("Dragging the notices page keeps it within the page limits", settings.NoticesWidth == DeckPages.MinWidth && settings.NoticesHeight == DeckPages.MaxHeight);
+        var strip = new DeckSettings { NotchNotices = false, NoticesPage = false };
+        check("The notices' count is on by default, shows the apps' icons and needs the notices page", new DeckSettings().NotchNotices && new DeckSettings().CapsuleNotices
+            && new DeckSettings().NoticeStripIcons && !strip.ShowsNotices(CompactStyle.Capsule));
+        strip.NoticesPage = true;
+        check("The notices' count shows on the style it is on for, never on the indicator", strip.ShowsNotices(CompactStyle.Capsule) && !strip.ShowsNotices(CompactStyle.Notch) && !strip.ShowsNotices(CompactStyle.Line));
+        strip.NoticesPage = false;
+        check("The notices' count hides with the notices page", !strip.ShowsNotices(CompactStyle.Capsule));
+        check("The notices are part 7, added at the end of an order saved without them; the coding agents' part 8 is dropped, they show within part 7",
+            (int)CompactPart.Notices == 7 && (int)CompactPart.Agents == 8 && CompactParts.Normalize([CompactPart.Rings, CompactPart.Agents]) is var order
+            && order[^2] == CompactPart.Notices && order[^1] == CompactPart.Agenda && !order.Contains(CompactPart.Agents));
+        strip.NotchNotices = true; strip.NoticeStripAgents = true;
+        bool agentsOn = strip.ShowsAgents(CompactStyle.Notch) && !strip.ShowsAgents(CompactStyle.Line);
+        strip.NoticeStripAgents = false;
+        check("The coding agents show where the notices are on, and not with NoticeStripAgents off", agentsOn && !strip.ShowsAgents(CompactStyle.Notch));
     }
 
     private static void SettingsValues(string root, Action<string, bool> check)
     {
         var defaults = new DeckSettings();
-        check("Notices are off by default, with no WSL distribution", !defaults.NoticesEnabled && defaults.NoticeWslDistros.Count == 0 && defaults.NoticeWindowsSource
-            && defaults.NoticeHistory && defaults.NoticeHistoryHours == 24 && defaults.NoticeHotkey == "" && defaults.NoticeDuration == 6 && defaults.NoticeHighDuration == 8);
+        defaults.Normalize();
+        check("Notices are on by default, with no WSL distribution, flashing, and QQ, WeChat, DingTalk and Feishu listed", defaults.NoticesEnabled && defaults.NoticeWslDistros.Count == 0
+            && defaults.NoticeHistory && defaults.NoticeHistoryHours == 24 && defaults.NoticeHotkey == ""
+            && defaults.NoticeStyles.Text.Seconds == 3 && defaults.NoticeStyles.Flash.Seconds == 3 && !defaults.NoticeStyles.Flash.Liquid && defaults.NoticeStyles.Stay.Liquid && defaults.NoticeStyles.Stay.Color == ""
+            && defaults.NoticeApps.Select(rule => rule.Key).SequenceEqual(["windows:QQ", "flash:wechat", "flash:dingtalk", "flash:feishu"]) && defaults.NoticeAppsListed);
+        check("Every Windows application and source is received unless switched off; a taskbar-flash chat only once listed", defaults.NoticeReceives("windows:QQ")
+            && defaults.NoticeReceives("windows:Other") && defaults.NoticeReceives("cli:make") && defaults.NoticeReceives("wsl:Ubuntu:app") && !defaults.NoticeReceives("flash:wecom"));
         var odd = new DeckSettings
         {
-            NoticeScreen = (NoticeScreen)42, NoticeDuration = 0, NoticeHistoryHours = 100_000, NoticesWidth = double.PositiveInfinity,
-            NoticeWslDistros = ["Ubuntu", " ubuntu ", "", "Debian", @"..\..\server\share", "a b"], NoticeHistoryFolder = @"relative\notices",
-            NoticeApps = [new() { Key = "a", AccentColor = "ff0000", Priority = (NoticePriority)9, Privacy = (NoticePrivacy)9 }, new() { Key = "a" }, new() { Key = " " }]
+            NoticeHistoryHours = 100_000, NoticesWidth = double.PositiveInfinity, NoticeAppsListed = true,
+            NoticeStyles = new() { Flash = new() { Color = "nonsense", Seconds = 0 }, Stay = new() { Color = "ff0000", Seconds = 30 } },
+            NoticeWslDistros = ["Ubuntu", " ubuntu ", "", "Debian", @"..\..\server\share", "a b"],
+            NoticeApps = [new() { Key = "a", AccentColor = "ff0000", Level = NoticeLevel.Lively }, new() { Key = "a" }, new() { Key = " " }, new() { Key = "windows:Off", Enabled = false, Level = (NoticeLevel)9 }]
         };
         odd.Normalize();
-        check("Notice settings are normalized", odd.NoticeScreen == NoticeScreen.Foreground && odd.NoticeDuration == 2 && odd.NoticeHistoryHours == 168
-            && odd.NoticesWidth == 460 && odd.NoticeWslDistros.SequenceEqual(["Ubuntu", "Debian"]) && odd.NoticeHistoryFolder == "" && odd.NoticeApps.Count == 1 && odd.NoticeApps[0].AccentColor == "#FF0000"
-            && odd.NoticeApps[0].Priority == NoticePriority.Normal && odd.NoticeApps[0].Privacy is null);
-        var strange = new DeckSettings { NoticeClick = (NoticeClickTarget)7 };
-        strange.Normalize();
-        check("An unknown click choice goes back to the notices page", strange.NoticeClick == NoticeClickTarget.Page);
+        check("Notice settings are normalized", odd.NoticeStyles.Flash.Seconds == .5 && odd.NoticeStyles.Stay.Seconds == 10
+            && odd.NoticeStyles.Flash.Color == "" && odd.NoticeStyles.Stay.Color == "#FF0000" && odd.NoticeHistoryHours == 720 && odd.NoticesWidth == 460
+            && odd.NoticeWslDistros.SequenceEqual(["Ubuntu", "Debian"]) && odd.NoticeApps.Count == 2 && odd.NoticeApps[0].AccentColor == "#FF0000" && odd.NoticeApps[0].Level == NoticeLevel.Auto
+            && !odd.NoticeApps[1].Enabled && odd.NoticeApps[1].Level == NoticeLevel.Auto && !odd.NoticeReceives("windows:Off"));
+        var older = new DeckSettings { NoticeApps = [new() { Key = "windows:QQ", Level = NoticeLevel.Silent }, new() { Key = "windows:Mail" }] };
+        older.Normalize();
+        check("A list saved before the default applications existed gains them once, keeping its own rules", older.NoticeApps.Count == 5 && older.NoticeRule("windows:QQ")!.Level == NoticeLevel.Silent && older.NoticeAppsListed);
+        older.NoticeApps.RemoveAll(rule => rule.Key == "windows:QQ");
+        older.Normalize();
+        check("A default application the user removed stays removed", older.NoticeRule("windows:QQ") is null);
+        const string clock = "windows:Microsoft.WindowsAlarms_8wekyb3d8bbwe!App";
+        var listedClock = SettingsMigrations.Read($$"""{"AppVersion":"1.3.3","NoticeAppsListed":true,"NoticeApps":[{"Key":"windows:QQ","Name":"QQ"},{"Key":"{{clock}}","Name":"时钟","Enabled":true,"Level":0,"Styles":null,"AccentColor":""}]}""");
+        var changedClock = SettingsMigrations.Read($$"""{"AppVersion":"1.3.3","NoticeAppsListed":true,"NoticeApps":[{"Key":"{{clock}}","Name":"时钟","Enabled":false}]}""");
+        check("The Clock row an earlier version listed goes, unless the user changed it", listedClock.NoticeRule(clock) is null && listedClock.NoticeRule("windows:QQ") is not null
+            && listedClock.NoticeClockUnlisted && changedClock.NoticeRule(clock) is { Enabled: false } && defaults.NoticeClockUnlisted);
+        listedClock.NoticeApps.Add(new() { Key = clock, Name = "时钟" });
+        listedClock.Normalize();
+        check("A Clock row the user adds again stays", listedClock.NoticeRule(clock) is not null);
         var copy = odd.Copy();
-        copy.NoticeApps[0].Muted = true; copy.NoticeWslDistros.Add("Arch");
-        check("Copies do not share notice rules or distributions", !odd.NoticeApps[0].Muted && odd.NoticeWslDistros.Count == 2);
+        copy.NoticeApps[0].Styles = new(); copy.NoticeStyles.Flash.Icon = false; copy.NoticeWslDistros.Add("Arch");
+        check("Copies do not share notice rules, looks or distributions", odd.NoticeApps[0].Styles is null && odd.NoticeStyles.Flash.Icon && odd.NoticeWslDistros.Count == 2);
         var store = new SettingsStore(Path.Combine(root, "notice-settings"), "1.2.0");
-        var saved = new DeckSettings { NoticesEnabled = true, NoticePrivacy = NoticePrivacy.TitleOnly, LastPage = DeckPage.Notices, NoticesPausedUntil = T0, NoticeApps = [new() { Key = "windows:X", Name = "X", Priority = NoticePriority.High }] };
+        var saved = new DeckSettings
+        {
+            NoticeIsland = true, LastPage = DeckPage.Notices, NoticesPausedUntil = T0,
+            NoticeApps = [new() { Key = "windows:X", Name = "X", Level = NoticeLevel.Silent, Styles = new() { Flash = new() { Seconds = .5 } } }],
+            NoticeStyles = new() { Flash = new() { Seconds = 7 } }
+        };
         store.Save(saved);
         var json = File.ReadAllText(store.FilePath);
         var back = store.Load();
-        var chosen = new DeckSettings { NoticeClick = NoticeClickTarget.SourceApp };
-        store.Save(chosen);
-        check("The click choice survives saving", store.Load().NoticeClick == NoticeClickTarget.SourceApp);
-        File.WriteAllText(store.FilePath, "{\"NoticesEnabled\":true}");
-        check("Settings saved before the click choice existed open the notices page", store.Load().NoticeClick == NoticeClickTarget.Page);
-        store.Save(saved);
-        check("Notice settings survive saving", back.NoticesEnabled && back.NoticePrivacy == NoticePrivacy.TitleOnly && back.LastPage == DeckPage.Notices && back.NoticesPausedUntil == T0
-            && back.NoticeRule("windows:X")?.Priority == NoticePriority.High && JsonDocument.Parse(json).RootElement.GetProperty("LastPage").GetInt32() == 5);
+        check("Notice settings survive saving", back.NoticeIsland && back.LastPage == DeckPage.Notices && back.NoticesPausedUntil == T0
+            && back.NoticeRule("windows:X") is { Level: NoticeLevel.Silent, Styles.Flash.Seconds: .5 } && back.NoticeStyles.Flash.Seconds == 7
+            && !json.Contains("\"Text\":{", StringComparison.Ordinal) && JsonDocument.Parse(json).RootElement.GetProperty("LastPage").GetInt32() == 5);
     }
 }

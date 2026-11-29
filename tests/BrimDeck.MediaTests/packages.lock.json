@@ -63,6 +63,19 @@
           "Acornima": "1.7.0"
         }
       },
+      "MailKit": {
+        "type": "Transitive",
+        "resolved": "5.0.0",
+        "contentHash": "PG6hnsklTzd/iK9A6j03OxDOas9mh8zOBkbPzcsLmFOODE8Hw3HTy7HAKiJvVHXNpKc3/KMVG/4QvOAKCBbGhA==",
+        "dependencies": {
+          "MimeKit.Core": "5.0.0"
+        }
+      },
+      "MimeKit.Core": {
+        "type": "Transitive",
+        "resolved": "5.0.0",
+        "contentHash": "0RLaVyex/BjUGqiw9xtGwzyCMaBcsu33Rth61bDCeVeQaaQK7tjcy4TA+nHKTqwUdp4OGd+gnhuq2fuR+c20qA=="
+      },
       "System.CodeDom": {
         "type": "Transitive",
         "resolved": "10.0.0",
@@ -82,6 +95,7 @@
           "Grpc.AspNetCore.Server": "[2.71.0, )",
           "Grpc.Net.Client": "[2.71.0, )",
           "Jint": "[4.16.3, )",
+          "MailKit": "[5.0.0, )",
           "ZstdSharp.Port": "[0.8.8, )"
         }
       },

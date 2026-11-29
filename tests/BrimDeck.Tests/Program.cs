@@ -31,6 +31,8 @@ try
     SeedPricingTests.Run(root, Check);
     ModelUsageTests.Run(Check);
     await NoticeProtocolTests.Run(Check);
+    NoticeMomentsTests.Run(Check);
+    NoticeAgendaTests.Run(Check);
     AuditWslTests.Run(Check);
     await AuditWsl2Tests.Run(Check);
     await NoticeWslOpsTests.Run(Check);
@@ -38,12 +40,25 @@ try
     NoticeArchTests.Run(Check);
     NoticeCoreTests.Run(root, Check);
     NoticeLevelTests.Run(root, Check);
+    AgentShowTests.Run(Check);
+    NoticeSoundTests.Run(Check);
+    BrimCliTests.Run(Check);
+    AgentHookTests.Run(Check);
+    AgentConnectTests.Run(Check);
+    await MailTests.Run(Check);
+    BrimCliTests.Input(Check);
+    CommandPathTests.Run(Check);
     NoticeCodeTests.Run(root, Check);
     RowBatchesTests.Run(Check);
     NoticeWindowsAppTests.Run(Check);
     NoticeFocusTests.Run(Check);
+    NoticePageFocusTests.Run(Check);
+    NoticeFilterTests.Run(Check);
     NoticeFlashTests.Run(Check);
+    NoticeDingTalkTests.Run(Check);
+    NoticeFeishuTests.Run(Check);
     NoticeChatRestoreTests.Run(Check);
+    WeChatTests.Run(Check);
     NoticeWindowsSyncTests.Run(Check);
     NoticeTimeTests.Run(Check);
     NoticeEventLogTests.Run(Check);
@@ -68,6 +83,7 @@ try
     EqualizerModeTests.Run(root, Check);
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
+    HelperLineTests.Run(Check);
     CompactSpacingTests.Run(Check);
     CompactDragTests.Run(Check);
     AuditUiTests.Run(Check);
@@ -102,6 +118,7 @@ try
     KeyboardResizeTests.Run(Check);
     CollapsedGeometryTests.Run(root, Check);
     PanelHeaderTests.Run(Check);
+    PageSwitchFitTests.Run(Check);
     SystemMonitorTests.Run(Check);
     ExpandedMonitorTests.Run(Check);
     MonitorSpeechTests.Run(Check);
@@ -120,6 +137,8 @@ try
     EncoDeckBatteryTests.Run(Check);
     DeviceProtocolTests.Run(Check);
     DeviceSafetyTests.Run(Check);
+    DevicePollingTests.Run(Check);
+    TextClarityTests.Run(Check);
     DeviceReadTests.Run(Check);
     BrandFamilyTests.Run(Check);
     BrandsControllerTests.Run(Check);
@@ -127,6 +146,13 @@ try
     BrandsHeadsetTests.Run(Check);
     BrandsMouseTests.Run(Check);
     BrandsGapTests.Run(Check);
+    BrandsReferenceTests.Run(Check);
+    ReferenceRazerTests.Run(Check);
+    ReferenceLogitechTests.Run(Check);
+    ReferenceHeadsetTests.Run(Check);
+    ReferenceKeyboardTests.Run(Check);
+    ReferenceMouseTests.Run(Check);
+    ReferenceMchoseTests.Run(Check);
     BrandsMoreTests.Run(Check);
     BrandsZhuaudioGravaStarTests.Run(Check);
     OfficialDriverTests.Run(Check);
@@ -172,6 +198,7 @@ try
     await AppUpdateTests.Run(root, Check);
     ReleaseHistoryTests.Run(root, Check);
     await InstallerUpdateTests.Run(root, Check);
+    await DownloadRouteTests.Run(root, Check);
     await PortableUpdateTests.Run(root, Check);
     SettingsMigrationTests.Run(root, Check);
     SettingsUnavailableTests.Run(root, Check);
@@ -200,6 +227,10 @@ try
     await CursorUsageTests.Run(root, Check);
     await CursorPricesTests.Run(root, Check);
     PointerMotionTests.Run(Check);
+    AgendaTests.Run(root, Check);
+    AgendaReminderTests.Run(root, Check);
+    AgendaStripTests.Run(Check);
+    AgendaHabitTests.Run(Check);
     var priceTime = DateTimeOffset.UtcNow;
     const string catalogJson = """
         {"data":[

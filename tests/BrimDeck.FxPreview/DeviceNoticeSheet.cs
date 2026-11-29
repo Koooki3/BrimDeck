@@ -66,7 +66,7 @@ internal static class DeviceNoticeSheet
     // The notice NoticeCenter.SendDeviceLow sends, as the hub keeps it; without the glyph reference when glyph is false.
     private static Notice Notice(DeviceKind kind, string name, int percent, bool glyph) => new()
     {
-        Origin = NoticeOrigin.BrimDeck, AppKey = NoticeCenter.DevicesAppKey, AppName = Loc.T("设备", "Devices"),
+        Origin = NoticeOrigin.Internal, AppKey = NoticeCenter.DevicesAppKey, AppName = Loc.T("设备", "Devices"),
         IconRef = glyph ? NoticeGlyphs.GlyphRef(NoticeGlyphs.Device(kind)) : null, Category = NoticeCategory.Warning,
         Title = Loc.T($"{name} 电量低", $"{name} battery low"), Body = Loc.T($"剩余 {percent}%，请及时充电。", $"{percent}% left. Charge it soon.")
     };

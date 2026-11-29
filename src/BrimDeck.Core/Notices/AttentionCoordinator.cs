@@ -8,8 +8,8 @@ public sealed class AttentionItem
 {
     public required string Lane { get; init; }
     public required AttentionKind Kind { get; init; }
-    // The same key names the same item: submitting it again updates it in place. The same notice shown on several panels
-    // (NoticeScreen.All) has one item per lane, all with its key.
+    // The same key names the same item: submitting it again updates it in place. The same notice shown on several panels has
+    // one item per lane, all with its key.
     public required string Key { get; set; }
     // Notices of one conversation share a group (AttentionCoordinator.GroupOf), so that its messages show as one notice
     // with a count.
@@ -26,9 +26,16 @@ public sealed class AttentionItem
     public bool Urgent { get; init; }
     // How strongly a notice shows (NoticeLevels.Resolve); an update in place brings the notice's level of then.
     public NoticeLevel Level { get; set; } = NoticeLevel.Lively;
+    // How a notice of its level looks (NoticeLevelStyles.Of: the application's own, else the settings'); null for an item that is
+    // not a notice (a quota alert, a track change), which plays as its level always did.
+    public NoticeStyle? Style { get; set; }
     // Stays until it is handled: it ends only when the user clicks or closes it, the panel opens, it is withdrawn (its
     // source no longer has it), or after PersistentLimit.
     public bool Persistent => Level == NoticeLevel.Persistent;
+    // How long it may stay until handled: the settings' time, or its sender's when shorter (NoticeCenter.StayLimit); null takes
+    // PersistentLimit.
+    public TimeSpan? Limit { get; set; }
+    internal TimeSpan StaysFor => Limit ?? AttentionCoordinator.PersistentLimit;
     // Started beyond the rate limit: it shows at once all the same, but as a plain notice (no backlight, no ripples).
     public bool Subdued { get; internal set; }
     internal DateTimeOffset SubmittedAt { get; set; }
@@ -52,10 +59,10 @@ public readonly record struct AttentionChange(string Lane, AttentionItem? Ended,
 // Decides what each panel's collapsed island briefly shows. One item shows at a time per lane, for its duration.
 //
 // Notices show as they arrive. One of the conversation that already shows or waits merges into it (the latest words, a
-// count). Any other takes the island over once the notice that shows has been up for MinimumShown (an urgent one at
-// once), unless that one is persistent, more important (a lower Rank) or held by the user (Hold); what it replaces is not
-// shown again. Several that wait take over in the order they came. A notice that waited longer than Staleness is not shown
-// at all (it stays in the recent notices).
+// count). Any other takes the island over once the notice that shows has been up for MinimumShown and its presenter has
+// played its motion to the end (Playing; an urgent one at once), unless that one is persistent, more important (a lower
+// Rank) or held by the user (Hold); what it replaces is not shown again. Several that wait take over in the order they
+// came. A notice that waited longer than Staleness is not shown at all (it stays in the recent notices).
 //
 // More than RateLimit notices per RateWindow still show at once, but subdued: as plain notices, so the island does not
 // keep flashing. Urgent ones (an alarm) are never subdued and are held back beyond UrgentLimit per UrgentWindow. A notice
@@ -82,7 +89,8 @@ public sealed class AttentionCoordinator
     public static readonly TimeSpan MinimumRemaining = TimeSpan.FromMilliseconds(1500);
     // A notice shows at least this long before another takes its place, so that each can be read.
     public static readonly TimeSpan MinimumShown = TimeSpan.FromMilliseconds(1500);
-    // A persistent notice nobody handles ends after this, so that a call or an alarm does not hold the island for ever.
+    // A persistent item without a Limit of its own ends after this, so that it does not hold the island for ever; a sender that
+    // waits for an answer without a time of its own waits this long.
     public static readonly TimeSpan PersistentLimit = TimeSpan.FromMinutes(3);
     // While a persistent notice shows, its presenter plays the notice's motion again this often.
     public static readonly TimeSpan PersistentReplay = TimeSpan.FromSeconds(3);
@@ -115,6 +123,10 @@ public sealed class AttentionCoordinator
 
     public AttentionItem? Current(string lane) => _lanes.TryGetValue(lane, out var state) ? state.Current : null;
     public IReadOnlyList<AttentionItem> Queued(string lane) => _lanes.TryGetValue(lane, out var state) ? state.Queue : [];
+    // The lane's panel is open and staying open: a notice that arrives shows on its notices page, not on the island.
+    public bool Open(string lane) => _lanes.TryGetValue(lane, out var state) && state.Busy && !state.Leaving;
+    // A panel on any screen is open and staying open: an arriving notice shows on no island, only on the notices page.
+    public bool AnyOpen => _lanes.Values.Any(state => state.Busy && !state.Leaving);
 
     // The group of a notice: its application and, when it has one, its title (a chat's notifications are titled with the
     // conversation), so that one conversation's messages merge and another's take the island over.
@@ -140,7 +152,7 @@ public sealed class AttentionCoordinator
         {
             bool persisted = current.Persistent;
             current.Payload = item.Payload;
-            if (item.IsNotice) current.Level = item.Level;
+            if (item.IsNotice) { current.Level = item.Level; current.Limit = item.Limit; }
             // The next song's title shows for its whole time, not what was left of the one before (the panel times it from now).
             if (item.Kind == AttentionKind.Track)
             {
@@ -149,7 +161,7 @@ public sealed class AttentionCoordinator
             // Now to stay until it is handled, or no longer: its time starts again from here.
             if (current.Persistent != persisted)
             {
-                var span = current.Persistent ? PersistentLimit : Positive(current.Duration);
+                var span = current.Persistent ? current.StaysFor : Positive(current.Duration);
                 if (lane.Held) current.Remaining = span; else lane.Ends = now + span;
             }
             // Progress keeps the island a little longer, at most twice the notice's duration like a merged burst: a long
@@ -187,6 +199,8 @@ public sealed class AttentionCoordinator
             if (item.Kind == AttentionKind.Quota || lane.Leaving && item.IsNotice) Enqueue(lane, item);
             return changes;
         }
+        // The panel of another screen is open: the user sees the notice there, so this island does not show it either.
+        if (item.IsNotice && AnyOpen) return changes;
         if (lane.Current is null)
         {
             if (CanStart(item, now)) Start(lane, item, now, changes);
@@ -247,6 +261,19 @@ public sealed class AttentionCoordinator
         return next;
     }
 
+    // The lane's presenter plays the motion of the notice that shows until then (the backlight, the liquid): a waiting notice
+    // takes its place only after that, so each notice's motion plays whole and the next one's starts on an island at rest.
+    // Taken over at MinimumShown, a motion that lasts longer was cut off and the next began over its last ripples (the user,
+    // 2026-11-25: the ripples seemed to play once and the backlight twice). An urgent notice still takes over at once. Never
+    // longer than MotionLimit, whatever the presenter asks.
+    public void Playing(string laneName, DateTimeOffset until, DateTimeOffset now)
+    {
+        if (!_lanes.TryGetValue(laneName, out var lane) || lane.Current is not { IsNotice: true }) return;
+        if (until > now + MotionLimit) until = now + MotionLimit;
+        if (until > lane.Yields) lane.Yields = until;
+    }
+    public static readonly TimeSpan MotionLimit = TimeSpan.FromSeconds(5);
+
     // While the user hovers the item, has opened its details or works it from the keyboard, its time stands still and
     // nothing takes its place. Released, it keeps what was left, at least MinimumRemaining.
     public IReadOnlyList<AttentionChange> Hold(string laneName, bool held, DateTimeOffset now)
@@ -269,6 +296,8 @@ public sealed class AttentionCoordinator
     }
 
     // The lane's panel is open. Its notices are on the panel's notices page; what was showing ends (a quota alert waits).
+    // The user has opened a panel: the notices that show or wait on the other panels end as well, whatever this panel showed
+    // (another notice, nothing because its profile shows no notices). Their quota alerts and track changes stay.
     public IReadOnlyList<AttentionChange> SetBusy(string laneName, bool busy, DateTimeOffset now)
     {
         var changes = new List<AttentionChange>();
@@ -280,6 +309,16 @@ public sealed class AttentionCoordinator
             lane.Held = false;
             if (lane.Current is not null) End(lane, now, changes, requeue: lane.Current.Kind == AttentionKind.Quota);
             lane.Queue.RemoveAll(item => item.Kind != AttentionKind.Quota);
+            foreach (var other in _lanes.Values)
+            {
+                if (other == lane) continue;
+                other.Queue.RemoveAll(item => item.IsNotice);
+                if (other.Current is { IsNotice: true })
+                {
+                    End(other, now, changes, requeue: false);
+                    if (!other.Busy) StartNext(other, now, changes);
+                }
+            }
         }
         else StartNext(lane, now, changes);
         return changes;
@@ -453,7 +492,7 @@ public sealed class AttentionCoordinator
         lane.Current = item;
         item.StartedAt = now;
         lane.Yields = now + MinimumShown;
-        lane.Ends = now + (item.Persistent ? PersistentLimit : Positive(item.Remaining > TimeSpan.Zero ? item.Remaining : item.Duration));
+        lane.Ends = now + (item.Persistent ? item.StaysFor : Positive(item.Remaining > TimeSpan.Zero ? item.Remaining : item.Duration));
         if (item.IsNotice) Count(item, now);
         changes.Add(new(item.Lane, null, item, null));
     }

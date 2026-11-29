@@ -190,7 +190,10 @@ public partial class MainWindow : Window
         };
         InitializeMonitor();
         InitializeShelf();
+        InitializeDropHelper();
         InitializeDevices();
+        InitializeAgenda();
+        InitializeAgendaStrip();
         InitializeResize();
         InitializeScale();
         Island.Background = _surface;
@@ -198,10 +201,11 @@ public partial class MainWindow : Window
         InitializeMotion();
         InitializeThemeFade();
         _refresh.Tick += async (_, _) => await RefreshAutomaticallyAsync();
-        _clock.Tick += (_, _) => { UpdateClock(); ScheduleClock(); if (_expanded) RenderUsage(); else if (OffPeakChanged()) RenderCompact(); if (_lead is null) _app.CheckUpdatesIfDue(); };
+        _clock.Tick += (_, _) => { UpdateClock(); ScheduleClock(); if (_expanded) RenderUsage(); else { if (OffPeakChanged()) RenderCompact(); QueueNoticePrebuild(PrebuildAfterClosing); } if (_lead is null) _app.CheckUpdatesIfDue(); };
         _seconds.Tick += (_, _) => { if (_compactClock is not null) _compactClock.Time = DateTime.Now; _seconds.Interval = SecondDelay(DateTime.Now); };
-        // An open panel closes as a closing, after the new context is laid out, so it gets the closing's timing and its
-        // coordinator and hotkey hear of it; clearing _expanded first made it a relayout in place.
+        // An open panel closes as a closing, after the new context is laid out, so the notices' coordinator and the hotkey hear
+        // of it (DeckExpanded, HotkeyPanelCollapsed) and what follows a closing is done (PanelClosed); clearing _expanded first
+        // made it a relayout in place.
         _host.ContextChanged += context =>
         {
             _context = context;
@@ -227,7 +231,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => ReleaseKeyboard(giveBack: false);
         Closed += (_, _) => WatchOutsidePress(false);
         // Esc also leaves move mode (MainWindow.Move.cs).
-        SourceInitialized += (_, _) => { WindowsHost.ConfigureOverlay(this, Settings.WindowCapture); _escapeDismissal = new EscapeDismissal(this, () => { if (_moveArmed) CancelMove(); else if (!ShelfEscape()) SetExpanded(false, keyboard: true); }); };
+        SourceInitialized += (_, _) => { WindowsHost.ConfigureOverlay(this, Settings.WindowCapture); _escapeDismissal = new EscapeDismissal(this, () => { if (_moveArmed) CancelMove(); else if (!ShelfEscape() && !AgendaEscape() && !NoticeSearchEscape()) SetExpanded(false, keyboard: true); }); };
         // The user went to another window while a hotkey had given the panel the keyboard (MainWindow.Hotkeys.cs).
         Deactivated += (_, _) => ReleaseKeyboard(giveBack: false);
         Loaded += async (_, _) =>
@@ -458,7 +462,7 @@ public partial class MainWindow : Window
         UpdateCollapsedGeometry(bounds, work, scale);
         // A new edge lays the panel out there at once (MainWindow.Edge.cs); the row is built again for it.
         bool newEdge = ApplyFrame();
-        if (newEdge) Collapsed = ShapeFor(EffectiveStyle);
+        if (newEdge) Collapsed = CollapsedNow();
         NoteCollapsedWidth(shapeBefore, dipBefore);
         // Page widths are unscaled; drawn at the panel's scale they fit the work area less 12 DIP each side.
         double Fit(double width) => Math.Max(240, Math.Min(width, (work.Width / scale - 24) / _scale));
@@ -599,26 +603,39 @@ public partial class MainWindow : Window
         var frame = _frame.Monitor;
         MonitorBoundsDip = new DipRect(bounds.Left / scale, bounds.Top / scale, frame.Width, frame.Height);
         WorkDip = _frame.FromScreen(screenWork);
-        Collapsed = ShapeFor(EffectiveStyle);
+        Collapsed = CollapsedNow();
     }
     private CollapsedShape ShapeFor(CompactStyle style)
     {
-        double? wanted = Settings.CompactAutoWidth(style) && !double.IsNaN(_compactWanted) ? _compactWanted : null;
+        var asks = ShapeAsks;
+        double? wanted = Settings.CompactAutoWidth(style) && !double.IsNaN(asks.Wanted) ? asks.Wanted : null;
         // The capsule or the notch the line opens into takes the line's place (MainWindow.Peek.cs).
         if (style == CompactStyle.Capsule && CapsuleFromLine)
         {
-            var placed = PeekCapsule(wanted);
+            var placed = PeekCapsule(wanted, asks.Required);
             return placed with { Surface = _frame.FromScreen(placed.Surface) };
         }
-        if (style == CompactStyle.Notch && NotchFromLine) return PeekNotch(wanted);
+        if (style == CompactStyle.Notch && NotchFromLine) return PeekNotch(wanted, asks.Required, asks.Column);
         // The capsule keeps its place on the screen; docked with the bottom (MainWindow.Edge.cs) it is only seen from there.
         if (style == CompactStyle.Capsule && _frame.Edge != ScreenEdge.Top)
         {
-            var onScreen = CollapsedGeometry.Resolve(Settings, style, _screenMonitor, _screenWork, _pixelsPerDip, wanted, _compactRequired, _scale);
+            var onScreen = CollapsedGeometry.Resolve(Settings, style, _screenMonitor, _screenWork, _pixelsPerDip, wanted, asks.Required, _scale);
             return onScreen with { Surface = _frame.FromScreen(onScreen.Surface) };
         }
-        return CollapsedGeometry.Resolve(Settings, style, MonitorBoundsDip, WorkDip, _pixelsPerDip, wanted, _compactRequired, _scale,
-            ColumnFor(style) ? double.IsNaN(_compactColumn) ? 0 : _compactColumn : null, style == CompactStyle.Line && Dock(style).OverTaskbar);
+        return CollapsedGeometry.Resolve(Settings, style, MonitorBoundsDip, WorkDip, _pixelsPerDip, wanted, asks.Required, _scale,
+            ColumnFor(style) ? double.IsNaN(asks.Column) ? 0 : asks.Column : null, style == CompactStyle.Line && Dock(style).OverTaskbar);
+    }
+    // What the content asks for, as the collapsed shape is built from it: the latest asks, or, while a notice shows on the island
+    // (NoticeHoldsWidth), those Collapsed was last built from (CollapsedNow). Every lay-out then keeps the island's width under a
+    // notice of any level, also one that a change of settings or theme starts, not only the content's own (FitCompactToContent).
+    private (double Wanted, double Required, double Column) _shapeAsks = (double.NaN, 0, double.NaN);
+    private (double Wanted, double Required, double Column) ShapeAsks
+        => NoticeHoldsWidth ? _shapeAsks : (_compactWanted, _compactRequired, _compactColumn);
+    // The shape for Collapsed, which records the asks it is built from.
+    private CollapsedShape CollapsedNow()
+    {
+        _shapeAsks = ShapeAsks;
+        return ShapeFor(EffectiveStyle);
     }
     // The width the collapsed column asks for (CompactColumn.Width); NaN until it is first built.
     private double _compactColumn = double.NaN;
@@ -633,8 +650,13 @@ public partial class MainWindow : Window
     private readonly MoveTurn _turn = new();
     // The content changed what it asks for: the collapsed surface moves to the new width with its usual animation, and the window
     // grows first when the surface would be wider than it.
+    // While a notice shows on the island (from its arrival until the island is uncovered again), the island keeps its width: a
+    // new lyric line or a new unread count laid the notice out again at the new width in one frame and restarted its motion.
+    // The width is taken once the island is uncovered (SetIslandCovered).
     private void FitCompactToContent()
     {
+        if (NoticeHoldsWidth) { _fitAfterNotice = true; return; }
+        _fitAfterNotice = false;
         var before = Collapsed;
         UpdateCollapsedGeometry();
         if (Equals(Collapsed.Surface, before.Surface)) return;
@@ -646,8 +668,10 @@ public partial class MainWindow : Window
         if (Collapsed.Surface.X < _windowOffset || Collapsed.Surface.X + Collapsed.Surface.Width > _windowOffset + FrameWidth || Collapsed.Surface.Bottom + 24 > FrameHeight) { ApplySettings(); return; }
         _contentResize = true;
         try { SetExpanded(false, _edgeArriving); } finally { _contentResize = false; }
-        _noticeWindow?.IslandChanged();
     }
+    private bool NoticeHoldsWidth => _islandCovered || _noticeWindow?.Item is not null;
+    // The content asked for a new width while a notice held the island's.
+    private bool _fitAfterNotice;
     // SetExpanded runs for FitCompactToContent: the surface at rest takes the width its content asks for (ContentResize).
     private bool _contentResize;
     // The collapsed surface was last laid out as the line (SetExpanded), so the line turning into another style can tell.
@@ -670,14 +694,15 @@ public partial class MainWindow : Window
         // below the saved one (as Resolve does).
         double surfaceHeight = CollapsedGeometry.SurfaceHeight(style, height, monitor, work, _scale);
         widthMin = Math.Min(widthMax, Math.Max(widthMin, CollapsedGeometry.SurfaceWidth(style, surfaceHeight, _compactRequired, _scale)));
-        var (_, offsetMax) = CollapsedGeometry.OffsetXRange(style, width * _scale, monitor, work);
+        // The capsule's offsets reach the monitor's sides from the work area's middle, so they differ on a monitor with a side taskbar.
+        var (offsetMin, offsetMax) = CollapsedGeometry.OffsetXRange(style, width * _scale, monitor, work);
         var (topMin, topMax) = style switch
         {
             CompactStyle.Capsule => CollapsedGeometry.CapsuleTopRange(surfaceHeight, monitor, work),
             CompactStyle.Line => CollapsedGeometry.LineTopRange(CollapsedGeometry.SnapToDevicePixels(CollapsedGeometry.RoundLineThickness(height) * _scale, _pixelsPerDip), work),
             _ => (0d, 0d)
         };
-        return (-offsetMax, offsetMax, topMin, topMax, widthMin / _scale, widthMax / _scale);
+        return (offsetMin, offsetMax, topMin, topMax, widthMin / _scale, widthMax / _scale);
     }
     // Where an open panel for a page of the given height starts, in DIPs from the top of the monitor, and the space a floating
     // panel adds above its header; see CollapsedGeometry.Panel.
@@ -804,7 +829,8 @@ public partial class MainWindow : Window
         UpdateShelfPageButton();
         System.Windows.Automation.AutomationProperties.SetName(DevicesPageButton, Loc.T("设备电量", "Device batteries"));
         System.Windows.Automation.AutomationProperties.SetName(MusicPageButton, Loc.T("音乐", "Music"));
-        System.Windows.Automation.AutomationProperties.SetName(NoticesPageButton, Loc.T("通知历史", "Notice history"));
+        System.Windows.Automation.AutomationProperties.SetName(NoticesPageButton, Loc.T("通知", "Notices"));
+        System.Windows.Automation.AutomationProperties.SetName(AgendaPageButton, Loc.T("计划", "Planner"));
         System.Windows.Automation.AutomationProperties.SetName(SettingsButton, Loc.T("设置", "Settings"));
     }
     // Ending a preview that is not on does nothing. The settings window ends it as it closes, when the window behind may
@@ -974,6 +1000,8 @@ public partial class MainWindow : Window
         PeekPanelClosed();
         WatchOutsidePress(false);
         ResetShelf();
+        AgendaPanelClosed();
+        NoticesPanelClosed();
         HotkeyPanelCollapsed();
         ReplayCompactTitle();
         _app.RequestTrim();
@@ -1010,7 +1038,7 @@ public partial class MainWindow : Window
         _escapeDismissal?.SetEnabled(HoldsEscape);
         if (!expanded) { CloseSourceMenu(); _popupReturnArea = null; _leave.Stop(); _pageSwitchHold.Stop(); _detailPopup?.Close(); }
         if (wasExpanded && !expanded) { PanelClosed(); if (!_retiring) Dispatcher.BeginInvoke(DispatcherPriority.Background, () => _app.CheckSurface()); }
-        Collapsed = ShapeFor(EffectiveStyle);
+        Collapsed = CollapsedNow();
         var shape = Collapsed;
         var style = shape.Style;
         bool line = style == CompactStyle.Line, indicator = !expanded && line;
@@ -1066,15 +1094,15 @@ public partial class MainWindow : Window
         // Lay out in device-independent pixels. Column typography adapts to its available space.
         ContentCanvas.Width = _pageWidth;
         ContentCanvas.Height = pageHeight;
-        // The recent notices page is drawn only while it shows (NoticesChanged), so notices that arrived while the panel was
-        // closed are not on it yet: it is drawn again before the panel opens, and what it lists counts as seen as on a page
+        // The recent notices page is built while the panel is closed a while after what it shows changed (PrebuildNotices); what
+        // arrived since is not on it yet: it is built again before the panel opens, and what it lists counts as seen as on a page
         // switch, the notices hotkey's opening too.
         if (expanded && !wasExpanded && !_preview && CurrentPage == DeckPage.Notices && _app.Notices is not null)
         {
             // Marking the list seen raises Changed; the page is drawn here once, not again at background priority mid-opening.
             bool queued = _noticesRenderQueued;
             _noticesRenderQueued = true;
-            try { NoticesPageShown(); RenderNotices(fresh: true); }
+            try { ShowNoticesOnOpening(); }
             finally { _noticesRenderQueued = queued; }
         }
         // motion-review C1, C4: closing takes three quarters of the set time; a move the keyboard asked for takes 0.6 of it. The
@@ -1222,9 +1250,14 @@ public partial class MainWindow : Window
             Island.BeginAnimation(Border.CornerRadiusProperty, Timed(new CornerRadiusAnimation { To = radius, EasingFunction = morphing ? Soft.Out : corners }, duration, cornerTrack), HandoffBehavior.SnapshotAndReplace);
         }
         bool compactGone = expanded || line;
-        Animate(Compact, OpacityProperty, compactGone ? 0 : 1, duration, compact, easeOut, () => { if (_expanded || ShapeFor(EffectiveStyle).Style == CompactStyle.Line) Compact.Visibility = Visibility.Hidden; });
-        Animate(CompactScale, ScaleTransform.ScaleXProperty, compactGone ? Soft.Shrunk : 1, duration, compact, easeOut);
-        Animate(CompactScale, ScaleTransform.ScaleYProperty, compactGone ? Soft.Shrunk : 1, duration, compact, easeOut);
+        // A surface at rest taking a new width leaves the content's fade alone: the content coming back after a notice
+        // (SetIslandCovered) held at its faded opacity until late in the move and then came in all at once.
+        if (!resizing || line)
+        {
+            Animate(Compact, OpacityProperty, compactGone ? 0 : 1, duration, compact, easeOut, () => { if (_expanded || ShapeFor(EffectiveStyle).Style == CompactStyle.Line) Compact.Visibility = Visibility.Hidden; });
+            Animate(CompactScale, ScaleTransform.ScaleXProperty, compactGone ? Soft.Shrunk : 1, duration, compact, easeOut);
+            Animate(CompactScale, ScaleTransform.ScaleYProperty, compactGone ? Soft.Shrunk : 1, duration, compact, easeOut);
+        }
         // The line's playback progress, hidden while the surface was the boot's dot, comes back with the compact content.
         Animate(MusicIndicator, OpacityProperty, 1, duration, compact, easeOut);
         Animate(ShadowHost, OpacityProperty, !expanded && !line ? 1 : 0, duration, shadow, easeOut);
@@ -1290,8 +1323,10 @@ public partial class MainWindow : Window
     internal void TrackPointer()
     {
         CheckMoveOvertaken();
-        if (_preview && _previewExpanded || IsSuppressed || !IsVisible || PresentationSource.FromVisual(Stage) is null || Resizing || BootHoldsPointer) { HideHoverFrame(); return; }
+        if (_preview && _previewExpanded || IsSuppressed || !IsVisible || PresentationSource.FromVisual(Stage) is null || Resizing || BootHoldsPointer) { HideHoverFrame(); TrackDropHelper(default, tracking: false); return; }
         var cursor = WindowsHost.Cursor();
+        // While BrimDeck runs as administrator, files dragged in arrive through the drop helper (MainWindow.DropHelper.cs).
+        TrackDropHelper(cursor);
         // Move mode: the panel does not open (MainWindow.Move.cs).
         if (_moveArmed) { HideHoverFrame(); PassAroundSurface(false); TrackMove(cursor); return; }
         // Mouse pass-through: hovering does nothing (MainWindow.ClickThrough.cs).

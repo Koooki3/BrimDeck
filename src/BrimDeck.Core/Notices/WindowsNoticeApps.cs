@@ -46,13 +46,17 @@ public static partial class WindowsNoticeApps
     // a Start menu shortcut Windows can read. Only used when neither Windows nor the registry names the application.
     private static readonly (string Id, string Name, string? English)[] KnownApps =
     [
-        ("BiliBiliPC", "哔哩哔哩", "Bilibili"), ("ali.dingtalk.release", "钉钉", "DingTalk"), ("Weixin", "微信", "WeChat"), ("WeChat", "微信", "WeChat"),
+        ("BiliBiliPC", "哔哩哔哩", "Bilibili"), ("ali.dingtalk.release", "钉钉", "DingTalk"), ("com.electron.Feishu", "飞书", "Feishu"), ("Weixin", "微信", "WeChat"), ("WeChat", "微信", "WeChat"),
         ("com.google.gemini.windows", "Gemini", null), ("Microsoft.VisualStudioCode", "Visual Studio Code", null), ("Anysphere.Cursor", "Cursor", null),
         ("QuarkCloudDrive", "夸克网盘", "Quark Drive"), ("md.obsidian", "Obsidian", null), ("party.mihomo.app", "Clash Party", null),
         ("io.github.clash-verge-rev.clash-verge-rev", "Clash Verge", null), ("com.nvidia.nvapp", "NVIDIA App", null), ("Adobe.CreativeCloud", "Adobe Creative Cloud", null),
         ("Microsoft.Office.OUTLOOK.EXE.15", "Outlook", null), ("Microsoft.Office.OUTLOOK.EXE.16", "Outlook", null), ("Microsoft.Office.lync.exe.15", "Skype for Business", null),
         ("Microsoft.Office.lync.exe.16", "Skype for Business", null), ("Lenovo.PcManager.MainWnd", "联想电脑管家", "Lenovo PC Manager"), ("Kingsoft.Office.WPSUFD", "WPS", null)
     ];
+
+    // The name of an application id Windows often gives no display name for (KnownApps), in the interface's language; null for others.
+    public static string? KnownName(string appId) => KnownApps.FirstOrDefault(app => string.Equals(app.Id, appId, StringComparison.OrdinalIgnoreCase)) is { Id: not null } known
+        ? Loc.IsEnglish && known.English is { } english ? english : known.Name : null;
 
     // The status a notice from these applications gets: Windows notifications carry no category of their own. Matched by
     // the start of the application id; anything not listed (chat, mail, browsers) stays a message.
@@ -114,7 +118,9 @@ public static partial class WindowsNoticeApps
         // A desktop program without a registered id is named by its path, "{known folder GUID}\folder\app.exe".
         int slash = appId.LastIndexOf('\\');
         if (slash >= 0 && slash < appId.Length - 1 && appId.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return appId[(slash + 1)..^4];
-        return appId;
+        // Windows' notification center names a sender it knows nothing more about by its id, as here; one whose id cannot be
+        // told at all is an unknown application.
+        return appId.Length > 0 ? appId : Loc.T("未知应用", "Unknown app");
     }
 
     private static string? Usable(string? name, string appId)

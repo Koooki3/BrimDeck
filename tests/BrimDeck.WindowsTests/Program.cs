@@ -27,10 +27,12 @@ internal static class Program
             if (args is ["--only", "audio"]) { AudioMeterChecks.Run(Check); return Finish(); }
             if (args is ["--only", "drawn"]) { DrawnAutomationTests.Run(Check); return Finish(); }
             if (args is ["--only", "paste"]) { PasteInputChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "notices"]) { NoticePanelTests.Run(Check); NoticeRowBatchTests.Run(Check); return Finish(); }
             if (args is ["--only", "settings"]) { SettingsFocusTests.Run(Check); BrimDeck.MainWindow.CheckPageCapsuleFit(Check); return Finish(); }
             if (args is ["--only", "maximize"]) { SettingsMaximizeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "popup"]) { PopupGhostChecks.Run(Check); return Finish(); }
             if (args is ["--only", "sourcemenu"]) { SourceMenuChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "clarity"]) { TextClarityChecks.Run(Check); return Finish(); }
             if (args is ["--only", "themecards"]) { ThemeCardChecks.Run(Check); return Finish(); }
             if (args is ["--only", "glass"]) { GlassChecks.Run(Check); AcrylicProbeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "edge"]) { EdgeRingChecks.Run(Check); return Finish(); }
@@ -46,6 +48,8 @@ internal static class Program
             // "--only notices": the notice checks alone. They lay out panels and call Windows; none sends input or captures the screen.
             if (args is ["--only", "notices"]) { NoticeChecks(); return Finish(); }
             if (args is ["--only", "inklabel"]) { InkLabelSettleTests.Run(Check); return Finish(); }
+            // "--only sounds": the notice sounds alone. What it plays through the output device is 80 dB down, too quiet to hear.
+            if (args is ["--only", "sounds"]) { NoticeSoundChecks.Run(Check, device: true); return Finish(); }
             // "--hosted": only the checks that hold on a CI runner (a virtual machine with a session but no display output, GPU,
             // battery or devices, and no promise about speed). Everything left out reads this machine's hardware, so its outcome
             // says something about the machine, not the code. Without the flag every check runs.
@@ -54,6 +58,8 @@ internal static class Program
             if (args is ["--only", "handover"]) { HandoverScaleChecks.Run(Check); return Finish(); }
             if (args is ["--only", "region"]) { WindowRegionChecks.Run(Check); return Finish(); }
             if (args is ["--only", "secrets"]) { ProviderSecretsChecks.Run(Check); return Finish(); }
+            // Starts cmd.exe through the shell (hidden) to write a file in the given folder; not part of the full run.
+            if (args is ["--only", "shelllaunch", var folder]) { ShellLaunchChecks.Run(Check, folder); return Finish(); }
             bool hosted = args is ["--hosted"];
             Console.WriteLine($"Windows native smoke tests{(hosted ? " (hosted subset)" : "")}: {Environment.OSVersion.Version}");
             CheckWindowChrome();
@@ -71,13 +77,15 @@ internal static class Program
             if (!hosted)
             {
                 var bannerRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BrimDeck-WindowsTests-" + Guid.NewGuid().ToString("N"));
-                try { NoticeBannerRegistryTests.Run(bannerRoot, Check); NoticeBannerKeeperTests.Run(System.IO.Path.Combine(bannerRoot, "keeper"), Check); }
+                try { NoticeBannerRegistryTests.Run(bannerRoot, Check); }
                 finally { if (System.IO.Directory.Exists(bannerRoot)) System.IO.Directory.Delete(bannerRoot, true); }
             }
             LayoutRetryTests.Run(Check);
             NoticeRowBatchTests.Run(Check);
             InkLabelSettleTests.Run(Check);
             RightDragChecks.Run(Check);
+            if (hosted) Console.WriteLine("EXCLUDED on a hosted runner: playing a notice sound (it has no audio output device).");
+            NoticeSoundChecks.Run(Check, device: !hosted);
             DropRelayChecks.Run(Check);
             AudioMeterChecks.Run(Check);
             DrawnAutomationTests.Run(Check);
@@ -96,6 +104,7 @@ internal static class Program
             HandoverScaleChecks.Run(Check);
             WindowRegionChecks.Run(Check);
             SourceMenuChecks.Run(Check);
+            TextClarityChecks.Run(Check);
             PanelKeyboardTests.Run(Check);
             BrimDeck.MainWindow.CheckPageCapsule(Check);
             BrimDeck.MainWindow.CheckPageCapsuleFit(Check);
@@ -139,7 +148,7 @@ internal static class Program
         NoticeFlashWatchTests.Run(Check);
         NoticeChatRestoreWindowsTests.Run(Check);
         var bannerRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BrimDeck-WindowsTests-" + Guid.NewGuid().ToString("N"));
-        try { NoticeBannerRegistryTests.Run(bannerRoot, Check); NoticeBannerKeeperTests.Run(System.IO.Path.Combine(bannerRoot, "keeper"), Check); }
+        try { NoticeBannerRegistryTests.Run(bannerRoot, Check); }
         finally { if (System.IO.Directory.Exists(bannerRoot)) System.IO.Directory.Delete(bannerRoot, true); }
         NoticePanelTests.Run(Check);
         NoticeGlowTests.Run(Check);

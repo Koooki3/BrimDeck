@@ -73,19 +73,175 @@ public sealed class NoticeMessage
     public string? Detail { get; set; }
     // Type "close": why the source closed the notice (the freedesktop reason codes).
     public int? Reason { get; set; }
-    // Type "reply": the result for the message just received.
+    // Type "reply": the result for the message just received. Type "result": how a notice that was waited for ended
+    // (NoticeWaits), with ActionKey for a chosen button.
     public string? Result { get; set; }
+    // Where a plain notice shows (NoticeSlots): the whole island, or the place of one part of the collapsed content.
+    public string? Slot { get; set; }
+    // "#RRGGBB": the backlight's color for a notice that stays until handled.
+    public string? Glow { get; set; }
+    // A second line beside the source's name: a project, a branch, a session.
+    public string? Context { get; set; }
+    // A picture of who or what the notice is from, shown in the icon's place; a local file, as Icon is.
+    public string? Picture { get; set; }
+    // True: no icon is shown.
+    public bool? HideIcon { get; set; }
+    // False: the notice only shows on the island and is not listed among the recent notices.
+    public bool? History { get; set; }
+    // The sender keeps its connection and waits for how the notice ends: a button chosen, dismissed, or run out of time.
+    public bool? Wait { get; set; }
+    // How long a notice that stays until handled may stay, and with it how long the sender waits.
+    public long? TimeoutMs { get; set; }
+    // In a reply: BrimDeck will send a "result" on the same connection. A BrimDeck that does not know Wait leaves it out.
+    public bool? Waiting { get; set; }
+    // Type "remove", and a close (Stop): the notice by BrimDeck's own id, as "list" gives it, instead of by ReplaceId.
+    public string? NoticeId { get; set; }
+    // Type "list": where the page starts, the Cursor of the reply before; in the reply, where the next page starts, null after
+    // the last page.
+    public string? Cursor { get; set; }
+    // The reply to "list": one page of the notices, newest first, and which notices BrimDeck lists (NoticeScopes).
+    public List<NoticeEntry>? Notices { get; set; }
+    public string? Scope { get; set; }
+    // Questions the sender asks and waits for (an AI agent's multiple-choice question): the user picks options or, where a
+    // question allows it, types an answer of their own. Only with Wait.
+    public List<NoticeQuestion>? Questions { get; set; }
+    // A command or a path the notice is about (what an approval would run), shown as code; never run.
+    public string? Code { get; set; }
+    // Type "result": the answers to Questions, one per question answered.
+    public List<NoticeAnswer>? Answers { get; set; }
+    // Type "agent": a coding agent's session (AgentWire). AppName names the tool, AppId its id (AgentHarnessIds), Session the
+    // session, State its state (AgentSessionStates), Context the project, Title what it was asked, Body what it said last.
+    // Call marks the tool call a report is about (AgentHook.Stamp): the call a session waits on, or the one that just ran, so
+    // that another call's result does not end the wait. Transcript is the file the tool writes the session to.
+    public string? Call { get; set; }
+    public string? Transcript { get; set; }
+    // With Wait, from a coding agent's hook: the tool shows no prompt of its own while the hook waits. BrimDeck then waits
+    // only when the user chose to answer that tool on the island; otherwise the notice only tells, and the hook returns at once.
+    public bool? Holds { get; set; }
+}
+
+// One question of NoticeMessage.Questions.
+public sealed class NoticeQuestion
+{
+    public string Id { get; set; } = "";
+    // A short label over the question (a chip: "Auth method").
+    public string? Header { get; set; }
+    public string Question { get; set; } = "";
+    public bool? MultiSelect { get; set; }
+    // The user may type an answer instead of picking an option.
+    public bool? AllowOther { get; set; }
+    public List<NoticeOption>? Options { get; set; }
+}
+
+public sealed class NoticeOption
+{
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string? Description { get; set; }
+}
+
+// The answer to one question: the keys of the options picked, and the words typed (AllowOther).
+public sealed class NoticeAnswer
+{
+    public string Id { get; set; } = "";
+    public List<string>? Keys { get; set; }
+    public string? Text { get; set; }
+}
+
+// The states of a coding agent's session (NoticeMessage.State of type "agent").
+public static class AgentSessionStates
+{
+    // Started: the session began. Working: it works on a prompt. Approval: it waits for a permission. Question: it asks the
+    // user a question. Done: it finished its turn. Idle: it waits for the next prompt. Ended: the session closed.
+    public const string Started = "started", Working = "working", Approval = "approval", Question = "question", Done = "done", Idle = "idle", Ended = "ended";
+    public static readonly IReadOnlySet<string> All = new HashSet<string> { Started, Working, Approval, Question, Done, Idle, Ended };
+}
+
+// One notice as "list" gives it: what a script needs to find it and to close or remove it by Id.
+public sealed class NoticeEntry
+{
+    public string Id { get; set; } = "";
+    // windows (an application's notification, read from Windows' notification center), taskbar (a chat whose taskbar button
+    // flashes), wsl (a WSL desktop notification), cli (brim, brim-notify, a program), brimdeck (BrimDeck's own) or test.
+    public string Origin { get; set; } = "";
+    // The name the notice comes from: an application's, or the sender's -s.
+    public string Source { get; set; } = "";
+    public string? Distro { get; set; }
+    // The sender's -k, which close and remove take as well.
+    public string? Key { get; set; }
+    public string Title { get; set; } = "";
+    public string Body { get; set; } = "";
+    public string? Context { get; set; }
+    public string Category { get; set; } = "";
+    // alarm, stopwatch, countdown, mail or event; null for a plain notice.
+    public string? Kind { get; set; }
+    public DateTimeOffset ReceivedAt { get; set; }
+    // Not yet seen on the notices page.
+    public bool Unread { get; set; }
+    // On the island now.
+    public bool Shown { get; set; }
+    // Its sender waits for an answer (--wait or --action).
+    public bool Waiting { get; set; }
+    // Its source no longer has it: closed by its sender, cleared from Windows' notification center, a timer stopped.
+    public bool Closed { get; set; }
+}
+
+// Which notices "list" gives and "remove" reaches (NoticeMessage.Scope): those of the command line and programs only, or,
+// once the user allows it in the settings, those of every source.
+public static class NoticeScopes
+{
+    public const string Cli = "cli", All = "all";
+}
+
+// What brim notify list --json prints: every page put together.
+public sealed class NoticeListing
+{
+    public string Scope { get; set; } = NoticeScopes.Cli;
+    public List<NoticeEntry> Notices { get; set; } = [];
 }
 
 public sealed class NoticeActionInfo
 {
     public string Key { get; set; } = "";
     public string Label { get; set; } = "";
+    // reply (the key goes back to the sender; the default), copy (Value is put on the clipboard) or open (Value is a web
+    // address, a local file or "app:<application id>").
+    public string? Type { get; set; }
+    public string? Value { get; set; }
+    // primary: the main button.
+    public string? Style { get; set; }
+}
+
+public static class NoticeActionTypes
+{
+    public const string Reply = "reply", Copy = "copy", Open = "open";
+    public const string Primary = "primary";
+}
+
+// How a notice that was waited for ended (NoticeMessage.Result of a "result").
+public static class NoticeWaits
+{
+    // Action: a button was chosen (ActionKey). Dismissed: the user closed or deleted the notice, or its sender closed it.
+    // Expired: it ran out of time. Replaced: the same key was sent again with a wait of its own.
+    public const string Action = "action", Dismissed = "dismissed", Expired = "expired", Replaced = "replaced";
+}
+
+// Where a plain notice shows on the collapsed island.
+public static class NoticeSlots
+{
+    public const string Island = "island", Usage = "usage", Music = "music", Monitor = "monitor", Clock = "clock", Transfer = "transfer", Devices = "devices";
+    public static readonly IReadOnlySet<string> All = new HashSet<string> { Island, Usage, Music, Monitor, Clock, Transfer, Devices };
 }
 
 public static class NoticeTypes
 {
     public const string Notify = "notify", Close = "close", Status = "status", Action = "action", Dismissed = "dismissed", Reply = "reply";
+    // BrimDeck to a sender that waits (NoticeMessage.Wait): how its notice ended.
+    public const string Result = "result";
+    // A sender asks for the notices (a page at a time), or for one to be removed from the notices page.
+    public const string List = "list", Remove = "remove";
+    // A coding agent's hook reports its session's state (no notice of its own).
+    public const string Agent = "agent";
 }
 
 public static class NoticeResults
@@ -107,6 +263,8 @@ public static class AgentStates
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(NoticeMessage))]
 [JsonSerializable(typeof(AgentBridgeConfig))]
+[JsonSerializable(typeof(NoticeListing))]
+[JsonSerializable(typeof(string))]
 public sealed partial class NoticeJson : JsonSerializerContext;
 
 // Written by BrimDeck into a WSL distribution next to the agent, so that brim-notify can reach Windows through the
@@ -122,7 +280,11 @@ public static class NoticeProtocol
     public const int Version = 1;
     // One frame's payload at most; a longer frame is refused and the connection closed.
     public const int MaxFrame = 64 * 1024;
-    public const int MaxTitle = 256, MaxBody = 4000, MaxActions = 8, MaxField = 256;
+    public const int MaxTitle = 256, MaxBody = 4000, MaxActions = 8, MaxField = 256, MaxActionValue = 2048;
+    // An agent's question: questions in one notice, options in one question, the words of an option, of a typed answer, of a code block.
+    public const int MaxQuestions = 4, MaxOptions = 12, MaxOptionText = 512, MaxAnswerText = 4000, MaxCode = 4000;
+    // How long a sender may ask a notice to stay (and wait for it) at most, and at least.
+    public const long MaxTimeoutMs = 30L * 60 * 1000, MinTimeoutMs = 1000;
     // A run's duration at most (about 100 years): larger values cannot be turned into a time span.
     public const long MaxDurationMs = 36500L * 24 * 60 * 60 * 1000;
 
@@ -148,6 +310,46 @@ public static class NoticeProtocol
     public static NoticeMessage Reply(string result, string? reason = null, string? id = null)
         => new() { Type = NoticeTypes.Reply, Result = result, Detail = reason, EventId = id };
 
+    // What one page of a "list" reply may hold, below a frame so that the WSL agent can pass it on as it is.
+    public const int PageBudget = 48 * 1024;
+
+    // The reply to "list": the notices after cursor that fit in a page, with the cursor of the next page. entries are in the
+    // order ListOrder gives (newest first); a cursor names the last notice a page held by its time and id, so a page still
+    // starts in the right place when notices were added or removed meanwhile. A cursor that cannot be read starts over.
+    public static NoticeMessage ListPage(IReadOnlyList<NoticeEntry> entries, string? cursor, string scope, string? id)
+    {
+        int start = 0;
+        if (ReadCursor(cursor) is var (ticks, after))
+            while (start < entries.Count && ListOrder(entries[start], ticks, after) <= 0) start++;
+        var page = new List<NoticeEntry>();
+        int size = 512;
+        for (int i = start; i < entries.Count; i++)
+        {
+            int length = JsonSerializer.SerializeToUtf8Bytes(entries[i], NoticeJson.Default.NoticeEntry).Length + 1;
+            if (page.Count > 0 && size + length > PageBudget) break;
+            page.Add(entries[i]);
+            size += length;
+        }
+        bool more = start + page.Count < entries.Count;
+        string? next = more ? page[^1].ReceivedAt.UtcTicks.ToString(CultureInfo.InvariantCulture) + ":" + page[^1].Id : null;
+        return new() { Type = NoticeTypes.Reply, Result = NoticeResults.Accepted, EventId = id, Scope = scope, Notices = page, Cursor = next };
+    }
+
+    // The order of "list": newest first, and by id among notices received at the same moment.
+    public static int ListOrder(NoticeEntry a, NoticeEntry b) => ListOrder(a, b.ReceivedAt.UtcTicks, b.Id);
+
+    private static int ListOrder(NoticeEntry entry, long ticks, string id)
+    {
+        int byTime = ticks.CompareTo(entry.ReceivedAt.UtcTicks);
+        return byTime != 0 ? byTime : string.CompareOrdinal(entry.Id, id);
+    }
+
+    private static (long Ticks, string Id)? ReadCursor(string? cursor)
+    {
+        int at = cursor?.IndexOf(':') ?? -1;
+        return at > 0 && long.TryParse(cursor.AsSpan(0, at), NumberStyles.None, CultureInfo.InvariantCulture, out long ticks) ? (ticks, cursor![(at + 1)..]) : null;
+    }
+
     // BrimDeck's request to a WSL agent about one of its desktop notices (type Action or Dismissed), addressed by both the
     // session and the id of the notice's "wsl:<distribution>:<session>:<id>" key. The agent acts only on its current run's
     // session, so an earlier run's notice never acts on the new run's notice with the same id (C-L5). Null when the key names
@@ -164,8 +366,12 @@ public static class NoticeProtocol
     public static string? Validate(NoticeMessage message)
     {
         if (message.Version < 1 || message.Version > Version) return "unsupported-version";
-        if (message.Type is not (NoticeTypes.Notify or NoticeTypes.Close or NoticeTypes.Status or NoticeTypes.Action or NoticeTypes.Dismissed or NoticeTypes.Reply))
+        if (message.Type is not (NoticeTypes.Notify or NoticeTypes.Close or NoticeTypes.Status or NoticeTypes.Action or NoticeTypes.Dismissed or NoticeTypes.Reply or NoticeTypes.Result
+            or NoticeTypes.List or NoticeTypes.Remove or NoticeTypes.Agent))
             return "unknown-type";
+        if (message.Type == NoticeTypes.Agent && (string.IsNullOrWhiteSpace(message.AppId) || string.IsNullOrWhiteSpace(message.Session) || message.State is null || !AgentSessionStates.All.Contains(message.State)))
+            return "bad-agent";
+        if (message.Type == NoticeTypes.Remove && string.IsNullOrWhiteSpace(message.NoticeId) && string.IsNullOrWhiteSpace(message.ReplaceId)) return "no-target";
         // A time-kind notice may come without text: BrimDeck names it by its kind ("Timer", "Stopwatch").
         if (message.Type == NoticeTypes.Notify && string.IsNullOrWhiteSpace(message.Title) && string.IsNullOrWhiteSpace(message.Body) && message.ExitCode is null
             && message.Kind is not (NoticeTimes.Countdown or NoticeTimes.Stopwatch or NoticeTimes.Event) && message.Stop != true)
@@ -176,6 +382,7 @@ public static class NoticeProtocol
         if (message.Progress is { } progress && !(double.IsFinite(progress) && progress >= 0 && progress <= 1)) return "bad-progress";
         if (message.DurationMs is < 0 or > MaxDurationMs) return "bad-duration";
         if (message.AgeMs is < 0 or > MaxDurationMs) return "bad-age";
+        if (message.TimeoutMs is < MinTimeoutMs or > MaxTimeoutMs) return "bad-timeout";
         ClipTexts(message);
         return null;
     }
@@ -198,9 +405,37 @@ public static class NoticeProtocol
         message.Detail = Clip(message.Detail, 1024);
         message.Level = Clip(message.Level, NoticeTimes.MaxText);
         message.Align = Clip(message.Align, NoticeTimes.MaxText);
+        message.Slot = Clip(message.Slot, NoticeTimes.MaxText);
+        message.Glow = Clip(message.Glow, NoticeTimes.MaxText);
+        message.Context = Clip(message.Context, MaxField);
+        message.Picture = Clip(message.Picture, 1024);
+        message.ActionKey = Clip(message.ActionKey, 64);
+        message.NoticeId = Clip(message.NoticeId, MaxField);
+        message.Cursor = Clip(message.Cursor, MaxField);
+        message.Code = Clip(message.Code, MaxCode);
+        message.Call = Clip(message.Call, 64);
+        message.Transcript = Clip(message.Transcript, 1024);
+        if (message.Questions is { } questions)
+            message.Questions = questions.Where(q => q is not null && !string.IsNullOrWhiteSpace(q.Question)).Take(MaxQuestions).Select((q, i) => new NoticeQuestion
+            {
+                Id = Clip(string.IsNullOrWhiteSpace(q.Id) ? i.ToString(CultureInfo.InvariantCulture) : q.Id, 64)!, Header = Clip(q.Header, 64), Question = Clip(q.Question, MaxOptionText)!,
+                MultiSelect = q.MultiSelect, AllowOther = q.AllowOther,
+                Options = q.Options?.Where(o => o is not null && !string.IsNullOrWhiteSpace(o.Label)).Take(MaxOptions).Select((o, j) => new NoticeOption
+                {
+                    Key = Clip(string.IsNullOrWhiteSpace(o.Key) ? j.ToString(CultureInfo.InvariantCulture) : o.Key, 64)!, Label = Clip(o.Label, MaxOptionText)!, Description = Clip(o.Description, MaxOptionText)
+                }).ToList()
+            }).ToList();
+        if (message.Answers is { } answers)
+            message.Answers = answers.Where(a => a is not null && !string.IsNullOrWhiteSpace(a.Id)).Take(MaxQuestions).Select(a => new NoticeAnswer
+            {
+                Id = Clip(a.Id, 64)!, Keys = a.Keys?.Where(k => !string.IsNullOrWhiteSpace(k)).Take(MaxOptions).Select(k => Clip(k, 64)!).ToList(), Text = Clip(a.Text, MaxAnswerText)
+            }).ToList();
         if (message.Actions is { } actions)
             message.Actions = actions.Where(a => a is not null && !string.IsNullOrWhiteSpace(a.Key) && !string.IsNullOrWhiteSpace(a.Label))
-                .Take(MaxActions).Select(a => new NoticeActionInfo { Key = Clip(a.Key, 64)!, Label = Clip(a.Label, 64)! }).ToList();
+                .Take(MaxActions).Select(a => new NoticeActionInfo
+                {
+                    Key = Clip(a.Key, 64)!, Label = Clip(a.Label, 64)!, Type = Clip(a.Type, NoticeTimes.MaxText), Value = Clip(a.Value, MaxActionValue), Style = Clip(a.Style, NoticeTimes.MaxText)
+                }).ToList();
     }
 
     // Whether the message fits in one frame.

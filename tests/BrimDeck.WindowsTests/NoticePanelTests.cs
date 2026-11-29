@@ -85,9 +85,9 @@ internal static class NoticePanelTests
         NoticeButtons Buttons(bool main = true)
         {
             var row = new NoticeButtons { MainLast = main };
-            row.Children.Add(new Border { Width = 32, Height = 32, Margin = new Thickness(0, 0, 8, 0) });
-            row.Children.Add(new Border { Width = 60, Height = 32, Margin = new Thickness(0, 0, 8, 0) });
-            row.Children.Add(new Border { Width = 60, Height = 32, Margin = new Thickness(0, 0, 8, 0) });
+            row.Children.Add(new Border { Width = 32, Height = 32 });
+            row.Children.Add(new Border { Width = 60, Height = 32 });
+            row.Children.Add(new Border { Width = 60, Height = 32 });
             row.Children.Add(new Border { Width = 100, Height = 32 });
             return row;
         }
@@ -100,6 +100,38 @@ internal static class NoticePanelTests
             && Enumerable.Range(0, 4).All(i => Box(twoLines.Children[i]).Right <= 178.5 && Box(twoLines.Children[i]).Left >= 0));
         var plain = Buttons(main: false); Lay(plain, 400, out _);
         check("Without a main button the last one stays with the others", Math.Abs(Box(plain.Children[3]).Right - 400) > 1 && Box(plain.Children[3]).Left == Box(plain.Children[2]).Right + 8);
+
+        // ----- The focus's round buttons: delete, copy (optional), event, to-do, and "open app", 80 wide with its words, 32 as an icon -----
+        NoticeButtons Round()
+        {
+            var row = new NoticeButtons { MainLast = true };
+            for (int i = 0; i < 4; i++) row.Children.Add(new Border { Width = 32, Height = 32 });
+            var main = new Border { Width = 80, Height = 32 };
+            row.Children.Add(main);
+            row.Optional = row.Children[1];
+            row.CompactMain = compact => main.Width = compact ? 32 : 80;
+            return row;
+        }
+        bool OneLine(NoticeButtons row, double width) => row.DesiredSize.Height == 32 && Math.Abs(Box(row.Children[4]).Right - width) < .5 && Box(row.Children[0]).Left == 0;
+        double Space(NoticeButtons row, int a, int b) => Box(row.Children[b]).Left - Box(row.Children[a]).Right;
+        var spacious = Round(); Lay(spacious, 400, out _);
+        check("Round buttons with room: all on one line, the main one with its words, 8 apart",
+            OneLine(spacious, 400) && spacious.Children[1].Visibility == Visibility.Visible && Box(spacious.Children[4]).Width == 80 && Space(spacious, 0, 1) == 8);
+        var iconMain = Round(); Lay(iconMain, 200, out _);
+        check("Narrower, the main button shows its icon and copy stays",
+            OneLine(iconMain, 200) && iconMain.Children[1].Visibility == Visibility.Visible && Box(iconMain.Children[4]).Width == 32 && Space(iconMain, 1, 2) == 8);
+        var noCopy = Round(); Lay(noCopy, 180, out _);
+        check("Narrower still, copy is left out and the rest stay on one line 8 apart",
+            OneLine(noCopy, 180) && noCopy.Children[1].Visibility == Visibility.Collapsed && Space(noCopy, 0, 2) == 8 && Space(noCopy, 2, 3) == 8);
+        var close = Round(); Lay(close, 150, out _);
+        check("At the narrowest column (150) the buttons move closer, not under 6, and stay on one line",
+            OneLine(close, 150) && close.Children[1].Visibility == Visibility.Collapsed && Space(close, 0, 2) >= NoticeButtons.LeastGap && Space(close, 0, 2) < 8);
+        Lay(close, 400, out _);
+        check("Wide again, copy comes back and the main button shows its words",
+            OneLine(close, 400) && close.Children[1].Visibility == Visibility.Visible && Box(close.Children[4]).Width == 80 && Space(close, 0, 1) == 8);
+        var wrapped = Round(); Lay(wrapped, 140, out var wrappedSize);
+        check("Where even that does not fit, the buttons wrap with copy shown",
+            wrappedSize.Height > 32 && wrapped.Children[1].Visibility == Visibility.Visible && Enumerable.Range(0, 5).All(i => Box(wrapped.Children[i]).Right <= 140.5));
 
         // ----- The fade at a column's foot: a mask on the viewer -----
         var viewer = new ScrollViewer { Content = new Border { Height = 600, Width = 100 }, Height = 200, Width = 100 };
@@ -118,6 +150,77 @@ internal static class NoticePanelTests
             check("The fade follows the viewer's height", Math.Abs(((LinearGradientBrush)viewer.OpacityMask).GradientStops[1].Offset - (1 - 36 / viewer.ActualHeight)) < .001);
         }
         finally { window.Close(); }
+
+        // ----- A line that keeps its measurement while it fits -----
+        var shortLine = new FitLineBox { Child = Text("短标题", 12.5) };
+        var longLine = new FitLineBox { Child = Text("A very long title that has to be trimmed at the end of the line", 12.5) };
+        var lines = new StackPanel { Children = { shortLine, longLine } };
+        Lay(lines, 300, out _);
+        var fitted = shortLine.Child.DesiredSize;
+        Lay(lines, 200, out _);
+        check("A line that fits keeps the measurement of its whole width at another width, and is not cut",
+            shortLine.Child.DesiredSize == fitted && !shortLine.Cut && Math.Abs(shortLine.Child.RenderSize.Width - shortLine.Natural) < .5);
+        check("A line that does not fit is laid out at the width it has, with its ellipsis", longLine.Cut && longLine.Child.RenderSize.Width <= 200.5);
+        ((TextBlock)shortLine.Child).Text = "一个长得放不下的标题，一个长得放不下的标题，一个长得放不下的标题";
+        Lay(lines, 200, out _);
+        check("A line whose words changed is measured again", shortLine.Cut && shortLine.Child.RenderSize.Width <= 200.5);
+        var rtl = new FitLineBox { Child = new TextBlock { Text = "שלום", FontSize = 12, FlowDirection = FlowDirection.RightToLeft } };
+        var rtlRow = new StackPanel { Children = { rtl } };
+        Lay(rtlRow, 200, out _);
+        check("A right-to-left line that fits sits at the right end of its room, where it would be laid out at the whole width",
+            Math.Abs(Box(rtl.Child).Right - 200) < .5 || Math.Abs(rtl.Child.TranslatePoint(new Point(), rtl).X - 200) < .5);
+
+        // ----- A stack that lays out again only what is in view -----
+        var stack = new ViewportStack();
+        var rows = Enumerable.Range(0, 30).Select(i => new Border { Height = 40, Child = Text("行 " + i, 12) }).ToList();
+        foreach (var row in rows) stack.Children.Add(row);
+        var list = new ScrollViewer { Content = stack, Width = 300, Height = 200, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+        var listWindow = new Window { Width = 400, Height = 300, ShowInTaskbar = false, ShowActivated = false, WindowStyle = WindowStyle.None, Left = -20000, Top = -20000, Content = list };
+        try
+        {
+            listWindow.Show(); Pump();
+            list.Width = 220; Pump();
+            check("A stack lays out the children in view at its new width and leaves the others as they were",
+                rows[0].RenderSize.Width == 220 && rows[4].RenderSize.Width == 220 && rows[20].RenderSize.Width == 300 && rows[29].RenderSize.Width == 300
+                && stack.DesiredSize.Height == 30 * 40 && Box(rows[29]).Top == 29 * 40);
+            list.ScrollToEnd(); Pump();
+            check("A child scrolled into view is laid out at the stack's width", rows[29].RenderSize.Width == 220 && rows[25].RenderSize.Width == 220);
+        }
+        finally { listWindow.Close(); }
+
+        // ----- Children whose height follows the width (the focus's wrapped messages) -----
+        var words = new ViewportStack();
+        var messages = Enumerable.Range(0, 20).Select(i => new TextBlock { Text = string.Concat(Enumerable.Repeat("一段会换行的消息 ", 6)) + i, FontSize = 13, TextWrapping = TextWrapping.Wrap }).ToList();
+        foreach (var message in messages) words.Children.Add(message);
+        var wordsViewer = new ScrollViewer { Content = words, Width = 300, Height = 200, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+        var wordsWindow = new Window { Width = 400, Height = 300, ShowInTaskbar = false, ShowActivated = false, WindowStyle = WindowStyle.None, Left = -20000, Top = -20000, Content = wordsViewer };
+        try
+        {
+            wordsWindow.Show(); Pump();
+            wordsViewer.ScrollToVerticalOffset(wordsViewer.ScrollableHeight * 2 / 3); Pump();
+            var marker = messages.First(m => m.TranslatePoint(new Point(), wordsViewer).Y >= 0);
+            double markerAt = marker.TranslatePoint(new Point(), wordsViewer).Y, extent = wordsViewer.ExtentHeight;
+            for (double width = 296; width >= 220; width -= 4) { wordsViewer.Width = width; Pump(); }
+            check("While the width keeps changing, the messages out of view keep the width and height they had",
+                messages[0].RenderSize.Width == 300 && messages[^1].RenderSize.Width == 300 && Math.Abs(marker.TranslatePoint(new Point(), wordsViewer).Y - markerAt) < 1);
+            Wait(400);
+            check("Once the width has settled, every message is laid out at it and the stack is as tall as they are",
+                messages.All(m => m.RenderSize.Width == 220) && Math.Abs(words.DesiredSize.Height - messages.Sum(m => m.DesiredSize.Height)) < .5 && wordsViewer.ExtentHeight > extent);
+            check("The messages above the view growing taller move the view with them, so what was in view stays where it was",
+                Math.Abs(marker.TranslatePoint(new Point(), wordsViewer).Y - markerAt) < 1);
+        }
+        finally { wordsWindow.Close(); }
+    }
+
+    // Runs the dispatcher for the given time, then until it is idle.
+    private static void Wait(int milliseconds)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+        Pump();
     }
 
     private static void Pump()

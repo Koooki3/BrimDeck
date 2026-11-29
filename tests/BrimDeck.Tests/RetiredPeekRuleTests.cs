@@ -23,7 +23,9 @@ internal static class RetiredPeekRuleTests
         // Every read gives the default usage rows new ids of their own; the rest is compared as saved.
         static string Saved(DeckSettings settings) { var saved = JsonSerializer.SerializeToNode(settings)!.AsObject(); saved.Remove(nameof(DeckSettings.Apps)); return saved.ToJsonString(); }
         var line = SettingsMigrations.Read(File("1"));
-        foreach (var (label, peek) in new[] { ("its number", "3"), ("its name", "\"Peek\""), ("its name in another case", "\" peek \"") })
+        // Upstream's WindowBehavior now has a member numbered 3 (PassThrough, mofeng 2537eff1), so only the retired name is migrated;
+        // a saved 3 is that member's and is read as saved (checked below).
+        foreach (var (label, peek) in new[] { ("its name", "\"Peek\""), ("its name in another case", "\" peek \"") })
         {
             DeckSettings? read = null;
             try { read = SettingsMigrations.Read(File(peek)); } catch (Exception) { }
@@ -48,12 +50,16 @@ internal static class RetiredPeekRuleTests
         RetiredWindowBehaviors.PeekToLine(untouched);
         check("The other window behaviors are left as they were saved", untouched.ToJsonString() == before);
         check("Every window behavior that remains keeps its saved number",
-            (int)WindowBehavior.Normal == 0 && (int)WindowBehavior.Line == 1 && (int)WindowBehavior.Hide == 2 && Enum.GetValues<WindowBehavior>().Length == 3);
+            (int)WindowBehavior.Normal == 0 && (int)WindowBehavior.Line == 1 && (int)WindowBehavior.Hide == 2 && (int)WindowBehavior.PassThrough == 3 && Enum.GetValues<WindowBehavior>().Length == 4);
+        var passThrough = SettingsMigrations.Read(File("3"));
+        check("A saved 3 is upstream's pass-through now and is read as saved, globally and in an app rule",
+            passThrough is { Maximized: WindowBehavior.PassThrough, Borderless: WindowBehavior.PassThrough, Occupied: WindowBehavior.PassThrough }
+            && passThrough.FullscreenRules is [{ Maximized: WindowBehavior.PassThrough }, { Borderless: WindowBehavior.PassThrough }]);
 
         // The migration holds only while WindowBehavior has no 3 and no Peek of its own. Should upstream add one (an indicator
         // that opens into a capsule, say, numbered 3), a saved 3 is that member's and must be read as saved, not made the indicator.
-        check("Today WindowBehavior defines neither the number 3 nor the name Peek, so both are migrated",
-            !RetiredWindowBehaviors.NumberDefined(3) && !RetiredWindowBehaviors.NameDefined("Peek")
+        check("Today WindowBehavior defines the number 3 (PassThrough) but not the name Peek, so only the name is migrated",
+            RetiredWindowBehaviors.NumberDefined(3) && !RetiredWindowBehaviors.NameDefined("Peek")
             && RetiredWindowBehaviors.NumberDefined(1) && RetiredWindowBehaviors.NameDefined("line"));
         static JsonObject Saved3() => JsonNode.Parse("""{"Maximized":3,"Borderless":"Peek","Occupied":3,"FullscreenRules":[{"Name":"x","Maximized":3,"Exclusive":"peek"}]}""")!.AsObject();
         var newer3 = Saved3();

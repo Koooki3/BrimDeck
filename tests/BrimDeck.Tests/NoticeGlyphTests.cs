@@ -27,11 +27,11 @@ internal static class NoticeGlyphTests
             && Enum.GetValues<DeviceKind>().Select(NoticeGlyphs.Device).Distinct().Count() == Enum.GetValues<DeviceKind>().Length
             && DeviceIcons.Scaled(DeviceKind.Pen, .8, .4).StartsWith("M 13.6,3.2 L 16.8,6.4", StringComparison.Ordinal)
             && DeviceIcons.Scaled(DeviceKind.Headphones, .8, .4).Contains("A 6.4,6.4,0,0,1,16.4,10", StringComparison.Ordinal));
-        var mouseNotice = new Notice { Origin = NoticeOrigin.BrimDeck, AppKey = "brimdeck:devices", AppName = "设备", IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Mouse), Category = NoticeCategory.Warning };
+        var mouseNotice = new Notice { Origin = NoticeOrigin.Internal, AppKey = "brimdeck:devices", AppName = "设备", IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Mouse), Category = NoticeCategory.Warning };
         check("A device notice shows its device's glyph, others cannot borrow it", NoticeGlyphs.Plate(mouseNotice) == NoticeGlyph.Mouse
             && NoticeGlyphs.Own(NoticeOrigin.Windows, NoticeGlyphs.GlyphRef(NoticeGlyph.Mouse)) is null && NoticeGlyphs.Own(NoticeOrigin.Cli, "glyph:Pen") is null
-            && NoticeGlyphs.Own(NoticeOrigin.BrimDeck, "glyph:3") is null && NoticeGlyphs.Own(NoticeOrigin.BrimDeck, "glyph:Nonsense") is null
-            && NoticeGlyphs.Own(NoticeOrigin.BrimDeck, "file:C:\\icon.png") is null && NoticeGlyphs.Plate(new Notice { Origin = NoticeOrigin.BrimDeck, AppName = "设备", AppKey = "brimdeck:devices" }) is null
+            && NoticeGlyphs.Own(NoticeOrigin.Internal, "glyph:3") is null && NoticeGlyphs.Own(NoticeOrigin.Internal, "glyph:Nonsense") is null
+            && NoticeGlyphs.Own(NoticeOrigin.Internal, "file:C:\\icon.png") is null && NoticeGlyphs.Plate(new Notice { Origin = NoticeOrigin.Internal, AppName = "设备", AppKey = "brimdeck:devices" }) is null
             && NoticeIntake.IconRef("glyph:Mouse", NoticeOrigin.Cli, null) is null);
         check("A low battery is a warning state", NoticeGlyphs.Status(NoticeCategory.Warning, "battery-low") == NoticeGlyph.BatteryLow
             && NoticeGlyphs.Tone(NoticeGlyph.BatteryLow) == NoticeGlyphTone.Warning && NoticeGlyphs.IsDevice(NoticeGlyph.Pen) && !NoticeGlyphs.IsDevice(NoticeGlyph.BatteryLow));
@@ -83,6 +83,19 @@ internal static class NoticeGlyphTests
         ];
         var wrong = apps.Where(app => NoticeGlyphs.App(app.Key, app.Name, app.Origin) != app.Expected).Select(app => app.Name).ToList();
         check("Application types are told from keys and names (" + string.Join(", ", wrong) + ")", wrong.Count == 0);
+
+        // Only a chat application's notices with the same title make one conversation on the notice page; mail and the rest stand alone.
+        Notice Made(string key, string name, string title) => new() { AppKey = key, AppName = name, Origin = NoticeOrigin.Windows, Title = title };
+        bool Together(Notice a, Notice b) => NoticeConversations.Key(a) == NoticeConversations.Key(b);
+        string qq = NoticeKeys.Windows("QQ"), wechat = WeChatRows.AppKey, outlook = NoticeKeys.Windows("Microsoft.Office.OUTLOOK.EXE.15");
+        string mailAccount = NoticeKeys.Internal("mail:" + Guid.NewGuid().ToString("N"));
+        check("A chat application's notices with the same title make one conversation",
+            Together(Made(qq, "QQ", "小组"), Made(qq, "QQ", "小组")) && Together(Made(wechat, "微信", "小周"), Made(wechat, "微信", "小周"))
+            && !Together(Made(qq, "QQ", "小组"), Made(qq, "QQ", "小周")) && !Together(Made(qq, "QQ", ""), Made(qq, "QQ", "")));
+        check("Mail and other applications' notices with the same title stay apart",
+            !Together(Made(outlook, "Outlook", "Luohuidong"), Made(outlook, "Outlook", "Luohuidong"))
+            && !Together(Made(mailAccount, "someone@qq.com", "Luohuidong"), Made(mailAccount, "someone@qq.com", "Luohuidong"))
+            && !Together(Made(NoticeKeys.Windows("Claude"), "Claude", "BrimDeck"), Made(NoticeKeys.Windows("Claude"), "Claude", "BrimDeck")));
 
         // Colors on every built-in theme and on a custom theme with a light gradient and weak state colors.
         var custom = PanelThemes.Build("glyph-test", PanelThemes.Parse("""

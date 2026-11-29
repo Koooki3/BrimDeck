@@ -341,10 +341,9 @@ public partial class MainWindow
         _pageWidth = width;
         SetExpanded(true, instant: true);
         // The surface follows every frame. The monitor page, the usage page's columns and the model details are built again only
-        // where they cross a layout step (ModelDetailsFit) and stretch in between, so they follow too; the notices page stretches as it
-        // is, its header and margins following the size (FitNoticeLayout); the media page is built again whole, about 25 times a
-        // second during the drag. Each is built once more when the drag ends (FinishResize saves
-        // the size).
+        // where they cross a layout step (ModelDetailsFit) and stretch in between, so they follow too; the notices page stretches
+        // as it is, its header and margins following the size (FitNoticeLayout); the media page is built again whole, about 25
+        // times a second during the drag. Each is built once more when the drag ends (FinishResize saves the size).
         bool stretched = _resizePage == DeckPage.Notices && NoticesContent.Visibility == Visibility.Visible && FitNoticeLayout();
         if (_resizePage == DeckPage.Monitor) RenderMonitor();
         else if (_resizePage == DeckPage.Devices) RenderDevices();
