@@ -39,6 +39,7 @@ Installing changes the tool's user settings file:
 | Qoder (CLI, desktop app, IDE) | `%USERPROFILE%\.qoder\settings.json` | State, finished notices, approvals (the IDE needs its switch), answering questions (the desktop app needs its switch; a reminder in the IDE) |
 | Qoder CN (CLI, desktop app, IDE) | `%USERPROFILE%\.qoder-cn\settings.json` | State, finished notices, approvals (the IDE needs its switch), answering questions (the desktop app needs its switch; a reminder in the IDE) |
 | WorkBuddy | `%USERPROFILE%\.workbuddy\settings.json` | State, finished notices, approvals (allow, deny; needs its switch) |
+| WorkBuddy AI | `%USERPROFILE%\.workbuddy-ai\settings.json` | State, finished notices, approvals (allow, deny; needs its switch); a reminder for a question |
 | ZCode (its own agent) | `%USERPROFILE%\.zcode\cli\config.json` | State, finished notices, approvals, answering questions (needs its switch) |
 | OpenCode (CLI, desktop app) | Plugin `%USERPROFILE%\.config\opencode\plugins\brimdeck.js` | State, finished notices, approvals (once, always, reject); answering questions in 1.x, a reminder for a question in 2.x |
 | MiMo Code (CLI) | Plugin `%USERPROFILE%\.config\mimocode\plugins\brimdeck.js` | State, finished notices, approvals, answering questions |
@@ -58,7 +59,7 @@ Notes:
 - **Cursor** also runs the hooks in Claude Code's settings file by default. BrimDeck shows a Cursor session only from Cursor's own hooks, so install the hooks of the Cursor row to see its sessions.
 - **CodeAgent, Qoder and Qoder CN** use Claude Code's hook format; BrimDeck installs and answers in that format. When the Qoder and Qoder CN CLIs ask a question, their own prompt and the island both work; the desktop apps and CodeAgent show no question of their own while the island waits.
 - **The Qoder IDE and Qoder CN IDE** read the desktop app's settings file, but their hooks behave differently: the IDE waits for the hook to return before it shows its own approval card or question. Its approvals are therefore only a reminder by default, answered on the island once "approve on the island (Qoder IDE)" is switched on; its questions are a reminder only and are answered in the IDE. The IDE ends its session after every turn, and the island keeps the session as idle.
-- **WorkBuddy**'s hooks cannot add an "always allow" rule or answer a question (the question's hook runs only after you answered), so the island offers Allow and Deny, and questions stay in WorkBuddy. By default WorkBuddy runs commands without asking for approval, and then no approval shows on the island.
+- **WorkBuddy and WorkBuddy AI**'s hooks cannot add an "always allow" rule or answer a question (the question's hook runs only after you answered), so the island offers Allow and Deny, and questions stay in the app. By default both run commands without asking for approval, and then no approval shows on the island; a confirmation their sandbox rules ask for (such as a file write that matches an ask rule) does not reach the hooks either and shows only in the app. When WorkBuddy AI asks a question, the island shows a reminder, which closes once you answered in WorkBuddy AI.
 - **OpenCode** has no command hooks. BrimDeck writes the plugin `brimdeck.js` into its plugin folder, which OpenCode loads when it starts; removing deletes the file. Restart OpenCode after installing. OpenCode's own prompt and the island's buttons work at the same time and the first answer counts; answered in OpenCode first, the notice on the island closes. The same file serves OpenCode 2.x and 1.x from 1.18.29. Whether the OpenCode desktop app loads this plugin is not verified yet. A plugin of OpenCode 2.x cannot answer a question: the island shows a reminder for one, which closes once you answered in OpenCode.
 - **MiMo Code** is built on OpenCode 1.x and is connected with the same plugin. The Xiaomi MiMo desktop app empties its own plugin folder at each start and loads no user plugins, so only sessions of the MiMo Code CLI show.
 - **Command Code**'s command hooks have no approval event, so BrimDeck writes a mod, `brimdeck.ts`, which the CLI and the desktop app load in new sessions; removing deletes the file. Command Code waits for the mod before it shows its own prompt, so by default the island only tells of its approvals and questions; with the switches on they wait on the island first, and handed back, Command Code asks as it always does. A prompt Command Code forces for safety takes no "allow" from a mod and is always confirmed in Command Code.
@@ -74,7 +75,6 @@ These tools are not supported yet, and looking for tools does not list them:
 |---|---|
 | DeepSeek Harness | No command hooks; only plugins added to its startup configuration |
 | QwenWork, QwenWork CN | User hooks run only with some of its engines, and a hook cannot answer an approval |
-| WorkBuddy AI | Reads no hooks from its settings file; only its own plugins |
 
 ## Approvals and questions
 
@@ -90,32 +90,33 @@ This covers the approvals of Claude Code, CodeAgent, the Qoder and Qoder CN desk
 
 ### The tool shows no prompt while the island waits
 
-This covers the approvals of Codex, WorkBuddy and the Qoder and Qoder CN IDEs, the approvals and questions of Command Code, and the questions of CodeAgent, the Qoder and Qoder CN desktop apps and ZCode. These tools wait for the hook to return before they show their own prompt.
+This covers the approvals of Codex, WorkBuddy, WorkBuddy AI and the Qoder and Qoder CN IDEs, the approvals and questions of Command Code, and the questions of CodeAgent, the Qoder and Qoder CN desktop apps and ZCode. These tools wait for the hook to return before they show their own prompt.
 
 - By default the island only tells, without buttons or options; the tool shows its own prompt as usual, and the reminder closes once you answered there.
 - With the tool's "Approvals" or "Questions" item changed from "Notice only" to "Island only" in the table of Settings › Notices › Agents, you answer on the island instead, and the tool shows no prompt of its own meanwhile. The tool asks as it always does when:
-  - The notice leaves the island: its longest stay is over (with the general style, "Stays at most" under "Stay" in Settings › Notices › General, 60 seconds by default; with settings of its own, that moment's own longest stay). If the panel is open at that time, the tool asks once the panel has closed.
+  - The notice leaves the island: a flashing notice's time is over (3 seconds in the "Default" style), or a staying notice's longest stay is over (with the general style, "Stays at most" under "Stay" in Settings › Notices › General, 60 seconds by default; with settings of its own, that moment's own longest stay). To leave time to answer on the island, set the moment to stay. If the panel is open at that time, the tool asks once the panel has closed.
   - The moment is set to "None" in the notice styles. The tool then shows its own prompt at once.
   - You close the notice, or choose "Handle in <tool>" or "Answer in <tool>", such as "Handle in Codex". Codex's "Allow similar commands" and Command Code's "Allow in this session / project" cannot be chosen by a hook; use this button to pick them in the tool.
   - BrimDeck is not running. The hook then ends at once, and the tool does not wait.
 
-For WorkBuddy this comes from reading its code; it has not been checked in a real session yet.
+For WorkBuddy and WorkBuddy AI this comes from reading their code; it has not been checked in a real session yet.
 
 ### Reminders only
 
-The approvals and questions of Kimi Code, TRAE and TRAE CN, and the questions of Antigravity, OpenCode 2.x, Codex (plan mode) and the Qoder and Qoder CN IDEs, cannot be decided by a hook, or the answer's format is not confirmed yet: the island shows a reminder that stays, and closes it once you answered in the tool.
+The approvals and questions of Kimi Code, TRAE and TRAE CN, and the questions of Antigravity, OpenCode 2.x, Codex (plan mode), the Qoder and Qoder CN IDEs and WorkBuddy AI, cannot be decided by a hook, or the answer's format is not confirmed yet: the island shows a reminder that stays, and closes it once you answered in the tool.
 
 ## Notice styles
 
 "Notice styles" in Settings › Notices › Agents decides how each moment shows on the island. A style holds four moments: a session starts, a turn is finished, a tool needs approval, a tool asks a question. For each you choose:
 
 - None: nothing shows on the island. The notice still goes to the notices page.
+- Text only: the island shows the icon and the words for a few seconds, without an effect or a sound.
 - General · Flash or General · Stay: as "Flash" or "Stay" is set in Settings › Notices › General.
-- Its own: its own way of showing, time, effect, glow color and sound.
+- Its own · Flash or Its own · Stay: its own time, effect, glow color and sound.
 
-In the "Default" style a finished turn uses the general flash, an approval and a question use the general stay, and a session's start does not show. Each tool uses one style, and a tool that was just turned on uses "Default". To make one tool differ from the others, choose "New style" and add the tool under "Tools using this style". When a style is deleted, the tools that used it use "Default" again.
+In the "Default" style a session's start shows as text only, and a finished turn, an approval and a question flash for 3 seconds with settings of their own, so that they are told apart from apps' notices: a finished turn with a white glow and the sound "Finished", an approval with an orange glow and "Request", a question with a blue glow and "Query". Each tool uses one style, and a tool that was just turned on uses "Default". To make one tool differ from the others, choose "New style", then "Add a tool" beside "Tools using this style"; to put it back on "Default", choose × after its name. A tool turned off or removed is not listed, and uses its style again once it is turned on. When a style is deleted, the tools that used it use "Default" again. While "Default" is the only style, the styles' tabs and the list of tools do not show.
 
-"Send an example" sends the island an example notice of that moment, to see how it looks.
+The play button at the right of each moment (Send an example) sends the island an example notice of that moment, to see how it looks.
 
 ## Collapsed row
 

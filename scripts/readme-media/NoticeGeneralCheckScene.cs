@@ -24,14 +24,14 @@ internal sealed partial class Renderer
         if (_settings.NoticeRule("windows:Outlook") is null) _settings.NoticeApps.Add(new NoticeAppRule { Key = "windows:Outlook", Name = "Outlook" });
         Program.SetProperty(app, "Notices", Activator.CreateInstance(Type.GetType("BrimDeck.NoticeCenter, BrimDeck")!, Program.Any, null, [app], null)!);
         string tail = Loc.IsEnglish ? "-en" : "";
-        _settings.NoticeStripAgents = true; _settings.NoticeCodeCopy = true;
+        _settings.NoticeStripAgents = true;
         foreach (var theme in new[] { SettingsTheme.Light, SettingsTheme.Dark })
             await CheckPage("general" + tail + (theme == SettingsTheme.Dark ? "-dark" : ""), 19, 2100, theme);
-        // The states: the profile shows no notices, the sessions are off (so "合并为一组" is too), codes are not recognized.
-        _settings.NoticeIsland = false; _settings.NoticeStripAgents = false; _settings.NoticeCodeCopy = false;
+        // The states: the profile shows no notices, the sessions are off (so "合并为一组" is too).
+        _settings.NoticeIsland = false; _settings.NoticeStripAgents = false;
         _settings.NoticeStyles.Flash.Color = NoticeStyle.AppColor;
         await CheckPage("general-off" + tail, 19, 2100, SettingsTheme.Light);
-        _settings.NoticeIsland = true; _settings.NoticeStripAgents = true; _settings.NoticeCodeCopy = true; _settings.NoticeStyles.Flash.Color = "";
+        _settings.NoticeIsland = true; _settings.NoticeStripAgents = true; _settings.NoticeStyles.Flash.Color = "";
 
         _settings.NoticeRule("windows:QQ")!.Styles = new() { Flash = new() { Color = "#6E9CF0", Seconds = 8 }, Call = new() { Color = "#5DC98C", Liquid = true } };
         _settings.NoticeRule("windows:Outlook")!.Styles = new() { Flash = new() { Color = NoticeStyle.AppColor } };

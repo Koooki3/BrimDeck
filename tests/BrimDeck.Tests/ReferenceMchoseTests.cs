@@ -124,17 +124,20 @@ static class ReferenceMchoseTests
             && Dongles.ByFlags(52, 0x00, true) == new BatteryRead(52) && Dongles.ByFlags(52, 0x10, false) == new BatteryRead(52));
         check("BY flags: any other nibble value and the whole frame is none",
             Dongles.ByFlags(52, 0x20, true) is null && Dongles.ByFlags(52, 0x02, true) is null && Dongles.ByFlags(52, 0xF0, false) is null && Dongles.ByFlags(52, 0x1F, true) is null);
-        check("BY flags on the 41E4 and 201B answer: a known model charges, an unknown one does not, a bad nibble is none",
+        check("BY flags on the 41E4 and 201B answer: a known model by M HUB's rules (a bad nibble none), an unknown one by the high nibble",
             Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10), true) == new BatteryRead(52, true)
-            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10), false) == new BatteryRead(52)
+            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10), false) == new BatteryRead(52, true)
+            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), false) == new BatteryRead(100, true)
+            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x01), false) == new BatteryRead(52)
             && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), true) == new BatteryRead(100)
             && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x30), true) is null);
-        check("FA09: M HUB's flag rules for MCHOSE keyboards; the F99 Pro's measured charging; any other keyboard's level alone",
+        check("FA09: M HUB's flag rules for MCHOSE keyboards; any other keyboard's high nibble charging (measured on the F99 Pro)",
             Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x0A, 0x10), "MCHOSE G75 Pro") == new BatteryRead(10, true)
-            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x0A, 0x10), null) == new BatteryRead(10)
+            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x0A, 0x10), null) == new BatteryRead(10, true)
             && Dongles.AulaBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), "MCHOSE G75 Pro") == new BatteryRead(100)
             && Dongles.AulaBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x55, 0x02), "MCHOSE G75 Pro") is null
-            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x20), null) == new BatteryRead(0x55) && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "AULA F99 Pro") == new BatteryRead(0x55, true) && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "LEOBOG Hi75") == new BatteryRead(0x55));
+            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x20), null) == new BatteryRead(0x55, true) && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "AULA F99 Pro") == new BatteryRead(0x55, true) && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "LEOBOG Hi75") == new BatteryRead(0x55, true)
+            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x01), "LEOBOG Hi75") == new BatteryRead(0x55));
         check("BY on 201B: still its 13 4A read alone, on its 0xFF02 collection",
             Dongles.MchoseReads(0x201B, "MCHOSE 2.4G Wireless", 0xFF02, 2, 0, 20, new HashSet<byte> { 0x13 }, new HashSet<byte>()).SequenceEqual([Dongles.MchoseRead.By]));
     }

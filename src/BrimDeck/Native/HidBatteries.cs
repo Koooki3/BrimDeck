@@ -712,7 +712,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             {
                 var battery = RazerQuery(device, model, Razer.Battery);
                 if (battery is null) continue;
-                bool charging = Razer.AsksCharging(model) && RazerQuery(device, model, Razer.ChargingState) is { } state && state != 0;
+                bool charging = RazerQuery(device, model, Razer.ChargingState) is { } state && state != 0;
                 foreach (var each in collections) claimed.Add(each.Path);
                 yield return new DeviceBattery(Key("razer", info), model.Name, model.Kind, DeviceSource.Razer, Razer.Percent(battery.Value))
                 { Charging = charging, Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) };
@@ -739,7 +739,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     }
 
     // The Viper V4 Pro (Razer.ViperV4Collection): the request set once on its one collection, the reply got back after the
-    // model's wait and then at most twice more; no charging question.
+    // model's wait and then at most twice more; after a level, the charging question the same way.
     private static IEnumerable<DeviceBattery> ReadViperV4(Razer.Model model, List<HidInfo> collections, HashSet<string> claimed)
     {
         foreach (var info in collections.Where(info => Razer.ViperV4Collection(info.Interface, info.UsagePage, info.Usage, info.FeatureLength, info.FeatureIds)))
@@ -749,22 +749,28 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             catch { continue; }
             using (device)
             {
-                var request = new byte[Razer.ReportLength + 1];
-                Razer.Request(model.Transaction, Razer.Battery).CopyTo(request, 1);
-                if (!device.SetFeature(request)) continue;
-                int? percent = null;
-                for (int get = 0; get < Razer.ViperV4Gets && percent is null; get++)
-                {
-                    Thread.Sleep(get == 0 ? Math.Max(1, model.WaitMicroseconds / 1000) : Razer.ViperV4GapMs);
-                    if (device.GetFeature(0, Razer.ReportLength + 1) is { } reply) percent = Razer.ViperV4Level(reply);
-                }
+                int? percent = ViperV4Ask(device, model, Razer.Battery, Razer.ViperV4Level);
                 if (percent is null) continue;
+                bool charging = ViperV4Ask(device, model, Razer.ChargingState, reply => Razer.ViperV4Charging(reply) is { } state ? (int?)(state ? 1 : 0) : null) == 1;
                 foreach (var each in collections) claimed.Add(each.Path);
                 return [new DeviceBattery(Key("razer", info), model.Name, model.Kind, DeviceSource.Razer, percent)
-                    { Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) }];
+                    { Charging = charging, Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) }];
             }
         }
         return [];
+    }
+
+    private static int? ViperV4Ask(HidDevice device, Razer.Model model, (byte Class, byte Id, byte Size) command, Func<byte[], int?> parse)
+    {
+        var request = new byte[Razer.ReportLength + 1];
+        Razer.Request(model.Transaction, command).CopyTo(request, 1);
+        if (!device.SetFeature(request)) return null;
+        for (int get = 0; get < Razer.ViperV4Gets; get++)
+        {
+            Thread.Sleep(get == 0 ? Math.Max(1, model.WaitMicroseconds / 1000) : Razer.ViperV4GapMs);
+            if (device.GetFeature(0, Razer.ReportLength + 1) is { } reply && parse(reply) is { } value) return value;
+        }
+        return null;
     }
 
     // A Razer device not in the catalog whose name says it has a battery (Razer.Unlisted): each transaction id in turn
@@ -961,15 +967,16 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         return [];
     }
     // The NANO receiver (Dongles.AtkNanoBattery): only where the collection declares one input report, the mouse behind it
-    // asked once, charging unknown.
+    // asked once, then its charging.
     private static IEnumerable<DeviceBattery> AtkNano(HidInfo info, HashSet<string> claimed)
     {
         if (Dongles.AtkNanoInput(info.InputLength, info.InputIds) is not { } input) return [];
         using var device = new HidDevice(info);
         if (Hid.Transact<object>([device], () => device.Write(Dongles.BitMouseRequest(0x07, 1)), r => Dongles.AtkNanoBattery(r, input) is { } b ? b : null, 1000)
             is not BatteryRead battery) return [];
+        bool charging = Hid.Transact<object>([device], () => device.Write(Dongles.BitMouseRequest(0x0F, 1)), r => Dongles.AtkNanoCharging(r, input) is { } c ? c : null, 1000) is true;
         claimed.Add(info.Path);
-        return [Mouse("atk", info, "ATK / VXE", battery)];
+        return [Mouse("atk", info, "ATK / VXE", battery with { Charging = charging })];
     }
 
     // The receivers Dongles.Find sends the Compx frame to (the ATK A9 Ultra). atkctl sends it as feature report 8, set then get,
@@ -1208,7 +1215,8 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         var onAsleep = ways.Where(way => way.ProbeOnAsleep).Select(way => way.Name).ToHashSet();
         if (Family(info, [.. byName.Keys], name => Run(info, byName[name]) is { } read ? (read, null) : null, onAsleep) is not { } found) return [];
         claimed.Add(info.Path);
-        return [Mouse(family.Prefix, info, family.Brand, found.Read, family.WayKind(found.Way) ?? family.Kind(shape) ?? DeviceKind.Other, family.DisplayName(shape))];
+        return [Mouse(family.Prefix, info, family.Brand, found.Read, family.WayKind(found.Way) ?? family.Kind(shape) ?? DeviceKind.Other,
+            found.Read.Model ?? family.DisplayName(shape))];
     }
 
     // One read as its family declares it (BrandWay): its frames before, its gate, the request and the answer, its charging
@@ -1301,6 +1309,23 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                 catch (Exception error) when (error is System.ComponentModel.Win32Exception or TimeoutException or IOException) { }
                 read = BrandWay.WithCharging(level, state);
             }
+            // The model behind the collection (BrandWay.Identify): asked once the level came, kept for the run, put on every
+            // reading after.
+            if (way.Identify is { Length: > 0 } identify && way.Identity is { } identity && way.Transport is not (WayTransport.Listen or WayTransport.Converse)
+                && read is { } got)
+            {
+                var known = Identities.GetValueOrDefault(info.Path);
+                if (known.Name is null && known.Tries < BrandWay.IdentifyTries && got.Percent is not null)
+                {
+                    string? name = null;
+                    // An answer that names no model ("") is kept too: it is not asked again.
+                    try { name = Ask(identify, r => identity(r) is { } n ? new Named(n) : (Named?)null)?.Name; }
+                    catch (Exception error) when (error is System.ComponentModel.Win32Exception or TimeoutException or IOException) { }
+                    known = (name, known.Tries + 1);
+                    Identities[info.Path] = known;
+                }
+                if (known.Name is { Length: > 0 } model) read = got with { Model = model };
+            }
             return read;
         }
         finally
@@ -1308,6 +1333,10 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             foreach (var frame in way.After) try { Send(frame); } catch (Exception error) when (error is System.ComponentModel.Win32Exception or TimeoutException or IOException) { }
         }
     }
+
+    // The models BrandWay.Identify found, by collection path, and how many times it was asked there (this run).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string? Name, int Tries)> Identities = new(StringComparer.OrdinalIgnoreCase);
+    private readonly record struct Named(string Name);
 
     // A collection as a Converse read talks to it.
     private sealed class Exchange(string key, HidDevice device) : IHidExchange
@@ -1616,8 +1645,8 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     // 3554:FA09 receivers take (Dongles.AulaIdentity), waited on for 500 ms: M HUB names the keyboard behind 41E4:2001 the same
     // way (myfinder-device-battery's upstream-protocols.md, AGPL; facts only). An answer is kept for 30 minutes (another
     // keyboard may be paired to the receiver since); an unanswered request is asked again after a minute, then twice as long
-    // each time up to 30 minutes, as myfinder-device-battery backs off. An MCHOSE keyboard it names is shown by that name and
-    // with its charging, any other by the receiver's own name and without charging.
+    // each time up to 30 minutes, as myfinder-device-battery backs off. An MCHOSE keyboard it names is shown by that name, its
+    // charging read as M HUB reads it; any other by the receiver's own name, the high nibble of its flags charging.
     private sealed record KeyboardIdentity(string? Model, bool Answered, long Next, long Wait);
     private const long IdentityKeptMs = 30 * 60_000, IdentityFirstWaitMs = 60_000;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, KeyboardIdentity> MchoseKeyboardModels = new(StringComparer.OrdinalIgnoreCase);

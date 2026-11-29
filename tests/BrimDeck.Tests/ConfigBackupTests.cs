@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using BrimDeck.Core;
+using BrimDeck.Core.Notices;
 
 internal static class ConfigBackupTests
 {
@@ -149,6 +150,72 @@ internal static class ConfigBackupTests
         var twice = new Dictionary<string, BackupDisplay?> { [@"\\?\DISPLAY#DEL40B6#OLD-A"] = here[1], [@"\\?\DISPLAY#BOE#OLD-B"] = here[1] };
         check("two displays matched to the same one keep the first's settings", ConfigBackup.Prepare(package, new DeckSettings(), twice, _ => false)
             .DisplayMonitors.Single().Profile == second);
+
+        // What belongs to this PC: the agents found and heard from, the message reading confirmed here, a pause of the notices.
+        var local = settings.Copy();
+        local.AgentHarnessesFound = ["claude-code", "codex"]; local.AgentHarnessesSeen = ["claude-code", "codex"];
+        local.NoticeApps = [new NoticeAppRule { Key = WeChatRows.AppKey, Name = "微信", ReadContent = true },
+            new NoticeAppRule { Key = DingTalkStore.AppKey, Name = "钉钉", ReadContent = true }, new NoticeAppRule { Key = FeishuBanners.AppKey, Name = "飞书", ReadContent = true }];
+        local.NoticesPausedUntil = DateTimeOffset.UtcNow.AddHours(1);
+        var mailbox = new BrimDeck.Core.Mail.MailAccount { Provider = "qq", Address = "someone@qq.com", Secret = Guid.NewGuid() };
+        local.MailAccounts = [mailbox];
+        var thisPc = new DeckSettings { AgentHarnessesFound = ["cursor"], AgentHarnessesSeen = ["cursor"],
+            NoticeApps = [new NoticeAppRule { Key = DingTalkStore.AppKey, Name = "钉钉", ReadContent = true }] };
+        var localPackage = Unpack(Pack(Content(local)));
+        check("the message reading that differs from this PC's is named", ConfigBackup.ReadContentDiffers(localPackage.Settings, thisPc).Select(r => r.Name).SequenceEqual(["微信"]));
+        var kept = ConfigBackup.Prepare(localPackage, thisPc, new Dictionary<string, BackupDisplay?>(), _ => false);
+        check("an import keeps the agents this PC found and heard from", kept.AgentHarnessesFound.SequenceEqual(["cursor"]) && kept.AgentHarnessesSeen.SequenceEqual(["cursor"]));
+        check("an import keeps WeChat's and DingTalk's message reading as this PC has it, and Feishu's follows the file",
+            kept.NoticeRule(WeChatRows.AppKey)?.ReadContent == false && kept.NoticeRule(DingTalkStore.AppKey)?.ReadContent == true
+            && kept.NoticeRule(FeishuBanners.AppKey)?.ReadContent == true);
+        check("an import does not pause the notices", kept.NoticesPausedUntil is null);
+        check("a mailbox without its code in the file keeps its own mark", kept.MailAccounts.Single().Secret == mailbox.Secret);
+        var restored = ConfigBackup.Prepare(localPackage with { Keys = new Dictionary<Guid, string> { [mailbox.Id] = "code" } }, thisPc, new Dictionary<string, BackupDisplay?>(), _ => false);
+        check("a mailbox whose code comes with the file connects again", restored.MailAccounts.Single().Secret != mailbox.Secret);
+
+        // The imported sounds the settings name, wherever they name them, go with the file and come back into the sounds folder.
+        var voiced = settings.Copy();
+        voiced.NoticeStyles.Stay.Sound = NoticeSounds.ForFile(NoticeSoundKind.Loop, "alarm.wav");
+        voiced.NoticeApps = [new NoticeAppRule { Key = WeChatRows.AppKey, Name = "微信", Styles = new NoticeLevelStyles() }];
+        voiced.NoticeApps[0].Styles!.Flash.Sound = NoticeSounds.ForFile(NoticeSoundKind.Short, "bell.mp3");
+        voiced.AgentStyles[0].Done.Look.Sound = NoticeSounds.ForFile(NoticeSoundKind.Short, "bell.mp3");
+        voiced.AgentStyles[0].Approval.Look.Sound = NoticeSounds.ForFile(NoticeSoundKind.Short, "gone.mp3");
+        check("the sounds the settings name are found once each", ConfigBackup.SoundFiles(voiced).Order().SequenceEqual(["flash/bell.mp3", "flash/gone.mp3", "stay/alarm.wav"]));
+        check("sound paths keep to the sounds folder", ConfigBackup.SoundPath("flash/bell.mp3") == "flash/bell.mp3" && ConfigBackup.SoundPath("stay/a b.wav") == "stay/a b.wav"
+            && ConfigBackup.SoundPath("../bell.mp3") is null && ConfigBackup.SoundPath("flash/../../x.mp3") is null && ConfigBackup.SoundPath("other/bell.mp3") is null
+            && ConfigBackup.SoundPath("flash/notes.txt") is null && ConfigBackup.SoundPath("flash/sub/bell.mp3") is null);
+        var soundsHere = Path.Combine(root, "backup-sounds");
+        Directory.CreateDirectory(Path.Combine(soundsHere, "flash")); Directory.CreateDirectory(Path.Combine(soundsHere, "stay"));
+        File.WriteAllBytes(Path.Combine(soundsHere, "flash", "bell.mp3"), [1, 2, 3]);
+        File.WriteAllBytes(Path.Combine(soundsHere, "stay", "alarm.wav"), [4, 5]);
+        File.WriteAllBytes(Path.Combine(soundsHere, "flash", "unused.mp3"), [6]);
+        check("only the sounds the settings name and the folder has are exported", ConfigBackup.SoundsToExport(soundsHere, voiced).Order().SequenceEqual(["flash/bell.mp3", "stay/alarm.wav"]));
+        var voicedPackage = Unpack(Pack(Content(voiced) with { Sounds = ConfigBackup.ReadSounds(soundsHere, voiced) }));
+        check("a backup reads back with its sounds", voicedPackage.Sounds.Count == 2 && voicedPackage.Sounds["flash/bell.mp3"].SequenceEqual(new byte[] { 1, 2, 3 }));
+        var soundsThere = Path.Combine(root, "backup-sounds-there");
+        Directory.CreateDirectory(Path.Combine(soundsThere, "flash"));
+        File.WriteAllBytes(Path.Combine(soundsThere, "flash", "bell.mp3"), [9]);
+        File.WriteAllBytes(Path.Combine(soundsThere, "flash", "mine.mp3"), [8]);
+        ConfigBackup.WriteSounds(soundsThere, voicedPackage.Sounds);
+        check("imported sounds replace those of the same name and leave the others", File.ReadAllBytes(Path.Combine(soundsThere, "flash", "bell.mp3")).SequenceEqual(new byte[] { 1, 2, 3 })
+            && File.Exists(Path.Combine(soundsThere, "flash", "mine.mp3")) && File.Exists(Path.Combine(soundsThere, "stay", "alarm.wav")));
+        check("the sounds the settings name and the folder lacks are named", ConfigBackup.SoundsMissing(soundsThere, voiced).SequenceEqual(["gone.mp3"]));
+        using (var oddSounds = new MemoryStream())
+        {
+            ConfigBackup.Write(oddSounds, Content(settings));
+            using (var zip = new ZipArchive(oddSounds, ZipArchiveMode.Update, true))
+            {
+                zip.CreateEntry("sounds/../escape.mp3");
+                using (var readme = zip.CreateEntry("sounds/flash/readme.txt").Open()) readme.Write([1]);
+                using (var fine = zip.CreateEntry("sounds/stay/fine.wav").Open()) fine.Write([1]);
+            }
+            check("only sound files of a usable path are read", Unpack(oddSounds.ToArray()).Sounds.Keys.SequenceEqual(["stay/fine.wav"]));
+        }
+
+        var notes = ConfigBackup.Notes([], [], [], [], ["someone@qq.com"], [], ["Claude Code"], ["微信"], ["gone.mp3"]);
+        check("the mailboxes, agents, message reading and sounds left to do are told in order", notes.Count == 4
+            && notes[0].Names.SequenceEqual(["someone@qq.com"]) && notes[1].Names.SequenceEqual(["Claude Code"]) && notes[2].Names.SequenceEqual(["微信"])
+            && notes[3].Names.SequenceEqual(["gone.mp3"]) && ConfigBackup.Notes([], [], [], [], [], [], [], [], []).Count == 0);
 
         check("an export's file name says whether it holds keys", ConfigBackup.FileName(new DateTime(2026, 11, 17), false).EndsWith("2026-11-17.brimbackup")
             && ConfigBackup.FileName(new DateTime(2026, 11, 17), true) != ConfigBackup.FileName(new DateTime(2026, 11, 17), false));

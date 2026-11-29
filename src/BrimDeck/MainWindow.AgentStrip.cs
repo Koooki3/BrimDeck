@@ -48,7 +48,7 @@ public partial class MainWindow
     }
 
     // A session changed: the collapsed row is built again when the stack would show otherwise. While the panel is open nothing
-    // is built; closing it builds the row.
+    // is built; closing it builds the row (RefreshCompactCounts).
     private void AgentStripChanged()
     {
         if (_expanded) return;

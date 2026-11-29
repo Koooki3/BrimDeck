@@ -121,6 +121,36 @@ static class BrandFamilyTests
             new[] { 0x8008, 0x8501, 0x880C, 0x80BB }.All(p => BrandFamilies.Find(Sonix(p)) is { Family.Brand: "Huafenda keyboard" } f
                 && f.Ways.Select(way => way.Name).SequenceEqual(["huafenda.info"]))
             && BrandFamilies.Find(Sonix(0x8008, 0xFF60)) is null && BrandFamilies.Find(Sonix(0x8005)) is null);
+
+        // AULA's A HUB 3.0: its 38A6 boards on 0xFF68 / 0x61, its FEFC dongles by name, the MINI 60 HE cables.
+        var aula = Shape(0x38A6, 0x2711, 0xFF68, 0x61, 2, 33, 33, outputIds: [0x00], name: "AULA F87ProV2D");
+        var huafenda = BrandFamilies.Find(aula);
+        check("Huafenda: AULA's 38A6 keyboards (F87ProV2D 2711, an id A HUB does not list) on 0xFF68 / 0x61 take the device-info read; another page (the AG and WIN EVO boards'), another vendor or a 64-byte report is not taken",
+            huafenda is { Family.Brand: "Huafenda keyboard" } h && h.Ways.Select(way => way.Name).SequenceEqual(["huafenda.info"])
+            && BrandFamilies.Find(aula with { Product = 0x27F0, Name = "AULA F99" }) is { Family.Brand: "Huafenda keyboard" }
+            && BrandFamilies.Find(aula with { UsagePage = 0xFFB0, Usage = 0x01 }) is null && BrandFamilies.Find(aula with { Vendor = 0x38A7 }) is null
+            && BrandFamilies.Find(aula with { InputLength = 64, OutputLength = 64 }) is null);
+        var fefc = Shape(0x0C45, 0xFEFC, 0xFF68, 0x61, 1, 33, 33, outputIds: [0x00], name: "AULA NOVA87 Dongle");
+        check("Huafenda: AULA's FEFC dongles by their names on 0xFF68 / 0x61 or 0xFF80 / 1 and 0x71 take the read; another brand's FEFC keeps 0xFF60 interface 3 alone; 8032 and 80A2 (MINI 60 HE) are listed",
+            BrandFamilies.Find(fefc) is { Family.Brand: "Huafenda keyboard" }
+            && BrandFamilies.Find(fefc with { UsagePage = 0xFF80, Usage = 0x01, Name = "MINI68HE MAX Dongle" }) is { Family.Brand: "Huafenda keyboard" }
+            && BrandFamilies.Find(fefc with { UsagePage = 0xFF80, Usage = 0x71, Name = "AULA NOVA98 Dongle" }) is { Family.Brand: "Huafenda keyboard" }
+            && BrandFamilies.Find(fefc with { Name = "AULA F108ProV2 Dongle" }) is { Family.Brand: "Huafenda keyboard", Ways.Count: 1 }
+            && BrandFamilies.Find(fefc with { Name = "AJAZZ 2.4G" }) is null
+            && BrandFamilies.Find(fefc with { UsagePage = 0xFF60, Interface = 3, Name = "AJAZZ 2.4G" }) is { Family.Brand: "Huafenda keyboard", Ways.Count: 1 }
+            && BrandFamilies.Find(Sonix(0x8032)) is { Family.Brand: "Huafenda keyboard", Ways.Count: 1 } && BrandFamilies.Find(Sonix(0x80A2)) is { Family.Brand: "Huafenda keyboard" });
+        check("Huafenda: AULA's 38A6 boards are sent the device-info read as the collection's length has it (AA 10 18 on 33 bytes, AA 10 38 .. 01 on 65), and a boot loader is not taken",
+            huafenda!.Value.Ways[0].Request.SequenceEqual(SonixQuery.HuafendaRequest(33)) && SonixQuery.HuafendaRequest(33).AsSpan(1, 4).SequenceEqual(new byte[] { 0xAA, 0x10, 0x18, 0x00 })
+            && BrandFamilies.Find(aula with { InputLength = 65, OutputLength = 65 })!.Value.Ways[0].Request.SequenceEqual(SonixQuery.HuafendaRequest(65))
+            && SonixQuery.HuafendaRequest(65)[7] == 0x01
+            && BrandFamilies.Find(aula with { Name = "AULA Boot" }) is null);
+        var named = huafenda!.Value.Family;
+        check("Huafenda: AULA's boards named by their product string, the brand put in front where it is missing and \" Dongle\" left off; other brands' left to their product string",
+            named.DisplayName(aula) == "AULA F87ProV2D" && named.DisplayName(aula with { Name = "MINI 68 HE PRO" }) == "AULA MINI 68 HE PRO"
+            && named.DisplayName(fefc) == "AULA NOVA87" && named.DisplayName(fefc with { Name = "F75 V2 Dongle" }) == "AULA F75 V2"
+            && named.DisplayName(Sonix(0x8008)) is null
+            && named.DisplayName(aula with { Name = "Epomaker x Aula F75 V2" }) == "Epomaker x Aula F75 V2" && named.DisplayName(aula with { Name = " AULA " }) == "AULA Keyboard"
+            && named.DisplayName(aula with { Name = "" }) == "AULA Keyboard" && named.DisplayName(Sonix(0x8032) with { Name = "MINI 60 HE" }) == "AULA MINI 60 HE");
     }
 
     // The V98Pro V3's cable: 520-byte feature report 9, the query echoed, the level at 8 and the charging nibble at 9.
@@ -156,7 +186,9 @@ static class BrandFamilyTests
             && BrimDeck.Core.VgnV108.Battery(reply) == new BatteryRead(100) && BrimDeck.Core.VgnV108.Battery(charging) == new BatteryRead(50, true)
             && BrimDeck.Core.VgnV108.Battery([.. reply[..^1], 0]) is null
             && BrimDeck.Core.VgnV108.Battery(Bytes("13 4A 01 00 02 65 01 00 00 00 00 00 00 00 00 00 00 00 00 C6")) is null
-            && BrimDeck.Core.VgnV108.Level(reply) == new BatteryRead(100)
+            && BrimDeck.Core.VgnV108.Bit10Battery(charging) == new BatteryRead(50, true)
+            && BrimDeck.Core.VgnV108.Battery(Bytes("13 4A 01 00 02 32 20 00 00 00 00 00 00 00 00 00 00 00 00 B2")) == new BatteryRead(50, true)
+            && BrimDeck.Core.VgnV108.Bit10Battery(Bytes("13 4A 01 00 02 32 20 00 00 00 00 00 00 00 00 00 00 00 00 B2")) == new BatteryRead(50)
             && BrimDeck.Core.VgnV108.Battery(BrimDeck.Core.VgnV108.Request()) is null);
         check("VGN V108: only interface 1 of 391D:2A02, with 20-byte reports and report 0x13 declared, never a standard collection",
             BrandFamilies.Find(Shape(0x391D, 0x2A02, 0xFF02, 0x0002, 1, 25, 20, outputIds: [0x13])) is { Family.Brand: "VGN V108", Ways.Count: 1 }

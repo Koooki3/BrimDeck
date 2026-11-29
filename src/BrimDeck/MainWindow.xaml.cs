@@ -1006,6 +1006,19 @@ public partial class MainWindow : Window
         ReplayCompactTitle();
         _app.RequestTrim();
     }
+    // The panel has just closed and the collapsed shape is laid out. The unread notices, the coding agents' sessions, the planner
+    // and the file transfer are not built into the collapsed row while the panel is open (NoticeStripChanged and the like); what
+    // changed meanwhile shows now, above all the notices the notices page marked seen. Built only when the shape stayed the same
+    // (a new shape has just built the row in ApplyCollapsedLayout) and a part the row shows differs.
+    private void RefreshCompactCounts()
+    {
+        var style = EffectiveStyle;
+        bool stale = Settings.ShowsNotices(style) && NoticeStripContent() is var (count, apps) && NoticeStripKey(count, apps) != _noticeStripShown
+            || Settings.ShowsAgents(style) && AgentStripKey(AgentStripContent()) != _agentStripShown
+            || Settings.ShowsAgenda(style) && AgendaStripKey(AgendaStripContent()) != _agendaStripShown
+            || Settings.ShowsTransfer(style) && ShelfData.Files.Count != _transferShown;
+        if (stale) RenderCompact();
+    }
     // keyboard: a hotkey or Escape asked for it (motion-review C4), so the move is quicker and has no give.
     public void SetExpanded(bool expanded, bool instant = false, bool keyboard = false)
     {
@@ -1082,6 +1095,7 @@ public partial class MainWindow : Window
         double panelLeft = Math.Clamp(panelCentre - pageWidth / 2, 0, Math.Max(0, MonitorBoundsDip.Width - pageWidth));
         double left = (expanded ? panelLeft : shape.Surface.X) - _windowOffset;
         ApplyCollapsedLayout();
+        if (wasExpanded && !expanded) RefreshCompactCounts();
         // The boot circle is still jumping: do not grow the island to the collapsed size under its lift.
         if (!expanded && KeepBootDot(shape)) return;
         Island.BorderThickness = new Thickness(0);

@@ -12,8 +12,8 @@ namespace BrimDeck.Core;
 // reading). From OpenMouse's Ryunix and Amkette modules (AGPL; facts only: a capture on a wired XS Flow 2 Speed,
 // 04 01 02 01 64 02 00 00 01 20, 100 % full, and the MX1's contributed reports) and MouseDock's X23 Pro reader (MIT).
 // The EWEADN X23 Pro's receiver (026F, product string "X23 Pro Receiver") is listened to for 1200 ms, its report about every
-// five seconds by itself, and gives the level alone (byte 5 is not read): myfinder-device-battery's eweadn_x23.py (AGPL;
-// facts only; not measured).
+// five seconds by itself (myfinder-device-battery's eweadn_x23.py, AGPL; facts only; not measured), the level at 4 and, as
+// on the other receivers, 1 at 5 while charging.
 [BrandFamilies]
 public static class RyunixMice
 {
@@ -33,7 +33,7 @@ public static class RyunixMice
     public static bool X23(HidShape shape) => shape.Product == 0x026F && shape.Name == X23Name;
     private static bool X23Collection(HidShape shape) => shape.InputLength == 32 && shape.InputIds.Count == 1 && shape.Interface is 1 or -1;
     public static BatteryRead? X23Battery(byte[] r, byte id)
-        => r.Length >= 5 && r[0] == id && r.AsSpan(1).ContainsAnyExcept((byte)0) && r[4] <= 100 ? new(r[4]) : null;
+        => r.Length >= 6 && r[0] == id && r.AsSpan(1).ContainsAnyExcept((byte)0) && r[4] <= 100 ? new(r[4], r[5] == 1) : null;
 
     public static bool Takes(HidShape shape) => shape.Vendor == Vendor && Products.Contains(shape.Product)
         && (MouseShapes.Collection(shape, 0x000A, 0xC7) || MouseShapes.Collection(shape, 0x000A, 0x00)) && shape.InputLength >= 7;

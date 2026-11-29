@@ -330,6 +330,8 @@ public sealed class NoticeHub
         notice.Slot = input.Slot; notice.Glow = input.Glow; notice.Context = input.Context; notice.HideIcon = input.HideIcon;
         notice.Awaited = input.Awaited; notice.Timeout = input.Timeout;
         notice.Questions = input.Questions; notice.Code = input.Code;
+        // An update whose toast could not be read keeps the link it had.
+        notice.Launch = input.Launch ?? notice.Launch;
     }
 
     // The sender of a notice that waited for an answer no longer waits (answered, closed, timed out, gone): the notice stays
@@ -429,7 +431,7 @@ public sealed class NoticeHub
                 CreatedAt = created, ReceivedAt = created, UpdatedAt = now, Category = input.Category,
                 Priority = input.Call ? AlertPriority(input.PriorityHint) : EffectivePriority(input.PriorityHint),
                 Progress = input.Progress, Actions = [.. input.Actions], Capabilities = input.Capabilities, Timing = input.Timing?.Copy(), Call = input.Call,
-                Transient = input.Transient
+                Transient = input.Transient, Launch = input.Launch
             };
             _notices.Add(notice); _byId[notice.Id] = notice;
             added++;

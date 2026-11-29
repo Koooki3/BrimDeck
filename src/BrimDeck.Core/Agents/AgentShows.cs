@@ -55,9 +55,16 @@ public static class AgentShows
         // The moment's Show decides the level, whatever the hook asked; a staying notice with nothing left to handle (its session
         // moved on) shows once, as NoticeLevels.Resolve has it for every notice.
         level = level == NoticeLevel.Silent || look.Show == AgentShow.None ? NoticeLevel.Silent
+            : look.Show == AgentShow.Text ? NoticeLevel.Plain
             : look.Show == AgentShow.Stay && notice.SourcePresent ? NoticeLevel.Persistent : NoticeLevel.Glow;
         return new(level, Style(look, level, rule, settings, notice.Call), Stay(look, settings));
     }
+
+    // The level a moment that shows is shown at, by its look alone: words alone at level 1, staying at level 3, flashing at 2.
+    private static NoticeLevel LevelOf(AgentShow show) => show switch
+    {
+        AgentShow.Text => NoticeLevel.Plain, AgentShow.Stay => NoticeLevel.Persistent, _ => NoticeLevel.Glow
+    };
 
     // Every other notice: its level (NoticeLevels.Resolve), the look of that level (the application's own, else the settings'),
     // and a staying one stays the settings' time, or its sender's (Notice.Timeout) when shorter.
@@ -68,13 +75,12 @@ public static class AgentShows
         return new(level, NoticeLevelStyles.Of(level, rule, settings.NoticeStyles, notice.Call), notice.Timeout is { } asked && asked < most ? asked : most);
     }
 
-    // The look: the general one for the level (as every notice of it has), or the moment's own, which always shows the icon.
+    // The look: the general one for the level (as every notice of it has), or the moment's own.
+    // Words alone (level 1) have the one fixed look of that level.
     private static NoticeStyle Style(AgentMomentLook look, NoticeLevel level, NoticeAppRule? rule, DeckSettings settings, bool call)
     {
-        if (!look.Own) return NoticeLevelStyles.Of(level, rule, settings.NoticeStyles, call);
-        var own = (look.Look ?? new()).Copy();
-        own.Icon = true;
-        return own;
+        if (!look.Own || level == NoticeLevel.Plain) return NoticeLevelStyles.Of(level, rule, settings.NoticeStyles, call);
+        return (look.Look ?? new()).Copy();
     }
 
     // How long a staying moment stays at most: the general time, or the moment's own.
@@ -85,7 +91,7 @@ public static class AgentShows
     public static TimeSpan OnIsland(AgentMomentLook look, NoticeAppRule? rule, DeckSettings settings)
     {
         if (look.Show == AgentShow.None || rule?.Level == NoticeLevel.Silent) return TimeSpan.Zero;
-        var level = look.Show == AgentShow.Stay ? NoticeLevel.Persistent : NoticeLevel.Glow;
+        var level = LevelOf(look.Show);
         return new NoticeShow(level, Style(look, level, rule, settings, false), Stay(look, settings)).OnIsland;
     }
 

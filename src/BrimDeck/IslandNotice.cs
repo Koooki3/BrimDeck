@@ -359,8 +359,11 @@ internal sealed partial class IslandNotice : Window
     // The pointer rests on the notice (not on one of its buttons): the panel opens after its delay.
     private void RestHover()
     {
-        // With the panel set to open on a click (ClickToExpand), resting on the notice does not open it either.
+        // With the panel set to open on a click (ClickToExpand), resting on the notice does not open it either; nor, with
+        // NoticeHoverStays, resting on a notice that shows its buttons. An agent's approval or question still opens the panel,
+        // where it is answered.
         if (_item is null || _leaving || _arrivedUnderPointer || Settings.ClickToExpand) return;
+        if (_item.Kind == AttentionKind.Notice && AgentAsk(Notice) is null && NoticeActions.HoverStays(Settings.NoticeHoverStays, Form, _part is not null)) return;
         _hoverOpen.Interval = TimeSpan.FromMilliseconds(Math.Max(1, Settings.OpenDelay));
         _hoverOpen.Start();
     }
@@ -1105,7 +1108,7 @@ internal sealed partial class IslandNotice : Window
         available = Math.Max(0, available - BuildButtons(scale, inset, available));
         // A call's ringing time, or what a coding agent waits for, at the right (IslandNotice.Marks.cs).
         available = Math.Max(0, available - BuildTrailing(scale, origin + inset, available, gap));
-        bool withIcon = _item.Style?.Icon != false && (OwnLooks(_item) || Notice?.HideIcon != true) && available >= plate + gap + 48 * scale;
+        bool withIcon = (OwnLooks(_item) || Notice?.HideIcon != true) && available >= plate + gap + 48 * scale;
         if (!withIcon) plate = gap = 0;
         var (title, summary) = Texts();
         var icon = withIcon ? Plate(plate) : new Canvas();
@@ -1197,7 +1200,7 @@ internal sealed partial class IslandNotice : Window
     // the gap before them. A click on a button does what it says; anywhere else on the notice opens the notices page as before.
     private double BuildButtons(double scale, double inset, double available)
     {
-        if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice || !NoticeActions.OnIsland(Settings.ClickToExpand, Settings.OpenDelay, Form, _part is not null)) return 0;
+        if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice || !NoticeActions.OnIsland(Settings.ClickToExpand, Settings.OpenDelay, Form, _part is not null, Settings.NoticeHoverStays)) return 0;
         bool hasCode = NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null;
         var picked = NoticeActions.Pick(Center.Buttons(notice), hasCode, Center.CanOpen(notice));
         if (picked.Count == 0) return 0;

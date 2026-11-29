@@ -13,7 +13,7 @@ namespace BrimDeck;
 
 // The two "通知" pages. General ("通用", NoticesSettingsPage), in this order: the collapsed widget of unread notices and agent
 // sessions, how the two levels look, 闪动 (level 2) and 常驻 (level 3) (level 1 is BrimDeck's own and fixed; the levels themselves
-// are fixed, NoticeLevels.Resolve), the sounds' volume, the quiet times, verification codes and the history; whether notices
+// are fixed, NoticeLevels.Resolve), the sounds' volume, the quiet times and the history (verification codes are on the 邮箱 page); whether notices
 // show at all is each profile's switch under 收起外观 (NoticeIslandSection). Apps
 // (NoticeAppsSettingsPage, SettingsNotices.Apps.cs): the common apps, always listed, and the other Windows applications set
 // apart, each one's island, receive and banner switches, the command-line and WSL sources, and the WSL distributions. An application may have its own looks for the levels, under its row, closed until asked for. Source states
@@ -50,16 +50,10 @@ public sealed partial class SettingsWindow
             var test = ActionButton(sample, () => center.SendTest(level));
             AutomationProperties.SetName(test, sample + " " + LevelTitle(level));
             SectionTitle(LevelHeading(level), test);
-            Group([.. LevelRows(level, S.NoticeStyles.For(level), change => Change(s => change(s.NoticeStyles.For(level))), level.ToString(), own: false)]);
+            Group([.. LevelRows(level, S.NoticeStyles.For(level), change => Change(s => change(s.NoticeStyles.For(level))), level.ToString())]);
         }
         NoticeSoundSection(center);
         NoticeQuietSection(center);
-        SectionTitle(Loc.T("验证码", "Verification codes"));
-        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value); ShowPage(NoticesSettingsPage); },
-                help: Loc.T("识别通知里的验证码，在岛上和通知页提供“复制验证码”按钮。",
-                    "Recognizes a verification code in a notice and offers a \"Copy code\" button on the island and the notices page.")),
-            Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value), enabled: S.NoticeCodeCopy,
-                help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button.")));
         SectionTitle(Loc.T("打开应用", "Opening apps"));
         Group(Toggle(Loc.T("打开应用时直达通知对应的会话", "Open the notice's conversation when opening the app"), S.NoticeOpenReplay, value => Change(s => s.NoticeOpenReplay = value)));
         NoticeHistorySection(center);
@@ -98,27 +92,27 @@ public sealed partial class SettingsWindow
     }
 
     // The collapsed widget of unread notices and agent sessions: switched on for the notch and the capsule under 收起外观 › 显示内容,
-    // set here. Stacking the two as one group needs the sessions shown.
+    // set here. Stacking the two as one group needs the sessions shown. Last, whether hovering a notice leaves the panel closed
+    // (DeckSettings.NoticeHoverStays), which a panel that opens on a click does not need.
     private void NoticeStripSection()
     {
-        SectionTitle(Loc.T("收起外观", "Collapsed view"), help:
-            () => Loc.T("收起时，“通知”部件显示未读通知的数量和 Agent 的会话。在“收起外观”页的显示内容中打开这个部件并调整位置。打开通知页后未读清零。",
-                "On the collapsed island, the Notices widget shows the number of unread notices and the agents' sessions. Turn the widget on and place it under Collapsed view's content. Opening the notices page clears the unread ones."));
+        SectionTitle(Loc.T("收起外观", "Collapsed view"));
         Group(Toggle(Loc.T("显示应用图标", "Show app icons"), S.NoticeStripIcons, value => Change(s => s.NoticeStripIcons = value),
-                help: Loc.T("在总数前叠放有未读通知的应用图标，最多 3 个。关闭后显示铃铛。", "Stacks the icons of up to 3 apps with unread notices before the total. Off, a bell shows.")),
+                help: Loc.T("在未读数量前显示应用图标，最多 3 个。关闭后显示铃铛。", "Shows up to 3 app icons before the unread count. Off, a bell shows.")),
             Toggle(Loc.T("显示 Agent 会话", "Show agent sessions"), S.NoticeStripAgents, value => { Change(s => s.NoticeStripAgents = value); ShowPage(NoticesSettingsPage); },
-                help: Loc.T("显示正在运行、等待审批或回答、刚刚完成的会话。需要先在“Agent”页中开启工具。",
-                    "Shows the sessions that are working, waiting for approval or an answer, or just finished. Turn the tools on on the Agents page first.")),
+                help: Loc.T("显示 Agent 正在运行、等待处理和刚完成的会话。", "Shows the agents' sessions that are working, waiting for you or just finished.")),
             Toggle(Loc.T("合并为一组", "Stack as one group"), S.NoticeAgentsMerged, value => Change(s => s.NoticeAgentsMerged = value), enabled: S.NoticeStripAgents,
-                help: Loc.T("会话图标和应用图标叠放在同一组，最需要处理的排在最前，只显示一处文字。关闭时分为两组，Agent 在前。",
-                    "Stacks the sessions' and the apps' icons in one group, the most urgent in front, with one word or number. Off, two groups, the agents first.")));
+                help: Loc.T("Agent 会话与应用图标放在同一组。关闭后分为两组，Agent 在前。", "Puts the agents' sessions and the app icons in one group. Off, two groups, the agents first.")),
+            Toggle(Loc.T("有通知时悬停不展开", "No hover expand during a notice"), S.NoticeHoverStays, value => Change(s => s.NoticeHoverStays = value), enabled: !S.ClickToExpand,
+                help: Loc.T("仅在悬停展开时生效。有通知时，鼠标移到刘海或胶囊上不会展开面板，可以直接点击上面的“打开”按钮打开应用。通知消失后恢复悬停展开。",
+                    "Works only when the panel opens on hover. While a notice shows, hovering the notch or capsule does not open the panel, so its \"Open\" button can be clicked to open the app. Hovering opens the panel again once the notice is gone.")));
     }
 
-    // The rows of one look (style, of a notice of level): the effect, the backlight's color, the icon, how long level 2
-    // stays and the sound. The General page also offers level 3's longest stay, which is the same for every application. edit
+    // The General page's rows of one level's look (style): the effect, the backlight's color, how long level 2 stays or level 3's
+    // longest stay (the same for every application), and the sound. The application's icon always shows, at every level. edit
     // saves a change to the look; the rows stay as they are, so the control just used keeps its place and focus. name tells the
-    // rows of several groups on a page apart for screen readers and the segment groups.
-    private List<FrameworkElement> LevelRows(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string name, bool own)
+    // rows of the two levels apart for screen readers and the segment groups.
+    private List<FrameworkElement> LevelRows(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string name)
     {
         var rows = new List<FrameworkElement>
         {
@@ -126,18 +120,14 @@ public sealed partial class SettingsWindow
             NoticeChoice<(bool Liquid, bool Light)>(Loc.T("效果", "Effect"), "NoticeEffect" + name, (style.Liquid, style.Light || !style.Liquid),
                 [((false, true), Loc.T("辉光", "Glow")), ((true, false), Loc.T("液态", "Liquid")), ((true, true), Loc.T("辉光 + 液态", "Glow + liquid"))],
                 // "Glow + liquid" needs a little more to stay on one line.
-                value => edit(s => { s.Liquid = value.Liquid; s.Light = value.Light; }), Loc.IsEnglish ? 312 : 280,
-                help: () => Loc.T("辉光：边缘亮起，轮廓不动。\n液态：轮廓像液体一样波动，不发光。\n辉光 + 液态：两种效果同时播放。",
-                    "Glow: the edge lights up and the outline keeps still.\nLiquid: the outline ripples like a liquid, without the light.\nGlow + liquid: both together.")),
+                value => edit(s => { s.Liquid = value.Liquid; s.Light = value.Light; }), Loc.IsEnglish ? 312 : 280),
             LightRow(style, edit, name)
         };
-        rows.Add(Toggle(Loc.T("显示应用图标", "Show app icon"), style.Icon, value => edit(s => s.Icon = value)));
         if (level != NoticeLevel.Persistent)
             rows.Add(StepsRow(Loc.T("停留时间", "Shown for"), style.Seconds, NoticeStyle.SecondsSteps, Loc.T(" 秒", " s"), value => edit(s => s.Seconds = value)));
-        else if (!own)
+        else
             rows.Add(SliderRow(Loc.T("最长停留", "Stays at most"), S.NoticeStaySeconds, DeckSettings.MinNoticeStay, DeckSettings.MaxNoticeStay, 10, Loc.T(" 秒", " s"),
-                value => Change(s => s.NoticeStaySeconds = (int)Math.Round(value)),
-                help: Loc.T("没有处理的提示到时后从岛上消失，仍保留在通知页。", "A notice not handled by then leaves the island and stays on the notices page.")));
+                value => Change(s => s.NoticeStaySeconds = (int)Math.Round(value))));
         rows.Add(SoundRow(level, style, edit, name));
         return rows;
     }
@@ -244,8 +234,8 @@ public sealed partial class SettingsWindow
     private void NoticeSoundSection(NoticeCenter center)
     {
         SectionTitle(Loc.T("提示音", "Sounds"), ActionButton(Loc.T("打开文件夹", "Open folder"), () => OpenFolder(center.SoundFolder)),
-            () => Loc.T("闪动的提示音播放一次，常驻的提示音循环播放到提示消失，在上面两个分组中选择。导入的文件按分组保存在这个文件夹的 flash、stay 中，只能在导入它的分组中选用；删除文件即可移除。",
-                "Flash's sound plays once; Stay's loops until the notice goes. Choose them in the two groups above. Imported files are kept in this folder, in flash and stay by group, and can be chosen only in the group they were imported into; delete a file there to remove it."));
+            () => Loc.T("闪动的提示音播放一次，常驻的提示音循环播放到提示消失。导入的文件按分组保存在这个文件夹的 flash、stay 中，删除文件即可移除。",
+                "Flash's sound plays once; Stay's loops until the notice goes. Imported files are kept in this folder, in flash and stay by group; delete a file there to remove it."));
         // The volume is heard once the slider rests: the sound of level 2, or the default while that level has none.
         void Try()
         {
@@ -355,6 +345,14 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(toggle, name);
         toggle.Checked += (_, _) => changed(true); toggle.Unchecked += (_, _) => changed(false);
         return toggle;
+    }
+
+    // A switch alone in a table column, centered under the column's heading. The style leaves 16 DIP at the switch's left for a
+    // label; without one, that room put the switch 8 DIP right of the column's middle.
+    private static void CenterInColumn(CheckBox toggle)
+    {
+        toggle.HorizontalAlignment = HorizontalAlignment.Center;
+        toggle.Padding = new Thickness(0);
     }
 
     // The history: how long it is kept ("退出时清空" keeps it in memory only), the clear button beside the title, and what went
@@ -583,7 +581,7 @@ public sealed partial class SettingsWindow
                 : Loc.T("未能关闭系统横幅，请在 Windows 设置中关闭", "The system banner could not be turned off; turn it off in Windows Settings");
             Read();
         });
-        toggle.HorizontalAlignment = HorizontalAlignment.Center;
+        CenterInColumn(toggle);
         void Read()
         {
             bool? shown;
@@ -618,7 +616,7 @@ public sealed partial class SettingsWindow
             // The own looks open under the row say whether the notices show.
             if (_noticeAppsOpen.Contains(key)) ShowPage(_page);
         });
-        toggle.HorizontalAlignment = HorizontalAlignment.Center;
+        CenterInColumn(toggle);
         return toggle;
     }
 
@@ -630,75 +628,120 @@ public sealed partial class SettingsWindow
         var rule = s.NoticeRule(key);
         if (rule is null) { rule = new NoticeAppRule { Key = key, Name = name }; s.NoticeApps.Add(rule); }
         edit(rule);
-        if (!NoticeKeys.OnAppList(key) && !ProgramSource(key) && rule.Enabled && rule.Level == NoticeLevel.Auto && rule.Styles is null) s.NoticeApps.Remove(rule);
+        if (!NoticeKeys.OnAppList(key) && !ProgramSource(key) && rule.Enabled && rule.Level == NoticeLevel.Auto && rule.Styles is null && rule.SavedStyles is null && rule.Calls)
+            s.NoticeApps.Remove(rule);
     });
 
-    // An application's own looks: off follows the General page; on, a copy of it to change. Shown is the look of level 2, at which
-    // its notices show (and level 3 for a program, whose messages may ask for it), and the look of the notices that stay until
-    // handled: a chat's calls (their own look, NoticeLevelStyles.Call), and a clock's, a calendar's or a
-    // program's that ring or wait (level 3's, while the level shown is not 3).
-    private FrameworkElement OwnLooks(string key, string name, NoticeAppRule? rule)
+    // One kind of an application's notices that its own looks set apart: its name, what it is, the level it shows at, and its look
+    // in NoticeLevelStyles. Shown reads the look; Pick does too, making the calls' own look on their first change.
+    private sealed record LookKind(string Name, string About, NoticeLevel Level, Func<NoticeLevelStyles, NoticeStyle> Shown, Func<NoticeLevelStyles, NoticeStyle> Pick);
+
+    // The kinds an application's own looks list: a program's two levels (its messages ask for either); else its notices or
+    // messages (level 2), a chat's calls while they are read and shown ("提示来电"), and a clock's, a calendar's or a to-do
+    // list's notices that stay until handled.
+    private static List<LookKind> LookKinds(string key, string name, NoticeAppRule? rule)
     {
-        var panel = Collect(() =>
+        if (ProgramSource(key))
+            return
+            [
+                new(Loc.T("闪动", "Flash"), Loc.T("用 --level flash 或不指定等级发送时，提示一次。", "Sent with --level flash or no level; shown once."), NoticeLevel.Glow, s => s.Flash, s => s.Flash),
+                new(Loc.T("常驻", "Stay"), Loc.T("用 --level persistent 发送或请求审批、回答时，留在岛上直到处理。", "Sent with --level persistent, or asking for an approval or an answer; stays until handled."),
+                    NoticeLevel.Persistent, s => s.Stay, s => s.Stay)
+            ];
+        bool chat = key.StartsWith("flash:", StringComparison.Ordinal) || NoticeGlyphs.App(key, name) is NoticeGlyph.Chat;
+        var kinds = new List<LookKind>
         {
-            var toggle = Toggle(Loc.T("单独设置样式", "Own looks"), rule?.Styles is not null, value => { EditRule(key, name, r => r.Styles = value ? S.NoticeStyles.Copy() : null); ShowPage(_page); },
-                help: Loc.T("打开后，这个应用的提示按这里设置的样式显示，优先于“通知 › 通用”页和消息自己指定的样式；关闭后恢复跟随“通知 › 通用”页。",
-                    "When on, this app's notices look as set here, before the Notices › General page and what a message asks for; when off, they follow that page again."));
-            if (rule?.Styles is not { } styles) { Group(toggle); return; }
-            if (!rule.Enabled || rule.Level == NoticeLevel.Silent)
+            chat ? new(Loc.T("消息", "Messages"), Loc.T("收到新消息时，提示一次后恢复原样。", "When a new message arrives; shown once."), NoticeLevel.Glow, s => s.Flash, s => s.Flash)
+                 : new(Loc.T("通知", "Notices"), Loc.T("收到通知时，提示一次后恢复原样。", "When a notice arrives; shown once."), NoticeLevel.Glow, s => s.Flash, s => s.Flash)
+        };
+        if (ReadsCalls(key, rule) && rule!.Calls)
+            kinds.Add(new(Loc.T("来电", "Calls"), Loc.T("来电时，留在岛上直到接听、挂断或展开面板。", "When a call comes in; stays until answered, declined or the panel is opened."),
+                NoticeLevel.Persistent, s => s.ForCall(), s => s.Call ??= s.Stay.Copy()));
+        if (key.StartsWith("windows:", StringComparison.Ordinal) && NoticeTimeSources.ForApp(key["windows:".Length..]) is { } source)
+            kinds.Add(source.Role switch
             {
-                var none = TextLine(Loc.T("这个应用的通知不在岛上显示。", "This app's notices do not show on the island."), 12, TextSecondary);
-                Group(toggle, new Border { Child = none, Padding = new Thickness(0, 13, 0, 13) });
-                return;
-            }
-            Group(toggle);
-            // One look's rows. shown reads the look from the application's looks; pick does too, making the calls' own look on its
-            // first change.
-            void Look(NoticeLevel level, Func<NoticeLevelStyles, NoticeStyle> shown, Func<NoticeLevelStyles, NoticeStyle> pick, string group)
-                => Group([.. LevelRows(level, shown(styles), change => EditRule(key, name, r => { r.Styles ??= S.NoticeStyles.Copy(); change(pick(r.Styles)); }), group, own: true)]);
-            NoticeLevel[] levels = ProgramSource(key) ? Levels : [NoticeLevel.Glow];
-            foreach (var level in levels)
-            {
-                SectionTitle(LevelTitle(level));
-                Look(level, s => s.For(level), s => s.For(level), key + level);
-            }
-            if (TakesCalls(key, name))
-            {
-                SectionTitle(Loc.T("来电", "Calls"), help: () => Loc.T("语音和视频来电一直留在岛上并定时闪动，直到接听、挂断或展开面板。", "Voice and video calls stay on the island and flash now and then until answered, declined or the panel is opened."));
-                Look(NoticeLevel.Persistent, s => s.ForCall(), s => s.Call ??= s.Stay.Copy(), key + "Call");
-            }
-            if (!levels.Contains(NoticeLevel.Persistent) && StayKind(key) is { } stay)
-            {
-                SectionTitle(stay.Title, help: () => stay.Help);
-                Look(NoticeLevel.Persistent, s => s.Stay, s => s.Stay, key + "Stay");
-            }
-        });
-        if (panel.Children.Count > 0 && panel.Children[^1] is Border last) last.Margin = new Thickness(0, 0, 0, 8);
-        panel.Margin = new Thickness(32, 0, 0, 0);
-        return panel;
+                NoticeTimeRole.Clock => new(Loc.T("闹钟与计时器", "Alarms and timers"), Loc.T("闹钟响铃或计时器结束时，留在岛上直到处理。", "When an alarm rings or a timer ends; stays until handled."),
+                    NoticeLevel.Persistent, s => s.Stay, s => s.Stay),
+                NoticeTimeRole.Reminders => new(Loc.T("提醒", "Reminders"), Loc.T("提醒到时，留在岛上直到处理。", "When a reminder is due; stays until handled."), NoticeLevel.Persistent, s => s.Stay, s => s.Stay),
+                _ => new(Loc.T("日程提醒", "Event reminders"), Loc.T("日程开始前，留在岛上直到处理。", "Before an event starts; stays until handled."), NoticeLevel.Persistent, s => s.Stay, s => s.Stay)
+            });
+        return kinds;
     }
 
     // A source of the command line or WSL, whose messages may ask for any level.
     private static bool ProgramSource(string key) => key.StartsWith("cli:", StringComparison.Ordinal) || key.StartsWith("wsl:", StringComparison.Ordinal);
 
-    // A Windows application whose notices BrimDeck may read as calls (WindowsNoticeApps.ReadsAsCall): a chat or a phone. A chat
-    // known by its taskbar flash only (WeChat) gives no words to read a call from.
-    private static bool TakesCalls(string key, string name)
-        => key.StartsWith("windows:", StringComparison.Ordinal) && NoticeGlyphs.App(key, name) is NoticeGlyph.Chat or NoticeGlyph.Phone;
+    // A chat whose ringing calls BrimDeck reads, from the windows it shows for them (CallWindowWatch): WeChat, DingTalk and Feishu
+    // while their message content is read. QQ's calls are not read.
+    private static bool ReadsCalls(string key, NoticeAppRule? rule)
+        => rule?.ReadContent == true && key is WeChatRows.AppKey or DingTalkPopups.AppKey or FeishuBanners.AppKey;
 
-    // The notices of a source that stay until handled whatever its level: a clock's alarms, a calendar's or a to-do list's
-    // reminders, and what a program waits on (an approval, a question). Null for any other source.
-    private static (string Title, string Help)? StayKind(string key)
+    // Under an application's row: "提示来电" for a chat whose calls are read, and "提示样式": the General page's looks, or its own
+    // ("自定义", a copy of the General page's the first time; going back puts them aside, and choosing "自定义" again brings them
+    // back). Its own looks list each kind of its notices (LookKinds) with a form for its look. While its notices do not show on
+    // the island, both are dimmed and its own looks are not listed. A change of either builds this part again, not the page.
+    private FrameworkElement OwnLooks(string key, string name, string? iconRef)
     {
-        if (ProgramSource(key))
-            return (Loc.T("等待处理", "Waiting on you"), Loc.T("需要批准或回答的提示一直留在岛上，直到处理。", "A notice that asks for an approval or an answer stays on the island until it is handled."));
-        if (!key.StartsWith("windows:", StringComparison.Ordinal) || NoticeTimeSources.ForApp(key["windows:".Length..]) is not { } source) return null;
-        return source.Role switch
+        var holder = new Border { Margin = new Thickness(32, 0, 0, 8) };
+        void Build()
         {
-            NoticeTimeRole.Clock => (Loc.T("闹钟与计时器", "Alarms and timers"), Loc.T("响铃的闹钟和结束的计时器一直留在岛上，直到处理。", "A ringing alarm or a finished timer stays on the island until it is handled.")),
-            NoticeTimeRole.Reminders => (Loc.T("提醒", "Reminders"), Loc.T("到时的提醒一直留在岛上，直到处理。", "A reminder that is due stays on the island until it is handled.")),
-            _ => (Loc.T("日程提醒", "Event reminders"), Loc.T("日程开始前的提醒一直留在岛上，直到处理。", "A reminder of an event about to start stays on the island until it is handled."))
-        };
+            var rule = S.NoticeRule(key);
+            bool shows = S.NoticeReceives(key) && rule?.Level != NoticeLevel.Silent;
+            var panel = new StackPanel();
+            void Add(FrameworkElement row)
+            {
+                panel.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
+                panel.Children.Add(row);
+            }
+            if (ReadsCalls(key, rule))
+            {
+                string title = Loc.T("提示来电", "Show calls");
+                var about = TextLine(key == DingTalkPopups.AppKey
+                    ? Loc.T("语音、视频来电和会议邀请留在岛上，直到接听、挂断或展开面板。", "Voice and video calls and meeting invitations stay on the island until answered, declined or the panel is opened.")
+                    : Loc.T("语音和视频来电留在岛上，直到接听、挂断或展开面板。", "Voice and video calls stay on the island until answered, declined or the panel is opened."), 11.5, TextSecondary);
+                about.TextWrapping = TextWrapping.Wrap;
+                var calls = NoticeToggle(name + " · " + title, rule!.Calls, value => { EditRule(key, name, r => r.Calls = value); Dispatcher.BeginInvoke(Build); }, shows);
+                Add(Row(title, calls, about));
+            }
+            string styleTitle = Loc.T("提示样式", "Notice style");
+            var choice = NoticeSegments(name + " · " + styleTitle, "NoticeOwn" + key, rule?.Styles is not null,
+                [(false, Loc.T("通用样式", "General style")), (true, Loc.T("自定义", "Custom"))], own =>
+                {
+                    EditRule(key, name, r =>
+                    {
+                        if (own) { r.Styles = r.SavedStyles ?? S.NoticeStyles.Copy(); r.SavedStyles = null; }
+                        else { r.SavedStyles = r.Styles; r.Styles = null; }
+                    });
+                    foreach (var line in _noticeStatusLines.ToList()) line();
+                    // After the segment has handed its choice over.
+                    Dispatcher.BeginInvoke(Build);
+                }, Loc.IsEnglish ? 240 : 200);
+            choice.IsEnabled = shows;
+            var off = shows ? null : TextLine(Loc.T("这个应用的通知不在岛上显示", "This app's notices do not show on the island"), 11.5, TextSecondary);
+            Add(Row(styleTitle, choice, off, () => Loc.T("通用样式：按“通知 › 通用”页的闪动、常驻样式显示。\n自定义：只用于这个应用，优先于“通用”页和消息自己指定的样式。",
+                "General style: as the Notices › General page shows flash and stay notices.\nCustom: for this app only, before the General page and what a message asks for.")));
+            if (shows && rule?.Styles is { } styles)
+                foreach (var kind in LookKinds(key, name, rule))
+                {
+                    Add(LookKindRow(kind.Name, kind.About, () =>
+                    {
+                        if (S.NoticeRule(key)?.Styles is { } now) _app.Notices.SendLookSample(name, iconRef, kind.Name, kind.Level, kind.Shown(now));
+                    }));
+                    var look = kind.Shown(styles);
+                    void Edit(Action<NoticeStyle> change) => EditRule(key, name, r => { r.Styles ??= S.NoticeStyles.Copy(); change(kind.Pick(r.Styles)); });
+                    FrameworkElement? time = null;
+                    if (kind.Level != NoticeLevel.Persistent)
+                    {
+                        string title = Loc.T("停留时间", "Shown for");
+                        time = LookCell(title, LookSlider(name + " " + kind.Name + " " + title, look.Seconds, NoticeStyle.SecondsSteps,
+                            seconds => seconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + Loc.T(" 秒", " s"), seconds => Edit(own => own.Seconds = seconds)));
+                    }
+                    panel.Children.Add(LookForm(time, look, kind.Level, Edit, "NoticeOwn" + key + kind.Name, name + " " + kind.Name, Loc.T("跟随应用图标的颜色", "The app icon's color")));
+                }
+            holder.Child = panel;
+        }
+        Build();
+        return holder;
     }
 
     // The icon a row shows: the application's own, read from its notices, else the one AppBrandIcons gives (a watched chat's

@@ -53,7 +53,7 @@ Files are stored in `%LOCALAPPDATA%\BrimDeck`:
 | `agenda.json` | The Planner's events, to-dos and notes; an item added from a notice also records the source app, the sender (or title) and the icon, never the notice's body. Not encrypted, so it can still be read after Windows is reinstalled; a damaged file is renamed `agenda.broken-<time>.json` and kept, and the Planner starts empty |
 | `shelf.dat`, `shelf\` | The clipboard history, the file transfer's file paths and the categories of both, and the copied pictures and the formatting copied with text from web pages, Word and other apps (one file per entry), not encrypted. Ordinary clipboard entries are cleared when BrimDeck exits (after an exit that did not clear them, at the next start), or, with "Keep history after exit" on, kept and deleted once older than the length chosen; what is in Favorites or in a category set to be kept stays until you delete it |
 | `themes\` | Custom panel theme files |
-| `backups\` | Backups saved automatically before importing settings (the latest 5), in the same form as an exported settings file; the API keys in them are a copy of `secrets.dat` as it is, still encrypted for the current user, so they import only on this PC and account |
+| `backups\` | Backups saved automatically before importing settings (the latest 5), in the same form as an exported settings file; the API keys and mailbox codes in them are a copy of `secrets.dat` as it is, still encrypted for the current user, so they import only on this PC and account |
 | `sensor-stops.json`, `sensor-pending.json` | The system monitor readings stopped because the PC froze (the drive or graphics adapter model, the board model and BIOS version), and the readings under way, so a reading that froze the PC is found at the next start; a record is removed when the reading is turned on again in the settings |
 | `crash.log` | Error records; cleared when it exceeds 1 MB |
 | `notices\notices.dat`, `notices\icons\` | With notices on and kept: the notice history (24 hours and at most 500 by default), encrypted for the current user with Windows encryption; application icons (from Windows, no notice content). The `notices` folder is opened to the current user only; notices an earlier version kept in the install folder move here on first start |
@@ -64,9 +64,11 @@ Files are stored in `%LOCALAPPDATA%\BrimDeck`:
 
 ## Exported settings files
 
-A `.brimbackup` file exported from Settings › Displays and profiles › Backup is an ordinary ZIP archive. It is not encrypted, it is saved where you choose, and BrimDeck never uploads it. It holds all the settings (every profile, the automatic switch rules and the profile each display uses) and, as chosen when exporting, the custom themes, the model prices added by hand and the API keys entered by hand. API keys chosen for export are written to the file as plain text; keep the file safe, and encrypt it with an archiver if needed.
+A `.brimbackup` file exported from Settings › Displays and profiles › Backup is an ordinary ZIP archive. It is not encrypted, it is saved where you choose, and BrimDeck never uploads it. It holds all the settings (every profile, the automatic switch rules and the profile each display uses) and, as chosen when exporting, the custom themes, the imported sounds the settings use, the model prices added by hand and the API keys entered by hand. API keys chosen for export are written to the file as plain text; keep the file safe, and encrypt it with an archiver if needed.
 
-Not exported: the WorkBuddy and Xiaomi account sign-ins, the clipboard sync's connections and pairings, the clipboard history, the file transfer, cached quotas and prices, and logs. The scripts of custom sources are exported as they are, with anything written in them.
+Not exported: the WorkBuddy and Xiaomi account sign-ins, the mailboxes' codes and Microsoft sign-ins, the clipboard sync's connections and pairings, the clipboard history, the file transfer, the notices and agent sessions, cached quotas and prices, and logs. Events, to-dos and notes are kept in `agenda.json` and exported on their own in Settings › Events and to-dos. The scripts of custom sources are exported as they are, with anything written in them.
+
+An import leaves two things as this PC has them: which agent tools are turned on (their hooks are in each tool's own settings file), and whether WeChat and DingTalk read message content. Turn them on again on this PC when needed.
 
 ## Network and security
 

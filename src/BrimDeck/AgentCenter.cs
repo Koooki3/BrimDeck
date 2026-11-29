@@ -35,8 +35,24 @@ internal sealed class AgentCenter
         notices.Answered += (notice, key) => { if (key != AgentHook.Terminal) Moved(notice); };
         // The hook went away before an answer here: the tool ended it, having been answered in its own window.
         notices.Abandoned += Moved;
-        _age.Tick += (_, _) => { if (_sessions.Age(DateTimeOffset.UtcNow)) Changed?.Invoke(); UpdateTimers(); };
+        _age.Tick += (_, _) => { if (_sessions.Age(DateTimeOffset.UtcNow, Keep)) Changed?.Invoke(); UpdateTimers(); };
         _watch.Tick += async (_, _) => await ReadTranscriptsAsync();
+        // The sessions and their turns are kept with the recent notices (NoticeHistory): every change is saved with them, and the
+        // ones kept from before BrimDeck restarted come back once the notices are read.
+        notices.AgentHistory = () => _sessions.All;
+        notices.AgentsLoaded += Restore;
+        if (notices.LoadedAgents is { } kept) Restore(kept);
+        Changed += notices.AgentsChanged;
+    }
+
+    // How long a silent session is kept: as long as the recent notices are (DeckSettings.NoticeHistoryHours).
+    private TimeSpan Keep => TimeSpan.FromHours(Math.Max(1, _notices.Settings.NoticeHistoryHours));
+
+    private void Restore(List<AgentSession> kept)
+    {
+        if (!_sessions.Restore(kept, DateTimeOffset.UtcNow, Keep)) return;
+        Changed?.Invoke();
+        UpdateTimers();
     }
 
     public IReadOnlyList<AgentSession> All => _sessions.All;
@@ -65,8 +81,51 @@ internal sealed class AgentCenter
         // A new prompt, or work after a rest: what the transcript said before is of an earlier turn.
         if (session is null) _tails.Remove(harness + "\u0001" + id);
         else if (message.Title is { Length: > 0 } && session.State == AgentState.Working || !Busy(before) || !_tails.ContainsKey(session.Key)) Follow(session);
+        // The session's name in its tool: read when the session is first seen and after each turn, when the tool may have named
+        // it (Claude names a session after its first prompt) or the user renamed it.
+        if (session is not null && (before is null || session.State == AgentState.Done && before.State != AgentState.Done)) ReadTitle(session);
+        // A turn whose prompt no hook told (it began before BrimDeck saw the session): its prompt is read from the transcript.
+        if (session is { Turns.Count: > 0, Transcript: { Length: > 0 } } && session.Turns[^1].Prompt.Length == 0) ReadPrompt(session);
         UpdateTimers();
         return NoticeProtocol.Reply(NoticeResults.Accepted, null, message.EventId);
+    }
+
+    // The sessions whose name is being read.
+    private readonly HashSet<string> _titling = new(StringComparer.Ordinal);
+
+    private async void ReadTitle(AgentSession session)
+    {
+        if (!_titling.Add(session.Key)) return;
+        try
+        {
+            var title = await Task.Run(() => AgentTitles.Read(session.Harness, session.Id, session.Transcript));
+            if (_sessions.Titled(session.Harness, session.Id, title)) Changed?.Invoke();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+        finally { _titling.Remove(session.Key); }
+    }
+
+    // The turns whose prompt was looked for in the transcript, by the session's key and the turn's start: each is read once.
+    private readonly HashSet<string> _promptRead = new(StringComparer.Ordinal);
+
+    private async void ReadPrompt(AgentSession session)
+    {
+        if (!_promptRead.Add(session.Key + "\u0001" + session.Turns[^1].StartedAt.UtcTicks)) return;
+        try
+        {
+            var prompt = await Task.Run(() => AgentTitles.LastPromptOf(session.Transcript));
+            if (_sessions.Prompted(session.Harness, session.Id, prompt)) Changed?.Invoke();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+    }
+
+    // Takes a session off the notices page's list; its next report brings it back.
+    public void Forget(AgentSession session)
+    {
+        if (!_sessions.Forget(session.Harness, session.Id)) return;
+        _tails.Remove(session.Key);
+        UpdateTimers();
+        Changed?.Invoke();
     }
 
     // A tool of the catalog that reports a session is connected: the settings remember it (DeckSettings.AgentHarnessesSeen) until

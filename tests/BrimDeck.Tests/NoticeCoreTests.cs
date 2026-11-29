@@ -690,8 +690,14 @@ internal static class NoticeCoreTests
         listedClock.Normalize();
         check("A Clock row the user adds again stays", listedClock.NoticeRule(clock) is not null);
         var copy = odd.Copy();
-        copy.NoticeApps[0].Styles = new(); copy.NoticeStyles.Flash.Icon = false; copy.NoticeWslDistros.Add("Arch");
-        check("Copies do not share notice rules, looks or distributions", odd.NoticeApps[0].Styles is null && odd.NoticeStyles.Flash.Icon && odd.NoticeWslDistros.Count == 2);
+        copy.NoticeApps[0].Styles = new(); copy.NoticeStyles.Flash.Seconds = 9; copy.NoticeWslDistros.Add("Arch");
+        check("Copies do not share notice rules, looks or distributions", odd.NoticeApps[0].Styles is null && odd.NoticeStyles.Flash.Seconds != 9 && odd.NoticeWslDistros.Count == 2);
+        // "提示样式": looks put aside while the general ones are followed come back with "自定义"; a copy keeps its own.
+        var aside = new NoticeAppRule { Key = "flash:wechat", SavedStyles = new() { Flash = new() { Seconds = 5 } } };
+        check("A rule's looks put aside are copied, not shared", aside.Copy().SavedStyles is { } copied && copied != aside.SavedStyles && copied.Flash.Seconds == 5);
+        var asideRead = SettingsMigrations.Read("""{"AppVersion":"1.3.3","NoticeApps":[{"Key":"flash:wechat","ReadContent":true,"SavedStyles":{"Flash":{"Seconds":5}}},{"Key":"flash:dingtalk","Styles":{},"SavedStyles":{},"Calls":false}]}""");
+        check("Looks put aside are kept only while the general ones are followed, and calls show unless turned off",
+            asideRead.NoticeRule("flash:wechat") is { Calls: true, Styles: null, SavedStyles.Flash.Seconds: 5 } && asideRead.NoticeRule("flash:dingtalk") is { Calls: false, Styles: not null, SavedStyles: null });
         var store = new SettingsStore(Path.Combine(root, "notice-settings"), "1.2.0");
         var saved = new DeckSettings
         {

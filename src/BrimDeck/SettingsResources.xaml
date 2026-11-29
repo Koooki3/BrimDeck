@@ -593,6 +593,8 @@
     </ControlTemplate></Setter.Value></Setter>
     <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ComboBoxItem">
       <Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/><Setter Property="Padding" Value="9,6"/>
+      <!-- Moving onto a partly shown item does not scroll the list under the pointer. -->
+      <Setter Property="local:ComboLists.Steady" Value="True"/>
       <Setter Property="HorizontalContentAlignment" Value="{Binding HorizontalContentAlignment, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem"><Border x:Name="Item" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/></Border><ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource SettingsFillHover}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style></Setter.Value></Setter>

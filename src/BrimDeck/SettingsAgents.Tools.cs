@@ -104,24 +104,21 @@ public sealed partial class SettingsWindow
     private FrameworkElement AgentHead(List<AgentHarness> found, Dictionary<string, HookState> states, bool brim)
     {
         var head = AgentGrid(34);
-        var count = TextLine(Loc.T($"{found.Count} 个工具", Loc.Count(found.Count, "tool", "tools")), 11, TextTertiary); count.VerticalAlignment = VerticalAlignment.Center;
+        // The buttons' text is centred by its letters as drawn (InkCentredLabel); the titles are too, so the row's words line up.
+        static InkCentredText Title(TextBlock text, HorizontalAlignment across) => new(text) { HorizontalAlignment = across, VerticalAlignment = VerticalAlignment.Stretch };
         var all = new StackPanel { Orientation = Orientation.Horizontal };
-        all.Children.Add(count);
+        all.Children.Add(Title(TextLine(Loc.T($"{found.Count} 个工具", Loc.Count(found.Count, "tool", "tools")), 11, TextTertiary), HorizontalAlignment.Left));
         var off = found.Where(h => !IsOn(states[h.Id])).ToList();
         var on = found.Where(h => IsOn(states[h.Id])).ToList();
         all.Children.Add(TextAction(Loc.T("全部开启", "Turn all on"), () => TurnAgents(off, on: true), brim && off.Count > 0));
         all.Children.Add(TextAction(Loc.T("全部关闭", "Turn all off"), () => TurnAgents(on, on: false), brim && on.Count > 0));
         // The buttons may reach into the approvals' column, whose title stands in its middle, where the window is narrow.
         Grid.SetColumnSpan(all, 3); head.Children.Add(all);
-        var approvals = TextLine(Loc.T("审批", "Approvals"), 11, TextTertiary);
-        approvals.HorizontalAlignment = HorizontalAlignment.Center; approvals.VerticalAlignment = VerticalAlignment.Center;
-        head.Children.Add(At(approvals, 2));
+        head.Children.Add(At(Title(TextLine(Loc.T("审批", "Approvals"), 11, TextTertiary), HorizontalAlignment.Center), 2));
         string questions = Loc.T("提问", "Questions");
         head.Children.Add(At(new HelpHeading(TextLine(questions, 11, TextTertiary), HelpIcon(questions, AnswersHelp, 13))
-            { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, 3));
-        var onTitle = TextLine(Loc.T("开启", "On"), 11, TextTertiary);
-        onTitle.HorizontalAlignment = HorizontalAlignment.Right; onTitle.VerticalAlignment = VerticalAlignment.Center;
-        head.Children.Add(At(onTitle, 4));
+            { InkCentred = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Stretch }, 3));
+        head.Children.Add(At(Title(TextLine(Loc.T("开启", "On"), 11, TextTertiary), HorizontalAlignment.Right), 4));
         return head;
     }
 
@@ -256,7 +253,7 @@ public sealed partial class SettingsWindow
         // so that the choice is laid out as wide as the dot and the words, which stay centered in the column however narrow it is.
         var button = new Button { Style = (Style)FindResource("SettingsButton"), ToolTip = content.ToolTip };
         content.ToolTip = null;
-        var holder = OverButton(button, content, new Thickness(8, 3, 22, 3));
+        var holder = new InkFill(button, (AgentMark)content, new Thickness(8, 3, 22, 3));
         holder.Margin = new Thickness(-8, 0, -22, 0); holder.HorizontalAlignment = HorizontalAlignment.Center; holder.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetItemStatus(button, held ? island : tell);
@@ -304,7 +301,8 @@ public sealed partial class SettingsWindow
         ? new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(color) }
         : new Ellipse { Width = 7, Height = 7, Stroke = UI.Brush(color), StrokeThickness = 1.5, Fill = Brushes.Transparent };
 
-    // The small downward arrow after a choice's or a status's words, drawn in a fixed 9 DIP box by its center.
+    // The small downward arrow after a choice's or a status's words, drawn in a fixed 9 DIP box by its center (StatusLabel keeps
+    // a box of this size empty where a status has no arrow).
     private static FrameworkElement SmallChevron(string color)
     {
         var path = Stroke("M 1.5,3 L 4.5,6 L 7.5,3", 9, 9, color); path.StrokeThickness = 1.3;
@@ -370,10 +368,12 @@ public sealed partial class SettingsWindow
         return (holder, card);
     }
 
+    // A status without a card keeps the arrow's room empty, so that every status's words end at the same place, the arrows
+    // standing in a column of their own after them.
     private FrameworkElement StatusLabel(string words, Ellipse dot, string color, FrameworkElement? arrow)
     {
         var text = TextLine(words, 11.5, color);
-        var mark = new AgentMark(new StepLine(dot, text, 6), dot, arrow, 5, hang: false) { VerticalAlignment = VerticalAlignment.Center };
+        var mark = new AgentMark(new StepLine(dot, text, 6), dot, arrow ?? new Border { Width = 9, Height = 9 }, 5, hang: false) { VerticalAlignment = VerticalAlignment.Center };
         if (arrow is null) AutomationProperties.SetName(mark, words);
         return mark;
     }
@@ -493,6 +493,55 @@ internal sealed class AgentMark : Panel
             double middle = _dot.TranslatePoint(new Point(0, _dot.RenderSize.Height / 2), this).Y;
             _arrow.Arrange(new Rect(_line.DesiredSize.Width + _gap, middle - _arrow.DesiredSize.Height / 2, _arrow.DesiredSize.Width, _arrow.DesiredSize.Height));
         }
+        return final;
+    }
+
+    // Where the dot starts below the panel's top and its height, the dot's middle being that of the words' letters as drawn
+    // (StepLine); known once measured.
+    public (double Top, double Height) MarkSpan => _line.MarkSpan;
+}
+
+// A choice (AgentMark) over a button that holds no content of its own, the button's fill reaching inset beyond the dot, the
+// words and the arrow. The dot and the words stand where they would without the button, in line with the other columns'
+// words; the fill is moved up or down so that its middle is on the dot's, the middle of the letters as drawn. Centred on the
+// words' line box, the fill sat about 1 DIP high around them, since the panel font draws Chinese low in its line. The fill may
+// reach out of the panel by that much. The button is the panel's Tag.
+internal sealed class InkFill : Panel
+{
+    private readonly Button _button;
+    private readonly AgentMark _mark;
+    private readonly Thickness _inset;
+
+    public InkFill(Button button, AgentMark mark, Thickness inset)
+    {
+        _button = button; _mark = mark; _inset = inset;
+        button.Padding = new Thickness(0);
+        mark.IsHitTestVisible = false;
+        Tag = button;
+        Children.Add(button); Children.Add(mark);
+    }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        _mark.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = new Size(_mark.DesiredSize.Width + _inset.Left + _inset.Right, _mark.DesiredSize.Height + _inset.Top + _inset.Bottom);
+        _button.Measure(size);
+        return size;
+    }
+
+    // In device pixels: the dot stands on whole pixels, its height and the letters' differing by an even number (StepLine); the
+    // fill is made one pixel taller where its height and the dot's differ by an odd number, so that the room above the letters
+    // and below them is the same.
+    protected override Size ArrangeOverride(Size final)
+    {
+        double pixels = UI.PixelsPerDip(this);
+        double top = Math.Round(_inset.Top * pixels) / pixels;
+        _mark.Arrange(new Rect(_inset.Left, top, _mark.DesiredSize.Width, _mark.DesiredSize.Height));
+        var (dotTop, dotHeight) = _mark.MarkSpan;
+        int dot = (int)Math.Round(dotHeight * pixels), fill = (int)Math.Round(final.Height * pixels);
+        if ((fill - dot) % 2 != 0) fill++;
+        double middle = Math.Round((top + dotTop) * pixels) + dot / 2.0;
+        _button.Arrange(new Rect(0, (middle - fill / 2.0) / pixels, final.Width, fill / pixels));
         return final;
     }
 }

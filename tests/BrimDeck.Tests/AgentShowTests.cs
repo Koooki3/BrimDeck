@@ -62,20 +62,22 @@ internal static class AgentShowTests
 
     private static void Levels(Action<string, bool> check)
     {
-        var own = new NoticeStyle { Seconds = 7, Liquid = true, Light = false, Color = "#5DC98C", Sound = "", Icon = false };
+        var own = new NoticeStyle { Seconds = 7, Liquid = true, Light = false, Color = "#5DC98C", Sound = "" };
         // Every Show × Own for an approval, whose hook asked for level 3.
-        foreach (var show in new[] { AgentShow.None, AgentShow.Flash, AgentShow.Stay })
+        foreach (var show in new[] { AgentShow.None, AgentShow.Flash, AgentShow.Stay, AgentShow.Text })
             foreach (var mine in new[] { false, true })
             {
                 var settings = With(style => style.Approval = new AgentMomentLook { Show = show, Own = mine, Look = own.Copy(), StaySeconds = 300 });
                 settings.NoticeStaySeconds = 45;
                 var shown = Show(Ask(), settings);
-                var level = show switch { AgentShow.None => NoticeLevel.Silent, AgentShow.Flash => NoticeLevel.Glow, _ => NoticeLevel.Persistent };
-                bool styled = mine
-                    ? shown.Style.Seconds == 7 && shown.Style.Liquid && !shown.Style.Light && shown.Style.Color == "#5DC98C" && shown.Style.Sound == "" && shown.Style.Icon
+                var level = show switch { AgentShow.None => NoticeLevel.Silent, AgentShow.Flash => NoticeLevel.Glow, AgentShow.Text => NoticeLevel.Plain, _ => NoticeLevel.Persistent };
+                // Words alone have no look of their own: the settings' clean-up takes Own away.
+                bool ownLook = mine && show != AgentShow.Text;
+                bool styled = ownLook
+                    ? shown.Style.Seconds == 7 && shown.Style.Liquid && !shown.Style.Light && shown.Style.Color == "#5DC98C" && shown.Style.Sound == ""
                     : ReferenceEquals(shown.Style, settings.NoticeStyles.For(level));
-                var stay = TimeSpan.FromSeconds(mine ? 300 : 45);
-                var island = show switch { AgentShow.None => TimeSpan.Zero, AgentShow.Flash => TimeSpan.FromSeconds(shown.Style.Seconds), _ => stay };
+                var stay = TimeSpan.FromSeconds(ownLook ? 300 : 45);
+                var island = show switch { AgentShow.None => TimeSpan.Zero, AgentShow.Flash or AgentShow.Text => TimeSpan.FromSeconds(shown.Style.Seconds), _ => stay };
                 check($"AgentShows: an approval with Show {show} and Own {mine} shows at its level, with its look and stay",
                     shown.Level == level && styled && shown.Stay == stay && shown.OnIsland == island
                     && AgentShows.OnIsland(settings.AgentStyleFor("claude").Approval, null, settings) == island);
@@ -92,8 +94,9 @@ internal static class AgentShowTests
             Show(Ask(), new DeckSettings(), silenced).Level == NoticeLevel.Silent && Show(Done(), staying, silenced).Level == NoticeLevel.Silent
             && AgentShows.OnIsland(new AgentMomentLook { Show = AgentShow.Stay }, silenced, new DeckSettings()) == TimeSpan.Zero);
         var appLooks = new NoticeAppRule { Key = "cli:Claude Code", Styles = new NoticeLevelStyles { Flash = new() { Seconds = 9 } } };
+        var generalDone = With(style => style.Done = new() { Show = AgentShow.Flash });
         check("AgentShows: a moment without a look of its own takes the application's own looks, as every notice does",
-            Show(Done(), new DeckSettings(), appLooks).Style.Seconds == 9
+            Show(Done(), generalDone, appLooks).Style.Seconds == 9
             && AgentShows.OnIsland(new AgentMomentLook { Show = AgentShow.Flash }, appLooks, new DeckSettings()) == TimeSpan.FromSeconds(9));
         var waited = Ask(); waited.Timeout = TimeSpan.FromMinutes(30);
         var shortWait = Ask(); shortWait.Timeout = TimeSpan.FromSeconds(12);
@@ -101,20 +104,39 @@ internal static class AgentShowTests
             Show(waited, new DeckSettings()).Stay == TimeSpan.FromSeconds(60) && Show(shortWait, new DeckSettings()).Stay == TimeSpan.FromSeconds(60));
     }
 
-    // With the default style every moment shows as the island showed it before there were styles.
+    // The default style sets an agent's moments apart from the applications' notices: its start as words alone, a finished turn,
+    // an approval and a question flashing with looks and sounds of their own, whatever the tool (the user's call, 2026-11-29).
     private static void Defaults(Action<string, bool> check)
     {
         var settings = new DeckSettings();
         settings.Normalize();
-        foreach (var notice in new[] { Done(), Ask(), Ask(questions: true), Ask(awaited: false), Ask(category: NoticeCategory.Info, awaited: false), Start(), Done("unknown-tool"), Ask("unknown-tool") })
+        var general = settings.NoticeStyles.Flash;
+        foreach (var (notice, color, sound) in new[]
         {
-            var before = AgentShows.General(notice, null, settings, T0);
+            (Done(), "", "finish"), (Done("unknown-tool"), "", "finish"),
+            (Ask(), "#F0A35E", "request"), (Ask(awaited: false), "#F0A35E", "request"), (Ask("unknown-tool"), "#F0A35E", "request"),
+            (Ask(questions: true), "#6E9CF0", "query"), (Ask(category: NoticeCategory.Info, awaited: false), "#6E9CF0", "query")
+        })
+        {
             var now = Show(notice, settings);
-            // A start was never posted before; with the default style it does not show.
-            bool same = notice.ReplaceKey!.StartsWith("agent-start:", StringComparison.Ordinal) ? now.Level == NoticeLevel.Silent
-                : now.Level == before.Level && ReferenceEquals(now.Style, before.Style) && now.Stay == before.Stay;
-            check($"AgentShows: the default style shows {notice.ReplaceKey} ({notice.Category}) as before", same);
+            check($"AgentShows: the default style flashes {notice.ReplaceKey} ({notice.Category}) for three seconds with its own glow and sound",
+                now.Level == NoticeLevel.Glow && !ReferenceEquals(now.Style, general) && now.Style.Seconds == NoticeStyle.DefaultSeconds
+                && now.Style.Color == color && now.Style.Light && !now.Style.Liquid && now.Style.Sound == sound
+                && NoticeSounds.Of(now.Style.Sound, now.Level) == sound && now.OnIsland == TimeSpan.FromSeconds(3));
         }
+        var start = Show(Start(), settings);
+        check("AgentShows: the default style shows a session's start as words alone",
+            start.Level == NoticeLevel.Plain && ReferenceEquals(start.Style, settings.NoticeStyles.Text));
+        check("AgentShows: an approval and a question glow and sound unlike each other and unlike the general look",
+            Show(Ask(), settings).Style.Color != Show(Ask(questions: true), settings).Style.Color && general.Color == ""
+            && general.Sound is null && NoticeSounds.Of(general.Sound, NoticeLevel.Glow) == NoticeSounds.DefaultShort);
+        check("AgentMomentLook.Fresh: a moment given a look of its own starts from the default style's look for it while that shows the same way",
+            AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Flash) is { Color: "#F0A35E", Sound: "request" }
+            && AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Stay) is { Liquid: true, Color: "", Sound: null }
+            && AgentMomentLook.Fresh(AgentMoment.Start, AgentShow.Flash) is { Liquid: false, Color: "", Sound: null });
+        check("AgentShows: a style made in code shows a session's start as words alone too",
+            AgentStyle.Default().Start.Show == AgentShow.Text && new AgentStyle().Start.Show == AgentShow.Text
+            && With(style => style.Start = new AgentMomentLook { Show = AgentShow.Text, Own = true }).AgentStyles[1].Start.Own == false);
         check("AgentShows: a tool the catalog does not know uses the default style",
             With(_ => { }).AgentStyleFor("hand-made").IsDefault && AgentShows.LookOf(Done("hand-made"), With(style => style.Done = new() { Show = AgentShow.None })) is { Show: AgentShow.Flash });
         check("AgentShows: other notices keep the general rule, the sender's time shortening the stay",
@@ -130,8 +152,11 @@ internal static class AgentShowTests
 
     private static void Waits(Action<string, bool> check)
     {
+        // Every tool's approvals and questions stay (the default style flashes them).
         var settings = new DeckSettings { NoticeStaySeconds = 90 };
         settings.Normalize();
+        settings.AgentStyles[0].Approval = new() { Show = AgentShow.Stay };
+        settings.AgentStyles[0].Question = new() { Show = AgentShow.Stay };
         check("AgentShows.Wait: only an agent's ask that waits is planned",
             AgentShows.Wait(settings, new NoticeMessage { ReplaceId = "x", Wait = true }, null) is null
             && AgentShows.Wait(settings, new NoticeMessage { ReplaceId = AgentKeys.For("codex", "s") }, null) is null
@@ -164,7 +189,8 @@ internal static class AgentShowTests
             && AgentShows.Wait(settings, Asked("claude", holds: false, questions: true), null) == new AgentWait(AgentWaitKind.Long, longest)
             && AgentShows.Wait(With(style => style.Approval = new AgentMomentLook { Show = AgentShow.None }), Asked("claude", holds: false), null) == new AgentWait(AgentWaitKind.Long, longest));
         check("AgentShows.Wait: a holding tool the catalog does not know waits as long as the notice stays, with the default style",
-            AgentShows.Wait(new DeckSettings(), Asked("hand-made", holds: true), null) == new AgentWait(AgentWaitKind.Island, TimeSpan.FromSeconds(new DeckSettings().NoticeStaySeconds)));
+            AgentShows.Wait(new DeckSettings(), Asked("hand-made", holds: true), null) == new AgentWait(AgentWaitKind.Island, TimeSpan.FromSeconds(NoticeStyle.DefaultSeconds))
+            && AgentShows.Wait(settings, Asked("hand-made", holds: true), null) == new AgentWait(AgentWaitKind.Island, TimeSpan.FromSeconds(90)));
     }
 
     private static void Keys(Action<string, bool> check)
@@ -182,9 +208,9 @@ internal static class AgentShowTests
         var styles = AgentStyle.Normalize([null!, style, new AgentStyle { Id = "a" }, new AgentStyle { Id = "" }, new AgentStyle { Id = AgentStyle.DefaultId, Name = "x" }]);
         check("AgentStyle.Normalize: the default first, one style per id, blank ids dropped",
             styles.Count == 2 && styles[0].IsDefault && styles[1].Id == "a" && styles[1].Name.Length == AgentStyle.MaxName);
-        check("AgentStyle.Normalize: missing moments take the defaults, an unknown show is none, a stay snaps to a step and an own look shows its icon",
-            styles[1].Start.Show == AgentShow.None && styles[1].Done.Show == AgentShow.Flash && styles[1].Approval.Show == AgentShow.Stay
-            && look.Show == AgentShow.None && look.StaySeconds == 120 && look.Look is { Icon: true });
+        check("AgentStyle.Normalize: missing moments take the defaults, an unknown show is none, a stay snaps to a step and a missing look is made",
+            styles[1].Start.Show == AgentShow.Text && styles[1].Done is { Show: AgentShow.Flash, Own: true } && styles[1].Approval is { Show: AgentShow.Flash, Own: true, Look.Sound: "request" }
+            && look.Show == AgentShow.None && look.StaySeconds == 120 && look.Look is not null);
         check("AgentStyle.Normalize: no styles at all is the default alone", AgentStyle.Normalize(null) is [{ IsDefault: true }]);
         var settings = new DeckSettings
         {

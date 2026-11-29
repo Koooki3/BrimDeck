@@ -21,30 +21,21 @@ public readonly record struct ToastActivationPlan(ToastActivationKind Kind, stri
 // The two attributes of a toast's root element that say what clicking it does.
 public readonly record struct ToastLaunch(string Launch, string ActivationType);
 
-// What opening an application from a Windows notice may do beyond starting it: replay the toast's own activation, so that the
+// What opening an application from a Windows notice does beyond starting it: replay the toast's own activation, so that the
 // conversation the toast was about opens. Everything here is a pure decision on text; reading the toast (the notification
-// database, one row, only when the user opens the notice) and starting things are the Windows side's job.
+// database, one row, as the notification arrives and again when the user opens the notice) and starting things are the Windows
+// side's job.
 //
-// Without a launch string nothing changes. A protocol toast opens its link only when the scheme is http or https, or is the
-// application's own custom scheme (tg:, discord:, ...) and is not one that Windows or a browser gives a meaning of its own
-// (file:, javascript:, ms-*:, search-ms:, ...). A packaged application gets the launch string as the arguments of its launch,
-// the way Windows hands it to the application for a click on the toast. A desktop (unpackaged) application would need its COM
-// activator (INotificationActivationCallback), which means creating an object from a registry class id the toast's sender
-// registered; that is left out, and such an application is started as before.
+// Without a launch string nothing changes. A protocol toast opens its link as it is, as Windows' notification center does for a
+// click on the toast: the sender already runs on this computer and gains nothing by naming a link, so no scheme or character is
+// refused beyond what cannot be a link at all (a control character, a path). A packaged application gets the launch string as
+// the arguments of its launch, the way Windows hands it to the application for a click on the toast. A desktop (unpackaged)
+// application would need its COM activator (INotificationActivationCallback), which means creating an object from a registry
+// class id the toast's sender registered; that is left out, and such an application is started as before.
 public static class ToastActivation
 {
     public const int MaxLaunch = 2048;
     private const int MaxToastXml = 1 << 20;
-
-    // Schemes that are never opened from a toast: they run code, open files, or reach system handlers.
-    private static readonly HashSet<string> Denied = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "file", "javascript", "vbscript", "data", "blob", "about", "view-source", "search", "search-ms", "shell", "ie", "res", "mhtml", "mk",
-        "jar", "wsh", "cmd", "powershell", "ldap", "ldaps", "ftp", "gopher", "telnet", "microsoft-edge", "chrome", "calculator"
-    };
-
-    // Windows' own handlers (ms-settings:, ms-msdt:, ms-cxh:, ms-officecmd:, ...) are all named ms-*.
-    private static bool IsDenied(string scheme) => Denied.Contains(scheme) || scheme.StartsWith("ms-", StringComparison.OrdinalIgnoreCase);
 
     // The root element's launch and activationType, or null when the text is not a toast. DTDs are refused.
     public static ToastLaunch? ParseToast(string? xml)
@@ -60,23 +51,24 @@ public static class ToastActivation
         catch (XmlException) { return null; }
     }
 
-    // The link to open for this text, or null when it must not be opened. The scheme is read as text up to the first colon
-    // (a path such as C:\x or \\host\share has none that qualifies), compared without regard to case, and the rest may hold
-    // no space, control character, quote, bracket, pipe, caret, backtick or backslash.
+    // The link to open for this text, or null when it is not one. The scheme is read as text up to the first colon and must be
+    // shaped as a scheme is (a path such as C:\x or \\host\share has none that qualifies); something must follow it. The rest is
+    // taken as the toast wrote it: a QQ toast names its group in it, spaces and symbols included (ntqq-notification:, measured
+    // 2026-11-29: such a link opens the right group). Only control characters are refused.
     public static string? ProtocolUri(string? text)
     {
         var uri = (text ?? "").Trim();
-        if (uri.Length is 0 or > MaxLaunch) return null;
+        if (uri.Length is 0 or > MaxLaunch || uri.Any(char.IsControl)) return null;
         int colon = uri.IndexOf(':');
         if (colon is < 2 or > 32 || colon == uri.Length - 1) return null;
         var scheme = uri[..colon];
-        if (!char.IsAsciiLetter(scheme[0]) || !scheme.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.')) return null;
-        if (IsDenied(scheme)) return null;
-        if (uri.Any(c => c <= ' ' || c == 0x7f || c is '"' or '<' or '>' or '|' or '^' or '`' or '\\' or '{' or '}')) return null;
-        if (scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-            return uri.Length > colon + 3 && uri.AsSpan(colon).StartsWith("://") ? uri : null;
-        return uri;
+        return char.IsAsciiLetter(scheme[0]) && scheme.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.') ? uri : null;
     }
+
+    // The launch a notice keeps for opening it later (Notice.Launch): the toast's, when it has a launch string that can be
+    // passed on at all; else null.
+    public static ToastLaunch? Kept(ToastLaunch? toast)
+        => toast is { } t && t.Launch.Trim() is { Length: > 0 and <= MaxLaunch } launch && !launch.Any(char.IsControl) ? new ToastLaunch(launch, t.ActivationType.Trim()) : null;
 
     // The plan for a click on the notice. The toast is null when it could not be read (or the switch is off).
     public static ToastActivationPlan Decide(bool enabled, ToastLaunch? toast, string appId, bool packaged)

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.IO;
 using Path = System.Windows.Shapes.Path;
 using System.Net.Http;
@@ -13,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using BrimDeck.Core;
 using BrimDeck.Core.Mail;
 using BrimDeck.Core.Notices;
@@ -23,7 +23,8 @@ namespace BrimDeck;
 // a line on its connection, and the island and receive switches under the same column headings as the "应用" page; opened, it
 // shows where it connects and who signs in, and connects it again. "添加邮箱" opens a window that recognizes the service from the
 // address or offers the services to choose from, then says what to do on the service's website and takes the authorization code
-// (or signs in to the Microsoft account). A mailbox is saved only once it has connected.
+// (or signs in to the Microsoft account). A mailbox is saved only once it has connected. Below the mailboxes, the switches for
+// verification codes, which apply to every notice.
 public sealed partial class SettingsWindow
 {
     internal const int MailSettingsPage = 22;
@@ -63,6 +64,14 @@ public sealed partial class SettingsWindow
             foreach (var account in S.MailAccounts) rows.Add(MailRow(account));
             Group([.. rows]);
         }
+
+        // Recognizing codes applies to every notice, not only mail; it sits here, where codes matter most.
+        SectionTitle(Loc.T("验证码", "Verification codes"));
+        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value); ShowPage(MailSettingsPage); },
+                help: Loc.T("识别邮件和应用通知里的验证码，在岛上和通知页提供“复制验证码”按钮。",
+                    "Recognizes a verification code in mail and app notices and offers a \"Copy code\" button on the island and the notices page.")),
+            Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value), enabled: S.NoticeCodeCopy,
+                help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button.")));
 
         // The rows follow their connections, and when mail last came, while the page shows.
         var watcher = new Border();
@@ -139,9 +148,10 @@ public sealed partial class SettingsWindow
 
         FrameworkElement Heading(int column, string title, Func<string> help)
         {
-            // As the apps' columns: the mark centered on the heading's letters, with no room added beside its own box.
+            // As the apps' columns: the mark centered on the heading's letters, with no room added beside its own box, and the room
+            // after the mark left out of the heading's width.
             var info = HelpIcon(title, help, 12);
-            info.Margin = new Thickness(0);
+            info.Margin = new Thickness(0, 0, -4, 0);
             var heading = new HelpHeading(TextLine(title, 11, TextTertiary), info) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(heading, column);
             return heading;
@@ -223,20 +233,9 @@ public sealed partial class SettingsWindow
     private DateTimeOffset? MailLastSeen(MailAccount account)
         => _app.Notices?.Hub.KnownApps.FirstOrDefault(app => app.Key == account.AppKey)?.LastSeen;
 
-    // A time as the opened row says it: today's and yesterday's by name, older ones by date.
-    private static string MailWhen(DateTimeOffset time, DateTimeOffset now)
-    {
-        var local = time.ToLocalTime();
-        var today = now.ToLocalTime().Date;
-        string clock = local.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (local.Date == today) return Loc.T("今天 ", "Today ") + clock;
-        if (local.Date == today.AddDays(-1)) return Loc.T("昨天 ", "Yesterday ") + clock;
-        return local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-    }
-
     // One mailbox: its service's icon; its address with the arrow that opens it, and under them a dot and its state, then the
     // service (or its own server) and when mail last came, or what to do when the sign-in was refused; its island and receive
-    // switches; the cross that removes it. Opened: the service, the server, the sign-in name, the last mail and "重新连接".
+    // switches; the cross that removes it. Opened: the server, the sign-in name where it is not the address, and "重新连接".
     private FrameworkElement MailRow(MailAccount account)
     {
         var provider = MailProviders.Find(account.Provider);
@@ -247,7 +246,7 @@ public sealed partial class SettingsWindow
 
         var title = account.Enabled ? TextLine(address, 13, TextPrimary, FontWeights.SemiBold) : TextLine(address, 13, TextSecondary);
         title.TextTrimming = TextTrimming.CharacterEllipsis; title.VerticalAlignment = VerticalAlignment.Center; title.ToolTip = address;
-        var detail = MailDetails(account, provider, out var readDetail);
+        var detail = MailDetails(account);
         Button? arrowButton = null;
         var arrow = ChevronButton(Loc.T("展开 ", "Open ") + address, () =>
         {
@@ -277,7 +276,7 @@ public sealed partial class SettingsWindow
             Change(s => { if (s.MailAccounts.FirstOrDefault(a => a.Id == account.Id) is { } saved) saved.Enabled = value; });
             ShowPage(MailSettingsPage);
         });
-        receive.HorizontalAlignment = HorizontalAlignment.Center;
+        CenterInColumn(receive);
         Grid.SetColumn(receive, 3); row.Children.Add(receive);
         var cross = RemoveButton(address, () =>
         {
@@ -291,8 +290,7 @@ public sealed partial class SettingsWindow
         });
         Grid.SetColumn(cross, 4); row.Children.Add(cross);
 
-        void Read() { readStatus(); readDetail(); }
-        _mailRows.Add(Read);
+        _mailRows.Add(readStatus);
         var stack = new StackPanel();
         stack.Children.Add(row); stack.Children.Add(detail);
         return stack;
@@ -345,44 +343,35 @@ public sealed partial class SettingsWindow
         return line;
     }
 
-    // An opened mailbox: its service, the server it connects to, the name it signs in with and when mail last came, with the
-    // button that connects it again (whatever its state). read follows the last mail.
-    private Border MailDetails(MailAccount account, MailProvider provider, out Action read)
+    // An opened mailbox, laid out as the opened rows of the "应用" page: under a line that starts at the address, the server it
+    // connects to and, where it is not the address, the name it signs in with; "重新连接" (whatever its state) at the right. The
+    // service and the last mail are already on the line under the address.
+    private FrameworkElement MailDetails(MailAccount account)
     {
-        var list = new Grid();
+        var list = new Grid { VerticalAlignment = VerticalAlignment.Center };
         list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); list.ColumnDefinitions.Add(new ColumnDefinition());
         var endpoint = account.Endpoint();
-        (TextBlock Label, TextBlock Value) Item(string label, string value)
+        void Item(string label, string value)
         {
             int at = list.RowDefinitions.Count;
             list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var name = TextLine(label, 12, TextSecondary); name.Margin = new Thickness(0, at == 0 ? 0 : 4, 14, 0);
+            var name = TextLine(label, 12, TextSecondary); name.Margin = new Thickness(0, at == 0 ? 0 : 4, 16, 0);
             var text = TextLine(value, 12, TextPrimary); text.Margin = new Thickness(0, at == 0 ? 0 : 4, 0, 0); text.TextWrapping = TextWrapping.Wrap;
             Grid.SetRow(name, at); Grid.SetRow(text, at); Grid.SetColumn(text, 1);
             list.Children.Add(name); list.Children.Add(text);
-            return (name, text);
         }
-        Item(Loc.T("邮箱服务", "Mail service"), provider.Id == MailProviders.Custom ? Loc.T("其他邮箱（IMAP）", "Other mailbox (IMAP)") : provider.Name);
         string host = endpoint?.Host ?? account.Host;
         Item(Loc.T("IMAP 服务器", "IMAP server"), host.Length > 0 ? Loc.T($"{host}，{MailProviders.Port} 端口", $"{host}, port {MailProviders.Port}") : Loc.T("未填写", "Not given"));
-        Item(Loc.T("登录名", "Sign-in name"), endpoint?.UserName ?? account.Address);
-        var (lastLabel, last) = Item(Loc.T("最近收到", "Last mail"), "");
-        read = () =>
-        {
-            var seen = MailLastSeen(account);
-            last.Text = seen is { } time ? MailWhen(time, DateTimeOffset.UtcNow) : "";
-            last.Visibility = lastLabel.Visibility = seen is null ? Visibility.Collapsed : Visibility.Visible;
-        };
-        read();
+        string user = endpoint?.UserName ?? account.Address;
+        if (!string.Equals(user, account.Address, StringComparison.OrdinalIgnoreCase)) Item(Loc.T("登录名", "Sign-in name"), user);
         var again = ActionButton(Loc.T("重新连接", "Connect again"), () => ShowMailDialog(account));
-        again.Style = (Style)FindResource("SettingsOutlineButton"); again.VerticalAlignment = VerticalAlignment.Bottom; again.Margin = new Thickness(28, 0, 0, 0);
+        again.Style = (Style)FindResource("SettingsOutlineButton"); again.VerticalAlignment = VerticalAlignment.Center; again.Margin = new Thickness(16, 0, 0, 0);
         AutomationProperties.SetName(again, Loc.T("重新连接 ", "Connect again: ") + account.Address);
         var content = new Grid();
         content.ColumnDefinitions.Add(new ColumnDefinition()); content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.Children.Add(list); Grid.SetColumn(again, 1); content.Children.Add(again);
-        var block = new Border { Child = content, CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(44, 0, 0, 12) };
-        block.SetResourceReference(Border.BackgroundProperty, "SettingsInset");
-        return block;
+        return new Border { Child = content, BorderBrush = UI.Brush(_palette.RowDivider), BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(0, 10, 0, 10), Margin = new Thickness(44, 0, 0, 0) };
     }
 
     // A text input of the window that adds a mailbox: its font and colors, drawn on the frame around it (MailInputFrame).
@@ -503,11 +492,16 @@ public sealed partial class SettingsWindow
     {
         shell.Heading.Children.Clear();
         shell.Window.Title = title;
+        // The back button mirrors the close button: the same 32 box, 10 from the window's edge, centred on the same line. The row
+        // lies in the window's caption, so the button has to take its clicks from the caption (as the close button does).
+        shell.Heading.Margin = new Thickness(back is null ? 24 : 10, 9, 56, 0);
         if (back is not null)
         {
             string label = Loc.T("返回选择服务", "Back to the services");
-            var button = new Button { Style = (Style)FindResource("SettingsGlyphButton"), Width = 30, Height = 30, Margin = new Thickness(-8, 0, 4, 0),
-                Content = MailGlyph("M 9.5,3.5 L 5,8 L 9.5,12.5 M 5,8 H 12", 16, 16, 1.5), ToolTip = label, VerticalAlignment = VerticalAlignment.Center };
+            var button = new Button { Style = (Style)FindResource("SettingsButton"), Width = 32, Height = 32, Padding = new Thickness(0), Margin = new Thickness(0, 0, 6, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Center, Content = MailGlyph("M 6,1.5 L 1.5,6 L 6,10.5 M 1.5,6 H 10.5", 12, 12), ToolTip = label,
+                VerticalAlignment = VerticalAlignment.Center };
+            WindowChrome.SetIsHitTestVisibleInChrome(button, true);
             AutomationProperties.SetName(button, label);
             button.Click += (_, _) => back();
             shell.Heading.Children.Add(button);

@@ -718,8 +718,8 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                     s.ClockStyle=defaults.ClockStyle;s.ClockColor=defaults.ClockColor;s.ClockCustomColor=defaults.ClockCustomColor;s.ClockGradient=[.. palette.ClockGradients[0].Stops];
                     PanelThemes.ApplyMatching(palette,s);break;}
                 // The two switches (collapsed and expanded view) and the applications (the other page) stay as they are.
-                case NoticesSettingsPage:s.NoticeStyles=new();s.NoticeStaySeconds=defaults.NoticeStaySeconds;s.NoticeSoundVolume=defaults.NoticeSoundVolume;s.NoticeStripIcons=defaults.NoticeStripIcons;s.NoticeStripAgents=defaults.NoticeStripAgents;s.NoticeAgentsMerged=defaults.NoticeAgentsMerged;
-                    s.NoticeCodeCopy=defaults.NoticeCodeCopy;s.NoticeCodes=defaults.NoticeCodes;s.NoticeRespectFocus=defaults.NoticeRespectFocus;s.NoticesPausedUntil=null;s.NoticeHistory=defaults.NoticeHistory;s.NoticeHistoryHours=defaults.NoticeHistoryHours;break;
+                case NoticesSettingsPage:s.NoticeStyles=new();s.NoticeStaySeconds=defaults.NoticeStaySeconds;s.NoticeSoundVolume=defaults.NoticeSoundVolume;s.NoticeStripIcons=defaults.NoticeStripIcons;s.NoticeStripAgents=defaults.NoticeStripAgents;s.NoticeAgentsMerged=defaults.NoticeAgentsMerged;s.NoticeHoverStays=defaults.NoticeHoverStays;
+                    s.NoticeRespectFocus=defaults.NoticeRespectFocus;s.NoticesPausedUntil=null;s.NoticeHistory=defaults.NoticeHistory;s.NoticeHistoryHours=defaults.NoticeHistoryHours;break;
                 // The list goes back to the applications a new user has; the WSL distributions stay, as they are set up in them.
                 case NoticeAppsSettingsPage:s.NoticeApps=[.. DeckSettings.DefaultNoticeApps()];s.NoticeAppsListed=true;break;
                 // The planner's habits and what its collapsed part shows; the notch's and capsule's switches for the part are Collapsed
@@ -1262,13 +1262,15 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         return panel;
     }
 
-    // A group's title: one line of fixed height, 6 above the group's divider, whatever it carries. The words, the info icon and
-    // the button beside the title are centred in it; the icon and the button are taller than the line and reach over it (each
-    // sits in a holder with negative margins), so a title with a button stands as far from its group as one with words only.
+    // A group's title: one line of fixed height, 6 above the group's divider. The words, the info icon and the button beside the
+    // title are centred in it; the icon and the button are taller than the line and reach over it (each sits in a holder with
+    // negative margins), so a title with a borderless button stands as far from its group as one with words only. A button drawn
+    // with a border reaches down to 1 DIP from the divider, where it looks pressed against it: such a title stands 13 above the
+    // divider, leaving 8 under the button.
     private const double SectionTitleHeight = 20, SectionTitleOverhang = 12;
     private void SectionTitle(string title, FrameworkElement? action = null, Func<string>? help = null)
     {
-        var row = new Grid { Height = SectionTitleHeight, Margin = new Thickness(0, 0, 0, 6) };
+        var row = new Grid { Height = SectionTitleHeight, Margin = new Thickness(0, 0, 0, action is not null && Boxed(action) ? 13 : 6) };
         row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         static Border Overhanging(FrameworkElement child, HorizontalAlignment side) => new()
         {
@@ -1286,6 +1288,20 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
             Grid.SetColumn(holder, 1); row.Children.Add(holder);
         }
         Target.Children.Add(row);
+    }
+
+    // Whether a title's action shows a border: an outlined button, a bordered box, or a row holding one.
+    private bool Boxed(FrameworkElement action)
+    {
+        var outline = (Style)FindResource("SettingsOutlineButton");
+        bool Outlined(Style? style) => style is not null && (style == outline || Outlined(style.BasedOn));
+        return action switch
+        {
+            Button button => Outlined(button.Style),
+            Border border => border.BorderThickness != default || border.Child is FrameworkElement child && Boxed(child),
+            Panel panel => panel.Children.OfType<FrameworkElement>().Any(Boxed),
+            _ => false
+        };
     }
 
     private void Group(params FrameworkElement[] rows)

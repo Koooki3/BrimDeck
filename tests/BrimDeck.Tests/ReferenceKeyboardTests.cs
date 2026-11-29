@@ -32,9 +32,9 @@ static class ReferenceKeyboardTests
     {
         check("VGN 5088: waited on for 2500 ms (the receiver answers after about 1.03 s); ATK's keyboards keep their 500 ms",
             Dongles.VgnWaitMs == 2500);
-        check("VGN 5088: 04 00 00 1A 06 .. 5D reads 93 %, byte 9 not read as charging; 06 at 4 is required; the request read back is none",
+        check("VGN 5088: 04 00 00 1A 06 .. 5D reads 93 %, byte 9 not 0 charging; 06 at 4 is required; the request read back is none",
             Dongles.VgnBattery(Pad(64, 0x04, 0, 0, 0x1A, 0x06, 0, 0, 0, 0x5D)) == new BatteryRead(93)
-            && Dongles.VgnBattery(Pad(64, 0x04, 0, 0, 0x1A, 0x06, 0, 0, 0, 0x5D, 0x01)) == new BatteryRead(93)
+            && Dongles.VgnBattery(Pad(64, 0x04, 0, 0, 0x1A, 0x06, 0, 0, 0, 0x5D, 0x01)) == new BatteryRead(93, true)
             && Dongles.VgnBattery(Pad(64, 0x04, 0, 0, 0x1A, 0x00, 0, 0, 0, 0x5D)) is null
             && Dongles.VgnBattery(Pad(64, 0x04, 0, 0, 0x1A, 0x06, 0, 0, 0, 0x65)) is null
             && Dongles.VgnBattery(Dongles.VgnRequest()) is null);
@@ -68,10 +68,11 @@ static class ReferenceKeyboardTests
     private static void Fefe(Action<string, bool> check)
     {
         var fefe = Shape(0x0C45, 0xFEFE, 0xFF60, 0x61, 3, 33, 33, outputIds: [0x00]);
-        // The AULA F87 Pro V2D's answer (myfinder-device-battery's contributor): 48 % at 25; a 1 put at 26 to show it is not read.
+        // The AULA F87 Pro V2D's answer (myfinder-device-battery's contributor): 48 % at 25, 0 at 26 (with the cable in and out).
+        var captured = Bytes("55 10 18 00 00 00 00 00 00 00 00 12 A6 38 11 27 66 01 00 00 66 01 00 00 02 30 00 00 00 00 00 00");
         var answer = Bytes("55 10 18 00 00 00 00 00 00 00 00 12 A6 38 11 27 66 01 00 00 66 01 00 00 02 30 01 00 00 00 00 00");
-        check("0C45:FEFE: the Huafenda read gives the level alone, the charge byte not read",
-            Brand(fefe) == "EWEADN" && Way(fefe, "huafenda.info")!.Parse(answer) == new BatteryRead(48)
+        check("0C45:FEFE: the Huafenda read, the captured answer not charging, 1 at 26 charging as on the other receivers",
+            Brand(fefe) == "EWEADN" && Way(fefe, "huafenda.info")!.Parse(captured) == new BatteryRead(48) && Way(fefe, "huafenda.info")!.Parse(answer) == new BatteryRead(48, true)
             && Way(fefe, "huafenda.info")!.Request.Take(9).SequenceEqual(Bytes("00 AA 10 18 00 00 00 00 00")));
         var epomaker = Shape(0x0C45, 0x8006, 0xFF68, 0x61, -1, 33, 33, outputIds: [0x00]);
         check("Other Huafenda devices keep reading charging at 26",
@@ -100,11 +101,12 @@ static class ReferenceKeyboardTests
             v98.Parse(Beiying(0x02, 50, 0x20)) == new BatteryRead(50) && v98.Parse(Beiying(0x02, 0, 0x00)) == new BatteryRead(0)
             && v98.Parse(Beiying(0x02, 101, 0x00)) is null && v98.Parse([.. Beiying(0x02, 50, 0x00)[..^1], 0]) is null
             && v98.Parse(VgnV108.Request()) is null && v98.Parse(Pad(20, 0x13, 0x4A, 0x01, 0x01, 0x02, 50)) is null);
-        check("VGN beiying: the other receivers give the level alone",
-            v87.Parse(Beiying(0x02, 80, 0x10)) == new BatteryRead(80) && n75.Parse(Beiying(0x02, 80, 0x10)) == new BatteryRead(80));
-        check("VGN V108 (2A02): pull request #278's 100 % answer reads as before; charging not shown",
+        check("VGN beiying: the other receivers read the high nibble of 6 as charging, the low nibble (full) not",
+            v87.Parse(Beiying(0x02, 80, 0x10)) == new BatteryRead(80, true) && n75.Parse(Beiying(0x02, 80, 0x20)) == new BatteryRead(80, true)
+            && n75.Parse(Beiying(0x02, 80, 0x01)) == new BatteryRead(80));
+        check("VGN V108 (2A02): pull request #278's 100 % answer reads as before; the high nibble of 6 charging",
             v108.Parse(Bytes("13 4A 01 00 02 64 01 00 00 00 00 00 00 00 00 00 00 00 00 C5")) == new BatteryRead(100)
-            && v108.Parse(Beiying(0x02, 50, 0x10)) == new BatteryRead(50));
+            && v108.Parse(Beiying(0x02, 50, 0x10)) == new BatteryRead(50, true));
     }
 
     private static void RyMs(Action<string, bool> check)
@@ -154,8 +156,8 @@ static class ReferenceKeyboardTests
         var listen = BrandFamilies.Find(x23)!.Value.Ways;
         check("EWEADN X23 Pro: its receiver is listened to for 1200 ms, once (its report comes about every 5 s), nothing sent",
             listen.Count == 1 && listen[0] is { Name: "ryunix.x23", Transport: WayTransport.Listen, TimeoutMs: 1200, Attempts: 1, Request.Length: 0 });
-        check("EWEADN X23 Pro: its report's id first and not all zeros, the level at 4 alone (0 to 100), byte 5 not read",
-            listen[0].Parse(Bytes("04 01 02 04 54 01 02")) == new BatteryRead(84) && listen[0].Parse(Bytes("04 00 02 04 54 00 02")) == new BatteryRead(84)
+        check("EWEADN X23 Pro: its report's id first and not all zeros, the level at 4 (0 to 100), 1 at 5 charging",
+            listen[0].Parse(Bytes("04 01 02 04 54 01 02")) == new BatteryRead(84, true) && listen[0].Parse(Bytes("04 00 02 04 54 00 02")) == new BatteryRead(84)
             && listen[0].Parse(Bytes("05 01 02 04 54 01 02")) is null && listen[0].Parse(Bytes("04 00 00 00 00 00 00")) is null && listen[0].Parse(Bytes("04 01 02 04 65 01 02")) is null
             && BrandFamilies.Find(x23 with { InputLength = 33 })!.Value.Ways.Count == 0);
         var ryunix = BrandFamilies.Find(x23 with { Name = "" })!.Value.Ways;
@@ -196,11 +198,12 @@ static class ReferenceKeyboardTests
     {
         static byte[] Info(byte battery) => [0x04, .. BrandFamilies.Frame(31, 0x5A, 0xA5, 0x01, 0x01, 0x00, 0x80, 0x02, 0, 0, 0, 0, battery)];
         var apex5 = BrandFamilies.Find(Shape(0x37D7, 0x2501, 0xFFA0, 1, 2, 33, 33, outputIds: [0x03]))!.Value.Ways[0];
-        check("Flydigi: the request's last byte is the sum of the two before it (03 5A A5 01 02 03)",
-            apex5.Request.SequenceEqual(Bytes("03 5A A5 01 02 03"))
-            && BrandFamilies.Find(Shape(0x37D7, 0x2401, 0xFFA0, 1, 1, 33, 33, outputIds: [0x00]))!.Value.Ways[0].Request.SequenceEqual(Bytes("00 5A A5 01 02 03")));
-        check("Flydigi: high nibble 1 is charging without a level, 2 is none, 0 the step × 20",
-            apex5.Parse(Info(0x13)) == new BatteryRead(null, true) && apex5.Parse(Info(0x25)) is null && apex5.Parse(Info(0x20)) is null
+        check("Flydigi: the request as measured on the Apex 5 and Vader 5 Pro (03 5A A5 01 02 00)",
+            apex5.Request.SequenceEqual(Bytes("03 5A A5 01 02 00"))
+            && BrandFamilies.Find(Shape(0x37D7, 0x2401, 0xFFA0, 1, 1, 33, 33, outputIds: [0x00]))!.Value.Ways[0].Request.SequenceEqual(Bytes("00 5A A5 01 02 00")));
+        check("Flydigi: high nibble 1 charging with its step, 2 charged (100 %), 0 the step × 20",
+            apex5.Parse(Info(0x13)) == new BatteryRead(60, true, BatteryAccuracy.Steps) && apex5.Parse(Info(0x25)) == new BatteryRead(100, true, BatteryAccuracy.Steps)
+            && apex5.Parse(Info(0x30)) is null
             && apex5.Parse(Info(0x04)) == new BatteryRead(80, Accuracy: BatteryAccuracy.Steps) && apex5.Parse(Info(0x06)) is null);
         check("Flydigi: the brand's other pads on 37D7 are still read",
             Brand(Shape(0x37D7, 0x2401, 0xFFA0, 1, 1, 33, 33, outputIds: [0x00])) == "Flydigi" && Brand(Shape(0x37D7, 0x2601, 0xFFA0, 1, 1, 33, 33, outputIds: [0x00])) == "Flydigi");

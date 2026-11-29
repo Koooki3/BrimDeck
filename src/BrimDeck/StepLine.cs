@@ -81,6 +81,9 @@ internal sealed class StepLine : Panel
         return final;
     }
 
+    // Where the mark starts below the panel's top and its height, once measured.
+    internal (double Top, double Height) MarkSpan => (_top, _mark.DesiredSize.Height);
+
     // Moved to a screen at another scale, the letters fall on other pixels: they are measured again there. The text's own
     // size in DIPs may stay the same, which would leave this panel's layout as it was.
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) => InvalidateMeasure();

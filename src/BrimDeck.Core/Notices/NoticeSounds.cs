@@ -34,11 +34,30 @@ public static class NoticeSounds
         new("arp", NoticeSoundKind.Short, "琶音", "Arpeggio"),
         new("knock", NoticeSoundKind.Short, "轻敲", "Knock"),
         new("chord", NoticeSoundKind.Short, "和弦", "Chord"),
+        // Calmer ones, made for a coding agent's moments (a finished turn) rather than a message or a call (the user's call,
+        // 2026-11-29).
+        new("pluck", NoticeSoundKind.Short, "拨弦", "Pluck"),
+        new("soft", NoticeSoundKind.Short, "柔和", "Soft"),
+        new("glass", NoticeSoundKind.Short, "玻璃", "Glass"),
+        new("blip", NoticeSoundKind.Short, "电子", "Digital"),
+        new("bloom", NoticeSoundKind.Short, "绽放", "Bloom"),
+        // One for each of a coding agent's moments that the default style flashes (AgentStyle.Default: a finished turn, an
+        // approval, a question), so that they are not mistaken for an application's notice (the user's call, 2026-11-29).
+        new("finish", NoticeSoundKind.Short, "完成", "Finished"),
+        new("request", NoticeSoundKind.Short, "请求", "Request"),
+        new("query", NoticeSoundKind.Short, "提问", "Query"),
         new("marimba", NoticeSoundKind.Loop, "木琴", "Marimba"),
         new("chimes", NoticeSoundKind.Loop, "钟琴", "Chimes"),
         new("morning", NoticeSoundKind.Loop, "晨曲", "Morning"),
         new("phone", NoticeSoundKind.Loop, "电话铃", "Phone"),
-        new("beeps", NoticeSoundKind.Loop, "嘀嘀", "Beeps")
+        new("beeps", NoticeSoundKind.Loop, "嘀嘀", "Beeps"),
+        // For an agent that waits for an approval or an answer: a short call and a long quiet, never a ringing phone.
+        new("sonar", NoticeSoundKind.Loop, "声呐", "Sonar"),
+        new("ask", NoticeSoundKind.Loop, "询问", "Ask"),
+        new("door", NoticeSoundKind.Loop, "敲门", "Knocking"),
+        new("pager", NoticeSoundKind.Loop, "电子铃", "Digital bell"),
+        new("harp", NoticeSoundKind.Loop, "竖琴", "Harp"),
+        new("waiting", NoticeSoundKind.Loop, "静候", "Waiting")
     ];
 
     // The kind of sound a level plays; null for a level that plays none.

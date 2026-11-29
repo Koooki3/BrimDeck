@@ -74,7 +74,7 @@ public sealed record AgentForm(Func<string>? Name, AgentAnswer Approvals, AgentA
 // A coding agent ("harness") whose hooks BrimDeck can install: where its settings are, how they hold hooks, and which events
 // it reports. Tools that share one settings file are one harness (the Claude desktop app and the Claude Code CLI; the
 // Antigravity app, IDE and CLI). Only tools whose sessions BrimDeck can connect are listed: one it cannot (DeepSeek Harness and
-// QwenWork have no hooks a settings file could hold, WorkBuddy AI reads none from its own) is not looked for, and so never shown.
+// QwenWork have no hooks a settings file could hold) is not looked for, and so never shown.
 // Components: the apps the hooks cover, in a few words, under the tool's name in the settings page.
 public sealed record AgentHarness(
     string Id, string Name, string Format, Func<string> Components,
@@ -228,12 +228,13 @@ public static class AgentHarnesses
     // What to do in a tool that loads its hooks or plugins only when it starts.
     private static Func<string>[] Restart(string name) => [() => Loc.T($"重新启动 {name}。", $"Restart {name}.")];
 
-    // WorkBuddy: the CodeBuddy Code inside reads its hooks from the app's own folder and runs them through Git Bash, one at a
-    // time. (WorkBuddy AI hands its CodeBuddy Code settings of its own making and reads no hooks from its folder.)
-    private static AgentHarness WorkBuddy(string id, string name, Func<string> components, string folder)
+    // WorkBuddy and WorkBuddy AI: the CodeBuddy Code inside reads its hooks from the app's own folder and runs them through Git
+    // Bash, one at a time; the app adds hooks of its own, which do not replace them (WorkBuddy AI 5.11.7). WorkBuddy AI tells
+    // of a question with a Notification while its prompt shows (AgentHook); WorkBuddy has not been seen to.
+    private static AgentHarness WorkBuddy(string id, string name, Func<string> components, string folder, AgentForm[]? forms = null)
         => new(id, name, AgentHookFormats.CodeBuddy, components, p => Path.Combine(p.Home, folder, "settings.json"),
             p => [Path.Combine(p.Home, folder, "settings.json"), Path.Combine(p.Home, folder, "projects")],
-            HookFileShape.Nested, HookCommandStyle.Shell, CodeBuddyHooks, Approvals: true, Questions: false, Async: false);
+            HookFileShape.Nested, HookCommandStyle.Shell, CodeBuddyHooks, Approvals: true, Questions: false, Async: false, Forms: forms);
 
     // TRAE and TRAE CN: each reads hooks.json of its own folder, in Claude Code's nesting with a version, and runs a command
     // through PowerShell. Its global hooks run only once the user switched them on in TRAE's settings, and only when hook
@@ -278,6 +279,8 @@ public static class AgentHarnesses
         ClaudeLike("qoder-cn", "Qoder CN", QoderCovers, ".qoder-cn", "QODERCN_CONFIG_DIR",
             p => [Path.Combine(p.Under("QODERCN_CONFIG_DIR", ".qoder-cn"), "bin"), Path.Combine(p.Under("QODERCN_CONFIG_DIR", ".qoder-cn"), "settings.json")], QoderForms()),
         WorkBuddy("workbuddy", "WorkBuddy", () => Loc.T("桌面版（内置 CodeBuddy Code）", "Desktop app (with CodeBuddy Code)"), ".workbuddy"),
+        WorkBuddy("workbuddy-ai", "WorkBuddy AI", () => Loc.T("桌面版（内置 CodeBuddy Code）", "Desktop app (with CodeBuddy Code)"), ".workbuddy-ai",
+            [new(null, AgentAnswer.Choice, AgentAnswer.Notice)]),
         new("opencode", "OpenCode", AgentHookFormats.OpenCode, () => Loc.T("命令行、桌面版", "CLI, desktop app"),
             p => Path.Combine(p.Under("XDG_CONFIG_HOME", ".config", "opencode", "plugins"), OpenCodePlugin.FileName),
             p => [p.Under("XDG_CONFIG_HOME", ".config", "opencode"), Path.Combine(p.Home, ".local", "share", "opencode", "opencode.db"), .. p.OnPath("opencode.cmd"), .. p.OnPath("opencode.exe")],

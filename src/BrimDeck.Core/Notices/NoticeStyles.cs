@@ -3,7 +3,7 @@ namespace BrimDeck.Core.Notices;
 // How a notice of one level looks on the collapsed island: the "提示方式" settings page has one for levels 2 and 3
 // (NoticeLevelStyles), and an application may have its own (NoticeAppRule.Styles), which then comes first. Level 1 is BrimDeck's
 // own (its features, the command line, plug-ins) and looks the same always (NoticeLevelStyles.Text).
-// Icon: the application's icon beside the words. Seconds: how long levels 1 and 2 stay, one of SecondsSteps; level 3 stays until
+// Seconds: how long levels 1 and 2 stay, one of SecondsSteps; level 3 stays until
 // handled, at most DeckSettings.NoticeStaySeconds. Liquid: levels 2 and 3 play the liquid. Light: they flash the backlight;
 // false only together with Liquid (the liquid alone), so the effects offered are the backlight, the liquid, and both. Color: the
 // backlight of levels 2 and 3, "" white (the island's own light), AppColor the application's color, else "#RRGGBB". The settings
@@ -18,7 +18,6 @@ public sealed class NoticeStyle
     // The level-3 backlights offered next to white and the application's color.
     public static readonly string[] Swatches = ["#6E9CF0", "#5DC98C", "#F0A35E", "#EF6A6A", "#B58CF0"];
 
-    public bool Icon { get; set; } = true;
     public double Seconds { get; set; } = DefaultSeconds;
     public bool Liquid { get; set; }
     public bool Light { get; set; } = true;

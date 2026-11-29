@@ -19,6 +19,7 @@ internal static partial class AgentHookTests
             ("qoder", [("命令行", B, B), ("桌面版", B, C), ("IDE", C, T)], 0),
             ("qoder-cn", [("命令行", B, B), ("桌面版", B, C), ("IDE", C, T)], 0),
             ("workbuddy", [(null, C, N)], 0),
+            ("workbuddy-ai", [(null, C, T)], 0),
             ("opencode", [("1.x", B, B), ("2.x", B, T)], 1),
             ("kimi", [(null, T, T)], 1),
             ("commandcode", [(null, C, C)], 1),
@@ -43,11 +44,12 @@ internal static partial class AgentHookTests
                     harness.Rows.Count(row => row.Approvals == C) == (harness.HoldsApprovals ? 1 : 0)
                     && harness.Rows.Count(row => row.Questions == C) == (harness.HoldsQuestions ? 1 : 0));
             }
-            // Under each name, nothing but the apps the hooks cover; only WorkBuddy names the CodeBuddy Code inside it.
+            // Under each name, nothing but the apps the hooks cover; only WorkBuddy and WorkBuddy AI name the CodeBuddy Code inside.
             check("Table: the coverage under each name lists the covered apps and nothing else",
-                AgentHarnesses.All.Where(h => h.Id != "workbuddy").All(h => !h.Components().Contains('（') && !h.Components().Contains('。'))
+                AgentHarnesses.All.Where(h => h.Id is not ("workbuddy" or "workbuddy-ai")).All(h => !h.Components().Contains('（') && !h.Components().Contains('。'))
                 && AgentHarnesses.Find("mimo")!.Components() == "命令行" && AgentHarnesses.Find("zcode")!.Components() == "桌面版"
-                && AgentHarnesses.Find("workbuddy")!.Components() == "桌面版（内置 CodeBuddy Code）");
+                && AgentHarnesses.Find("workbuddy")!.Components() == "桌面版（内置 CodeBuddy Code）"
+                && AgentHarnesses.Find("workbuddy-ai")!.Components() == "桌面版（内置 CodeBuddy Code）");
             check("Table: the coverage under each name is short, and Codex notes its plan mode's questions",
                 AgentHarnesses.Find("claude")!.Components() == "命令行、桌面版、IDE 扩展" && AgentHarnesses.Find("qoder")!.Components() == "命令行、桌面版、IDE"
                 && AgentHarnesses.Find("codex")!.Rows[0].QuestionsNote?.Invoke() == "计划模式下提问时岛上显示提醒，需在 Codex 中回答");

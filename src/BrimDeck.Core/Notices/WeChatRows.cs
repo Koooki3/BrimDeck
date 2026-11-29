@@ -148,3 +148,30 @@ public sealed class WeChatWatch(string appName)
     // WeChat went away (it was closed or signed out): what is read next is only remembered again.
     public void Forget() { _primed = false; _seen.Clear(); _waiting = null; }
 }
+
+// The plain "有新消息" notices of WeChat's taskbar flash that were told because the chat list could not say what arrived: the
+// list is scrolled away from its top, where a chat moves with a new message, or the window is in the tray. When the list shows
+// those messages later, each message the reading tells takes the place of one of them, oldest first, rather than standing
+// beside it. Once the user is in WeChat the messages have been seen there, and nothing takes their places. One thread at a time.
+public sealed class WeChatPlainNotices
+{
+    private const int MaxKept = 20;
+    private readonly List<string> _keys = [];
+
+    public void Told(string instanceKey)
+    {
+        if (_keys.Contains(instanceKey)) return;
+        _keys.Add(instanceKey);
+        if (_keys.Count > MaxKept) _keys.RemoveAt(0);
+    }
+
+    public void Seen() => _keys.Clear();
+
+    public NoticeInput TakePlace(NoticeInput message)
+    {
+        if (_keys.Count == 0) return message;
+        string plain = _keys[0];
+        _keys.RemoveAt(0);
+        return message with { Replaces = plain };
+    }
+}

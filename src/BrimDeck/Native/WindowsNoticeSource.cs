@@ -430,14 +430,17 @@ internal sealed class WindowsNoticeSource : IDisposable
             var texts = binding?.GetTextElements().Select(text => text.Text?.Trim() ?? "").Where(text => text.Length > 0).ToList() ?? [];
             var who = WindowsNoticeApps.Identify(new(appId, app is null ? null : Safe(() => app.DisplayInfo.DisplayName), registered.Name, texts), BrimDeck.Protocol.NoticeProtocol.MaxField);
             var at = created ?? DateTimeOffset.UtcNow;
+            // The toast is read once: for its picture, and for what a click on it does (NoticeInput.Launch, saved with the notice).
+            var payload = known ? WindowsToastPicture.Payload(id, appId) : null;
             return new NoticeInput
             {
                 Origin = NoticeOrigin.Windows, AppKey = who.AppKey, AppName = who.AppName, AppId = appId,
                 InstanceKey = $"windows:{appId}:{id}:{at.UtcTicks}",
                 Title = BrimDeck.Protocol.NoticeProtocol.Clip(who.Title, BrimDeck.Protocol.NoticeProtocol.MaxTitle)!,
                 Body = BrimDeck.Protocol.NoticeProtocol.Clip(who.Body, BrimDeck.Protocol.NoticeProtocol.MaxBody)!,
-                IconRef = known ? registered.Icon ?? "aumid:" + appId : null, Picture = known ? WindowsToastPicture.Find(id, appId) : null,
-                CreatedAt = at, Category = who.Category, Call = who.Call, Capabilities = known ? NoticeCapabilities.OpenApp : NoticeCapabilities.None
+                IconRef = known ? registered.Icon ?? "aumid:" + appId : null, Picture = payload is null ? null : WindowsToastPicture.FromToast(payload),
+                CreatedAt = at, Category = who.Category, Call = who.Call, Capabilities = known ? NoticeCapabilities.OpenApp : NoticeCapabilities.None,
+                Launch = payload is null ? null : ToastActivation.Kept(ToastActivation.ParseToast(payload))
             };
         }
         catch (Exception ex) when (WindowsNoticeSnapshot.Unreadable(ex)) { return null; }
@@ -506,8 +509,9 @@ internal sealed class WindowsNoticeSource : IDisposable
         catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or UnauthorizedAccessException or System.IO.IOException) { return null; }
     }
 
-    // The notification whose toast is to be replayed when the application is opened (ToastActivation).
-    public readonly record struct Replay(uint Id);
+    // The notification whose toast is to be replayed when the application is opened (ToastActivation): its id in the notification
+    // center, when the notice's key names one, and what a click on it did as the notice arrived (Notice.Launch).
+    public readonly record struct Replay(uint? Id, ToastLaunch? Kept);
 
     private static readonly TimeSpan ActivationLimit = TimeSpan.FromSeconds(2.5);
 
@@ -523,15 +527,16 @@ internal sealed class WindowsNoticeSource : IDisposable
     [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
     private class ApplicationActivationManager { }
 
-    // What a click on the toast would do, as far as it is safe to do it (ToastActivation decides): the toast's own link, or the
-    // packaged application started with the toast's launch string. The toast is read here, once, for this notification, and its
-    // launch string is neither kept nor logged. False when nothing was replayed; the application is then started as usual.
+    // What a click on the toast would do (ToastActivation decides): the toast's own link, or the packaged application started
+    // with the toast's launch string. The toast as Windows holds it now comes first; one its sender already withdrew, or one from
+    // before BrimDeck restarted, is replayed as it was read on arrival (Replay.Kept). False when nothing was replayed; the
+    // application is then started as usual.
     private static async Task<bool> ReplayAsync(string appId, Replay replay, bool packaged)
     {
         try
         {
-            var xml = await Task.Run(() => WindowsToastPicture.Payload(replay.Id, appId));
-            var plan = ToastActivation.Decide(true, ToastActivation.ParseToast(xml), appId, packaged);
+            var xml = replay.Id is { } id ? await Task.Run(() => WindowsToastPicture.Payload(id, appId)) : null;
+            var plan = ToastActivation.Decide(true, ToastActivation.ParseToast(xml) ?? replay.Kept, appId, packaged);
             switch (plan.Kind)
             {
                 case ToastActivationKind.Protocol when plan.Uri is { } uri:
@@ -543,6 +548,9 @@ internal sealed class WindowsNoticeSource : IDisposable
                         using var handler = Registry.ClassesRoot.OpenSubKey(scheme);
                         if (handler?.GetValue("URL Protocol") is null) return false;
                     }
+                    // With the rights a click in Windows' notification center gives it: a BrimDeck run as administrator has the
+                    // desktop's shell open the link (ShellLaunch), so that what the link starts does not run as administrator too.
+                    if (HelperRights.Elevated) return ShellLaunch.Start(uri, "", "");
                     using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true })) { }
                     return true;
                 case ToastActivationKind.PackageLaunch when plan.Arguments is { } arguments:

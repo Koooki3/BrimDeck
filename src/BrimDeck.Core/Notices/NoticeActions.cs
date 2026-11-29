@@ -1,8 +1,9 @@
 namespace BrimDeck.Core.Notices;
 
 // Which of a notice's buttons show on the collapsed island. BrimDeck decides this by how the panel opens, not by the notice's
-// level, and there is no setting for it (dev-docs/brim-cli.md): where the pointer resting on the island opens the panel at once,
-// a button there could not be reached before the panel covers it, and the notices page has the buttons anyway.
+// level (dev-docs/brim-cli.md): where the pointer resting on the island opens the panel at once, a button there could not be
+// reached before the panel covers it, and the notices page has the buttons anyway. DeckSettings.NoticeHoverStays keeps the
+// panel closed while a notice shows, so that its buttons can be reached however short the delay.
 public static class NoticeActions
 {
     // With the panel opening on hover, the delay from which the island shows buttons, in milliseconds: time enough to reach one.
@@ -15,10 +16,14 @@ public static class NoticeActions
     // A button's label at most, in DIPs before the island's scale; a longer one ends in an ellipsis.
     public const double LabelRoom = 96;
 
-    // Whether the island shows buttons at all: the panel opens on a click, or on hover after a delay long enough; never on the
-    // indicator, which has no room, nor for a notice that only takes a part's place.
-    public static bool OnIsland(bool clickToExpand, int openDelayMs, IslandForm form, bool inPart)
-        => form != IslandForm.Line && !inPart && (clickToExpand || openDelayMs >= HoverDelayForButtons);
+    // Whether the island shows buttons at all: the panel opens on a click, or on hover after a delay long enough, or hovering a
+    // notice does not open it (DeckSettings.NoticeHoverStays); never on the indicator, which has no room, nor for a notice that
+    // only takes a part's place.
+    public static bool OnIsland(bool clickToExpand, int openDelayMs, IslandForm form, bool inPart, bool hoverStays = false)
+        => form != IslandForm.Line && !inPart && (clickToExpand || hoverStays || openDelayMs >= HoverDelayForButtons);
+
+    // Whether resting on a notice leaves the panel closed: the switch is on and the notice can show its buttons there.
+    public static bool HoverStays(bool hoverStays, IslandForm form, bool inPart) => hoverStays && form != IslandForm.Line && !inPart;
 
     // Sender: one of the notice's own (Action). CopyCode and OpenApp: BrimDeck's own, for a verification code it recognized and
     // for a source application it can open.

@@ -101,6 +101,40 @@ internal sealed class NoticeHead : Panel
     }
 }
 
+// A few pieces side by side on one line, whose last piece is left out whole when the line is too narrow for it, rather than cut:
+// the turns' header ("‹ 4 轮 合计 37 分钟 · 距第一轮开始 1 小时 22 分钟") drops the time since the first turn in a narrow panel.
+internal sealed class DroppingLine : Panel
+{
+    private bool _drop;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        var open = new Size(double.PositiveInfinity, available.Height);
+        double width = 0, height = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            child.Measure(open);
+            width += child.DesiredSize.Width; height = Math.Max(height, child.DesiredSize.Height);
+        }
+        _drop = InternalChildren.Count > 1 && width > available.Width;
+        if (_drop) width -= InternalChildren[^1].DesiredSize.Width;
+        return new Size(Math.Min(width, available.Width), height);
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        double x = 0;
+        for (int i = 0; i < InternalChildren.Count; i++)
+        {
+            var child = InternalChildren[i];
+            if (_drop && i == InternalChildren.Count - 1) { child.Arrange(new Rect(0, 0, 0, 0)); break; }
+            child.Arrange(new Rect(x, 0, child.DesiredSize.Width, final.Height));
+            x += child.DesiredSize.Width;
+        }
+        return final;
+    }
+}
+
 // One line of text that ends in "…" where it is cut, measured for a panel whose width keeps changing. WPF lays out a TextBlock
 // that trims its text again for every new width it is given, which costs 50 to 550 µs a line, against about 2 µs for one measured
 // at a width it was measured at before (ReadmeMedia notice-resize, 2026-11-24). Dragging the panel's edges gave each of the notices

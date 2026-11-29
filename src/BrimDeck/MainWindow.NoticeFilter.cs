@@ -41,7 +41,7 @@ public partial class MainWindow
 
     // The families the filter offers now (none: no filter).
     private IReadOnlyList<NoticeFamily> ShownFamilies(NoticeCenter center)
-        => NoticeFamilies.Shown(center.Hub.Notices, AgentHookPresence.Present, Settings.MailAccounts.Count > 0);
+        => NoticeFamilies.Shown(center.Hub.Notices, AgentHookPresence.Present || _app.Agents?.All.Count > 0, Settings.MailAccounts.Count > 0);
 
     // A family the filter no longer offers gives way to "全部".
     private void SettleFamily(NoticeCenter center) => _noticeFamily = NoticeFamilies.Settle(_noticeFamily, ShownFamilies(center));
@@ -53,7 +53,7 @@ public partial class MainWindow
     private void RenderNoticeToolbar(bool opening = false)
     {
         var center = _app.Notices;
-        bool shown = CurrentPage == DeckPage.Notices && center is not null && center.Hub.Notices.Count > 0;
+        bool shown = CurrentPage == DeckPage.Notices && center is not null && (center.Hub.Notices.Count > 0 || _app.Agents?.All.Count > 0);
         if (!shown)
         {
             NoticeToolbar.Visibility = Visibility.Collapsed; NoticeSearchButton.Visibility = Visibility.Collapsed;

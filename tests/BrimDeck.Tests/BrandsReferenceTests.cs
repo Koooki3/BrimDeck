@@ -135,7 +135,7 @@ static class BrandsReferenceTests
             && Dongles.AtkKeyboardBattery(Pad(64, 0x04, 0x00, 0x00, 0xFF, 0x06)) is null);
         check("Inphic FA65: its web table's models (71, 90, 76 to 79) on events 40 and 41, named by the model",
             Pushes.Battery(Pushes.Kind.InphicZhen, [0x03, 0x71, 0x40, 0x00, 0x50]) == new BatteryRead(80)
-            && Pushes.Battery(Pushes.Kind.InphicZhen, [0x03, 0x76, 0x41, 0x03, 0x50]) == new BatteryRead(80)
+            && Pushes.Battery(Pushes.Kind.InphicZhen, [0x03, 0x76, 0x41, 0x03, 0x50]) == new BatteryRead(80, true)
             && Pushes.Battery(Pushes.Kind.InphicZhen, [0x03, 0x93, 0x40, 0x00, 0x50]) is null && Pushes.Battery(Pushes.Kind.InphicZhen, [0x03, 0x71, 0x40, 0x00, 0x00]) is null
             && Pushes.Name(Pushes.Kind.InphicZhen, [0x03, 0x71, 0x40, 0x00, 0x50]) == "Inphic IN10 Pro" && Pushes.Name(Pushes.Kind.InphicZhen, null) == "Inphic ZHEN");
         check("Inphic IN10 (older): 03 93 40 on FA65's 0x000A collection is read and named; its states 2 and 3 are none; DELUX's frame unchanged",
@@ -161,12 +161,12 @@ static class BrandsReferenceTests
     // Where BrimDeck's read had no hardware behind it and the reference's differs, the reference's way.
     private static void Evidence(Action<string, bool> check)
     {
-        // The follow-ups to the reference's ways: the NUT75 without charging, VGN's ryMs receivers (all but 1A04 on interface 1, no
+        // The follow-ups to the reference's ways: the NUT75's read, VGN's ryMs receivers (all but 1A04 on interface 1, no
         // check of byte 9), the G3 V2's battery read whatever its online check says, and Razer's 0552 left to its own protocol.
         var nut75 = BrandFamilyTests.Shape(0x0C45, 0xFEF9, 0xFF60, 0x0061, 2, 65, 65, 0, [0x00], null, "NUT75 2.4G");
         var huafenda = new byte[64]; huafenda[0] = 0x55; huafenda[1] = 0x10; huafenda[2] = 0x30; huafenda[25] = 70; huafenda[26] = 1;
-        check("WEIKAV NUT75: its level is read without a charging state (its 0x30 request on any interface)",
-            BrandFamilies.Find(nut75) is { Ways: [{ } nutWay] } && nutWay.Parse(huafenda) == new BatteryRead(70));
+        check("WEIKAV NUT75: its level and charging state read as the other Huafenda receivers' (its 0x30 request on any interface)",
+            BrandFamilies.Find(nut75) is { Ways: [{ } nutWay] } && nutWay.Parse(huafenda) == new BatteryRead(70, true));
         HidShape RyMs(int product, int iface) => BrandFamilyTests.Shape(0x391D, product, 0xFFFF, 2, iface, 0, 0, 65, null, [0x00]);
         var ryms = new byte[65]; ryms[3] = 88; ryms[9] = 1;
         check("VGN ryMs: 1A08 on interface 1 is asked, on interface 2 not; 1A04 on either; 1 at 9 is no longer refused",

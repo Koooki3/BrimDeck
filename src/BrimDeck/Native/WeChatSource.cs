@@ -30,6 +30,8 @@ internal sealed class WeChatSource : IDisposable
     private readonly object _work = new();
     private readonly WeChatReader _reader = new();
     private readonly WeChatWatch _watch = new(Loc.T("微信", "WeChat"));
+    // Used on the UI thread only, as Flashed and what a reading hands over are.
+    private readonly WeChatPlainNotices _plain = new();
     private readonly CancellationTokenSource _stop = new();
     private DateTime _flashAt, _toldAt, _gateTried;
     private int _gatePid;
@@ -58,10 +60,11 @@ internal sealed class WeChatSource : IDisposable
     }
 
     // WeChat's taskbar button flashed. True when the reading takes it from here; false while nothing can be read, and the
-    // caller shows the plain notice at once.
+    // caller shows the plain notice at once. Either way a message the reading finds later takes the plain notice's place.
     public bool Flashed(NoticeInput plain)
     {
-        if (_disposed || State != WeChatState.Reading) return false;
+        if (_disposed) return false;
+        if (State != WeChatState.Reading) { _plain.Told(plain.InstanceKey); return false; }
         _flashAt = DateTime.UtcNow;
         _ = AfterFlashAsync(plain, _flashAt);
         return true;
@@ -79,7 +82,7 @@ internal sealed class WeChatSource : IDisposable
                 if (_toldAt >= at - FlashSpan) return;
             }
             // Nothing in the list told of a message (or the user is in WeChat by now, which the flash filter checks itself).
-            if (!_disposed && !InWeChat()) _received(plain);
+            if (!_disposed && !InWeChat()) { _plain.Told(plain.InstanceKey); _received(plain); }
         }
         catch (OperationCanceledException) { }
     }
@@ -93,14 +96,15 @@ internal sealed class WeChatSource : IDisposable
         try
         {
             bool flashed = DateTime.UtcNow - _flashAt <= FlashSpan;
-            var (state, gate, change) = await Task.Run(() => Step(flashed), _stop.Token);
+            var (state, gate, change, inWeChat) = await Task.Run(() => Step(flashed), _stop.Token);
             if (_disposed) return;
             bool moved = state != State || gate != Gate;
             State = state; Gate = gate;
+            if (inWeChat) _plain.Seen();
             if (change is not null)
             {
                 if (change.Incoming.Count > 0) _toldAt = DateTime.UtcNow;
-                foreach (var input in change.Incoming) _received(input);
+                foreach (var input in change.Incoming) _received(_plain.TakePlace(input));
                 foreach (string key in change.Read) _read(key);
             }
             if (moved) _changed();
@@ -108,31 +112,33 @@ internal sealed class WeChatSource : IDisposable
         finally { _busy.Release(); }
     }
 
-    private (WeChatState, WeChatGateResult, WeChatChange?) Step(bool flashed)
+    // inWeChat: the user is in WeChat's window, where the messages told only as "有新消息" are seen.
+    private (WeChatState, WeChatGateResult, WeChatChange?, bool InWeChat) Step(bool flashed)
     {
         lock (_work)
         {
-            if (_stop.IsCancellationRequested) return (State, Gate, null);
+            if (_stop.IsCancellationRequested) return (State, Gate, null, false);
             try { return Read(flashed); }
             // WeChat or its window went away in the middle of a reading.
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or System.Runtime.InteropServices.COMException or ArgumentException or TimeoutException)
-            { return (WeChatState.NoWeChat, WeChatGateResult.Open, null); }
+            { return (WeChatState.NoWeChat, WeChatGateResult.Open, null, false); }
         }
     }
 
-    private (WeChatState, WeChatGateResult, WeChatChange?) Read(bool flashed)
+    private (WeChatState, WeChatGateResult, WeChatChange?, bool InWeChat) Read(bool flashed)
     {
-        if (WeChatReader.FindMain() is not { } main) { _watch.Forget(); return (WeChatState.NoWeChat, WeChatGateResult.Open, null); }
+        if (WeChatReader.FindMain() is not { } main) { _watch.Forget(); return (WeChatState.NoWeChat, WeChatGateResult.Open, null, false); }
+        bool inWeChat = WeChatReader.InFront(main.Pid);
         if (!WeChatReader.TreeOpen(main.Handle))
         {
             // A WeChat that refused is asked again only after a while, or when it is another WeChat (it was restarted).
-            if (_gatePid == main.Pid && Gate != WeChatGateResult.Open && DateTime.UtcNow - _gateTried < GateRetry) return (WeChatState.Refused, Gate, null);
+            if (_gatePid == main.Pid && Gate != WeChatGateResult.Open && DateTime.UtcNow - _gateTried < GateRetry) return (WeChatState.Refused, Gate, null, inWeChat);
             _gatePid = main.Pid; _gateTried = DateTime.UtcNow;
             var gate = WeChatGate.Open(main.Pid, () => WeChatReader.TreeOpen(main.Handle), _folder);
-            if (gate != WeChatGateResult.Open) return (WeChatState.Refused, gate, null);
+            if (gate != WeChatGateResult.Open) return (WeChatState.Refused, gate, null, inWeChat);
         }
-        if (_reader.Rows(main.Handle) is not { Count: > 0 } rows) return (main.Visible ? WeChatState.NoList : WeChatState.InTray, WeChatGateResult.Open, null);
-        return (WeChatState.Reading, WeChatGateResult.Open, _watch.Observe(rows, flashed, WeChatReader.InFront(main.Pid), DateTime.Now));
+        if (_reader.Rows(main.Handle) is not { Count: > 0 } rows) return (main.Visible ? WeChatState.NoList : WeChatState.InTray, WeChatGateResult.Open, null, inWeChat);
+        return (WeChatState.Reading, WeChatGateResult.Open, _watch.Observe(rows, flashed, inWeChat, DateTime.Now), inWeChat);
     }
 
     // Opens a chat in WeChat's window (the caller brings the window forward first).

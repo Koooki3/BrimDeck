@@ -83,16 +83,17 @@ static class ReferenceMouseTests
 
     private static void Fa6x(Action<string, bool> check)
     {
-        check("FA60 / FA62 passive frames: a level of 0 is none, and the state byte is never charging (02, 03, 80 alike)",
+        check("FA60 / FA62 passive frames: a level of 0 is none; state 02, 03 or 80 charging on the dock, 01 not",
             Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 01 00")) is null && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 85 40 01 00")) is null
-            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 02 50")) == new BatteryRead(80) && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 03 50")) == new BatteryRead(80)
-            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 41 80 50")) == new BatteryRead(80) && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 01 65")) is null);
+            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 02 50")) == new BatteryRead(80, true) && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 03 50")) == new BatteryRead(80, true)
+            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 41 80 50")) == new BatteryRead(80, true) && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 01 50")) == new BatteryRead(80)
+            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 01 65")) is null);
         check("FA60 passive frames: misaka310's X1 frame and the tenths models as before",
             Pushes.Battery(Pushes.Kind.Beken, Bytes("03 B1 40 01 5A")) == new BatteryRead(90)
-            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 10 40 03 09")) == new BatteryRead(90, Accuracy: BatteryAccuracy.Steps)
-            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 85 40 02 0A")) == new BatteryRead(100, Accuracy: BatteryAccuracy.Steps));
-        check("FA65 Inphic frames: the level 1 to 100, no charging from the state; DELUX (0x30) and the older IN10 (0x93) unchanged",
-            Pushes.Battery(Pushes.Kind.InphicZhen, Bytes("03 76 41 03 54")) == new BatteryRead(84) && Pushes.Battery(Pushes.Kind.InphicZhen, Bytes("03 71 40 02 54")) == new BatteryRead(84)
+            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 10 40 03 09")) == new BatteryRead(90, true, BatteryAccuracy.Steps)
+            && Pushes.Battery(Pushes.Kind.Beken, Bytes("03 85 40 02 0A")) == new BatteryRead(100, true, BatteryAccuracy.Steps));
+        check("FA65 Inphic frames: the level 1 to 100, 03 charging; DELUX (0x30) and the older IN10 (0x93) unchanged",
+            Pushes.Battery(Pushes.Kind.InphicZhen, Bytes("03 76 41 03 54")) == new BatteryRead(84, true) && Pushes.Battery(Pushes.Kind.InphicZhen, Bytes("03 71 40 02 54")) == new BatteryRead(84)
             && Pushes.Battery(Pushes.Kind.InphicZhen, Bytes("03 76 41 01 00")) is null
             && Pushes.Battery(Pushes.Kind.Delux, Bytes("03 30 40 03 59")) == new BatteryRead(89, true) && Pushes.Battery(Pushes.Kind.Delux, Bytes("03 30 40 02 59")) == new BatteryRead(100)
             && Pushes.Battery(Pushes.Kind.Delux, Bytes("03 93 40 01 50")) == new BatteryRead(80) && Pushes.Battery(Pushes.Kind.Delux, Bytes("03 93 40 03 50")) is null);
@@ -116,7 +117,7 @@ static class ReferenceMouseTests
             && Dongles.AtkNanoInput(64, new HashSet<byte> { 0x08, 0x09 }) is null && Dongles.AtkNanoInput(64, new HashSet<byte>()) is null
             && Dongles.AtkNanoInput(7, new HashSet<byte> { 0x08 }) is null && Dongles.AtkNanoInput(65, new HashSet<byte> { 0x08 }) is null
             && Dongles.BitMouseRequest(0x07, 1)[..8].SequenceEqual(new byte[] { 0x08, 0x7D, 0x72, 0x02, 0x00, 0x01, 0x07, 0x01 }));
-        check("ATK NANO: status 0, command 07 and a fitting data length; no 0x72 marker needed; charging unknown; the old marker still read",
+        check("ATK NANO: status 0, command 07 and a fitting data length; no 0x72 marker needed; the old marker still read",
             Dongles.AtkNanoBattery(Pad(64, 0x08, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 77), 0x08) == new BatteryRead(77)
             && Dongles.AtkNanoBattery(Pad(64, 0x08, 0x72, 0x00, 0x00, 0x01, 0x07, 0x03, 0, 0x10, 0x0F), 0x08) == new BatteryRead(0)
             && Dongles.AtkNanoBattery(Pad(64, 0x05, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 77), 0x05) == new BatteryRead(77)
@@ -130,6 +131,11 @@ static class ReferenceMouseTests
             && Dongles.AtkNanoBattery(Pad(65, 0x08, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 77), 0x08) is null
             && Dongles.BitMouseBattery(Pad(64, 0x08, 0x72, 0x00, 0x00, 0x01, 0x07, 0x02, 77, 0x10, 0x0F)) == new BatteryRead(77)
             && Dongles.BitMouseBattery(Pad(64, 0x08, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 77, 0x10, 0x0F)) is null);
+        check("ATK NANO: charging asked with command 0F, 1 at 6 charging, in the same layout; another command or id is none",
+            Dongles.AtkNanoCharging(Pad(64, 0x08, 0x00, 0x00, 0x00, 0x01, 0x0F, 0x01, 1), 0x08) == true
+            && Dongles.AtkNanoCharging(Pad(64, 0x08, 0x72, 0x00, 0x00, 0x01, 0x0F, 0x01, 0), 0x08) == false
+            && Dongles.AtkNanoCharging(Pad(64, 0x08, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 1), 0x08) is null
+            && Dongles.AtkNanoCharging(Pad(64, 0x08, 0x00, 0x00, 0x00, 0x01, 0x0F, 0x01, 1), 0x05) is null);
     }
 
     private static void Asus(Action<string, bool> check)
@@ -159,10 +165,10 @@ static class ReferenceMouseTests
 
     private static void XInput(Action<string, bool> check)
     {
-        check("XInput: alkaline and NiMH levels as 5, 30, 65 and 100 %; wired and unknown no level and charging unknown; disconnected nothing",
+        check("XInput: alkaline and NiMH levels as 5, 30, 65 and 100 %; wired charging without a level; unknown no level; disconnected nothing",
             XInputBattery.Battery(0x02, 0) == new BatteryRead(5, Accuracy: BatteryAccuracy.Steps) && XInputBattery.Battery(0x03, 1) == new BatteryRead(30, Accuracy: BatteryAccuracy.Steps)
             && XInputBattery.Battery(0x02, 2) == new BatteryRead(65, Accuracy: BatteryAccuracy.Steps) && XInputBattery.Battery(0x03, 3) == new BatteryRead(100, Accuracy: BatteryAccuracy.Steps)
-            && XInputBattery.Battery(0x01, 3) == new BatteryRead(null) && XInputBattery.Battery(0x01, 0) is { Percent: null, Charging: false }
+            && XInputBattery.Battery(0x01, 3) == new BatteryRead(null, Charging: true) && XInputBattery.Battery(0x01, 0) is { Percent: null, Charging: true }
             && XInputBattery.Battery(0xFF, 2) == new BatteryRead(null) && XInputBattery.Battery(0x04, 2) == new BatteryRead(null)
             && XInputBattery.Battery(0x02, 4) == new BatteryRead(null) && XInputBattery.Battery(0x00, 3) is null);
     }

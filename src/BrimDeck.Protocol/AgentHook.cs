@@ -13,8 +13,9 @@ public static class AgentHookFormats
     // OpenCode's BrimDeck plugin hands its events over in Claude Code's words and posts back what the hook prints, which is in
     // OpenCode's own: {"reply":"once|always|reject"} for an approval, {"answers":[["label", ...], ...]} for questions.
     public const string OpenCode = "opencode";
-    // CodeBuddy Code (inside WorkBuddy): Claude Code's input and its approval decision, but a hook can neither add an "always
-    // allow" rule nor answer a question (the question's hook runs only after the user answered in the app).
+    // CodeBuddy Code (inside WorkBuddy and WorkBuddy AI): Claude Code's input and its approval decision, but a hook can neither
+    // add an "always allow" rule nor answer a question (the question's hook runs only after the user answered in the app). While
+    // its question shows, WorkBuddy AI sends a Notification (permission_prompt, "needs your permission to use AskUserQuestion").
     public const string CodeBuddy = "codebuddy";
     // Kimi Code: Claude Code's field names, but its hooks decide nothing. An approval and a question show in Kimi Code at once,
     // so the hook only tells BrimDeck, and PermissionResult says when the approval was answered there.
@@ -185,10 +186,15 @@ public static class AgentHook
                     // OpenCode 2.x asks a question as a form, which its plugin can tell of but not answer.
                     "ask_user_question" when format == AgentHookFormats.OpenCode
                         => scope.Told(AgentSessionStates.Question, Text(input, "title") ?? T("需要你选择", "Needs your choice"), Text(input, "message"), null),
+                    // CodeBuddy Code (WorkBuddy AI) tells of its question while it shows, in words that name the tool only; it is
+                    // answered in the app, and the question's PostToolUse closes the notice. An approval comes with
+                    // PermissionRequest, so no other prompt it tells of is shown.
+                    "permission_prompt" when format == AgentHookFormats.CodeBuddy && Text(input, "message")?.EndsWith(" " + QuestionTool, StringComparison.Ordinal) == true
+                        => scope.Told(AgentSessionStates.Question, T("需要你选择", "Needs your choice"), null, null),
                     _ => new()
                 };
             case "permissionrequest" when format != AgentHookFormats.Cursor:
-                if (tool != QuestionTool) return Approval(scope, input, tool ?? "", args);
+                if (tool != QuestionTool) return BypassedAsk(scope, input) ? new() : Approval(scope, input, tool ?? "", args);
                 // The Qoder IDE shows its question only once this hook returned, and how it would read answers is not known: the
                 // island tells of the question, and the IDE asks it at once.
                 if (scope.Ide) return scope.Told(AgentSessionStates.Question, Header(args) ?? T("需要你选择", "Needs your choice"), FirstQuestion(args), null, Stamp(tool, args));
@@ -204,6 +210,13 @@ public static class AgentHook
             default: return new();
         }
     }
+
+    // Claude Code skipping its permission prompts (bypassPermissions) still asks for a removal its safety check flags. The Claude
+    // desktop app shows no prompt for it and refuses it once the hooks returned without a decision; while one waits, the session
+    // stops with nothing in its window (seen in the app 2.1.330, 2026-11-29). Such a request is left to Claude Code at once, as
+    // without the hook. Auto mode refuses such a removal without waiting for the hook (seen the same day).
+    private static bool BypassedAsk(Scope scope, JsonElement input)
+        => scope.Format == AgentHookFormats.Claude && scope.Id == "claude" && Text(input, "permission_mode") == "bypassPermissions";
 
     // What Antigravity reads from a hook that decides nothing: an empty object, and for Stop a decision that lets the loop end.
     // Before a tool runs it reads a decision; with nothing printed it goes on as it would without the hook (seen in its app),

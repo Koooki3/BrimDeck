@@ -189,5 +189,15 @@ internal static class WeChatTests
         gone.Forget();
         check("WeChat watch: after WeChat went away the next reading is only remembered", gone.Observe([R("小林", 3, "在吗")], false, false, at.AddSeconds(2)).Incoming.Count == 0
             && gone.Observe([R("小林", 4, "在")], false, false, at.AddSeconds(4)).Incoming.Count == 1);
+
+        // A plain "有新消息" told while the chat was out of view, then the message read once the list is back at its top.
+        NoticeInput Message(string chat) => new() { Origin = NoticeOrigin.Windows, AppKey = WeChatRows.AppKey, AppName = "微信", InstanceKey = WeChatRows.KeyPrefix + chat, Title = chat, Body = "在吗" };
+        var plain = new WeChatPlainNotices();
+        check("WeChat plain notices: without one a message stands alone", plain.TakePlace(Message("小林")).Replaces is null);
+        plain.Told("flash:1"); plain.Told("flash:1"); plain.Told("flash:2");
+        check("WeChat plain notices: messages take their places oldest first, each once",
+            plain.TakePlace(Message("小林")).Replaces == "flash:1" && plain.TakePlace(Message("老王")).Replaces == "flash:2" && plain.TakePlace(Message("群")).Replaces is null);
+        plain.Told("flash:3"); plain.Seen();
+        check("WeChat plain notices: once the user was in WeChat nothing takes their places", plain.TakePlace(Message("小林")).Replaces is null);
     }
 }

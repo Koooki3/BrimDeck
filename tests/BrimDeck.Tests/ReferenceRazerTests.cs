@@ -20,10 +20,6 @@ static class ReferenceRazerTests
             Razer.Find(0x0095) is null && !Razer.Unlisted(0x0095, "Razer Orochi V2 Wireless")
             && Razer.Find(0x0094) is { Transaction: 0x1F } && Razer.Find(0x00E0) is { Transaction: 0x1F });
 
-        check("Razer: every catalog model is asked the charging state but the Viper V4 Pro (00E5, 00E6)",
-            Razer.Catalog.All(model => Razer.AsksCharging(model) == model.Product is not (0x00E5 or 0x00E6))
-            && Razer.Catalog.Count(model => !Razer.AsksCharging(model)) == 2
-            && Razer.Find(0x0557) is { } blackShark && Razer.AsksCharging(blackShark) && Razer.Find(0x027B) is { } proType && Razer.AsksCharging(proType));
         check("Razer: the charging request (0x07 0x84) and its checksum",
             Razer.Request(0x1F, Razer.ChargingState) is var charge && charge[1] == 0x1F && charge[5] == 0x02 && charge[6] == 0x07 && charge[7] == 0x84 && charge[88] == 0x81);
 
@@ -44,6 +40,9 @@ static class ReferenceRazerTests
             && Razer.ViperV4Level(With(v4, 1, Razer.Busy)) is null && Razer.ViperV4Level(With(v4, 1, Razer.NoResponse)) is null
             && Razer.ViperV4Level(With(v4, 2, 0x3F)) is null && Razer.ViperV4Level(With(v4, 6, 0x03)) is null
             && Razer.ViperV4Level(With(v4, 8, 0x84)) is null && Razer.ViperV4Level(With(v4, 0, 0x01)) is null && Razer.ViperV4Level(v4[..90]) is null);
+        check("Razer Viper V4 Pro: the charging answer (command 0x84) is read the same way, the state at 10 not 0 charging; a battery answer or another status is none",
+            Razer.ViperV4Charging(With(With(v4, 8, 0x84), 10, 0x01)) == true && Razer.ViperV4Charging(With(With(v4, 8, 0x84), 10, 0x00)) == false
+            && Razer.ViperV4Charging(v4) is null && Razer.ViperV4Charging(With(With(v4, 8, 0x84), 1, Razer.Busy)) is null);
 
         check("Razer, not in the catalog: each of the names' words is enough, in any case",
             Razer.UnlistedWords.All(word => Razer.Unlisted(0x0FFE, "Razer " + word.ToUpperInvariant() + " Thing"))

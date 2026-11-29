@@ -12,19 +12,22 @@ internal sealed partial class NoticeCenter
 {
     private WeChatSource? _wechat;
     private CallWindowWatch? _wechatCalls;
+    // Whether its calls show ("提示来电"); off, the windows are still watched (OnFlash) but nothing is shown.
+    private bool _wechatCallsShown = true;
 
     // What the reading of WeChat's chat list is doing, for the settings page and the notices page; Off while it is not chosen.
     public WeChatState WeChatState => _wechat?.State ?? WeChatState.Off;
     public WeChatGateResult WeChatRefusal => _wechat?.Gate ?? WeChatGateResult.Open;
 
-    private void ApplyWeChat(bool read)
+    private void ApplyWeChat(bool read, bool calls = true)
     {
+        _wechatCallsShown = calls;
         string folder = _app.Store.DirectoryPath;
         if (read)
         {
             _wechat ??= new WeChatSource(_dispatcher, folder, input => { if (_enabled && !_disposed) Receive(WithIcon(input)); },
                 key => { if (!_disposed) Hub.SourceRemoved(key); }, () => { if (!_disposed) Changed?.Invoke(); });
-            _wechatCalls ??= new CallWindowWatch(CallWindowWatch.WeChat, input => { if (_enabled && !_disposed) Receive(WithIcon(input)); },
+            _wechatCalls ??= new CallWindowWatch(CallWindowWatch.WeChat, input => { if (_enabled && !_disposed && _wechatCallsShown) Receive(WithIcon(input)); },
                 key => { if (!_disposed) Hub.SourceRemoved(key); });
             return;
         }

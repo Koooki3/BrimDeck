@@ -215,6 +215,77 @@ static class BrandsMouseTests
         check("AULA: 0B 81; 0A 81 with 1 at 17 and 40 at 18 reads 64 % charging; 0 %, the request read back and another report are none",
             AulaMice.L9Request().SequenceEqual(new byte[] { 0x0B, 0x81 }) && AulaMice.L9(charging) == new BatteryRead(64, true)
             && AulaMice.L9(empty) is null && AulaMice.L9(Pad(32, 0x0B, 0x81)) is null && AulaMice.L9(Pad(32, 0x0A, 0x85)) is null);
+
+        // A HUB 3.0: every 38A6 mouse on 0xFFA8 / 2, cable or receiver; the receivers asked which mouse is behind them.
+        var x5Receiver = Shape(0x38A6, 0x28F9, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "AULA Receiver");
+        var x5Cable = Shape(0x38A6, 0x2F08, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "AULA-X5 Ultra");
+        check("AULA: any 38A6 mouse's 0xFFA8 / 2 collection takes the status read: the X5 Ultra's receiver 28F9 and cable 2F08, an id the driver does not list",
+            Named(x5Receiver, "AULA mouse", "aula.l9") && Named(x5Cable, "AULA mouse", "aula.l9")
+            && Named(Shape(0x38A6, 0x2F40, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "AULA-X10"), "AULA mouse", "aula.l9"));
+        check("AULA: an update-mode id (the X5 Ultra's 2F09, the receiver's 28FA, 2F1B after 2F1A) or a product that names a boot loader is never asked",
+            Untaken(x5Cable with { Product = 0x2F09 }) && Untaken(x5Receiver with { Product = 0x28FA }) && Untaken(x5Receiver with { Product = 0x2F1B })
+            && Untaken(Shape(0x38A6, 0x2F40, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "AULA Bootloader")));
+        var family = BrandFamilies.Find(x5Receiver)!.Value.Family;
+        check("AULA: a shared receiver (28F9, 28FD, 2EE4, 2F04, 2F1A, or an unlisted id named a receiver) asks 0B A0 00 once its level came; a cable and the SC800 Max's receiver do not",
+            Way(x5Receiver, "aula.l9").Identify is { } ask && ask.SequenceEqual(new byte[] { 0x0B, 0xA0, 0x00 }) && Way(x5Receiver, "aula.l9").Identity is not null
+            && new[] { 0x28FD, 0x2EE4, 0x2F04, 0x2F1A }.All(p => Way(x5Receiver with { Product = p }, "aula.l9").Identify is not null)
+            && Way(Shape(0x38A6, 0x2F40, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "AULA 8K Dongle"), "aula.l9").Identify is not null
+            && Way(x5Cable, "aula.l9").Identify is null && Way(x5Receiver with { Product = 0x28E9 }, "aula.l9").Identify is null);
+        check("AULA: names: a listed cable by the driver's model, an unlisted one by its product string, a shared receiver as an AULA mouse until it is asked, the L9 Ultra's and SC800 Max's receivers by their model",
+            family.DisplayName(x5Cable) == "AULA X5 Ultra" && family.DisplayName(x5Cable with { Product = 0x2F40 }) is null && family.DisplayName(x5Receiver) == "AULA Mouse"
+            && family.DisplayName(x5Receiver with { Product = 0x28FD }) == "AULA L9 Ultra" && family.DisplayName(x5Receiver with { Product = 0x28E9 }) == "AULA SC800 Max"
+            && family.DisplayName(Shape(0x258A, 0x0138, 0xFF02, 0x02, feature: 520, featureIds: [0x09])) == "AULA SC380 Pro");
+        var named = Pad(32, 0x0A, 0xA0, 0x00, 0x00, 0xA6, 0x38, 0x08, 0x2F);
+        check("AULA: the answer 0A A0 .. 00 with 38A6 and 2F08 (little-endian at 4 and 6) names the X5 Ultra, 2F0C the L5 Ultra and 2F1E the L9 Ultra+; an id not listed names none (asked no more); a failed status, another command, a short report, the request read back, zeros, another vendor or product 0 is no answer",
+            AulaMice.MouseModel(named) == "AULA X5 Ultra" && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x00, 0xA6, 0x38, 0x0C, 0x2F)) == "AULA L5 Ultra"
+            && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x00, 0xA6, 0x38, 0x1E, 0x2F)) == "AULA L9 Ultra+"
+            && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x00, 0xA6, 0x38, 0x40, 0x2F)) == ""
+            && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x01, 0xA6, 0x38, 0x08, 0x2F)) is null && AulaMice.MouseModel(Pad(32, 0x0A, 0x81, 0x00, 0x00, 0xA6, 0x38, 0x08, 0x2F)) is null
+            && AulaMice.MouseModel([0x0A, 0xA0, 0x00, 0x00]) is null
+            && AulaMice.MouseModel(Pad(32, 0x0B, 0xA0, 0x00)) is null && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x00)) is null
+            && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x00, 0x86, 0x1A, 0xBA, 0x00)) is null && AulaMice.MouseModel(Pad(32, 0x0A, 0xA0, 0x00, 0x00, 0xA6, 0x38, 0x00, 0x00)) is null);
+        check("AULA: a receiver asleep while the mouse on its cable reads is left out (28F9 with 2F08, 28FD with 28FB and 2F1E, 2EE4 with 2EE2); every listed model's cable is a distinct id",
+            Dongles.Twins.Contains(("38A6:28F9", "38A6:2F08")) && Dongles.Twins.Contains(("38A6:28FD", "38A6:28FB")) && Dongles.Twins.Contains(("38A6:28FD", "38A6:2F1E"))
+            && Dongles.Twins.Contains(("38A6:2EE4", "38A6:2EE2")) && AulaMice.Models.Select(m => m.Cable).Distinct().Count() == AulaMice.Models.Length
+            && !AulaMice.Models.Any(m => AulaMice.BootIds.Contains(m.Cable) || AulaMice.BootIds.Contains(m.Receiver)));
+
+        var v3 = Shape(0x384C, 0x1258, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "V3 Ultra B");
+        var wch = Shape(0x1A86, 0x00BB, 0xFFA8, 0x02, input: 64, output: 64, outputIds: [0x0B], name: "6011 Receiver");
+        check("AULA: A HUB's other hx mice take the same read with their product string (V3 Ultra B on 384C:1258 and 2262, the 6011 on WCH's 1A86:00BB and 00BA), named by it and not asked which mouse; another name on those ids is not asked",
+            Named(v3, "AULA mouse", "aula.l9") && Named(v3 with { Product = 0x2262 }, "AULA mouse", "aula.l9") && Named(wch, "AULA mouse", "aula.l9")
+            && Named(wch with { Product = 0x00BA, Name = "6011 Mouse" }, "AULA mouse", "aula.l9")
+            && Way(wch, "aula.l9").Identify is null && family.DisplayName(wch) is null && family.DisplayName(v3) is null
+            && Untaken(wch with { Name = "USB Receiver" }) && Untaken(v3 with { Name = "Gaming Mouse" }));
+
+        var v9 = Shape(0x320F, 0x22BA, 0xFF1C, 0x92, iface: 1, input: 64, output: 64, outputIds: [0x04], name: "AULA-V9Pro+");
+        check("AULA vision: the V9Pro+ on 22BA keeps its measured read; the receiver's other names, the 8K dongle 22A0 and the cables 22B6 to 22B8 take A HUB's request (18 on a receiver, 38 on a cable); a name that is not AULA's or another 320F id is not asked",
+            Named(v9, "AULA V9Pro+", "aula.v9proplus")
+            && Named(v9 with { Name = "AULA-X9Pro" }, "AULA vision mouse", "aula.vision") && Way(v9 with { Name = "AULA-X9Pro" }, "aula.vision").Request.SequenceEqual(Report04Status.VisionRequest(false))
+            && Named(v9 with { Product = 0x22A0, Name = "AULA-8K Dongle" }, "AULA vision mouse", "aula.vision")
+            && new[] { 0x22B6, 0x22B7, 0x22B8 }.All(p => Way(v9 with { Product = p, Name = "AULA-V9Ultra" }, "aula.vision").Request.SequenceEqual(Report04Status.VisionRequest(true)))
+            && Report04Status.VisionRequest(true).AsSpan(0, 6).SequenceEqual(Hex("04 00 00 1A 38 00")) && Report04Status.VisionRequest(false).AsSpan(0, 6).SequenceEqual(Hex("04 00 00 1A 18 00"))
+            && Untaken(v9 with { Name = "VGN F1" }) && Untaken(v9 with { Product = 0x22BB, Name = "AULA-V9" }));
+        var vision = BrandFamilies.Find(v9 with { Name = "AULA-X9Pro" })!.Value.Family;
+        check("AULA vision: named from the product string (AULA-X9Pro as AULA X9Pro); the 8K dongle as an AULA mouse; the level at 8 whatever is at 4, 1 at 9 charging and another value there not dropping it; 0 % is none",
+            vision.DisplayName(v9 with { Name = "AULA-X9Pro" }) == "AULA X9Pro" && vision.DisplayName(v9 with { Product = 0x22A0, Name = "AULA-8K Dongle" }) == "AULA Mouse"
+            && Report04Status.Vision(Pad(64, 0x04, 0x00, 0x00, 0x1A, 0x18, 0, 0, 0, 0x4B, 0x00)) == new BatteryRead(75)
+            && Report04Status.Vision(Pad(64, 0x04, 0x00, 0x00, 0x1A, 0x38, 0, 0, 0, 0x4B, 0x01)) == new BatteryRead(75, true)
+            && Report04Status.Vision(Pad(64, 0x04, 0x00, 0x00, 0x1A, 0x38, 0, 0, 0, 0x4B, 0x05)) == new BatteryRead(75)
+            && Report04Status.Vision(Pad(64, 0x04, 0x00, 0x00, 0x1A, 0x38, 0, 0, 0, 0x00, 0x00)) is null
+            && Way(v9 with { Name = "AULA-X9Pro" }, "aula.vision").Parse == Report04Status.Vision);
+
+        var neos = Shape(0x6D66, 0x8572, 0xFF60, 0x61, input: 33, output: 33, outputIds: [0x00], name: "AULA-Neos75 dongle");
+        check("AULA Neos75: its dongle and its cable (1EA7:4884 named AULA-Neos75 only) on VIA's raw collection take 51 16 with the CRC-16/CCITT-FALSE at 6 and 7 (B5 38); another name on 1EA7 is not asked",
+            Named(neos, "AULA Neos75", "aula.neos75") && Named(neos with { Vendor = 0x1EA7, Product = 0x4884, Name = "AULA-Neos75" }, "AULA Neos75", "aula.neos75")
+            && Untaken(neos with { Vendor = 0x1EA7, Product = 0x4884, Name = "USB Keyboard" })
+            && AulaMice.Neos75Request().SequenceEqual(Pad(33, 0x00, 0x51, 0x16, 0x00, 0x00, 0x00, 0x00, 0xB5, 0x38)) && AulaMice.Crc16("123456789"u8) == 0x29B1);
+        check("AULA Neos75: 51 16 00 .. with 50 at 8 and 1 at 9 reads 80 % charging; a failed status, 0 %, another command and no data (0 at 5) are none; the dongle with another name is not asked",
+            AulaMice.Neos75(Pad(32, 0x51, 0x16, 0x00, 0, 0, 0x01, 0, 0, 0x50, 0x01)) == new BatteryRead(80, true)
+            && AulaMice.Neos75(Pad(32, 0x51, 0x16, 0x00, 0, 0, 0x01, 0, 0, 0x50, 0x00)) == new BatteryRead(80)
+            && AulaMice.Neos75(Pad(32, 0x51, 0x16, 0x01, 0, 0, 0x01, 0, 0, 0x50)) is null && AulaMice.Neos75(Pad(32, 0x51, 0x16, 0x00)) is null
+            && AulaMice.Neos75(Pad(32, 0x51, 0x15, 0x00, 0, 0, 0x01, 0, 0, 0x50)) is null
+            && AulaMice.Neos75(Pad(32, 0x51, 0x16, 0x00, 0, 0, 0x00, 0, 0, 0x50)) is null
+            && Untaken(neos with { Name = "USB Keyboard" }));
     }
 
     private static void Thunderobot(Action<string, bool> check)

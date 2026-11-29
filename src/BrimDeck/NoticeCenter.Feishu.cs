@@ -11,17 +11,20 @@ internal sealed partial class NoticeCenter
 {
     private FeishuWatch? _feishu;
     private CallWindowWatch? _feishuCalls;
+    // Whether its calls show ("提示来电"); off, the windows are still watched (OnFlash) but nothing is shown.
+    private bool _feishuCallsShown = true;
 
     // Whether Feishu's banners are read; null while it is not chosen. False when Windows refused the hook.
     public bool? FeishuReading => _feishu is { } watch ? !watch.Failed : null;
 
-    private void ApplyFeishu(bool read)
+    private void ApplyFeishu(bool read, bool calls = true)
     {
+        _feishuCallsShown = calls;
         if (read)
         {
             if (_feishu is not null) return;
             _feishu = new FeishuWatch(_dispatcher, input => { if (_enabled && !_disposed) Receive(WithIcon(input)); });
-            _feishuCalls ??= new CallWindowWatch(CallWindowWatch.Feishu, input => { if (_enabled && !_disposed) Receive(WithIcon(input)); },
+            _feishuCalls ??= new CallWindowWatch(CallWindowWatch.Feishu, input => { if (_enabled && !_disposed && _feishuCallsShown) Receive(WithIcon(input)); },
                 key => { if (!_disposed) Hub.SourceRemoved(key); });
             Changed?.Invoke();
             return;

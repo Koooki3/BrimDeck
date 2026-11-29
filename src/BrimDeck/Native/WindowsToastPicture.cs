@@ -16,9 +16,6 @@ internal static class WindowsToastPicture
 
     private static string Database => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Notifications", "wpndatabase.db");
 
-    // The picture's reference for the notification with this id from this application, or null.
-    public static string? Find(uint id, string appUserModelId) => Payload(id, appUserModelId) is { } payload ? FromToast(payload) : null;
-
     // The application id Windows filed this notification under (its handler's PrimaryId), for a notification whose AppInfo Windows
     // does not give; Windows' notification center names such a sender by this id. Null when the database has no notification
     // with this id, or one that arrived at another time than the one read (created; ArrivalTime is a FILETIME, measured
@@ -33,8 +30,8 @@ internal static class WindowsToastPicture
         return sender;
     }
 
-    // The toast's XML as Windows keeps it, or null. Also read, once, when the user opens the application from the notice and
-    // has chosen to replay the toast's launch string (ToastActivation); nothing is read for it before that.
+    // The toast's XML as Windows keeps it, or null. Read once as the notification arrives (its picture, FromToast, and what a
+    // click on it does, ToastActivation), and again when the user opens the application from the notice.
     public static string? Payload(uint id, string appUserModelId)
     {
         var rows = Sqlite.QueryDatabase(Database,
@@ -42,7 +39,7 @@ internal static class WindowsToastPicture
         return rows is [{ } row, ..] && row[0] is { Length: > 0 } payload ? payload : null;
     }
 
-    // The app logo override if there is one, else the first image of the toast's visual.
+    // The picture's reference in a toast: the app logo override if there is one, else the first image of the toast's visual.
     internal static string? FromToast(string payload)
     {
         try

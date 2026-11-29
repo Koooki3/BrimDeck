@@ -274,6 +274,12 @@ internal static class BrimCliTests
             NoticeActions.OnIsland(clickToExpand: true, 0, IslandForm.Capsule, false) && NoticeActions.OnIsland(false, NoticeActions.HoverDelayForButtons, IslandForm.Notch, false)
             && !NoticeActions.OnIsland(false, 0, IslandForm.Capsule, false) && !NoticeActions.OnIsland(false, NoticeActions.HoverDelayForButtons - 1, IslandForm.Notch, false));
         check("Buttons: never on the indicator, nor for a notice in one part's place", !NoticeActions.OnIsland(true, 0, IslandForm.Line, false) && !NoticeActions.OnIsland(true, 900, IslandForm.Capsule, true));
+        check("Buttons: hovering a notice that leaves the panel closed shows them however short the delay, still not on the indicator or in a part",
+            NoticeActions.OnIsland(false, 0, IslandForm.Capsule, false, hoverStays: true) && !NoticeActions.OnIsland(false, 0, IslandForm.Line, false, hoverStays: true)
+            && !NoticeActions.OnIsland(false, 0, IslandForm.Notch, true, hoverStays: true));
+        check("Hovering a notice leaves the panel closed only with the switch on, on the notch or the capsule, not in a part",
+            NoticeActions.HoverStays(true, IslandForm.Notch, false) && NoticeActions.HoverStays(true, IslandForm.Capsule, false) && !NoticeActions.HoverStays(false, IslandForm.Capsule, false)
+            && !NoticeActions.HoverStays(true, IslandForm.Line, false) && !NoticeActions.HoverStays(true, IslandForm.Capsule, true) && !new DeckSettings().NoticeHoverStays);
         NoticeAction allow = new("allow", "Allow", Primary: true), deny = new("deny", "Deny"), copy = new("c", "Copy", NoticeActionKind.Copy, "x");
         var picked = NoticeActions.Pick([deny, allow, copy], hasCode: true, canOpen: true);
         check("Buttons: the sender's main button first, then its others; at most two on the island", picked is [{ Kind: NoticeActions.ButtonKind.Sender, Action.Key: "allow", Primary: true }, { Action.Key: "deny", Primary: false }]);

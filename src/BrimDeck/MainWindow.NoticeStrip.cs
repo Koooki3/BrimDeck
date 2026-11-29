@@ -43,7 +43,7 @@ public partial class MainWindow
         => count + "|" + string.Join('|', apps.Select(notice => notice.AppKey + "/" + notice.IconRef + (notice.Call ? "/call" + notice.SourcePresent : "")));
 
     // A notice arrived, was seen or went: the collapsed row is built again when the count would show otherwise. While the panel is
-    // open nothing is built; closing it builds the row.
+    // open nothing is built; closing it builds the row (RefreshCompactCounts).
     private void NoticeStripChanged()
     {
         if (_expanded) return;

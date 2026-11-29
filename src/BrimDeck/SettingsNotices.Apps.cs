@@ -118,9 +118,10 @@ public sealed partial class SettingsWindow
 
         FrameworkElement Heading(int column, string title, Func<string> help)
         {
-            // The mark's own box leaves room around it; no more is added between it and the heading.
+            // The mark's own box leaves room around it; no more is added between it and the heading. The room after the mark is
+            // left out of the heading's width, so that the words and the mark, not their box, are centered over the switch.
             var info = HelpIcon(title, help, 12);
-            info.Margin = new Thickness(0);
+            info.Margin = new Thickness(0, 0, -4, 0);
             var heading = new HelpHeading(TextLine(title, 11, TextTertiary), info) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(heading, column);
             return heading;
@@ -160,7 +161,7 @@ public sealed partial class SettingsWindow
         void Flip() { if (!_noticeAppsOpen.Remove(key)) _noticeAppsOpen.Add(key); ShowPage(_page); }
         var title = TextLine(name, 13, receives ? TextPrimary : TextSecondary); title.TextTrimming = TextTrimming.CharacterEllipsis; title.VerticalAlignment = VerticalAlignment.Center; title.ToolTip = name;
         var heading = new DockPanel { LastChildFill = false };
-        var arrow = ChevronButton((common is null ? Loc.T("单独设置样式：", "Own looks: ") : Loc.T("展开：", "Open: ")) + name, Flip);
+        var arrow = ChevronButton((common is null ? Loc.T("提示样式：", "Notice style: ") : Loc.T("展开：", "Open: ")) + name, Flip);
         PointArrow(arrow, open); arrow.Margin = new Thickness(2, 0, 0, 0);
         title.MaxWidth = 200;
         heading.Children.Add(title); heading.Children.Add(arrow);
@@ -178,7 +179,7 @@ public sealed partial class SettingsWindow
             foreach (var line in _noticeStatusLines.ToList()) line();
             if (_noticeAppsOpen.Contains(key)) ShowPage(_page);
         });
-        receive.HorizontalAlignment = HorizontalAlignment.Center;
+        CenterInColumn(receive);
         Grid.SetColumn(receive, 3); row.Children.Add(receive);
         if (windows && key.StartsWith("windows:", StringComparison.Ordinal) && BannerSwitch(center, key["windows:".Length..], name) is { } banner)
         {
@@ -192,7 +193,7 @@ public sealed partial class SettingsWindow
         if (!open) return row;
         var stack = new StackPanel(); stack.Children.Add(row);
         if (common is not null && CommonDetails(center, common, rule) is { } details) stack.Children.Add(details);
-        stack.Children.Add(OwnLooks(key, name, rule));
+        stack.Children.Add(OwnLooks(key, name, known?.IconRef ?? AppBrandIcons.Fallback(key)));
         return stack;
     }
 
@@ -209,7 +210,7 @@ public sealed partial class SettingsWindow
         if (!S.NoticeReceives(key)) return (Joined(Loc.T("已关闭接收", "Receiving is off")), false);
         if (appId.Length > 0 && NoticeTimeSources.ForApp(appId) is { Role: NoticeTimeRole.Clock }) return (Loc.T("闹钟、计时器结束", "Alarms and finished timers"), false);
         if (key.StartsWith("flash:", StringComparison.Ordinal)) return (Loc.T("任务栏图标闪烁时提示“有新消息”", "\"New message\" when its taskbar button flashes"), false);
-        if (rule?.Styles is not null) return (Joined(Loc.T("已单独设置样式", "Has its own looks")), false);
+        if (rule?.Styles is not null) return (Joined(Loc.T("已自定义样式", "Custom style")), false);
         return (last, false);
     }
 

@@ -24,9 +24,9 @@ HID devices that carry the standard battery report are shown too.
 
 | Brand | Coverage |
 | --- | --- |
-| Logitech, MCHOSE, ATK, Endgame Gear, VAXEE, Rapoo, Keychron, Finalmouse | Whole brand |
+| Logitech, MCHOSE, ATK, Endgame Gear, VAXEE, Rapoo, Keychron, Finalmouse, AULA (X5, X6, X7, X9, L5, L9, V3, V5, V9, M9 Pro, SC800, SC880, SC900 V2 and GT series included) | Whole brand |
 | Razer, ASUS ROG, SteelSeries, Corsair, HyperX | Known wireless models |
-| VXE, VGN, Pulsar, LAMZU, G-Wolves, WLmouse, Ninjutso, LINGBAO, NZXT, HECATE, Dareu, Inphic, AJAZZ, Attack Shark, DELUX, Glorious, Darmoshark, EWEADN, AULA, Thunderobot ML903, Metaphyuni Metapanda P1, Scyrox, Cougar, Redragon, Hitscan, iRocks, Vancer, Incott, Ryunix, JD Jingzao JZM5, RIDLAG, Motospeed X6, GravaStar (Mercury series, S1 Pro and R1 included), IQUNIX Q101 | Known models |
+| VXE, VGN, Pulsar, LAMZU, G-Wolves, WLmouse, Ninjutso, LINGBAO, NZXT, HECATE, Dareu, Inphic, AJAZZ, Attack Shark, DELUX, Glorious, Darmoshark, EWEADN, Thunderobot ML903, Metaphyuni Metapanda P1, Scyrox, Cougar, Redragon, Hitscan, iRocks, Vancer, Incott, Ryunix, JD Jingzao JZM5, RIDLAG, Motospeed X6, GravaStar (Mercury series, S1 Pro and R1 included), IQUNIX Q101 | Known models |
 
 **Keyboards**
 
@@ -34,7 +34,7 @@ HID devices that carry the standard battery report are shown too.
 | --- | --- |
 | Logitech (through its receivers or cable) | Whole brand |
 | Razer, ASUS ROG | Known wireless models |
-| MCHOSE (K87S, G87 V2, K99 V3, G75 V2, G98 V3 and K87 V3 included), AULA (F87, F87 Pro, F99, F99 Pro, F75 and F108 Pro included), LINGBAO K98, KZZI (K75, I75, I98 and Z75 included), VGN (V108, V98 Pro V3, V87 V2 and N75 V2 over their cable and 2.4 GHz, V98Pro V4, V87Pro V2, V108Pro, N87 and Neon75 included), VXE V87pro, GravaStar (Mercury K98 Pro, K1 series and V75 Ultra included), WOBKEY (Rainy75 V2, Rainy98), ATK (Z87 Pro, S87, S99, TV88, TV99, TV108, V100, A87 Pro, A98 Pro, A87 Ultra and YOGO 75 included), CHERRY PIXIU75 and MX 2.0S WL Pro, Corsair (K65 PLUS, K57), Alienware Pro, URX Core75, Lofree Flow Lite84, MonsGeek, Akko, Epomaker (some TH series models, the G84 PRO and the HE80 included), AJAZZ AK870, CAROTMAS Mars68, GANSS, EWEADN X87, Teevolution, RK R98Pro V2, other brands' receivers on the same platform as MonsGeek's, and other brands' keyboards on the same platform as GravaStar K1's | Known models |
+| MCHOSE (K87S, G87 V2, K99 V3, G75 V2, G98 V3 and K87 V3 included), AULA (F87, F87 Pro, F87 Pro V2, F99, F99 Pro, F75, F75 HE, F75 V2, F108 Pro, HERO series, MINI 60/68 HE series, NOVA series and Neos75 included), LINGBAO K98, KZZI (K75, I75, I98 and Z75 included), VGN (V108, V98 Pro V3, V87 V2 and N75 V2 over their cable and 2.4 GHz, V98Pro V4, V87Pro V2, V108Pro, N87 and Neon75 included), VXE V87pro, GravaStar (Mercury K98 Pro, K1 series and V75 Ultra included), WOBKEY (Rainy75 V2, Rainy98), ATK (Z87 Pro, S87, S99, TV88, TV99, TV108, V100, A87 Pro, A98 Pro, A87 Ultra and YOGO 75 included), CHERRY PIXIU75 and MX 2.0S WL Pro, Corsair (K65 PLUS, K57), Alienware Pro, URX Core75, Lofree Flow Lite84, MonsGeek, Akko, Epomaker (some TH series models, the G84 PRO and the HE80 included), AJAZZ AK870, CAROTMAS Mars68, GANSS, EWEADN X87, Teevolution, RK R98Pro V2, other brands' receivers on the same platform as MonsGeek's, other brands' keyboards on the same platform as GravaStar K1's, and other brands' wired keyboards on the same platform as AULA HERO's | Known models |
 
 **Headsets**
 
