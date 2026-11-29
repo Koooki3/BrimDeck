@@ -448,30 +448,15 @@ internal sealed class AgentHost
     {
         using (client)
         await using (var stream = new NetworkStream(client))
-        {
-            try
-            {
-                using var idle = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-                idle.CancelAfter(TimeSpan.FromSeconds(30));
-                while (await NoticeFrames.ReadMessageAsync(stream, idle.Token) is { } message)
-                {
-                    NoticeMessage reply;
-                    if (message.Type == NoticeTypes.Status)
-                    {
-                        string state, detail;
-                        lock (_gate) { state = _state; detail = _detail; }
-                        reply = NoticeProtocol.Reply(NoticeResults.Accepted, "agent " + state + (detail.Length > 0 ? " (" + detail + ")" : ""));
-                    }
-                    // brim notify list and remove go to BrimDeck and are answered by their id, as a notice is.
-                    else if (message.Type is not (NoticeTypes.Notify or NoticeTypes.List or NoticeTypes.Remove)) reply = NoticeProtocol.Reply(NoticeResults.Rejected, "unknown-type");
-                    else reply = await RelayAsync(message);
-                    await NoticeFrames.WriteAsync(stream, reply, idle.Token);
-                    // The sender waits for how its notice ends: the connection stays for the result, and nothing more is read.
-                    if (reply.Waiting == true && message.EventId is { } id) { await WaitResultAsync(stream, id, message.TimeoutMs); return; }
-                }
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or SocketException) { }
-        }
+            // brim notify list and remove go to BrimDeck and are answered by their id, as a notice is (WslCliSocket.Relays).
+            await WslCliSocket.ServeAsync(stream, RelayAsync, Status, (id, timeoutMs) => WaitResultAsync(stream, id, timeoutMs), _stop.Token);
+    }
+
+    private string Status()
+    {
+        string state, detail;
+        lock (_gate) { state = _state; detail = _detail; }
+        return "agent " + state + (detail.Length > 0 ? " (" + detail + ")" : "");
     }
 
     // The results still to come for senders that wait, by their message's id.
