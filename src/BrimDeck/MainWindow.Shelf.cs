@@ -1154,7 +1154,7 @@ public partial class MainWindow
     {
         if (_shelfNotice is null)
         {
-            _shelfNotice = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 6, 12, 6), BorderThickness = new Thickness(1), IsHitTestVisible = false,
+            _shelfNotice = new Border { CornerRadius = new CornerRadius(Look.Corner(8)), Padding = new Thickness(12, 6, 12, 6), BorderThickness = new Thickness(1), IsHitTestVisible = false,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 10),
                 Child = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis } };
             Grid.SetRow(_shelfNotice, 1); Panel.SetZIndex(_shelfNotice, 10);
@@ -1162,6 +1162,7 @@ public partial class MainWindow
             _shelfNoticeTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(3) };
             _shelfNoticeTimer.Tick += (_, _) => { _shelfNoticeTimer!.Stop(); _shelfNotice!.Visibility = Visibility.Collapsed; };
         }
+        _shelfNotice.CornerRadius = new CornerRadius(Look.Corner(8));
         _shelfNotice.Background = UI.Brush(Look.Hex("popup")); _shelfNotice.BorderBrush = UI.Brush(Look.Hex("popupBorder"));
         var line = (TextBlock)_shelfNotice.Child; line.Text = text; line.Foreground = UI.Brush(Look.Primary);
         AutomationProperties.SetLiveSetting(_shelfNotice, AutomationLiveSetting.Polite); AutomationProperties.SetName(_shelfNotice, text);

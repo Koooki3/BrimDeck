@@ -480,7 +480,7 @@ public partial class MainWindow
 
     // What the page's frame was built for: the settings (each change replaces them), its size and the theme.
     private (DeckSettings? Settings, int Theme, double Width, double Height) NoticeLayout()
-        => (Settings, PanelTheme.Generation, ContentCanvas.Width, ContentCanvas.Height);
+        => (Settings, Look.Generation, ContentCanvas.Width, ContentCanvas.Height);
 
     // RenderUsage on the notices page (N50-2). Closed, the page is built a while later (PrebuildNotices), or as the panel opens
     // (SetExpanded) with what arrived meanwhile. Open with the page already on screen for the same theme, a data refresh or the minute's tick
@@ -607,9 +607,9 @@ public partial class MainWindow
 
     // Status colors of the design: an incoming call (and a success), a warning, an error (danger); unread dots. All from the theme,
     // which keeps each readable on its surface (PanelThemes.Tokens).
-    private static string CallColor => PanelTheme.Hex("success");
-    private static string WaitColor => PanelTheme.Hex("caution");
-    private static string UnreadColor => UI.Accent;
+    private string CallColor => Look.Hex("success");
+    private string WaitColor => Look.Hex("caution");
+    private string UnreadColor => Look.Accent;
     // A call stays in front for this long after it arrived.
     private static readonly TimeSpan CallFocus = TimeSpan.FromMinutes(2);
     // The notice put in front (by a click in the list, or from the island); the list shows only unread ones; earlier days are listed.
@@ -793,10 +793,10 @@ public partial class MainWindow
         var (status, color) = asSession is not null ? SessionWord(asSession) : StatusOf(notice, center);
         // A dot and the words centred together by the letters as drawn (DotWords).
         if (color is not null) meta.Children.Add(DotWords(status, TextSize.Body, 20, color, color, 6, FontWeights.SemiBold));
-        else meta.Children.Add(UI.Fixed(status, TextSize.Body, 20, UI.Secondary, FontWeights.SemiBold));
+        else meta.Children.Add(UI.Fixed(status, TextSize.Body, 20, Look.Secondary, FontWeights.SemiBold));
         string aside = asSession is not null ? SessionMeta(asSession, now)
             : group.Count > 1 ? Loc.T($"{group.Count} 条合并", $"{group.Count} merged") : NoticeText.OriginName(notice.Origin, notice.Distro);
-        var asideText = UI.Fixed(aside, TextSize.Body, 20, UI.Tertiary); asideText.HorizontalAlignment = HorizontalAlignment.Right;
+        var asideText = UI.Fixed(aside, TextSize.Body, 20, Look.Tertiary); asideText.HorizontalAlignment = HorizontalAlignment.Right;
         meta.Children.Add(asideText);
 
         // The hero: the icon as the cover, the application and when, the title, and where it came from.
@@ -824,18 +824,18 @@ public partial class MainWindow
         // The sender's second line (a project, a branch, a session) stands between the source and the time.
         // A session's approval or question names the session; what it asks ("请求运行命令") is the third line.
         var source = SelectableWords(asSession is not null ? asSession.Name + (asSession.Project.Length > 0 ? " · " + asSession.Project : "")
-            : notice.AppName + (notice.Context.Length > 0 ? " · " + notice.Context : "") + " · " + NoticeText.Relative(notice.ReceivedAt, now), 12, 17, UI.Secondary, line: true);
+            : notice.AppName + (notice.Context.Length > 0 ? " · " + notice.Context : "") + " · " + NoticeText.Relative(notice.ReceivedAt, now), 12, 17, Look.Secondary, line: true);
         who.Children.Add(TrimmedLine(source));
         // A verification code is hidden wherever the notice shows its words, and a screen reader is told so instead of hearing dots.
         var shown = NoticeCodes.Words(notice, Settings.CodesHidden);
-        var title = SelectableWords(asSession?.Shown ?? (shown.Title.Length > 0 ? shown.Title : notice.AppName), 19, 25, UI.Primary, line: true, FontWeights.SemiBold);
+        var title = SelectableWords(asSession?.Shown ?? (shown.Title.Length > 0 ? shown.Title : notice.AppName), 19, 25, Look.Primary, line: true, FontWeights.SemiBold);
         title.Margin = new Thickness(0, 2, 0, 0);
         if (asSession is null && shown.HasCode && notice.Title.Length > 0) AutomationProperties.SetName(title, shown.SpokenTitle);
         who.Children.Add(TrimmedLine(title));
         string context = asSession is not null ? shown.Title
             : NoticeFormOpen(notice) && NoticeText.Summary(shown.Body) is { Length: > 0 } summary ? summary : ShownPresent(notice) ? NoticeText.CategoryName(notice.Category) : Loc.T("来源已关闭这条通知", "Closed at the source");
         Grid? contextLine = null;
-        if (context.Length > 0) { var ctx = SelectableWords(context, 12, 17, UI.Tertiary, line: true); ctx.Margin = new Thickness(0, 2, 0, 0); contextLine = TrimmedLine(ctx); who.Children.Add(contextLine); }
+        if (context.Length > 0) { var ctx = SelectableWords(context, 12, 17, Look.Tertiary, line: true); ctx.Margin = new Thickness(0, 2, 0, 0); contextLine = TrimmedLine(ctx); who.Children.Add(contextLine); }
         // On a narrow column the cover is smaller, and the third line is left out where it does not fit whole: cut, it says too
         // little to keep. The title and the line above it end in "…" (TrimmedLine).
         hero.SizeChanged += (_, e) =>
@@ -871,13 +871,13 @@ public partial class MainWindow
         if (NoticeTimeLine(notice, now) is { } timeLine) { timeLine.FontSize = TextSize.Strong; timeLine.FontWeight = FontWeights.SemiBold; timeLine.Margin = new Thickness(0, 0, 0, 4); words.Children.Add(timeLine); }
         if (notice.Body.Length > 0)
         {
-            var body = SelectableWords(shown.Body, group.Count > 1 ? 14 : 13, group.Count > 1 ? 22 : 21, UI.Primary, line: false);
+            var body = SelectableWords(shown.Body, group.Count > 1 ? 14 : 13, group.Count > 1 ? 22 : 21, Look.Primary, line: false);
             if (shown.HasCode) AutomationProperties.SetName(body, shown.SpokenBody);
             if (group.Count > 1)
             {
                 // Among the messages of a conversation the newest carries its time on the right as the others do.
                 var newest = new DockPanel();
-                var when = UI.Fixed(NoticeText.Relative(notice.ReceivedAt, now), 11, 22, UI.Tertiary);
+                var when = UI.Fixed(NoticeText.Relative(notice.ReceivedAt, now), 11, 22, Look.Tertiary);
                 DockPanel.SetDock(when, System.Windows.Controls.Dock.Right); when.Margin = new Thickness(8, 0, 0, 0); when.VerticalAlignment = VerticalAlignment.Top;
                 newest.Children.Add(when);
                 newest.Children.Add(body);
@@ -892,7 +892,7 @@ public partial class MainWindow
             // The other messages in full, wrapped and selectable like the newest: a chat's messages are put together here, so cutting
             // them to a line would leave the rest of what was said nowhere to read. Up to twenty, the first few at once and the rest
             // from queued passes: built all at once, their text boxes held the panel's opening for well over a frame.
-            words.Children.Add(new Border { Height = 1, Background = UI.Brush(UI.Hairline), Margin = new Thickness(0, 8, 0, 2) });
+            words.Children.Add(new Border { Height = 1, Background = UI.Brush(Look.Hairline), Margin = new Thickness(0, 8, 0, 2) });
             var others = group.Where(n => !ReferenceEquals(n, notice)).Take(20).ToList();
             _wordBatches = new RowBatches<Notice>(others, (_, other) => AddOtherWords(words, other, now),
                 action => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, action), OtherWordsBatch);
@@ -935,10 +935,10 @@ public partial class MainWindow
         var otherWords = NoticeCodes.Words(other, Settings.CodesHidden);
         if (otherWords.Body.Length == 0) return;
         var line = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var when = UI.Fixed(NoticeText.Relative(other.ReceivedAt, now), 11, 20, UI.Tertiary);
+        var when = UI.Fixed(NoticeText.Relative(other.ReceivedAt, now), 11, 20, Look.Tertiary);
         DockPanel.SetDock(when, System.Windows.Controls.Dock.Right); when.Margin = new Thickness(8, 0, 0, 0); when.VerticalAlignment = VerticalAlignment.Top;
         line.Children.Add(when);
-        var text = SelectableWords(otherWords.Body, 13, 20, UI.Secondary, line: false);
+        var text = SelectableWords(otherWords.Body, 13, 20, Look.Secondary, line: false);
         if (otherWords.HasCode) AutomationProperties.SetName(text, otherWords.SpokenBody);
         line.Children.Add(text);
         words.Children.Add(line);
@@ -1047,28 +1047,28 @@ public partial class MainWindow
     private static bool ShownPresent(Notice notice) => notice.SourcePresent || notice.Origin is NoticeOrigin.Test or NoticeOrigin.Internal || NoticeKeys.NeverClosed(notice.InstanceKey);
 
     // The status line's words and its dot's color (null for no dot).
-    private static (string Text, string? Color) StatusOf(Notice notice, NoticeCenter center)
+    private (string Text, string? Color) StatusOf(Notice notice, NoticeCenter center)
     {
         if (notice.Call) return (Loc.T("来电", "Incoming call"), CallColor);
         if (WaitingStatus(notice) is { } waiting) return waiting;
-        if (notice.Category == NoticeCategory.Error) return (NoticeText.CategoryName(notice.Category), PanelTheme.Hex("danger"));
+        if (notice.Category == NoticeCategory.Error) return (NoticeText.CategoryName(notice.Category), Look.Hex("danger"));
         if (notice.Category == NoticeCategory.Warning) return (NoticeText.CategoryName(notice.Category), WaitColor);
         bool latest = center.Hub.Notices.Count > 0 && ReferenceEquals(center.Hub.Notices[0], notice);
         return (latest ? Loc.T("最新", "Latest") : Loc.T("通知", "Notice"), null);
     }
 
-    private static FrameworkElement ProgressTrack(double progress, Color accent)
+    private FrameworkElement ProgressTrack(double progress, Color accent)
     {
         double done = Math.Clamp(progress, 0, 1);
         var row = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
-        var label = UI.Fixed(Loc.T($"{done:P0}", $"{done:P0}"), TextSize.Caption, 16, UI.Tertiary); DockPanel.SetDock(label, System.Windows.Controls.Dock.Right); label.Margin = new Thickness(10, 0, 0, 0);
+        var label = UI.Fixed(Loc.T($"{done:P0}", $"{done:P0}"), TextSize.Caption, 16, Look.Tertiary); DockPanel.SetDock(label, System.Windows.Controls.Dock.Right); label.Margin = new Thickness(10, 0, 0, 0);
         row.Children.Add(label);
         var track = new Grid { Height = 3, VerticalAlignment = VerticalAlignment.Center };
         track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(done, GridUnitType.Star), MinWidth = 3 });
         track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - done, GridUnitType.Star) });
-        var rail = new Border { Background = UI.Brush(UI.Track), CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Xs)) }; Grid.SetColumnSpan(rail, 2);
+        var rail = new Border { Background = UI.Brush(Look.Track), CornerRadius = new CornerRadius(Look.Corner(Radius.Xs)) }; Grid.SetColumnSpan(rail, 2);
         track.Children.Add(rail);
-        track.Children.Add(new Border { Background = new SolidColorBrush(accent), CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Xs)) });
+        track.Children.Add(new Border { Background = new SolidColorBrush(accent), CornerRadius = new CornerRadius(Look.Corner(Radius.Xs)) });
         row.Children.Add(track);
         AutomationProperties.SetName(row, Loc.T($"进度 {done:P0}", $"Progress {done:P0}"));
         return row;
@@ -1097,7 +1097,7 @@ public partial class MainWindow
             var members = center.Hub.Notices.Where(n => Conversation(n) == conversation).ToList();
             string deleteName = members.Count > 1 ? Loc.T($"删除这个会话的 {members.Count} 条记录", $"Delete this conversation's {members.Count} notices") : Loc.T("删除这条记录", "Delete this notice");
             var delete = PillButton("", deleteName, () => { foreach (var member in members) center.Delete(member); _noticeFocus = null; RenderNotices(); });
-            ((Border)delete.Content).Child = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            ((Border)delete.Content).Child = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(Look.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             ((Border)delete.Content).Padding = new Thickness(0); delete.Width = 32; delete.ToolTip = deleteName;
             flow.Add(delete);
             if (CopyText(notice, members) is { Length: > 0 } text)
@@ -1179,11 +1179,11 @@ public partial class MainWindow
     }
 
     // Lets the row turn its main button, one that opens something, into a round open icon where its words do not fit.
-    private static void CompactToOpenIcon(NoticeButtons row, Button main, string name)
+    private void CompactToOpenIcon(NoticeButtons row, Button main, string name)
     {
         var face = (Border)main.Content;
         var words = face.Child;
-        var icon = AgendaDraw.Icon(OpenIcon, 14, PanelTheme.Hex("surface"));
+        var icon = AgendaDraw.Icon(OpenIcon, 14, Look.Hex("surface"));
         icon.HorizontalAlignment = HorizontalAlignment.Center; icon.VerticalAlignment = VerticalAlignment.Center;
         row.CompactMain = compact =>
         {
@@ -1240,16 +1240,16 @@ public partial class MainWindow
             var back = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             back.Tick += (_, _) => { back.Stop(); Say(name); };
             back.Start();
-        }, primary: answer == CallAnswer.Accept, fill: answer == CallAnswer.Decline ? PanelTheme.Hex("danger") : null);
+        }, primary: answer == CallAnswer.Accept, fill: answer == CallAnswer.Decline ? Look.Hex("danger") : null);
         return button;
     }
 
     // A round button that shows only a glyph of the system's icon font.
-    private static Button GlyphPill(string glyph, string name, Action click)
+    private Button GlyphPill(string glyph, string name, Action click)
     {
         var button = PillButton("", name, click);
         var face = (Border)button.Content;
-        face.Child = NoticeGlyphFace.Of(glyph, UI.Primary);
+        face.Child = NoticeGlyphFace.Of(glyph, Look.Primary);
         face.Padding = new Thickness(0); button.Width = 32; button.ToolTip = name;
         return button;
     }
@@ -1311,12 +1311,12 @@ public partial class MainWindow
     // A capsule button of the design: 32 high, the main one in the text color with the surface's color on it. Its words are centred
     // by their letters as drawn and on whole device pixels (AgendaDraw.Label), as the planner's buttons are.
     // fill: a color of its own (the red of "挂断"), with the words in the panel's surface color as on the main button.
-    private static Button PillButton(string text, string name, Action click, bool primary = false, string? fill = null)
+    private Button PillButton(string text, string name, Action click, bool primary = false, string? fill = null)
     {
-        string rest = fill ?? (primary ? UI.Primary : UI.Fill);
+        string rest = fill ?? (primary ? Look.Primary : Look.Fill);
         bool solid = primary || fill is not null;
-        var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(16)), Background = UI.Brush(rest), Padding = new Thickness(16, 0, 16, 0), Height = 32 };
-        var label = AgendaDraw.Label(text, 12.5, solid ? PanelTheme.Hex("surface") : UI.Primary, FontWeights.SemiBold);
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(16)), Background = UI.Brush(rest), Padding = new Thickness(16, 0, 16, 0), Height = 32 };
+        var label = AgendaDraw.Label(text, 12.5, solid ? Look.Hex("surface") : Look.Primary, FontWeights.SemiBold);
         label.HorizontalAlignment = HorizontalAlignment.Center;
         face.Child = label;
         label.FitHeight(face, 32);
@@ -1327,7 +1327,7 @@ public partial class MainWindow
         Feel(button, (over, down) =>
         {
             if (solid) face.Opacity = down ? .76 : over ? .88 : 1;
-            else face.Background = UI.Brush(down ? PanelTheme.Hex("pressed") : over ? UI.FillSelected : rest);
+            else face.Background = UI.Brush(down ? Look.Hex("pressed") : over ? Look.FillSelected : rest);
         });
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
@@ -1352,14 +1352,14 @@ public partial class MainWindow
             _turnsOf = null; _turnShown = 0;
         }
         var column = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var border = new Border { BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), Child = column };
+        var border = new Border { BorderBrush = UI.Brush(Look.Hairline), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), Child = column };
         // The title, its count and the tools on one line; when the column is too narrow for that the count goes under them (NoticeHead).
         var head = new NoticeHead();
         DockPanel.SetDock(head, System.Windows.Controls.Dock.Top); column.Children.Add(head);
         var family = _noticeFamily;
         // "Agent" lists the sessions: its head says how many, and under it how many are in each state.
         bool sessionsHead = family == NoticeFamily.Agents;
-        head.Children.Add(UI.Fixed(sessionsHead ? Loc.T("会话", "Sessions") : Loc.T("通知", "Notices"), TextSize.Title, 20, UI.Primary, FontWeights.SemiBold));
+        head.Children.Add(UI.Fixed(sessionsHead ? Loc.T("会话", "Sessions") : Loc.T("通知", "Notices"), TextSize.Title, 20, Look.Primary, FontWeights.SemiBold));
         var listed = Listed(center);
         var sessions = PageSessions();
         bool searching = _searchTerms.Count > 0;
@@ -1384,7 +1384,7 @@ public partial class MainWindow
         if (center.Paused && center.Settings.NoticesPausedUntil is { } until) count += Loc.T($" · 暂停至 {until.ToLocalTime():HH:mm}", $" · paused until {until.ToLocalTime():HH:mm}");
         else if (center.Quiet) count += Loc.T(" · 安静中", " · quiet");
         if (_noticeSyncSaid is { } said) count = said;
-        var countText = UI.Centered(count, TextSize.Body, UI.Tertiary);
+        var countText = UI.Centered(count, TextSize.Body, Look.Tertiary);
         countText.TextWrapping = TextWrapping.Wrap; countText.LineHeight = NoticeLines.CountLine; countText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         head.Children.Add(countText);
         var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -1421,7 +1421,7 @@ public partial class MainWindow
         if (holdHeight > 0 && batches.Pending) list.MinHeight = holdHeight;
         if (listed.Count == 0)
         {
-            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? Loc.T("没有未读的通知", "No unread notices") : NothingToday(family), 12, 18, UI.Tertiary);
+            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? Loc.T("没有未读的通知", "No unread notices") : NothingToday(family), 12, 18, Look.Tertiary);
             none.TextTrimming = TextTrimming.CharacterEllipsis;
             none.Margin = new Thickness(8, 6, 0, 0); list.Children.Add(none);
             // Nothing in one family: the same words looked for in every notice, the query kept.
@@ -1546,12 +1546,12 @@ public partial class MainWindow
             : Loc.T(Inline(label).TrimStart() + $"中没有找到“{query}”", $"Nothing found for “{query}” in {label}");
     }
 
-    private static Button IconToggle(string glyph, string name, Action click)
+    private Button IconToggle(string glyph, string name, Action click)
     {
-        var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Md)), Width = 24, Height = 20, Background = UI.Brush("Transparent") };
-        face.Child = new TextBlock { Text = glyph, FontFamily = Fonts.Icon, FontSize = TextSize.Body, Foreground = UI.Brush(UI.Secondary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(Radius.Md)), Width = 24, Height = 20, Background = UI.Brush("Transparent") };
+        face.Child = new TextBlock { Text = glyph, FontFamily = Fonts.Icon, FontSize = TextSize.Body, Foreground = UI.Brush(Look.Secondary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var button = new Button { Content = face, Cursor = Cursors.Hand, ToolTip = name, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
-        Feel(button, (over, down) => face.Background = UI.Brush(down ? PanelTheme.Hex("pressed") : over ? PanelTheme.Hex("hover") : "Transparent"));
+        Feel(button, (over, down) => face.Background = UI.Brush(down ? Look.Hex("pressed") : over ? Look.Hex("hover") : "Transparent"));
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
         return button;
@@ -1564,32 +1564,32 @@ public partial class MainWindow
     {
         var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = EmptyWidth, Margin = new Thickness(0, 0, 0, 14) };
         var bell = new Grid { Width = 36, Height = 36, HorizontalAlignment = HorizontalAlignment.Center };
-        bell.Children.Add(new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Lg)), Background = UI.Brush(UI.Fill) });
+        bell.Children.Add(new Border { CornerRadius = new CornerRadius(Look.Corner(Radius.Lg)), Background = UI.Brush(Look.Fill) });
         // The notices tab's bell (MainWindow.xaml, NoticesBell), drawn at 20 DIP.
         var glyph = new Viewbox
         {
             Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
-            Child = new Grid { Width = 16, Height = 16, Children = { new Path { Data = NoticesBell.Data, Stretch = Stretch.None, Stroke = UI.Brush(UI.Secondary), StrokeThickness = 1 } } }
+            Child = new Grid { Width = 16, Height = 16, Children = { new Path { Data = NoticesBell.Data, Stretch = Stretch.None, Stroke = UI.Brush(Look.Secondary), StrokeThickness = 1 } } }
         };
         bell.Children.Add(glyph);
         empty.Children.Add(bell);
-        var title = UI.Fixed(Loc.T("今天还没有通知", "No notices today"), TextSize.Figure, 26, UI.Primary, FontWeights.SemiBold); title.HorizontalAlignment = HorizontalAlignment.Center; title.Margin = new Thickness(0, 16, 0, 0);
+        var title = UI.Fixed(Loc.T("今天还没有通知", "No notices today"), TextSize.Figure, 26, Look.Primary, FontWeights.SemiBold); title.HorizontalAlignment = HorizontalAlignment.Center; title.Margin = new Thickness(0, 16, 0, 0);
         empty.Children.Add(title);
         string where = Collapsed.Style switch { CompactStyle.Notch => Loc.T("刘海", "the notch"), CompactStyle.Capsule => Loc.T("胶囊", "the capsule"), _ => Loc.T("指示条", "the indicator") };
-        var hint = UI.Line(Loc.T($"新通知到达时{where}会闪动，鼠标移上去即可在这里查看", $"When a notice arrives, {where} flashes; rest the pointer on it to see it here"), TextSize.Body, UI.Tertiary);
+        var hint = UI.Line(Loc.T($"新通知到达时{where}会闪动，鼠标移上去即可在这里查看", $"When a notice arrives, {where} flashes; rest the pointer on it to see it here"), TextSize.Body, Look.Tertiary);
         hint.TextWrapping = TextWrapping.Wrap; hint.TextAlignment = TextAlignment.Center; hint.Margin = new Thickness(0, 5, 0, 0);
         empty.Children.Add(hint);
         var (state, color) = center.WindowsState switch
         {
-            NoticeSourceState.NeedsAccess => (Loc.T("尚未允许读取 Windows 通知", "Access to Windows notifications is not allowed yet"), PanelTheme.Hex("danger")),
-            NoticeSourceState.Denied => (Loc.T("Windows 已拒绝通知访问，可在系统隐私设置中开启", "Windows denies access to notifications; it can be allowed in Windows' privacy settings"), PanelTheme.Hex("danger")),
-            NoticeSourceState.Off => (Loc.T("未接收 Windows 应用通知", "Not receiving Windows notifications"), UI.Tertiary),
+            NoticeSourceState.NeedsAccess => (Loc.T("尚未允许读取 Windows 通知", "Access to Windows notifications is not allowed yet"), Look.Hex("danger")),
+            NoticeSourceState.Denied => (Loc.T("Windows 已拒绝通知访问，可在系统隐私设置中开启", "Windows denies access to notifications; it can be allowed in Windows' privacy settings"), Look.Hex("danger")),
+            NoticeSourceState.Off => (Loc.T("未接收 Windows 应用通知", "Not receiving Windows notifications"), Look.Tertiary),
             _ => (Loc.T("正在接收 Windows 应用通知", "Receiving Windows notifications"), CallColor)
         };
         if (_noticeSyncSaid is { } said) state = said;
         var status = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) };
         status.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
-        status.Children.Add(UI.Fixed(state, TextSize.Body, 16, UI.Tertiary));
+        status.Children.Add(UI.Fixed(state, TextSize.Body, 16, Look.Tertiary));
         empty.Children.Add(status);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0) };
         if (center.WindowsState != NoticeSourceState.Off)
@@ -1607,7 +1607,7 @@ public partial class MainWindow
     private (FrameworkElement Row, Action<bool> Select) Row(Notice notice, DateTimeOffset now, bool selected)
     {
         // Read as a list item named for the notice; invoking it puts the notice in front, as a click does.
-        var row = new SpokenBorder(AutomationControlType.ListItem, () => { _noticeFocus = notice.Id; RenderNotices(); }) { CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Lg)), Padding = new Thickness(8, 7, 8, 7), Background = UI.Brush(selected ? UI.FillSelected : "Transparent"), Cursor = Cursors.Hand };
+        var row = new SpokenBorder(AutomationControlType.ListItem, () => { _noticeFocus = notice.Id; RenderNotices(); }) { CornerRadius = new CornerRadius(Look.Corner(Radius.Lg)), Padding = new Thickness(8, 7, 8, 7), Background = UI.Brush(selected ? Look.FillSelected : "Transparent"), Cursor = Cursors.Hand };
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -1632,13 +1632,13 @@ public partial class MainWindow
             double room = PreviewRoom();
             hit = NoticeSearch.Hit(codeWords.Title, codeWords.Body, notice.AppName, notice.Context, _searchTerms, text => TextWidth(text, 12, FontWeights.Normal) <= room, PreviewLength);
         }
-        var title = IslandNotice.Directed(UI.Fixed(codeWords.Title.Length > 0 ? codeWords.Title : notice.AppName, TextSize.Body, NoticeLines.RowTitleLine, UI.Primary, FontWeights.SemiBold));
+        var title = IslandNotice.Directed(UI.Fixed(codeWords.Title.Length > 0 ? codeWords.Title : notice.AppName, TextSize.Body, NoticeLines.RowTitleLine, Look.Primary, FontWeights.SemiBold));
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         if (hit is { TitleMarks.Count: > 0 }) { title.Text = ""; AddMarked(title.Inlines, hit.Title, hit.TitleMarks); }
         if (codeWords.HasCode && notice.Title.Length > 0) AutomationProperties.SetName(title, codeWords.SpokenTitle);
         texts.Children.Add(title);
         // A conversation's row says how many notices it stands for, before the time of its newest.
-        var when = UI.Fixed((count > 1 ? Loc.T($"{count} 条 · ", $"{count} · ") : "") + NoticeText.Relative(notice.ReceivedAt, now), TextSize.Caption, NoticeLines.RowTitleLine, UI.Tertiary);
+        var when = UI.Fixed((count > 1 ? Loc.T($"{count} 条 · ", $"{count} · ") : "") + NoticeText.Relative(notice.ReceivedAt, now), TextSize.Caption, NoticeLines.RowTitleLine, Look.Tertiary);
         texts.Children.Add(when);
         // A session's row says its state, in the state's color, and its folder (MainWindow.NoticeSessions.cs).
         var session = IsSession(notice) ? SessionOf(notice) : null;
@@ -1646,11 +1646,11 @@ public partial class MainWindow
             : notice.Body.Length > 0 ? NoticeText.Summary(codeWords.Body) : notice.AppName;
         // A cut line is laid out whole at every width of a drag; more than a row can show only costs time.
         if (preview.Length > PreviewLength) preview = preview[..(char.IsHighSurrogate(preview[PreviewLength - 1]) ? PreviewLength - 1 : PreviewLength)];
-        var second = new TextBlock { FontFamily = UI.PanelFont, FontSize = TextSize.Body, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(UI.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
-        var (status, color) = session is not null ? SessionWord(session) : notice.Call ? (Loc.T("来电", "Call"), CallColor) : notice.Category == NoticeCategory.Error ? (NoticeText.CategoryName(notice.Category), PanelTheme.Hex("danger"))
+        var second = new TextBlock { FontFamily = UI.PanelFont, FontSize = TextSize.Body, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(Look.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        var (status, color) = session is not null ? SessionWord(session) : notice.Call ? (Loc.T("来电", "Call"), CallColor) : notice.Category == NoticeCategory.Error ? (NoticeText.CategoryName(notice.Category), Look.Hex("danger"))
             : notice.Category == NoticeCategory.Warning ? (NoticeText.CategoryName(notice.Category), WaitColor) : ("", "");
         if (status.Length > 0) second.Inlines.Add(new System.Windows.Documents.Run(status + " · ") { Foreground = UI.Brush(color) });
-        if (NoticeClock.Live(notice.Timing, now, TimeZoneInfo.Local) is { } live) second.Inlines.Add(new System.Windows.Documents.Run(live + " · ") { Foreground = UI.Brush(UI.Accent) });
+        if (NoticeClock.Live(notice.Timing, now, TimeZoneInfo.Local) is { } live) second.Inlines.Add(new System.Windows.Documents.Run(live + " · ") { Foreground = UI.Brush(Look.Accent) });
         AddNoticeAgendaMark(second, notice, now);
         if (hit is not null) AddMarked(second.Inlines, hit.Preview, hit.PreviewMarks);
         else second.Inlines.Add(new System.Windows.Documents.Run(preview));
@@ -1663,8 +1663,8 @@ public partial class MainWindow
         void Paint()
         {
             string? fill = down ? "pressed" : selected ? "fillSelected" : over ? "hover" : null;
-            row.Background = UI.Brush(fill is null ? "Transparent" : PanelTheme.Hex(fill));
-            when.Foreground = UI.Brush(fill is null ? UI.Tertiary : UI.Secondary);
+            row.Background = UI.Brush(fill is null ? "Transparent" : Look.Hex(fill));
+            when.Foreground = UI.Brush(fill is null ? Look.Tertiary : Look.Secondary);
             dot?.Stroke = UI.Brush(RowGround(fill));
         }
         Paint();
@@ -1686,10 +1686,10 @@ public partial class MainWindow
     }
 
     // What a row's fill looks like over the panel, as an opaque color: the color behind the unread dot's ring.
-    private static string RowGround(string? fill)
+    private string RowGround(string? fill)
     {
-        var surface = PanelTheme.Current.Surface;
-        return (fill is null ? surface : PanelTheme.Current[fill].Over(surface)).ToString();
+        var surface = Look.Current.Surface;
+        return (fill is null ? surface : Look.Current[fill].Over(surface)).ToString();
     }
 
     // Everything a row shows.
@@ -1710,7 +1710,7 @@ public partial class MainWindow
     private void MessageHint(string text)
     {
         if (NoticesContent.Children.OfType<Grid>().FirstOrDefault()?.Children.OfType<DockPanel>().FirstOrDefault() is not { } column) return;
-        var hint = UI.Line(text, TextSize.Caption, PanelTheme.Hex("danger")); hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 6, 0, 0);
+        var hint = UI.Line(text, TextSize.Caption, Look.Hex("danger")); hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 6, 0, 0);
         DockPanel.SetDock(hint, System.Windows.Controls.Dock.Bottom);
         column.Children.Insert(0, hint);
     }
@@ -1724,7 +1724,7 @@ public partial class MainWindow
 
     private void PaintGlow(Border glow, Notice notice)
     {
-        var color = PanelTheme.Readable(_app.Notices.Icons.GlowFor(notice, Settings.NoticeRule(notice.AppKey), NoticeLetter.ShowsPicture(notice, Settings)) ?? PanelTheme.ColorOf("textSecondary"));
+        var color = Look.Readable(_app.Notices.Icons.GlowFor(notice, Settings.NoticeRule(notice.AppKey), NoticeLetter.ShowsPicture(notice, Settings)) ?? Look.ColorOf("textSecondary"));
         glow.Background = new RadialGradientBrush(Color.FromArgb(NoticeLines.GlowAlpha, color.R, color.G, color.B), Color.FromArgb(0, color.R, color.G, color.B));
     }
 
@@ -1766,7 +1766,7 @@ public partial class MainWindow
                 var small = new Image { Source = logo, Stretch = Stretch.Uniform, Width = 20, Height = 20 };
                 // A 128 pixel icon drawn at 20 DIPs is jagged and blurred unless WPF scales it down with its best filter.
                 RenderOptions.SetBitmapScalingMode(small, BitmapScalingMode.HighQuality);
-                var badge = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Md)), Background = new SolidColorBrush(PanelTheme.ColorOf("surface")), Padding = new Thickness(2),
+                var badge = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(Look.Corner(Radius.Md)), Background = new SolidColorBrush(Look.ColorOf("surface")), Padding = new Thickness(2),
                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -4), Child = small };
                 plate.Children.Add(badge);
             }
@@ -1775,24 +1775,24 @@ public partial class MainWindow
         var image = _app.Notices.Icons.Get(notice.IconRef, out _);
         if (image is null)
         {
-            plate.Children.Add(NoticeLetter.Plate(notice.AppName, size, PanelTheme.Readable(_app.Notices.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey))), iconRef: notice.IconRef));
+            plate.Children.Add(NoticeLetter.Plate(notice.AppName, size, Look.Readable(_app.Notices.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey))), iconRef: notice.IconRef));
             return false;
         }
         // The icon itself at the plate's size, with nothing behind it: on a plate of its own it read as an icon boxed into another.
         var picture = new Image { Source = image, Width = size, Height = size, Stretch = Stretch.Uniform };
         RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
         plate.Children.Add(picture);
-        NoticeBadges.Decorate(plate, notice, size, NoticeLook.Current().Glow, null);
+        NoticeBadges.Decorate(plate, notice, size, NoticeLook.For(Look).Glow, null);
         return true;
     }
 
     // A small flat button of the panel's kind.
-    private static Button PageButton(string text, Action click)
+    private Button PageButton(string text, Action click)
     {
-        var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Md)), Background = UI.Brush(UI.Fill), Padding = new Thickness(9, 0, 9, 0), Height = 22, Margin = new Thickness(4, 0, 0, 0) };
-        face.Child = UI.InkCentered(text, TextSize.Body, 22, UI.Secondary);
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(Radius.Md)), Background = UI.Brush(Look.Fill), Padding = new Thickness(9, 0, 9, 0), Height = 22, Margin = new Thickness(4, 0, 0, 0) };
+        face.Child = UI.InkCentered(text, TextSize.Body, 22, Look.Secondary);
         var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
-        Feel(button, (over, down) => face.Background = UI.Brush(down ? PanelTheme.Hex("pressed") : over ? UI.FillSelected : UI.Fill));
+        Feel(button, (over, down) => face.Background = UI.Brush(down ? Look.Hex("pressed") : over ? Look.FillSelected : Look.Fill));
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, text);
         return button;

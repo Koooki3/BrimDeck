@@ -735,9 +735,10 @@ public partial class MainWindow
     // page's own buttons are, so it reads as a button rather than as text (V-01).
     private Button EmptyAction(string text, double height)
     {
+        var look = PanelLook.Of(this);
         var button = new Button { Style = (Style)FindResource("PanelTextButton"), FontFamily = UI.TextFont, Padding = new Thickness(Space.S12, Space.Hair, Space.S12, Space.Hair), Height = height,
-            Content = text, Background = UI.Brush(UI.Fill) };
-        button.Loaded += (_, _) => { if (button.Template?.FindName("Chrome", button) is Border chrome) chrome.CornerRadius = new CornerRadius(PanelTheme.Corner(Radius.Md)); };
+            Content = text, Background = UI.Brush(look.Fill) };
+        button.Loaded += (_, _) => { if (button.Template?.FindName("Chrome", button) is Border chrome) chrome.CornerRadius = new CornerRadius(PanelLook.Of(button).Corner(Radius.Md)); };
         return button;
     }
 

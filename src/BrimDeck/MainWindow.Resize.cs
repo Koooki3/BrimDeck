@@ -251,7 +251,7 @@ public partial class MainWindow
             var (width, height) = DeckPages.Size(Settings, CurrentPage);
             _resizeFrom = compact ? (Collapsed.Surface.Width, 0) : (Math.Clamp(width, minWidth, maxWidth), Math.Clamp(height, minHeight, maxHeight));
             // The theme's spring tier (motion.spring) chooses only how much the surface gives; default is the monitor's spring.
-            double damping = SpringTiers.Damping(PanelTheme.Motion.Spring);
+            double damping = SpringTiers.Damping(Look.Motion.Spring);
             _springWidth = new Spring(_resizeFrom.Width, damping); _springHeight = new Spring(_resizeFrom.Height, damping);
             _resizeChanged = false;
         }

@@ -29,12 +29,13 @@ internal sealed partial class IslandNotice
         if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice) return null;
         var look = PanelLook.Of(_deck);
         double s = _shape.Scale;
-        if (notice.Call) return CompactStacks.Call(size, s, look, notice.SourcePresent, Soft.Enabled);
+        bool animated = Soft.At(_deck);
+        if (notice.Call) return CompactStacks.Call(size, s, look, notice.SourcePresent, animated);
         if (AgentAsk(notice) is not var (harness, state)) return null;
         double diameter = CompactStacks.Diameter(s), whole = diameter + 2 * CompactStacks.RingPad(s);
         var icon = Center.Icons.Get(AgentIcons.Ref(harness), out _);
-        var face = CompactStacks.Icon(icon, diameter, s, look, notice.AppName, PanelTheme.Readable(look.ColorOf("accent")));
-        var ringed = CompactStacks.State(face, state, s, look, Soft.Enabled);
+        var face = CompactStacks.Icon(icon, diameter, s, look, notice.AppName, look.Readable(look.ColorOf("accent")));
+        var ringed = CompactStacks.State(face, state, s, look, animated);
         // The ring reaches past the icon's room; it is placed around the room's middle and left unclipped.
         var room = new Canvas { Width = size, Height = size };
         Canvas.SetLeft(ringed, (size - whole) / 2); Canvas.SetTop(ringed, (size - whole) / 2);

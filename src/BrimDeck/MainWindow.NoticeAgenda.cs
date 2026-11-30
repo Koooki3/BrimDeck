@@ -214,8 +214,8 @@ public partial class MainWindow
     // The code (dots while codes are hidden); a click copies it.
     private FrameworkElement CodeStrip(VerificationCodeHit code)
     {
-        var (frame, texts, actions) = StripFrame(StripGlyph(KeyIcon, 16, UI.Accent, keyHole: true));
-        var line = StripLine(12.5, 18, UI.Primary, FontWeights.SemiBold);
+        var (frame, texts, actions) = StripFrame(StripGlyph(KeyIcon, 16, Look.Accent, keyHole: true));
+        var line = StripLine(12.5, 18, Look.Primary, FontWeights.SemiBold);
         string named = Loc.T("验证码", "Code");
         var label = new Run(named);
         line.Inlines.Add(label);
@@ -247,10 +247,10 @@ public partial class MainWindow
     {
         int others = offer.Open.Times.Count - 1;
         string name = Loc.T($"另外 {others} 个时间", Loc.Count(others, "more time", "more times"));
-        var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(4)), Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(1, 0, 0, 0), Height = 18, Background = Brushes.Transparent };
-        face.Child = UI.Fixed($"+{others}", 12.5, 18, UI.Tertiary);
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(4)), Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(1, 0, 0, 0), Height = 18, Background = Brushes.Transparent };
+        face.Child = UI.Fixed($"+{others}", 12.5, 18, Look.Tertiary);
         var button = new Button { Content = face, Cursor = Cursors.Hand, ToolTip = name, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
-        Feel(button, (over, down) => face.Background = down ? UI.Brush(PanelTheme.Hex("pressed")) : over ? UI.Brush(PanelTheme.Hex("hover")) : Brushes.Transparent);
+        Feel(button, (over, down) => face.Background = down ? UI.Brush(Look.Hex("pressed")) : over ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent);
         AutomationProperties.SetName(button, name);
         button.Click += (_, _) =>
         {
@@ -304,7 +304,7 @@ public partial class MainWindow
     {
         var button = PillButton("", name, click);
         var face = (Border)button.Content;
-        var glyph = StripGlyph(icon, 15, UI.Primary);
+        var glyph = StripGlyph(icon, 15, Look.Primary);
         glyph.HorizontalAlignment = HorizontalAlignment.Center;
         face.Child = glyph; face.Padding = new Thickness(0); button.Width = 32; button.ToolTip = name;
         return button;
@@ -317,8 +317,8 @@ public partial class MainWindow
     private (string Mark, string Color, string? Then)? NoticeAgendaMark(Notice notice, DateTime now)
     {
         var offer = OfferOf(notice, now);
-        if (offer.Code is not null) return (Loc.T("验证码", "Code"), UI.Accent, null);
-        if (offer.NotAdded is [var first, ..]) return (NoticeMoments.Brief(first.Moment, now.Date), UI.Accent, null);
+        if (offer.Code is not null) return (Loc.T("验证码", "Code"), Look.Accent, null);
+        if (offer.NotAdded is [var first, ..]) return (NoticeMoments.Brief(first.Moment, now.Date), Look.Accent, null);
         if (offer.Added is not { Any: true } added) return null;
         var (item, _) = NoticeAgenda.Latest(added);
         if (item is null) return (Loc.T("已加入待办", "To-do added"), CallColor, null);
@@ -339,7 +339,7 @@ public partial class MainWindow
     // ----- Parts of the strip -----
 
     // The strip's frame: an icon, the words (one or two lines) and its buttons on the right.
-    private static (Border Frame, StackPanel Texts, StackPanel Actions) StripFrame(FrameworkElement icon)
+    private (Border Frame, StackPanel Texts, StackPanel Actions) StripFrame(FrameworkElement icon)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -351,14 +351,14 @@ public partial class MainWindow
         Grid.SetColumn(texts, 1); grid.Children.Add(texts);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
         Grid.SetColumn(actions, 2); grid.Children.Add(actions);
-        var frame = new Border { Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(10, 7, 6, 7), CornerRadius = new CornerRadius(PanelTheme.Corner(8)), Background = UI.Brush(UI.Fill), Child = grid };
+        var frame = new Border { Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(10, 7, 6, 7), CornerRadius = new CornerRadius(Look.Corner(8)), Background = UI.Brush(Look.Fill), Child = grid };
         return (frame, texts, actions);
     }
 
     // The strip's first line, cut short where it must, with "+N" right after its words rather than at the far end.
-    private static (FrameworkElement Line, TextBlock Words) StripTitle(string text, Button? more)
+    private (FrameworkElement Line, TextBlock Words) StripTitle(string text, Button? more)
     {
-        var words = StripLine(12.5, 18, UI.Primary, FontWeights.SemiBold);
+        var words = StripLine(12.5, 18, Look.Primary, FontWeights.SemiBold);
         words.Text = text;
         if (more is null) return (words, words);
         // Left-aligned, the star column is as wide as the words when they fit and gives way to "+N" when they do not.
@@ -370,9 +370,9 @@ public partial class MainWindow
         return (line, words);
     }
 
-    private static TextBlock StripDetail(string text)
+    private TextBlock StripDetail(string text)
     {
-        var detail = StripLine(11.5, 16, UI.Secondary, FontWeights.Normal);
+        var detail = StripLine(11.5, 16, Look.Secondary, FontWeights.Normal);
         detail.Text = text;
         return detail;
     }
@@ -396,13 +396,13 @@ public partial class MainWindow
     }
 
     // A small grey capsule button on the strip: 24 high, its words in the face (CopyCode writes into it).
-    private static Button StripButton(string text, string name, Action click)
+    private Button StripButton(string text, string name, Action click)
     {
-        var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(12)), Background = UI.Brush(UI.FillSelected), Padding = new Thickness(12, 0, 12, 0), Height = 24 };
-        face.Child = UI.InkCentered(text, 12, 24, UI.Primary, FontWeights.SemiBold);
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(12)), Background = UI.Brush(Look.FillSelected), Padding = new Thickness(12, 0, 12, 0), Height = 24 };
+        face.Child = UI.InkCentered(text, 12, 24, Look.Primary, FontWeights.SemiBold);
         var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
         // On the strip's fill the button is the selected fill; under the pointer and pressed the hover and pressed fills lie over it.
-        Feel(button, (over, down) => face.Background = UI.Brush(down ? Stacked("pressed", "fillSelected") : over ? Stacked("hover", "fillSelected") : UI.FillSelected));
+        Feel(button, (over, down) => face.Background = UI.Brush(down ? Stacked("pressed", "fillSelected") : over ? Stacked("hover", "fillSelected") : Look.FillSelected));
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
         return button;
@@ -426,21 +426,21 @@ public partial class MainWindow
     }
 
     // A word on the strip that acts ("查看", "撤销"): no fill until the pointer is on it.
-    private static Button StripLink(string text, string name, Action click)
+    private Button StripLink(string text, string name, Action click)
     {
-        var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(6)), Padding = new Thickness(6, 2, 6, 2), Background = Brushes.Transparent };
-        face.Child = UI.Fixed(text, 11.5, 16, UI.Secondary);
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(6)), Padding = new Thickness(6, 2, 6, 2), Background = Brushes.Transparent };
+        face.Child = UI.Fixed(text, 11.5, 16, Look.Secondary);
         var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(4, 0, 0, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
-        Feel(button, (over, down) => face.Background = down ? UI.Brush(PanelTheme.Hex("pressed")) : over ? UI.Brush(PanelTheme.Hex("hover")) : Brushes.Transparent);
+        Feel(button, (over, down) => face.Background = down ? UI.Brush(Look.Hex("pressed")) : over ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent);
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
         return button;
     }
 
     // The theme's color top laid over its color bottom, both possibly translucent: the result keeps what shows through both.
-    private static string Stacked(string top, string bottom)
+    private string Stacked(string top, string bottom)
     {
-        var (a, b) = (PanelTheme.Current[top], PanelTheme.Current[bottom]);
+        var (a, b) = (Look.Current[top], Look.Current[bottom]);
         double ta = a.A / 255d, ba = b.A / 255d, alpha = ta + ba * (1 - ta);
         if (alpha <= 0) return "#00000000";
         byte Mix(byte t, byte u) => (byte)Math.Round((t * ta + u * ba * (1 - ta)) / alpha);

@@ -187,9 +187,9 @@ public partial class MainWindow : Window
         // the icons' paths exist.
         Island.LayoutUpdated += (_, _) =>
         {
-            if (_iconStyleGeneration == PanelTheme.Generation) return;
-            _iconStyleGeneration = PanelTheme.Generation;
-            IconStyle.Apply(Island, PanelTheme.Plated);
+            if (_iconStyleGeneration == Look.Generation) return;
+            _iconStyleGeneration = Look.Generation;
+            IconStyle.Apply(Island, Look.Plated);
             UpdateNoticeBadge();
         };
         InitializeMonitor();
@@ -993,7 +993,7 @@ public partial class MainWindow : Window
         _clipSettle.Interval = TimeSpan.FromMilliseconds(Math.Max(1, after) + 100);
         _clipSettle.Start();
     }
-    private static bool ThemeSweeps => PanelTheme.Current.Motion.Ambient is { Sweep: > 0, SweepOpacity: > 0 };
+    private bool ThemeSweeps => Look.Current.Motion.Ambient is { Sweep: > 0, SweepOpacity: > 0 };
 
     // The panel has just turned from open to closed (_expanded is already false), by SetExpanded: the collector and the clean-up
     // take their rules for a closed panel (App.Memory.cs), the clipboard page ends its search and details, a panel the expand

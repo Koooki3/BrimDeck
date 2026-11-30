@@ -14,14 +14,19 @@ namespace BrimDeck;
 // page is drawn again; while it has the keyboard the page is not drawn again at all (ReplyKeepsPage), as with a question's box.
 public partial class MainWindow
 {
-    private sealed record ReplyBox(Grid Root, TextBox Box, TextBlock Note) { public bool Sending { get; set; } }
+    private sealed record ReplyBox(Grid Root, TextBox Box, TextBlock Note, int ThemeGeneration) { public bool Sending { get; set; } }
     private readonly Dictionary<string, ReplyBox> _replies = new(StringComparer.Ordinal);
 
     private FrameworkElement? NoticeReplyStrip(Notice notice, NoticeCenter center)
     {
         foreach (string gone in _replies.Keys.Where(chat => !center.Hub.Notices.Any(n => WeChatRows.ChatOf(n) == chat)).ToList()) _replies.Remove(gone);
         if (!center.CanReply(notice) || WeChatRows.ChatOf(notice) is not { } chat) return null;
-        if (!_replies.TryGetValue(chat, out var reply)) _replies[chat] = reply = NewReply(chat);
+        if (!_replies.TryGetValue(chat, out var reply) || (reply.ThemeGeneration != Look.Generation && !reply.Sending && !reply.Root.IsKeyboardFocusWithin))
+        {
+            string? kept = reply?.Box.Text;
+            _replies[chat] = reply = NewReply(chat);
+            if (!string.IsNullOrEmpty(kept)) reply.Box.Text = kept;
+        }
         if (reply.Root.Parent is Panel panel) panel.Children.Remove(reply.Root);
         return reply.Root;
     }
@@ -33,15 +38,15 @@ public partial class MainWindow
     {
         var box = AgendaFields.Box(Look, AgendaKeyboard, 12.5);
         box.AcceptsReturn = false; box.TextWrapping = TextWrapping.Wrap; box.MinHeight = 32; box.MaxHeight = 70; box.MaxLength = 2000;
-        box.Padding = new Thickness(11, 6, 11, 6); box.Background = UI.Brush(UI.Fill);
+        box.Padding = new Thickness(11, 6, 11, 6); box.Background = UI.Brush(Look.Fill);
         string hint = Loc.T("回复", "Reply");
         AutomationProperties.SetName(box, Loc.T("回复 ", "Reply to ") + chat);
-        var shown = AgendaFields.Hint(box, hint, UI.Tertiary);
+        var shown = AgendaFields.Hint(box, hint, Look.Tertiary);
         var field = new Grid();
         field.Children.Add(box); field.Children.Add(shown);
         var send = GlyphPill("", Loc.T("发送", "Send"), () => _ = SendReply(chat));
         send.Margin = new Thickness(8, 0, 0, 0); send.VerticalAlignment = VerticalAlignment.Bottom; send.IsEnabled = false; send.Opacity = .4;
-        var note = UI.Fixed("", 11.5, 18, UI.Tertiary); note.TextTrimming = TextTrimming.CharacterEllipsis; note.Margin = new Thickness(2, 0, 0, 4); note.Visibility = Visibility.Collapsed;
+        var note = UI.Fixed("", 11.5, 18, Look.Tertiary); note.TextTrimming = TextTrimming.CharacterEllipsis; note.Margin = new Thickness(2, 0, 0, 4); note.Visibility = Visibility.Collapsed;
         var line = new Grid();
         line.ColumnDefinitions.Add(new ColumnDefinition());
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -58,7 +63,7 @@ public partial class MainWindow
             if (any) note.Visibility = Visibility.Collapsed;
         };
         box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; _ = SendReply(chat); } };
-        return new ReplyBox(root, box, note);
+        return new ReplyBox(root, box, note, Look.Generation);
     }
 
     private async Task SendReply(string chat)
@@ -70,7 +75,7 @@ public partial class MainWindow
         finally { reply.Sending = false; reply.Box.IsReadOnly = false; reply.Root.Opacity = 1; }
         bool sent = result == WeChatSend.Sent;
         reply.Note.Text = sent ? Loc.T("已发送", "Sent") : NoticeCenter.SendFailure(result);
-        reply.Note.Foreground = UI.Brush(sent ? UI.Tertiary : PanelTheme.Hex("caution"));
+        reply.Note.Foreground = UI.Brush(sent ? Look.Tertiary : Look.Hex("caution"));
         reply.Note.Visibility = Visibility.Visible;
         if (!sent) return;
         bool typing = reply.Root.IsKeyboardFocusWithin;

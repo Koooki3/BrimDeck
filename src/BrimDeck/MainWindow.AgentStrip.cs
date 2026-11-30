@@ -130,7 +130,7 @@ public partial class MainWindow
     private FrameworkElement AgentIcon(AgentSession session, double s)
     {
         double size = CompactStacks.Diameter(s);
-        var color = PanelTheme.Readable(AgentColor(session.Harness));
+        var color = Look.Readable(AgentColor(session.Harness));
         if (_app.Notices?.Icons is not { } icons || AgentIcons.Ref(session.Harness) is not { } iconRef) return CompactStacks.Icon(null, size, s, Look, session.Name, color);
         // Still being read: the letter for now, the icon once it arrives (NoticeStripIconLoaded).
         _noticeStripIcons.Add(iconRef);

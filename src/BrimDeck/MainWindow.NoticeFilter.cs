@@ -77,7 +77,7 @@ public partial class MainWindow
         if (_noticeSearchClosing && host.Visibility != Visibility.Visible) _noticeSearchClosing = false;
         // The filter is drawn under an open box too: the box covers it as it grows and uncovers it as it shrinks (ClipNoticeFilter),
         // so nothing appears or goes at once.
-        string key = string.Join('|', plan.Form, string.Join(',', families), _noticeFamily, _header.ButtonHeight, PanelTheme.Generation, Loc.Language);
+        string key = string.Join('|', plan.Form, string.Join(',', families), _noticeFamily, _header.ButtonHeight, Look.Generation, Loc.Language);
         if (plan.Form == NoticeFilterForm.None)
         {
             if (_noticeFilter is not null) _noticeFilter.Visibility = Visibility.Collapsed;
@@ -398,9 +398,9 @@ public partial class MainWindow
     {
         get
         {
-            if (_markFill is { } kept && kept.Generation == PanelTheme.Generation) return kept.Fill;
-            var fill = UI.Brush(NoticeSearch.MarkFill(PanelTheme.Current).ToString());
-            _markFill = (PanelTheme.Generation, fill);
+            if (_markFill is { } kept && kept.Generation == Look.Generation) return kept.Fill;
+            var fill = UI.Brush(NoticeSearch.MarkFill(Look.Current).ToString());
+            _markFill = (Look.Generation, fill);
             return fill;
         }
     }

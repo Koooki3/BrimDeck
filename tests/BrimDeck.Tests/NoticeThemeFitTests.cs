@@ -113,7 +113,7 @@ internal static class NoticeThemeFitTests
 
         var page = Source("MainWindow.Notices.cs");
         check("The page's status colors are the theme's success, caution and danger, and its unread dot the accent",
-            page.Contains("PanelTheme.Hex(\"success\")") && page.Contains("PanelTheme.Hex(\"caution\")") && page.Contains("PanelTheme.Hex(\"danger\")") && page.Contains("UnreadColor => UI.Accent"));
+            page.Contains("Look.Hex(\"success\")") && page.Contains("Look.Hex(\"caution\")") && page.Contains("Look.Hex(\"danger\")") && page.Contains("UnreadColor => Look.Accent"));
         check("A row's states take the selected, hover and pressed fills, each its own",
             page.Contains("selected ? \"fillSelected\"") && page.Contains("\"hover\"") && page.Contains("\"pressed\"") && !page.Contains("selected ? UI.Fill :"));
         // The pill, icon toggle, page and "未读" buttons go through Feel; the header's source filter is the panel's segmented switch,

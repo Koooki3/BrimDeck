@@ -68,6 +68,9 @@ internal sealed partial class IslandNotice : Window
     private AttentionItem? _item;
     private CollapsedShape _shape = null!;
     private NoticeLook _look = NoticeLook.Current();
+    private IslandDecor? _decor;
+    private Geometry? _localRest;
+    private (Geometry Light, Geometry Shade)? _bevel;
     // The display's scale the window was last dressed for.
     private double _dpi = 1;
     private Rect _stageRect, _island;
@@ -410,10 +413,16 @@ internal sealed partial class IslandNotice : Window
         Canvas.SetLeft(_hit, hit.X); Canvas.SetTop(_hit, hit.Y); _hit.Width = hit.Width; _hit.Height = hit.Height;
         // The content lies over the whole island and is clipped to its outline, and in a part's place to the part as well.
         Canvas.SetLeft(_content, _island.X); Canvas.SetTop(_content, _island.Y); _content.Width = _island.Width; _content.Height = _island.Height;
-        var outline = IslandBorder.BuildOutline(_island.Width, _island.Height, _shape.Shoulder, new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius));
-        _content.Clip = _part is { } area ? Geometry.Combine(outline, new RectangleGeometry(new Rect(area.X - _island.X, area.Y - _island.Y, area.Width, area.Height)), GeometryCombineMode.Intersect, null) : outline;
-        _still = null; _rest = null; _sampled = null; _edgeBrushes = null; _rimBrush = null; _gradient = null;
+        _still = null; _rest = null; _localRest = null; _bevel = null; _sampled = null; _edgeBrushes = null; _rimBrush = null; _gradient = null;
+        UpdateContentClip();
         Redraw();
+    }
+
+    private void UpdateContentClip()
+    {
+        if (_shape is null || _island.Width <= 0 || _island.Height <= 0) return;
+        var outline = LocalRestOutline();
+        _content.Clip = _part is { } area ? Geometry.Combine(outline, new RectangleGeometry(new Rect(area.X - _island.X, area.Y - _island.Y, area.Width, area.Height)), GeometryCombineMode.Intersect, null) : outline;
     }
 
     private void Place()
@@ -430,8 +439,12 @@ internal sealed partial class IslandNotice : Window
     private void Dress()
     {
         double dpi = PresentationSource.FromVisual(this) is null ? (WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen()).Scale : VisualTreeHelper.GetDpi(this).DpiScaleX;
-        _look = NoticeLook.Current(dpi); _dpi = dpi;
-        _fill = null; _rim = null; _edgeBrushes = null; _rimBrush = null; _gradient = null;
+        var panelLook = PanelLook.Of(_deck);
+        _look = NoticeLook.For(panelLook, dpi); _dpi = dpi;
+        _decor = _look.HighContrast || _look.Palette is null ? null : IslandDecor.For(_look.Palette);
+        _fill = null; _rim = null; _edgeBrushes = null; _rimBrush = null; _gradient = null; _rest = null; _localRest = null; _bevel = null;
+        panelLook.Text(_content);
+        UpdateContentClip();
         Arrive();
         // The island's shadow, from a copy of its body behind it; a see-through surface would show that copy, so it has none.
         _shadow.Effect = _look.ShadowOpacity <= 0 || _look.HighContrast || _look.Surface.A < 255 ? null : new DropShadowEffect
@@ -474,7 +487,7 @@ internal sealed partial class IslandNotice : Window
     private bool MotionAllowed => _arrival.Animated;
 
     // How the notice shown arrives on this theme.
-    private void Arrive() => _arrival = _look.ArrivalOf(WeightOf(_item));
+    private void Arrive() => _arrival = _look.ArrivalOf(WeightOf(_item), Soft.At(_deck));
 
     private static NoticeWeight WeightOf(AttentionItem? item)
         => item is null ? NoticeWeight.Standard : NoticeArrivals.Weigh(item.Kind, item.Priority, item.Urgent, (item.Payload as Notice)?.Call ?? false, (item.Payload as Notice)?.Category);
@@ -679,18 +692,47 @@ internal sealed partial class IslandNotice : Window
         return across * _normal[k] < 0 ? point + across * depth : point - across * depth;
     }
 
-    // The island at rest, exactly as IslandBorder draws it.
-    private Geometry RestOutline()
+    // The island at rest, in local coordinates (0..width, 0..height), matching IslandBorder's smooth, cut, or pixel-staircase outline.
+    private Geometry LocalRestOutline()
     {
-        if (_rest is not null) return _rest;
+        if (_localRest is not null) return _localRest;
         if (Form == IslandForm.Line)
         {
             double r = _island.Height / 2;
-            return _rest = Freeze(new RectangleGeometry(_island, r, r));
+            return _localRest = Freeze(new RectangleGeometry(new Rect(0, 0, _island.Width, _island.Height), r, r));
         }
-        var outline = IslandBorder.BuildOutline(_island.Width, _island.Height, _shape.Shoulder, new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius)).Clone();
+        double step = PixelStairs.Step(_look.Pixel, _dpi);
+        var (outline, bevel) = IslandBorder.Shape(_island.Width, _island.Height, _shape.Shoulder,
+            new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius),
+            0, step, _look.RimWidth, _dpi, _look.Cut);
+        _localRest = outline;
+        if (bevel is { } b)
+        {
+            var light = b.Light.Clone(); light.Transform = new TranslateTransform(_island.X, _island.Y);
+            var shade = b.Shade.Clone(); shade.Transform = new TranslateTransform(_island.X, _island.Y);
+            _bevel = (Freeze(light), Freeze(shade));
+        }
+        else _bevel = null;
+        return _localRest;
+    }
+
+    // The island at rest, in stage coordinates, exactly as IslandBorder draws it.
+    private Geometry RestOutline()
+    {
+        if (_rest is not null) return _rest;
+        var outline = LocalRestOutline().Clone();
         outline.Transform = new TranslateTransform(_island.X, _island.Y);
         return _rest = Freeze(outline);
+    }
+
+    // The area inside the island occupied by the notice's icon, words and buttons so theme decor keeps clear of them.
+    private Rect NoticeClearRect()
+    {
+        double scale = _shape.Scale;
+        double padX = _shape.Inset;
+        double bandH = Math.Min(_island.Height, Math.Round(NoticeMetrics.PlateSize * scale) + 2);
+        double top = Math.Max(0, (_island.Height - bandH) / 2);
+        return new Rect(padX, top, Math.Max(0, _island.Width - 2 * padX), bandH);
     }
 
     // The island's shadow, from a copy of the island at rest: the few DIPs the liquid stands out do not show in it.
@@ -710,13 +752,27 @@ internal sealed partial class IslandNotice : Window
         if (_part is { } part) drawing.PushClip(new RectangleGeometry(part));
         drawing.DrawGeometry(Fill, null, body);
         if (_look.Gradient is { } gradient) drawing.DrawGeometry(gradient, null, body);
+        if (_decor is not null && _part is null)
+        {
+            drawing.PushTransform(new TranslateTransform(_island.X, _island.Y));
+            _decor.Draw(drawing, _island.Size, new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius), _shape.Shoulder, LocalRestOutline(), NoticeClearRect());
+            drawing.Pop();
+        }
         if (_look.Pattern is { } pattern) drawing.DrawGeometry(pattern, null, body);
         if (_look.RimWidth > 0)
         {
-            // Clipped to the body, the outer half of the stroke goes, so the pen is twice the rim's width (as IslandBorder's).
-            drawing.PushClip(body);
-            drawing.DrawGeometry(null, new Pen(Rim, _look.RimWidth * 2), body);
-            drawing.Pop();
+            if (_bevel is { } bevel && _look.Bevel is { } shade)
+            {
+                drawing.DrawGeometry(Rim, null, bevel.Light);
+                drawing.DrawGeometry(shade, null, bevel.Shade);
+            }
+            else
+            {
+                // Clipped to the body, the outer half of the stroke goes, so the pen is twice the rim's width (as IslandBorder's).
+                drawing.PushClip(body);
+                drawing.DrawGeometry(null, new Pen(Rim, _look.RimWidth * 2), body);
+                drawing.Pop();
+            }
         }
         if (_part is not null) drawing.Pop();
     }
@@ -911,7 +967,7 @@ internal sealed partial class IslandNotice : Window
     // The indicator's color at this frame: its own, brightened towards the light as it breathes.
     private Color LineColor()
     {
-        var color = PanelTheme.ColorOf("indicator");
+        var color = _look.Indicator;
         if (_liquid is null) return color;
         double b = LineLight * .85;
         var flash = _light == GlowColor ? LineFlash : _light;
@@ -1120,7 +1176,7 @@ internal sealed partial class IslandNotice : Window
         {
             ring = Math.Round(NoticeMetrics.RingSize * scale);
             var accent = _look.AppColor(Center.Icons.AccentFor(counting, Settings.NoticeRule(counting.AppKey)));
-            var drawn = new CountdownRing(fraction, ring, Math.Max(1, NoticeMetrics.RingThickness * scale), accent, PanelTheme.ColorOf("ringTrack"));
+            var drawn = new CountdownRing(fraction, ring, Math.Max(1, NoticeMetrics.RingThickness * scale), accent, _look.RingTrack);
             Canvas.SetLeft(drawn, origin + inset + available - ring); Canvas.SetTop(drawn, (_island.Height - ring) / 2);
             AutomationProperties.SetName(drawn, summary);
             _content.Children.Add(drawn);
@@ -1153,7 +1209,7 @@ internal sealed partial class IslandNotice : Window
         Canvas.SetTop(line, (_island.Height - line.DesiredSize.Height) / 2);
         window.Children.Add(line);
         if (width <= viewport) return;
-        if (!Soft.Enabled) { line.Width = viewport; line.TextTrimming = TextTrimming.CharacterEllipsis; return; }
+        if (!Soft.At(_deck)) { line.Width = viewport; line.TextTrimming = TextTrimming.CharacterEllipsis; return; }
         Scroll(line, width - viewport, (width - viewport) / (NoticeMetrics.ScrollSpeed * scale));
     }
 
@@ -1225,7 +1281,7 @@ internal sealed partial class IslandNotice : Window
             }
             var face = new Border
             {
-                Height = height, CornerRadius = new CornerRadius(height / 2), Padding = new Thickness(side, 0, side, 0), Child = label,
+                Height = height, CornerRadius = new CornerRadius(_look.Corner(height / 2)), Padding = new Thickness(side, 0, side, 0), Child = label,
                 Background = UI.Brush(button.Primary ? _look.Primary : _look.Fill), Cursor = Cursors.Hand, SnapsToDevicePixels = true
             };
             AutomationProperties.SetName(face, button.Label);
@@ -1300,15 +1356,16 @@ internal sealed partial class IslandNotice : Window
     private FrameworkElement Plate(double size)
     {
         // A track change shows the song's cover, as the music part does.
-        if (Track is { } track) return MusicVisuals.Cover(track.Cover, size, Math.Round(size * .22), look: PanelTheme.Main);
+        var panelLook = PanelLook.Of(_deck);
+        if (Track is { } track) return MusicVisuals.Cover(track.Cover, size, Math.Round(size * .22), look: panelLook);
         var notice = Notice;
         // A call and a coding agent's question or approval have marks of their own (IslandNotice.Marks.cs).
         if (OwnMark(size) is { } mark) return mark;
         if (notice is not null && NoticeLetter.ShowsPicture(notice, Settings) && Center.Icons.Get(notice.Picture, out _) is { } avatar) return NoticeLetter.Round(avatar, size);
         var image = _item?.Kind == AttentionKind.Summary ? null : Center.Icons.Get(notice?.IconRef, out _);
-        var accent = notice is null ? PanelTheme.ColorOf("accent") : _look.AppColor(Center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
+        var accent = notice is null ? _look.AccentColor : _look.AppColor(Center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
         // The application's icon round, as the collapsed row shows it (CompactStacks.Icon).
-        if (notice is not null && _item?.Kind != AttentionKind.Summary) return CompactStacks.Icon(image, size, _shape.Scale, PanelLook.Of(_deck), notice.AppName, accent, notice.IconRef);
+        if (notice is not null && _item?.Kind != AttentionKind.Summary) return CompactStacks.Icon(image, size, _shape.Scale, panelLook, notice.AppName, accent, notice.IconRef);
         return NoticeLetter.Plate(notice?.AppName, size, accent, bell: notice is null);
     }
 

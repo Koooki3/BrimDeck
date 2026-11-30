@@ -90,7 +90,7 @@ public partial class MainWindow
         }
         if (notice.IconRef is { } iconRef) _noticeStripIcons.Add(iconRef);
         var image = _app.Notices.Icons.Get(notice.IconRef, out _);
-        var accent = PanelTheme.Readable(_app.Notices.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
+        var accent = Look.Readable(_app.Notices.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
         return CompactStacks.Icon(image, size, s, Look, notice.AppName, accent, notice.IconRef);
     }
 

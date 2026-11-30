@@ -47,11 +47,11 @@ public partial class MainWindow
     }
 
     // The status line of a notice whose sender waits: an approval in the caution color, a question in the accent's.
-    private static (string Text, string? Color)? WaitingStatus(Notice notice)
+    private (string Text, string? Color)? WaitingStatus(Notice notice)
     {
         if (!notice.Awaited) return null;
-        if (notice.Questions.Count > 0) return (Loc.T("需要选择", "Needs a choice"), PanelTheme.Hex("accent"));
-        if (AgentKeys.Ask(notice.ReplaceKey) is not null) return (Loc.T("等待审批", "Waiting for approval"), PanelTheme.Hex("caution"));
+        if (notice.Questions.Count > 0) return (Loc.T("需要选择", "Needs a choice"), Look.Hex("accent"));
+        if (AgentKeys.Ask(notice.ReplaceKey) is not null) return (Loc.T("等待审批", "Waiting for approval"), Look.Hex("caution"));
         return null;
     }
 
@@ -61,15 +61,15 @@ public partial class MainWindow
         var text = new TextBox
         {
             Style = (Style)FindResource("PanelSelectableText"), Text = code, FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New"), FontSize = 12,
-            Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap, FlowDirection = FlowDirection.LeftToRight
+            Foreground = UI.Brush(Look.Primary), TextWrapping = TextWrapping.Wrap, FlowDirection = FlowDirection.LeftToRight
         };
         text.PreviewMouseLeftButtonDown += (_, _) => TakeKeyboardForWords();
         WatchWords(text);
         AutomationProperties.SetName(text, Loc.T("命令：", "Command: ") + code);
         return new Border
         {
-            Child = text, Background = UI.Brush(UI.Fill), BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(PanelTheme.Corner(8)), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 8, 0, 0), MaxHeight = 140
+            Child = text, Background = UI.Brush(Look.Fill), BorderBrush = UI.Brush(Look.Hairline), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(Look.Corner(8)), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 8, 0, 0), MaxHeight = 140
         };
     }
 }
@@ -78,6 +78,7 @@ public partial class MainWindow
 internal sealed class QuestionForm : StackPanel
 {
     private readonly List<Item> _items = [];
+    private readonly PanelLook _look;
     private readonly Button _submit;
     private readonly Border _submitFace;
     private readonly Action<List<NoticeAnswer>> _submitted;
@@ -93,22 +94,23 @@ internal sealed class QuestionForm : StackPanel
 
     public QuestionForm(Notice notice, PanelLook look, Action<TextBox> keyboard, Action<List<NoticeAnswer>> submitted)
     {
+        _look = look;
         _submitted = submitted;
         foreach (var question in notice.Questions)
         {
             var item = new Item(question);
             _items.Add(item);
-            if (Children.Count > 0) Children.Add(new Border { Height = 1, Background = UI.Brush(UI.Hairline), Margin = new Thickness(0, 10, 0, 10) });
+            if (Children.Count > 0) Children.Add(new Border { Height = 1, Background = UI.Brush(look.Hairline), Margin = new Thickness(0, 10, 0, 10) });
             if (question.Header is { Length: > 0 } header && notice.Questions.Count > 1)
-                Children.Add(UI.Fixed(header, 11, 16, UI.Tertiary, FontWeights.SemiBold));
-            Children.Add(new TextBlock { Text = question.Question, FontFamily = UI.PanelFont, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) });
-            if (question.MultiSelect == true) Children.Add(UI.Fixed(Loc.T("可多选", "Pick any"), 11, 16, UI.Tertiary));
+                Children.Add(UI.Fixed(header, 11, 16, look.Tertiary, FontWeights.SemiBold));
+            Children.Add(new TextBlock { Text = question.Question, FontFamily = UI.PanelFont, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(look.Primary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) });
+            if (question.MultiSelect == true) Children.Add(UI.Fixed(Loc.T("可多选", "Pick any"), 11, 16, look.Tertiary));
             foreach (var option in question.Options ?? []) Children.Add(OptionRow(item, option, look));
             if (question.AllowOther == true) Children.Add(OtherBox(item, look, keyboard, question.Options is { Count: > 0 }));
         }
-        _submitFace = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(16)), Background = UI.Brush(UI.Primary), Padding = new Thickness(18, 0, 18, 0), Height = 32 };
-        var label = UI.InkCentered(Loc.T("提交", "Submit"), 12.5, 32, UI.Primary, FontWeights.SemiBold);
-        label.Foreground = new SolidColorBrush(PanelTheme.ColorOf("surface"));
+        _submitFace = new Border { CornerRadius = new CornerRadius(look.Corner(16)), Background = UI.Brush(look.Primary), Padding = new Thickness(18, 0, 18, 0), Height = 32 };
+        var label = UI.InkCentered(Loc.T("提交", "Submit"), 12.5, 32, look.Primary, FontWeights.SemiBold);
+        label.Foreground = new SolidColorBrush(look.ColorOf("surface"));
         _submitFace.Child = label;
         _submit = new Button
         {
@@ -125,14 +127,14 @@ internal sealed class QuestionForm : StackPanel
     private Border OptionRow(Item item, NoticeOption option, PanelLook look)
     {
         bool multi = item.Question.MultiSelect == true;
-        var mark = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(multi ? 3 : 7), BorderThickness = new Thickness(1.5), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 10, 0) };
+        var mark = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(look.Corner(multi ? 3 : 7)), BorderThickness = new Thickness(1.5), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 10, 0) };
         var words = new StackPanel();
-        words.Children.Add(new TextBlock { Text = option.Label, FontFamily = UI.PanelFont, FontSize = 13, Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap });
+        words.Children.Add(new TextBlock { Text = option.Label, FontFamily = UI.PanelFont, FontSize = 13, Foreground = UI.Brush(look.Primary), TextWrapping = TextWrapping.Wrap });
         if (option.Description is { Length: > 0 } description)
-            words.Children.Add(new TextBlock { Text = description, FontFamily = UI.PanelFont, FontSize = 11.5, Foreground = UI.Brush(UI.Secondary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+            words.Children.Add(new TextBlock { Text = description, FontFamily = UI.PanelFont, FontSize = 11.5, Foreground = UI.Brush(look.Secondary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
         var line = new DockPanel();
         DockPanel.SetDock(mark, Dock.Left); line.Children.Add(mark); line.Children.Add(words);
-        var row = new Border { Child = line, Padding = new Thickness(10, 7, 10, 7), CornerRadius = new CornerRadius(PanelTheme.Corner(10)), Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 2) };
+        var row = new Border { Child = line, Padding = new Thickness(10, 7, 10, 7), CornerRadius = new CornerRadius(look.Corner(10)), Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 2) };
         item.Options.Add((option.Key, row, mark));
         row.MouseEnter += (_, _) => Paint(item);
         row.MouseLeave += (_, _) => Paint(item);
@@ -159,11 +161,11 @@ internal sealed class QuestionForm : StackPanel
     {
         var box = AgendaFields.Box(look, keyboard, 12.5);
         box.AcceptsReturn = false; box.TextWrapping = TextWrapping.Wrap; box.MinHeight = 32; box.Padding = new Thickness(9, 6, 9, 6);
-        box.Background = UI.Brush(UI.Fill);
+        box.Background = UI.Brush(look.Fill);
         item.Typed = box;
         string hint = besideOptions ? Loc.T("其他：输入你的回答", "Other: type your answer") : Loc.T("输入你的回答", "Type your answer");
         AutomationProperties.SetName(box, hint);
-        var shown = AgendaFields.Hint(box, hint, UI.Tertiary);
+        var shown = AgendaFields.Hint(box, hint, look.Tertiary);
         box.TextChanged += (_, _) =>
         {
             shown.Visibility = box.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -182,9 +184,9 @@ internal sealed class QuestionForm : StackPanel
         foreach (var (key, row, mark) in item.Options)
         {
             bool on = item.Picked.Contains(key);
-            mark.BorderBrush = UI.Brush(on ? PanelTheme.Hex("accent") : UI.Tertiary);
-            mark.Background = on ? UI.Brush(PanelTheme.Hex("accent")) : Brushes.Transparent;
-            row.Background = UI.Brush(on ? UI.FillSelected : row.IsMouseOver ? UI.Fill : "#00000000");
+            mark.BorderBrush = UI.Brush(on ? _look.Hex("accent") : _look.Tertiary);
+            mark.Background = on ? UI.Brush(_look.Hex("accent")) : Brushes.Transparent;
+            row.Background = UI.Brush(on ? _look.FillSelected : row.IsMouseOver ? _look.Fill : "#00000000");
         }
     }
 

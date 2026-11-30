@@ -135,22 +135,22 @@ public partial class MainWindow
 
     // The session's state in the words of the collapsed row (AgentStateName) and its color: waiting yellow, working blue,
     // finished green, the rest grey.
-    private static (string Text, string Color) SessionWord(AgentSession session) => SessionWord(session.PageState);
+    private (string Text, string Color) SessionWord(AgentSession session) => SessionWord(session.PageState);
 
-    private static (string Text, string Color) SessionWord(AgentState state) => (AgentStateName(state), state switch
+    private (string Text, string Color) SessionWord(AgentState state) => (AgentStateName(state), state switch
     {
         AgentState.Approval or AgentState.Question => WaitColor,
-        AgentState.Working => UI.Accent,
+        AgentState.Working => Look.Accent,
         AgentState.Done => CallColor,
-        _ => UI.Tertiary
+        _ => Look.Tertiary
     });
 
     // A turn's state: the running one the session's, a finished one green, a stopped one grey, one whose end no report told grey.
-    private static (string Text, string Color) TurnWord(AgentTurn turn, AgentSession session) => turn.End switch
+    private (string Text, string Color) TurnWord(AgentTurn turn, AgentSession session) => turn.End switch
     {
         AgentTurnEnd.Done => (AgentStateName(AgentState.Done), CallColor),
-        AgentTurnEnd.Stopped => (Loc.T("已停止", "Stopped"), UI.Tertiary),
-        AgentTurnEnd.Unknown => (Loc.T("结果未知", "Ending unknown"), UI.Tertiary),
+        AgentTurnEnd.Stopped => (Loc.T("已停止", "Stopped"), Look.Tertiary),
+        AgentTurnEnd.Unknown => (Loc.T("结果未知", "Ending unknown"), Look.Tertiary),
         _ => SessionWord(session.PageState is AgentState.Done or AgentState.Idle ? AgentState.Working : session.PageState)
     };
 
@@ -350,7 +350,7 @@ public partial class MainWindow
     // ----- The list's head and the turns -----
 
     // Under the head of "Agent": how many sessions are in each state, in the states' colors; only states that have any.
-    private static FrameworkElement SessionSummary(IEnumerable<AgentSession> sessions)
+    private FrameworkElement SessionSummary(IEnumerable<AgentSession> sessions)
     {
         var line = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
         DockPanel.SetDock(line, System.Windows.Controls.Dock.Top);
@@ -358,15 +358,15 @@ public partial class MainWindow
         (string Text, string Color, int Count)[] groups =
         [
             (Loc.T("待处理", "waiting"), WaitColor, all.Count(s => SessionRank(s) == 0)),
-            (AgentStateName(AgentState.Working), UI.Accent, all.Count(s => SessionRank(s) == 1)),
+            (AgentStateName(AgentState.Working), Look.Accent, all.Count(s => SessionRank(s) == 1)),
             (AgentStateName(AgentState.Done), CallColor, all.Count(s => SessionRank(s) == 2)),
-            (AgentStateName(AgentState.Idle), UI.Tertiary, all.Count(s => SessionRank(s) == 3))
+            (AgentStateName(AgentState.Idle), Look.Tertiary, all.Count(s => SessionRank(s) == 3))
         ];
         var spoken = new List<string>();
         foreach (var (text, color, count) in groups)
         {
             if (count == 0) continue;
-            var item = DotWords($"{count} {text}", 11, 16, color, UI.Secondary, 4);
+            var item = DotWords($"{count} {text}", 11, 16, color, Look.Secondary, 4);
             item.Margin = new Thickness(0, 0, 10, 0);
             line.Children.Add(item);
             spoken.Add($"{count} {text}");
@@ -415,16 +415,16 @@ public partial class MainWindow
     private FrameworkElement TurnRow(AgentTurn turn, AgentSession session, int index, DateTimeOffset now)
     {
         bool selected = index == _turnShown;
-        var row = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(10)), Padding = new Thickness(8, 7, 8, 7), Cursor = Cursors.Hand };
+        var row = new Border { CornerRadius = new CornerRadius(Look.Corner(10)), Padding = new Thickness(8, 7, 8, 7), Cursor = Cursors.Hand };
         var texts = new NoticeRowTexts();
         row.Child = texts;
-        var prompt = UI.Fixed(turn.Prompt.Length > 0 ? turn.Prompt : Loc.T("（没有收到指令）", "(no prompt received)"), 12.5, NoticeLines.RowTitleLine, UI.Primary, FontWeights.SemiBold);
+        var prompt = UI.Fixed(turn.Prompt.Length > 0 ? turn.Prompt : Loc.T("（没有收到指令）", "(no prompt received)"), 12.5, NoticeLines.RowTitleLine, Look.Primary, FontWeights.SemiBold);
         prompt.TextTrimming = TextTrimming.CharacterEllipsis;
         texts.Children.Add(prompt);
-        var when = UI.Fixed(Clock(turn.StartedAt, now), 11, NoticeLines.RowTitleLine, UI.Tertiary);
+        var when = UI.Fixed(Clock(turn.StartedAt, now), 11, NoticeLines.RowTitleLine, Look.Tertiary);
         texts.Children.Add(when);
         var (word, color) = TurnWord(turn, session);
-        var second = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(UI.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        var second = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(Look.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
         second.Inlines.Add(new System.Windows.Documents.Run(word) { Foreground = UI.Brush(color) });
         second.Inlines.Add(new System.Windows.Documents.Run(" · " + TurnTime(turn, now)));
         texts.Children.Add(second);
@@ -432,8 +432,8 @@ public partial class MainWindow
         void Paint()
         {
             string? fill = down ? "pressed" : selected ? "fillSelected" : over ? "hover" : null;
-            row.Background = UI.Brush(fill is null ? "Transparent" : PanelTheme.Hex(fill));
-            when.Foreground = UI.Brush(fill is null ? UI.Tertiary : UI.Secondary);
+            row.Background = UI.Brush(fill is null ? "Transparent" : Look.Hex(fill));
+            when.Foreground = UI.Brush(fill is null ? Look.Tertiary : Look.Secondary);
         }
         Paint();
         void Pick() { if (_turnShown == index) return; _turnShown = index; RenderNotices(); }
