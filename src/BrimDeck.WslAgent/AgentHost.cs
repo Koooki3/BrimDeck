@@ -25,6 +25,9 @@ internal sealed class AgentHost
     private readonly SemaphoreSlim _held = new(0, 1);
     // Released when a notice with an expire_timeout arrives; ExpireAsync sleeps until then or until the next one is due.
     private readonly SemaphoreSlim _expiring = new(0, 1);
+    // Watches active WSL coding-agent transcripts on the Linux side (T1-W5).
+    private readonly WslTranscriptWatcher _transcripts = new();
+    private readonly SemaphoreSlim _transcriptsWake = new(0, 1);
     private readonly uint _uid = Native.UserId();
     private DBusConnection? _bus, _monitorBus;
     // The address the bus connection was made to; the monitor connection goes to the same bus.
@@ -47,10 +50,11 @@ internal sealed class AgentHost
         var bus = host.KeepBusAsync();
         var flush = host.FlushMonitorAsync();
         var expire = host.ExpireAsync();
+        var transcripts = host.WatchTranscriptsAsync();
         var idle = host.WatchIdleAsync(idleLimit);
         bool idled = await Task.WhenAny(input, idle) == idle && await idle;
         host._stop.Cancel();
-        await Task.WhenAll(socket, bus, flush, expire, input).WaitAsync(TimeSpan.FromSeconds(3)).ContinueWith(_ => { });
+        await Task.WhenAll(socket, bus, flush, expire, transcripts, input).WaitAsync(TimeSpan.FromSeconds(3)).ContinueWith(_ => { });
         return idled ? WslLink.IdleExitCode : 0;
     }
 
@@ -511,6 +515,29 @@ internal sealed class AgentHost
         if (waits && reply.Waiting != true) _results.TryRemove(message.EventId, out _);
         // Only a result this agent keeps a place for is promised to the sender.
         if (!waits) reply.Waiting = null;
+        if (message.Type == NoticeTypes.Agent && reply.Result is NoticeResults.Accepted or NoticeResults.Updated)
+        {
+            _transcripts.Observe(message, DateTimeOffset.UtcNow);
+            if (_transcripts.HasActive) { try { _transcriptsWake.Release(); } catch (SemaphoreFullException) { } }
+        }
         return reply;
+    }
+
+    // Watches active WSL coding-agent transcripts on the Linux side so user interrupts (Esc) update the island without
+    // Windows ever touching \\wsl.localhost (T1-W5). Sleeps completely while no busy session has a transcript.
+    private async Task WatchTranscriptsAsync()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            try
+            {
+                if (!_transcripts.HasActive) { await _transcriptsWake.WaitAsync(_stop.Token); continue; }
+                await Task.Delay(WslTranscriptWatcher.PollInterval, _stop.Token);
+                foreach (var interrupted in _transcripts.Poll(DateTimeOffset.UtcNow))
+                    await SendAsync(interrupted);
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
+            catch (Exception ex) { Console.Error.WriteLine("transcripts: " + ex.GetType().Name + ": " + ex.Message); }
+        }
     }
 }

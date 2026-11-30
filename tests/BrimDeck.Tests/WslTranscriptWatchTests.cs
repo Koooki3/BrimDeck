@@ -1,0 +1,96 @@
+using BrimDeck.Core.Agents;
+using BrimDeck.Protocol;
+
+// Linux-side WSL coding-agent transcript tailing (WslTranscriptWatcher, T1-W5): detects user interrupts appended after a
+// turn started, ignores pre-existing history, resets on a new prompt, stops on non-busy states or silence, and never double-fires.
+internal static class WslTranscriptWatchTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+
+    private static string InterruptLine(bool forTool = false)
+        => forTool
+            ? "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]}}"
+            : "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}";
+
+    private static NoticeMessage Agent(string state, string? transcript = null, string? title = null, string session = "s1") => new()
+    {
+        Type = NoticeTypes.Agent,
+        AppId = "claude",
+        AppName = "Claude Code",
+        Session = session,
+        Context = "repo",
+        State = state,
+        Title = title,
+        Transcript = transcript
+    };
+
+    public static void Run(Action<string, bool> check)
+    {
+        // 1. Default Linux path validation rejects Windows/relative paths and accepts POSIX paths.
+        var defaultWatcher = new WslTranscriptWatcher();
+        defaultWatcher.Observe(Agent(AgentSessionStates.Working, @"C:\Users\me\a.jsonl"), T0);
+        defaultWatcher.Observe(Agent(AgentSessionStates.Working, "relative.jsonl"), T0);
+        check("WSL transcript: default watcher ignores Windows and relative paths", !defaultWatcher.HasActive);
+
+        string temp = Path.Combine(Path.GetTempPath(), "bd-wsl-transcript-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            string file = Path.Combine(temp, "session.jsonl");
+
+            // 2. Historical interrupt ignored; new interrupt detected once; HasActive becomes false.
+            File.WriteAllText(file, InterruptLine() + "\n");
+            var watcher = new WslTranscriptWatcher(Path.IsPathFullyQualified);
+            watcher.Observe(Agent(AgentSessionStates.Working, file, title: "fix bug"), T0);
+            check("WSL transcript: watcher becomes active for busy session with valid transcript",
+                watcher.HasActive && watcher.Poll(T0.AddSeconds(3)).Count == 0);
+
+            File.AppendAllText(file, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"working...\"}]}}\n");
+            check("WSL transcript: normal lines emit nothing and keep watcher active",
+                watcher.Poll(T0.AddSeconds(6)).Count == 0 && watcher.HasActive);
+
+            File.AppendAllText(file, InterruptLine(forTool: true) + "\n");
+            var emitted = watcher.Poll(T0.AddSeconds(9));
+            check("WSL transcript: appended interrupt emits single Idle agent message with metadata",
+                emitted is [{ Type: NoticeTypes.Agent, State: AgentSessionStates.Idle, AppId: "claude", AppName: "Claude Code", Session: "s1", Context: "repo", Origin: null, EventId: null } msg]
+                && msg.Transcript == file);
+            check("WSL transcript: Poll does not double-fire and clears active tail",
+                !watcher.HasActive && watcher.Poll(T0.AddSeconds(12)).Count == 0);
+
+            // 3. State transitions stop tailing.
+            watcher.Observe(Agent(AgentSessionStates.Working, file, title: "next"), T0.AddSeconds(15));
+            check("WSL transcript: active again on new Working turn", watcher.HasActive);
+            watcher.Observe(Agent(AgentSessionStates.Done, file), T0.AddSeconds(18));
+            File.AppendAllText(file, InterruptLine() + "\n");
+            check("WSL transcript: Done stops tailing and ignores later interrupts",
+                !watcher.HasActive && watcher.Poll(T0.AddSeconds(21)).Count == 0);
+
+            // 4. Approval interrupted closes session cleanly in AgentSessions.
+            var approval = Agent(AgentSessionStates.Approval, file, title: "Bash", session: "s2");
+            watcher.Observe(approval, T0.AddSeconds(25));
+            File.AppendAllText(file, InterruptLine() + "\n");
+            var approvalEmitted = watcher.Poll(T0.AddSeconds(28));
+            var sessions = new AgentSessions();
+            sessions.Apply(approval, T0.AddSeconds(25));
+            bool applied = approvalEmitted.Count == 1 && sessions.Apply(approvalEmitted[0], T0.AddSeconds(28));
+            var s2 = sessions.Find("claude", "s2");
+            check("WSL transcript: interrupted Approval transitions AgentSessions to Idle and clears Call",
+                applied && s2 is { State: AgentState.Idle, Call: null });
+
+            // 5. Fresh prompt resets tail to current EOF so unpolled turn-1 interrupt does not cancel turn 2.
+            watcher.Observe(Agent(AgentSessionStates.Working, file, title: "turn 1", session: "s3"), T0.AddSeconds(30));
+            File.AppendAllText(file, InterruptLine() + "\n");
+            watcher.Observe(Agent(AgentSessionStates.Working, file, title: "turn 2", session: "s3"), T0.AddSeconds(31));
+            check("WSL transcript: fresh prompt resets tail to EOF and discards prior unpolled interrupt",
+                watcher.HasActive && watcher.Poll(T0.AddSeconds(34)).Count == 0);
+
+            // 6. Silent expiry prunes stale busy sessions after WorkingSilence (30 min).
+            check("WSL transcript: silent session past WorkingSilence is pruned on Poll",
+                watcher.Poll(T0.AddMinutes(35)).Count == 0 && !watcher.HasActive);
+        }
+        finally
+        {
+            try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch (IOException) { }
+        }
+    }
+}
