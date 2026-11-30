@@ -495,12 +495,80 @@ public sealed partial class SettingsWindow
         Group(
             Toggle(Loc.T("城市", "City"), S.Weather.CompactCity, value => { Change(s => s.Weather.CompactCity = value); FillCollapsedPreview(); }),
             Toggle(Loc.T("天气图标", "Weather icon"), S.Weather.CompactGlyph, value => { Change(s => s.Weather.CompactGlyph = value); FillCollapsedPreview(); }),
+            Toggle(Loc.T("点阵天气图标", "Dot-matrix weather icon"), S.Weather.CompactDotGlyph, value => { Change(s => s.Weather.CompactDotGlyph = value); FillCollapsedPreview(); },
+                help: Loc.T("收起态使用 7×7 点阵像素图标", "Use crisp 7×7 pixel dot-matrix icons when collapsed")),
             Toggle(Loc.T("天气名称", "Condition"), S.Weather.CompactCondition, value => { Change(s => s.Weather.CompactCondition = value); FillCollapsedPreview(); }),
             // 收起态只放得下一个数字：温度一次选清显示哪种，或干脆不显示，不再分成开关加二选两行。
             MusicChoice(Loc.T("温度", "Temperature"), S.Weather.CompactTemperature ? (S.Weather.CompactFeelsLike ? 2 : 1) : 0,
                 [(1, Loc.T("实时温度", "Actual")), (2, Loc.T("体感温度", "Feels like")), (0, Loc.T("不显示", "Hidden"))],
                 value => { Change(s => { s.Weather.CompactTemperature = value > 0; s.Weather.CompactFeelsLike = value == 2; }); FillCollapsedPreview(); }));
         SectionTitle(Loc.T("展开时", "When expanded"));
+        var dotPreviewPalette = new WeatherDotPalette(PanelTheme.Main);
+        var dotPreviewCanvas = new WeatherDotSkyCanvas(dotPreviewPalette);
+        var dotPreviewTemp = new PixelTempElement("26°", 2.4, dotPreviewPalette.Primary) { VerticalAlignment = VerticalAlignment.Bottom };
+        var dotPreviewCond = new TextBlock { Text = Loc.T("晴间多云", "Partly cloudy"), FontSize = 11.5, FontWeight = FontWeights.Medium, Foreground = dotPreviewPalette.Primary, VerticalAlignment = VerticalAlignment.Bottom };
+        var dotPreviewOverlay = new DockPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(10, 0, 10, 7), LastChildFill = false, IsHitTestVisible = false };
+        DockPanel.SetDock(dotPreviewTemp, Dock.Left);
+        DockPanel.SetDock(dotPreviewCond, Dock.Right);
+        dotPreviewOverlay.Children.Add(dotPreviewTemp);
+        dotPreviewOverlay.Children.Add(dotPreviewCond);
+        var dotPreviewLayer = new Grid { ClipToBounds = true };
+        dotPreviewLayer.SizeChanged += (_, e) => dotPreviewLayer.Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 9, 9);
+        dotPreviewLayer.Children.Add(dotPreviewCanvas);
+        dotPreviewLayer.Children.Add(dotPreviewOverlay);
+        var dotPreviewCard = new Border
+        {
+            Width = 220, Height = 128, CornerRadius = new CornerRadius(10),
+            Background = dotPreviewPalette.WellBg, BorderBrush = dotPreviewPalette.WellBorder, BorderThickness = new Thickness(1),
+            Child = dotPreviewLayer, ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        var dotPreviewHost = new Border
+        {
+            Height = 148, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 12),
+            Child = dotPreviewCard,
+            Visibility = S.Weather.Style == WeatherViewStyle.DotMatrix ? Visibility.Visible : Visibility.Collapsed
+        };
+        dotPreviewHost.SetResourceReference(Border.BackgroundProperty, "SettingsInset");
+        dotPreviewHost.SetResourceReference(Border.BorderBrushProperty, "SettingsBorder");
+        void FillDotPreview()
+        {
+            bool show = S.Weather.Style == WeatherViewStyle.DotMatrix;
+            dotPreviewHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            var pal = new WeatherDotPalette(PanelTheme.Main);
+            dotPreviewCard.Background = pal.WellBg;
+            dotPreviewCard.BorderBrush = pal.WellBorder;
+            var city = state.Selected >= 0 && state.Selected < state.Cities.Count ? state.Cities[state.Selected] : null;
+            string key = city is { } selected ? state.KeyFor(selected) : state.DisplayAutoKey;
+            WeatherDotKind kind = WeatherDotKind.Partly;
+            double localHour = 22.5;
+            bool? forceDay = false;
+            string tempText = "26°";
+            string condText = Loc.T("晴间多云", "Partly cloudy");
+            if (state.TrySnapshot(key, out var snap))
+            {
+                var now = WeatherClock.Now(snap);
+                localHour = now.Hour + now.Minute / 60.0;
+                forceDay = snap.Current.IsDay;
+                kind = WeatherDotSky.FromWmo(snap.WeatherCode, snap.WindKmh, snap.Temperature);
+                tempText = snap.Temperature is { } t && double.IsFinite(t) ? $"{t:0}°" : "--";
+                condText = snap.WeatherCode is { } c
+                    ? (c == 0 && !snap.IsDay ? Loc.T("晴", "Clear") : c is 1 or 2 ? Loc.T("晴间多云", "Partly cloudy") : WeatherVisuals.Condition(c))
+                    : "--";
+            }
+            dotPreviewTemp.Update(tempText, 2.4, pal.Primary);
+            dotPreviewCond.Text = condText;
+            dotPreviewCond.Foreground = pal.Primary;
+            dotPreviewCanvas.SetState(kind, localHour, WeatherDotSky.MoonAge(DateTimeOffset.UtcNow), forceDay, show && S.Weather.DotSkyAnimate, pal);
+        }
+        FillDotPreview();
+        Target.Children.Add(dotPreviewHost);
+        Group(
+            MusicChoice(Loc.T("天气样式", "Weather style"), (int)S.Weather.Style,
+                [((int)WeatherViewStyle.Standard, Loc.T("经典", "Classic")), ((int)WeatherViewStyle.DotMatrix, Loc.T("点阵天空", "Dot matrix"))],
+                value => { Change(s => s.Weather.Style = (WeatherViewStyle)value); FillDotPreview(); NotifyWeatherSelection(); }),
+            Toggle(Loc.T("点阵天空动画", "Dot-matrix sky animation"), S.Weather.DotSkyAnimate,
+                value => { Change(s => s.Weather.DotSkyAnimate = value); FillDotPreview(); NotifyWeatherSelection(); },
+                help: Loc.T("点阵天空的云、雨、雪、雷电与星月逐帧动效；面板隐藏或系统减少动效时自动暂停。", "Frame-by-frame dot-matrix sky motion; pauses automatically when hidden or with reduced motion.")));
         WeatherChipControls();
         LifestyleControls();
         // 更新与请求状态放页尾：城市与来源才是高频改动项，运行状态看一眼就够。
@@ -510,7 +578,7 @@ public sealed partial class SettingsWindow
         var usage=WeatherCache.Usage();
         Group(Row(Loc.T("今日请求","Requests today"),requestsToday),
               Row(Loc.T("本地缓存","Local cache"),TextLine(Loc.T($"{usage.Count} 项 · {usage.Bytes/1024.0:0} KB（14 天未用自动清理）",$"{usage.Count} entries · {usage.Bytes/1024.0:0} KB (unused entries purged after 14 days)"),12,TextSecondary)));
-        void UpdateSnapshots() { Fill(); FillCollapsedPreview(); }
+        void UpdateSnapshots() { Fill(); FillCollapsedPreview(); FillDotPreview(); }
 
         cityRows.Unloaded+=(_,_)=>{WeatherData.SnapshotChanged -= UpdateSnapshots;WeatherLive.PreviewChanged -= FillCollapsedPreview;HeFengMonitor.Changed -= OnStatusChanged;active=false;lifetime.Cancel();lifetime.Dispose();pending?.Cancel();pending?.Dispose();pending=null;foreach(var cts in fetchCts.Values){cts.Cancel();cts.Dispose();}fetchCts.Clear();locFetch?.Cancel();locFetch?.Dispose();locFetch=null;popup.IsOpen=false;ShowSearching(false);};
 

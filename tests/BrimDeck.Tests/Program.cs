@@ -35,6 +35,7 @@ try
         && !Geo.InMainland(new City("台北 · 台湾 · 中国", 25.03, 121.56) { TimeZoneId = "Asia/Taipei" }));
     ClipboardSyncTests.Run(Check);
     await WeatherCacheTests.Run(Check);
+    WeatherDotSkyTests.Run(Check);
     await PiUsageTests.Run(root, Check);
     await CodeAgentUsageTests.Run(root, Check);
     await CommandCodeUsageTests.Run(root, Check);

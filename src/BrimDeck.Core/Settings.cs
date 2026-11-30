@@ -154,6 +154,9 @@ public enum LifestyleIndex
 public sealed record LifestyleSlot(LifestyleIndex Type, bool Visible = true);
 public sealed record WeatherChip(WeatherMetric Metric, bool Visible = true);
 
+// Expanded weather page visual style. Stored as int so new styles append at the end.
+public enum WeatherViewStyle { Standard = 0, DotMatrix = 1 }
+
 // Per-city source choices and QWeather credentials.
 public sealed class WeatherSettings
 {
@@ -179,8 +182,11 @@ public sealed class WeatherSettings
     [JsonIgnore]
     public bool HeFengKeyConfigured => WeatherSecrets.HasKey;
     public string HeFengHost { get; set; } = "";
+    public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
+    public bool DotSkyAnimate { get; set; } = true;
     public bool CompactCity { get; set; }
     public bool CompactGlyph { get; set; } = true;
+    public bool CompactDotGlyph { get; set; }
     public bool CompactCondition { get; set; }
     public bool CompactTemperature { get; set; } = true;
     public bool CompactFeelsLike { get; set; }
@@ -214,14 +220,18 @@ public sealed class WeatherSettings
         HeFengDailyLimit = HeFengDailyLimit,
         HeFengMonthlyLimit = HeFengMonthlyLimit,
         HeFengHost = HeFengHost ?? "",
+        Style = Style,
+        DotSkyAnimate = DotSkyAnimate,
         CompactCity = CompactCity,
         CompactGlyph = CompactGlyph,
+        CompactDotGlyph = CompactDotGlyph,
         CompactCondition = CompactCondition,
         CompactTemperature = CompactTemperature,
         CompactFeelsLike = CompactFeelsLike
     };
     public void Normalize()
     {
+        if (!Enum.IsDefined(Style)) Style = WeatherViewStyle.Standard;
         LifestyleIndices = (LifestyleIndices ?? []).Where(slot => slot is not null && Enum.IsDefined(slot.Type))
             .Concat(DefaultIndices.Select(type => new LifestyleSlot(type))).DistinctBy(slot => slot.Type).ToList();
         Chips = (Chips ?? []).Where(chip => chip is not null && ChipMetrics.Contains(chip.Metric))
