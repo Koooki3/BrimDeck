@@ -22,6 +22,12 @@ internal sealed partial class WeatherView : UserControl
     {
         if (_last is not { } snap) return;
         _indicesMode = !_indicesMode;
+        if (IsDotMatrixStyle)
+        {
+            if (_indicesMode) DrawDotIndices(snap);
+            SyncWeatherStyleVisibility();
+            return;
+        }
         if (_indicesMode) DrawIndices(snap);
         indicesView.Visibility = _indicesMode ? Visibility.Visible : Visibility.Collapsed;
         days.Visibility = !_indicesMode && _forecastLevel >= 1 ? Visibility.Visible : Visibility.Collapsed;

@@ -97,7 +97,7 @@ public partial class MainWindow
         // 数据过期时只留城市与破折号。
         bool fresh = !_liveWeather.Stale;
         var badge = CompactWeatherBadge.Build(snapshot.Name, fresh ? snapshot.Temperature : null, fresh ? snapshot.Feels : null,
-            fresh ? snapshot.Code : null, snapshot.Day, Settings.Weather, scale, Look.Primary);
+            fresh ? snapshot.Code : null, snapshot.Day, Settings.Weather, scale, Look.Primary, Look);
         if (badge is null) return null;
         badge.ToolTip = $"{snapshot.Name} · {snapshot.At.ToLocalTime():MM-dd HH:mm}";
         badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -292,7 +292,7 @@ public partial class MainWindow
 internal static class CompactWeatherBadge
 {
     internal static FrameworkElement? Build(string name, double? temperature, double? feels, int? code, bool day,
-        WeatherSettings weather, double scale, string ink)
+        WeatherSettings weather, double scale, string ink, PanelLook? look = null)
     {
         double height = 16 * scale, gap = 3 * scale;
         var badge = new StackPanel { Orientation = Orientation.Horizontal, Height = height };
@@ -308,7 +308,9 @@ internal static class CompactWeatherBadge
         if (weather.CompactCity && City.SplitLevels(name).FirstOrDefault() is { Length: > 0 } place)
             AddText(UI.Centered(place, 12 * scale, ink));
         if (weather.CompactGlyph && shown >= 0)
-            Add(new WeatherGlyph(shown, day) { Width = height, Height = height });
+            Add(weather.CompactDotGlyph
+                ? new WeatherDotGlyph(shown, day, look ?? PanelTheme.Main) { Width = height, Height = height }
+                : new WeatherGlyph(shown, day) { Width = height, Height = height });
         string? condition = weather.CompactCondition && shown >= 0 ? WeatherVisuals.Condition(shown) : null;
         double? degrees = weather.CompactFeelsLike ? feels ?? temperature : temperature;
         string? figure = weather.CompactTemperature ? degrees is { } number && double.IsFinite(number) ? $"{number:0}°" : "—" : null;

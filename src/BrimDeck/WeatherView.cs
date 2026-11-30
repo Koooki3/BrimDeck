@@ -147,7 +147,22 @@ internal sealed partial class WeatherView : UserControl
     // 折线行是唯一弹性带；高度不足按 4→3→2→1→0 逐级收纳：4 完整 → 3 藏上下天气名称 → 2 藏折线 → 1 藏图标 → 0 整行折叠。
     internal void Fit(double width, double height, bool force = false)
     {
+        bool sizeMoved = Math.Abs(Width - width) > 0.5 || Math.Abs(Height - height) > 0.5;
         Width = width; Height = height;
+        bool styleChanged = _drawnStyle != _app.Settings.Weather.Style || _drawnDotAnimate != _app.Settings.Weather.DotSkyAnimate;
+        if (IsDotMatrixStyle)
+        {
+            if (_last is { } dotSnap && (force || styleChanged || sizeMoved || _dotRoot is null))
+                DrawDotMatrix(dotSnap);
+            else
+                SyncWeatherStyleVisibility();
+            return;
+        }
+        if (styleChanged)
+        {
+            SyncWeatherStyleVisibility();
+            force = true;
+        }
         UpdateMinuteVisibility();
         // 顶部读数卡按可用宽度取列数（2–6）、按竖向余量取行数（2–3）；只有跨档才重建。
         // 列宽本身由 Star 列弹性分配，连续拖宽时不需要重建：卡片跟着变宽变窄即可。
@@ -518,6 +533,7 @@ internal sealed partial class WeatherView : UserControl
 
     private void Pause()
     {
+        PauseDotMatrix();
         timer.Stop(); _timeBoundary.Stop(); _nowTick.Stop();
         _flush?.Stop(); _flush = null; _redrawPending = false;
         _chartSettle?.Stop(); _chartSettle = null;
@@ -645,6 +661,7 @@ internal sealed partial class WeatherView : UserControl
         _minuteHasRain = false; minuteNote.Text = "";
         UpdateMinuteVisibility();
         footerNote.Text = "";
+        SyncWeatherStyleVisibility();
     }
     // 部分结果（不含历史）与终版通常只隔几十毫秒：合并到一次渲染，避免一次刷新把整页重建两遍。
     // 终版到达时会清空 _pendingPartial，排队中的这帧于是直接空转，不会用旧数据盖掉新画面。
@@ -716,14 +733,23 @@ internal sealed partial class WeatherView : UserControl
         bool timeChanged = now >= _nextBoundary;
         ScheduleBoundary(s, now);
         ulong signature = Signature(s);
-        if (!timeChanged && signature != 0 && signature == _renderSignature && !_renderFailed && forecast.Children.Count == forecast.Columns)
+        bool styleChanged = _drawnStyle != _app.Settings.Weather.Style || _drawnDotAnimate != _app.Settings.Weather.DotSkyAnimate;
+        if (!styleChanged && !timeChanged && signature != 0 && signature == _renderSignature && !_renderFailed && (IsDotMatrixStyle || forecast.Children.Count == forecast.Columns))
         {
             DrawPart("页脚", () => DrawFooter(s));
+            if (IsDotMatrixStyle) { RefreshDotClock(); SyncWeatherStyleVisibility(); }
             return;
         }
 
         _renderSignature = signature;
         bool drawn = true;
+        if (IsDotMatrixStyle)
+        {
+            drawn &= DrawPart("点阵天气", () => DrawDotMatrix(s));
+            _renderFailed = !drawn;
+            return;
+        }
+        SyncWeatherStyleVisibility();
         drawn &= DrawPart("页脚", () => DrawFooter(s));
         drawn &= DrawPart("摘要", () => DrawSummary(s));
         drawn &= DrawPart("预报列", () => DrawForecast(s));

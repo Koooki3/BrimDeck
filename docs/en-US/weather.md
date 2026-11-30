@@ -11,7 +11,10 @@ Search for saved cities in weather settings or select automatic location. Expand
 
 ## Weather details
 
-The weather page on the expanded panel shows a large weather icon and the current temperature at the top, configurable live-readout cards beside it, and the forecast area below. The footer shows the data source and the time of the last successful update, and the city button in the header switches between saved cities.
+The expanded weather page supports switching between **Classic** and **Dot matrix** styles under “Settings › Weather › When expanded › Weather style”:
+
+- **Classic**: shows a large weather icon and the current temperature at the top, configurable live-readout cards beside it, and the forecast area below. The footer shows the data source and the time of the last successful update, and the city button in the header switches between saved cities.
+- **Dot matrix**: pairs a recessed animated dot-matrix sky on the left (sun arc, phased moon and twinkling stars, drifting clouds, rain, snow, lightning, mist, wind, and pixel temperature/condition overlay; frame animation can be toggled in Settings and pauses automatically when hidden or under reduced motion) with city metrics, Live status (showing the city's local clock only for cities in another time zone so it never duplicates the island clock), multi-hour dot-glyph strip, and multi-day segmented temperature range bars on the right. Click the sky card to toggle lifestyle indices.
 
 **Live-readout cards** show felt temperature, humidity, wind, pressure, air quality, cloud cover, gusts, dew point, precipitation, visibility and UV index. Cards can be hidden or rearranged under “Settings › Weather › When expanded › Conditions”, or dragged directly on the page.
 
@@ -27,7 +30,7 @@ Tap any readout card to switch the chart below to that variable’s hourly curve
 
 ## When collapsed
 
-With “Current weather” enabled under “Settings › Collapsed view › Content” for the notch or capsule styles, the collapsed state shows a weather badge. Its contents are chosen under “Settings › Weather › When collapsed”: whether to show the city, the weather icon and the conditions name, and whether the temperature shows the actual temperature, the felt temperature, or nothing. When data is stale, the badge keeps only the city name and an em dash rather than showing outdated readings.
+With “Current weather” enabled under “Settings › Collapsed view › Content” for the notch or capsule styles, the collapsed state shows a weather badge. Its contents are chosen under “Settings › Weather › When collapsed”: whether to show the city, the weather icon (with an option for 7×7 dot-matrix icons) and the conditions name, and whether the temperature shows the actual temperature, the felt temperature, or nothing. When data is stale, the badge keeps only the city name and an em dash rather than showing outdated readings.
 
 ### How the collapsed badge updates
 

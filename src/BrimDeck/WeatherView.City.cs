@@ -44,11 +44,17 @@ internal sealed partial class WeatherView : UserControl
         foreach (var deck in _app.Decks) deck.WeatherSelectionChanged(this);
         await Refresh();
     }
-    // 设置页增删/切换城市后视图仍展开时走这里：Refresh 开头会取消在途请求，再按最新城市取数。
+    // 设置页增删/切换城市或切换天气样式后视图仍展开时走这里：先即时同步样式，再按最新选择刷新。
     internal void ReloadSettings()
     {
         if (!IsLoaded || !IsVisible) return;
         state = WeatherData.Load(() => _app.Settings);
+        if (_last is { } snap && (_drawnStyle != _app.Settings.Weather.Style || _drawnDotAnimate != _app.Settings.Weather.DotSkyAnimate))
+        {
+            _renderSignature = 0;
+            Fit(Width, Height, force: true);
+            Render(snap);
+        }
         _ = Refresh();
     }
     internal Action? SettingsRequested;
