@@ -43,6 +43,7 @@ try
     NoticeSoundTests.Run(Check);
     BrimCliTests.Run(Check);
     AgentHookTests.Run(Check);
+    WslAgentHarnessesTests.Run(Check);
     AgentConnectTests.Run(Check);
     await MailTests.Run(Check);
     BrimCliTests.Input(Check);

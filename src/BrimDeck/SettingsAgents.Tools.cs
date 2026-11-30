@@ -51,7 +51,7 @@ public sealed partial class SettingsWindow
 
     private static T At<T>(T element, int column) where T : UIElement { Grid.SetColumn(element, column); return element; }
 
-    private void AgentToolsGroup(List<AgentHarness> found, Dictionary<string, HookState> states, bool brim)
+    private void AgentToolsGroup(List<AgentTarget> found, Dictionary<string, HookState> states, bool brim)
     {
         HookFlyouts();
         _agentGrids.Clear();
@@ -70,7 +70,8 @@ public sealed partial class SettingsWindow
         }
         top.Children.Add(AgentHead(found, states, brim));
         var rows = new List<FrameworkElement> { top };
-        foreach (var harness in found) rows.Add(AgentToolRow(harness, states[harness.Id], brim));
+        bool showWslUser = found.Where(t => t.Wsl is not null).GroupBy(t => (t.Wsl!.Distro, t.Harness.Id)).Any(g => g.Count() > 1);
+        foreach (var target in found) rows.Add(AgentToolRow(target, states[target.Key], brim, showWslUser));
         Group([.. rows]);
         // An open card hangs over the sections below the table.
         if (Target.Children[^1] is Border group)
@@ -93,25 +94,26 @@ public sealed partial class SettingsWindow
         panel.Children.Add(title); panel.Children.Add(text);
         if (!_agentsLooked)
         {
-            var find = ActionButton(Loc.T("查找已安装的工具", "Find installed tools"), FindAgents, primary: true);
+            var find = ActionButton(_agentsLooking ? Loc.T("正在查找…", "Looking…") : Loc.T("查找已安装的工具", "Find installed tools"), FindAgents, primary: true);
             find.Padding = new Thickness(14, 6, 14, 6); find.Margin = new Thickness(0, 18, 0, 0); find.HorizontalAlignment = HorizontalAlignment.Center;
+            find.IsEnabled = !_agentsLooking;
             panel.Children.Add(find);
         }
         return panel;
     }
 
     // The head: how many tools, the buttons for all of them, and the columns' titles.
-    private FrameworkElement AgentHead(List<AgentHarness> found, Dictionary<string, HookState> states, bool brim)
+    private FrameworkElement AgentHead(List<AgentTarget> found, Dictionary<string, HookState> states, bool brim)
     {
         var head = AgentGrid(34);
         // The buttons' text is centred by its letters as drawn (InkCentredLabel); the titles are too, so the row's words line up.
         static InkCentredText Title(TextBlock text, HorizontalAlignment across) => new(text) { HorizontalAlignment = across, VerticalAlignment = VerticalAlignment.Stretch };
         var all = new StackPanel { Orientation = Orientation.Horizontal };
         all.Children.Add(Title(TextLine(Loc.T($"{found.Count} 个工具", Loc.Count(found.Count, "tool", "tools")), 11, TextTertiary), HorizontalAlignment.Left));
-        var off = found.Where(h => !IsOn(states[h.Id])).ToList();
-        var on = found.Where(h => IsOn(states[h.Id])).ToList();
-        all.Children.Add(TextAction(Loc.T("全部开启", "Turn all on"), () => TurnAgents(off, on: true), brim && off.Count > 0));
-        all.Children.Add(TextAction(Loc.T("全部关闭", "Turn all off"), () => TurnAgents(on, on: false), brim && on.Count > 0));
+        var off = found.Where(t => !IsOn(states[t.Key]) && (t.IsWsl || brim)).ToList();
+        var on = found.Where(t => IsOn(states[t.Key]) && (t.IsWsl || brim)).ToList();
+        all.Children.Add(TextAction(Loc.T("全部开启", "Turn all on"), () => TurnAgents(off, on: true), off.Count > 0));
+        all.Children.Add(TextAction(Loc.T("全部关闭", "Turn all off"), () => TurnAgents(on, on: false), on.Count > 0));
         // The buttons may reach into the approvals' column, whose title stands in its middle, where the window is narrow.
         Grid.SetColumnSpan(all, 3); head.Children.Add(all);
         head.Children.Add(At(Title(TextLine(Loc.T("审批", "Approvals"), 11, TextTertiary), HorizontalAlignment.Center), 2));
@@ -139,8 +141,9 @@ public sealed partial class SettingsWindow
     }
 
     // One tool: its row, the rows of its apps where they answer differently, and its card while open.
-    private FrameworkElement AgentToolRow(AgentHarness harness, HookState state, bool brim)
+    private FrameworkElement AgentToolRow(AgentTarget target, HookState state, bool brim, bool showWslUser)
     {
+        var harness = target.Harness;
         bool on = IsOn(state);
         var forms = harness.Rows;
         bool apart = forms[0].Name is not null;
@@ -150,7 +153,14 @@ public sealed partial class SettingsWindow
         row.Children.Add(icon);
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
         var name = TextLine(harness.Name, 13, TextPrimary, on ? FontWeights.SemiBold : FontWeights.Normal); name.TextTrimming = TextTrimming.CharacterEllipsis;
-        var covers = TextLine(harness.Components(), 11.5, TextTertiary); covers.TextWrapping = TextWrapping.Wrap;
+        string subtitleText;
+        if (target.Wsl is { } wsl)
+        {
+            string user = wsl.Home == "/root" ? "root" : System.IO.Path.GetFileName(wsl.Home);
+            subtitleText = showWslUser || wsl.Home == "/root" ? $"WSL · {wsl.Distro} ({user})" : $"WSL · {wsl.Distro}";
+        }
+        else subtitleText = harness.Components();
+        var covers = TextLine(subtitleText, 11.5, TextTertiary); covers.TextWrapping = TextWrapping.Wrap;
         labels.Children.Add(name); labels.Children.Add(covers);
         row.Children.Add(At(labels, 1));
         if (!apart)
@@ -158,13 +168,14 @@ public sealed partial class SettingsWindow
             row.Children.Add(At(AnswerCell(harness, forms[0].Approvals, false, on, harness.Name + " " + Loc.T("审批", "Approvals"), null), 2));
             row.Children.Add(At(AnswerCell(harness, forms[0].Questions, true, on, harness.Name + " " + Loc.T("提问", "Questions"), forms[0].QuestionsNote), 3));
         }
-        var (status, card) = AgentStatus(harness, state);
+        var (status, card) = AgentStatus(target, state);
         var end = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         if (status is not null) { status.Margin = new Thickness(0, 0, 10, 0); end.Children.Add(status); }
-        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), Padding = new Thickness(0), IsChecked = on, IsEnabled = brim, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(toggle, Loc.T("开启 ", "Turn on ") + harness.Name);
-        toggle.Checked += (_, _) => TurnAgents([harness], on: true, one: true);
-        toggle.Unchecked += (_, _) => TurnAgents([harness], on: false);
+        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), Padding = new Thickness(0), IsChecked = on, IsEnabled = target.IsWsl || brim, VerticalAlignment = VerticalAlignment.Center };
+        string toggleLabel = target.Wsl is { } wslLabel ? $"{harness.Name} (WSL · {wslLabel.Distro})" : harness.Name;
+        AutomationProperties.SetName(toggle, Loc.T("开启 ", "Turn on ") + toggleLabel);
+        toggle.Checked += (_, _) => TurnAgents([target], on: true, one: true);
+        toggle.Unchecked += (_, _) => TurnAgents([target], on: false);
         end.Children.Add(toggle);
         row.Children.Add(At(end, 4));
         var lines = new StackPanel();
@@ -194,7 +205,7 @@ public sealed partial class SettingsWindow
             card.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             Panel.SetZIndex(host, open ? 1 : 0);
             if (statusButton is not null) AutomationProperties.SetItemStatus(statusButton, open ? Loc.T("已展开", "Expanded") : Loc.T("已收起", "Collapsed"));
-            if (open) { _agentFlyout = harness.Id; _agentFlyoutCard = card; _agentFlyoutAnchor = statusButton; }
+            if (open) { _agentFlyout = target.Key; _agentFlyoutCard = card; _agentFlyoutAnchor = statusButton; }
             else if (_agentFlyoutCard == card) { _agentFlyout = null; _agentFlyoutCard = null; _agentFlyoutAnchor = null; }
         }
         card.Tag = (Action<bool>)Show;
@@ -205,9 +216,9 @@ public sealed partial class SettingsWindow
             Show(open);
             if (open) FocusAgentFlyout(card);
         };
-        Show(_agentFlyout == harness.Id);
+        Show(_agentFlyout == target.Key);
         // A card opened by turning the tool on moves the focus into it once it shows.
-        if (_agentFlyout == harness.Id) card.Loaded += (_, _) => { if (card.IsKeyboardFocusWithin || _agentFlyoutCard != card) return; FocusAgentFlyout(card); };
+        if (_agentFlyout == target.Key) card.Loaded += (_, _) => { if (card.IsKeyboardFocusWithin || _agentFlyoutCard != card) return; FocusAgentFlyout(card); };
         return host;
     }
 
@@ -311,10 +322,11 @@ public sealed partial class SettingsWindow
     }
 
     // A tool's status beside its switch, and the card it opens (null when it has nothing more to say).
-    private (FrameworkElement? Status, FrameworkElement? Card) AgentStatus(AgentHarness harness, HookState state)
+    private (FrameworkElement? Status, FrameworkElement? Card) AgentStatus(AgentTarget target, HookState state)
     {
-        string file = AgentFilePath(harness);
-        if (_agentProblems.TryGetValue(harness.Id, out var problem))
+        var harness = target.Harness;
+        string file = target.Wsl is { } wsl ? WslAgentHarnesses.DisplayFile(wsl, harness) : AgentFilePath(harness);
+        if (_agentProblems.TryGetValue(target.Key, out var problem))
         {
             string title = problem.On ? Loc.T("开启失败", "Could not turn on") : Loc.T("关闭失败", "Could not turn off");
             return StatusWithCard(harness, title, true, title, [Paragraph(problem.Reason), PathLine(file)]);
@@ -325,11 +337,17 @@ public sealed partial class SettingsWindow
                 return StatusWithCard(harness, Loc.T("无法读取设置", "Settings unreadable"), true, Loc.T("设置文件无法读取", "The settings file cannot be read"),
                     [Paragraph(Loc.T("BrimDeck 没有修改这个文件。请检查文件内容后重新开启。", "BrimDeck left the file as it is. Check its contents, then install again.")), PathLine(file)]);
             case HookState.Outdated:
-                var update = ActionButton(Loc.T("更新 Hooks", "Update the hooks"), () => TurnAgents([harness], on: true), primary: true);
+                var update = ActionButton(Loc.T("更新 Hooks", "Update the hooks"), () => TurnAgents([target], on: true), primary: true);
                 update.Padding = new Thickness(14, 6, 14, 6); update.HorizontalAlignment = HorizontalAlignment.Left; update.Margin = new Thickness(0, 2, 0, 0);
                 return StatusWithCard(harness, Loc.T("需要更新", "Needs update"), true, Loc.T("Hooks 需要更新", "The hooks need an update"),
                     [Paragraph(Loc.T("BrimDeck 的位置或 Hooks 的内容已变化，原有的 Hooks 已失效。", "BrimDeck moved or the hooks changed, so the old hooks no longer run.")), update]);
-            case HookState.Installed when S.AgentHarnessesSeen.Contains(harness.Id):
+            case HookState.Installed when target.NeedsWslNotices(S):
+                var enable = ActionButton(Loc.T($"开启 {target.Wsl!.Distro} 通知", $"Turn on {target.Wsl!.Distro} notices"), () => EnableWslDistro(target.Wsl!.Distro), primary: true);
+                enable.Padding = new Thickness(14, 6, 14, 6); enable.HorizontalAlignment = HorizontalAlignment.Left; enable.Margin = new Thickness(0, 2, 0, 0);
+                return StatusWithCard(harness, Loc.T("需开启 WSL 通知", "Needs WSL notices"), false, Loc.T("需先开启 WSL 通知", "Turn on WSL notices first"),
+                    [Paragraph(Loc.T($"Hooks 已写入 {target.Wsl!.Distro}，还需在“通知 › WSL”中开启该发行版以安装 ~/.local/bin/brim 并转发会话。",
+                        $"Hooks were added in {target.Wsl!.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim is installed and sessions can reach BrimDeck.")), enable]);
+            case HookState.Installed when S.AgentHarnessesSeen.Contains(target.SeenKey):
                 return (StatusLabel(Loc.T("已连接", "Connected"), AnswerDot(true, _palette.Positive), TextSecondary, null), null);
             case HookState.Installed when harness.Steps.Count > 0:
                 string steps = harness.Steps.Count == 1 ? Loc.T("还需完成一步", "One more step") : Loc.T("还需完成两步", "Two more steps");

@@ -316,6 +316,24 @@ public static class AgentHarnesses
 
     // ----- The command written into the settings -----
 
+    internal static bool IsPosixPath(string path) => path.StartsWith('/');
+
+    private static bool IsBrimExecutable(string path)
+    {
+        string trimmed = path.Trim().Trim('"', '\'');
+        if (trimmed.Length == 0) return false;
+        string name = Path.GetFileName(trimmed.Replace('/', '\\'));
+        return name.Equals("brim.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("brim", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string QuotePosix(string value)
+    {
+        bool quote = value.Length == 0;
+        foreach (char c in value)
+            if (char.IsWhiteSpace(c) || "'\"\\$`;&|()<>*?[]".Contains(c)) { quote = true; break; }
+        return quote ? "'" + value.Replace("'", "'\\''") + "'" : value;
+    }
+
     // brim's own arguments for the harness.
     public static string[] Arguments(AgentHarness harness) => harness.Format == harness.Id && AgentHookFormats.DefaultName(harness.Format) == harness.Name
         ? ["hook", harness.Format] : ["hook", harness.Format, "--name", harness.Name, "--id", harness.Id];
@@ -324,6 +342,7 @@ public static class AgentHarnesses
     public static string CommandLine(AgentHarness harness, string brim)
     {
         string args = string.Join(' ', Arguments(harness).Select(a => a.Contains(' ') ? "\"" + a + "\"" : a));
+        if (IsPosixPath(brim)) return QuotePosix(brim) + " " + args;
         bool spaces = brim.Contains(' ');
         return harness.Style switch
         {
@@ -335,21 +354,71 @@ public static class AgentHarnesses
         };
     }
 
-    // Whether a hook in a settings file is one BrimDeck added: its program is brim.exe and its first argument "hook".
+    // Whether a hook in a settings file is one BrimDeck added: its program is brim.exe or brim and its first argument "hook".
     public static bool Ours(JsonNode? hook)
     {
         if (hook is not JsonObject handler) return false;
         string command = handler["command"] is JValue value && value.TryGetValue(out string? text) ? text : "";
         if (handler["args"] is JsonArray args)
-            return Path.GetFileName(command.Trim().Trim('"').Replace('/', '\\')).Equals("brim.exe", StringComparison.OrdinalIgnoreCase) && args.Count > 0 && args[0] is JValue first && first.TryGetValue(out string? word) && word == "hook";
+            return IsBrimExecutable(command) && args.Count > 0 && args[0] is JValue first && first.TryGetValue(out string? word) && word == "hook";
         return Ours(command);
     }
 
     // Whether a command line is one of BrimDeck's hooks.
     public static bool Ours(string command)
     {
-        int at = command.IndexOf("brim.exe", StringComparison.OrdinalIgnoreCase);
-        return at >= 0 && command[(at + "brim.exe".Length)..].TrimStart('"', '\'', ' ').StartsWith("hook ", StringComparison.Ordinal);
+        var span = command.AsSpan().TrimStart();
+        if (span.Length > 1 && span[0] == '&' && char.IsWhiteSpace(span[1]))
+            span = span[1..].TrimStart();
+        if (span.IsEmpty) return false;
+
+        string token;
+        int restAt;
+        if (span[0] == '\'')
+        {
+            var sb = new System.Text.StringBuilder();
+            int i = 1;
+            bool closed = false;
+            while (i < span.Length)
+            {
+                if (span[i] == '\'')
+                {
+                    if (i + 1 < span.Length && span[i + 1] == '\'') { sb.Append('\''); i += 2; continue; }
+                    if (i + 3 < span.Length && span[i + 1] == '\\' && span[i + 2] == '\'' && span[i + 3] == '\'') { sb.Append('\''); i += 4; continue; }
+                    i++;
+                    closed = true;
+                    break;
+                }
+                sb.Append(span[i++]);
+            }
+            if (!closed) return false;
+            token = sb.ToString();
+            restAt = i;
+        }
+        else if (span[0] == '"')
+        {
+            var sb = new System.Text.StringBuilder();
+            int i = 1;
+            bool closed = false;
+            while (i < span.Length)
+            {
+                if (span[i] == '\\' && i + 1 < span.Length && span[i + 1] == '"') { sb.Append('"'); i += 2; continue; }
+                if (span[i] == '"') { i++; closed = true; break; }
+                sb.Append(span[i++]);
+            }
+            if (!closed) return false;
+            token = sb.ToString();
+            restAt = i;
+        }
+        else
+        {
+            int i = 0;
+            while (i < span.Length && !char.IsWhiteSpace(span[i])) i++;
+            token = span[..i].ToString();
+            restAt = i;
+        }
+
+        return IsBrimExecutable(token) && span[restAt..].TrimStart().StartsWith("hook ", StringComparison.Ordinal);
     }
 
     // ----- Reading and changing a settings file's text -----
@@ -383,16 +452,20 @@ public static class AgentHarnesses
     public static string? Installed(AgentHarness harness, string? text, string brim)
         => harness.Plugin is { } plugin ? (text is null || plugin.Ours(text) ? plugin.Text(brim) : null)
             : harness.Shape == HookFileShape.Toml ? TomlHooks.Installed(harness, text, brim)
-            : Parse(text, out _) is { } root ? Write(Install(harness, root, brim)) : null;
+            : Parse(text, out _) is { } root ? Write(Install(harness, root, brim), IsPosixPath(brim)) : null;
 
     // The text without BrimDeck's hooks, or null when the file cannot be read as JSON. Groups and events left empty go too.
     // A plugin file of BrimDeck's own is removed whole: the text is then empty, and the file is deleted.
     public static string? Removed(AgentHarness harness, string? text)
         => harness.Plugin is { } plugin ? (text is null || plugin.Ours(text) ? "" : null)
             : harness.Shape == HookFileShape.Toml ? TomlHooks.Removed(text ?? "")
-            : Parse(text, out _) is { } root ? Write(Remove(harness, root)) : null;
+            : Parse(text, out _) is { } root ? Write(Remove(harness, root), text is not null && !text.Contains("\r\n", StringComparison.Ordinal) && text.Contains('\n')) : null;
 
-    private static string Write(JsonObject root) => root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + Environment.NewLine;
+    private static string Write(JsonObject root, bool posix = false)
+    {
+        string json = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        return posix ? json.Replace("\r\n", "\n") + "\n" : json + Environment.NewLine;
+    }
 
     // The object that holds the events: "hooks" of the file, or BrimDeck's own named hook.
     private static JsonObject Events(AgentHarness harness, JsonObject root)
@@ -541,7 +614,7 @@ internal static class TomlHooks
     {
         string kept = Removed(text ?? "");
         if (Lines(kept).TakeWhile(line => !line.TrimStart().StartsWith('[')).Any(line => Key(line) == "hooks")) return null;
-        string newline = Newline(text);
+        string newline = text is { Length: > 0 } ? Newline(text) : AgentHarnesses.IsPosixPath(brim) ? "\n" : Environment.NewLine;
         var builder = new System.Text.StringBuilder(kept.TrimEnd());
         foreach (var table in Tables(harness, brim))
         {
@@ -631,8 +704,10 @@ public static class AgentHookFiles
 
     // brim as a tool that runs its hooks through Git Bash or cmd is given it: a path with spaces in its short form where the
     // volume has short names, which no shell needs to quote (a tool may hand cmd the quotes escaped, which cmd does not read).
+    // A POSIX path (inside WSL) is kept as-is.
     public static string Program(AgentHarness harness, string brim)
-        => harness.Style is HookCommandStyle.Shell or HookCommandStyle.Cmd && brim.Contains(' ') && Short(brim) is { } shortened && !shortened.Contains(' ') ? shortened : brim;
+        => AgentHarnesses.IsPosixPath(brim) ? brim
+            : harness.Style is HookCommandStyle.Shell or HookCommandStyle.Cmd && brim.Contains(' ') && Short(brim) is { } shortened && !shortened.Contains(' ') ? shortened : brim;
 
     public static HookState State(AgentHarness harness, AgentPaths paths, string brim)
     {
