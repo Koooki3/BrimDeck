@@ -44,6 +44,7 @@ try
     NoticeSoundTests.Run(Check);
     BrimCliTests.Run(Check);
     await WslAgentRelayTests.Run(Check);
+    WslTranscriptWatchTests.Run(Check);
     AgentHookTests.Run(Check);
     AgentCodexHookLimitsTests.Run(Check);
     AgentApprovalButtonsTests.Run(Check);
