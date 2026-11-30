@@ -81,6 +81,7 @@ public partial class MainWindow
         _noticesSubscribed = false;
         UnsubscribeAgenda();
         UnsubscribeAgents();
+        UnsubscribeSessions();
         if (_app.Notices is not null) { _liveRows.Clear(); WatchPageLive(); }
         _noticeWindow?.Close(); _noticeWindow = null;
         _bootNotice?.Stop(); _noticeAfterBoot = null;

@@ -41,6 +41,14 @@ public partial class MainWindow
         _app.Agents.Changed += NoticesChanged;
     }
 
+    private void UnsubscribeSessions()
+    {
+        if (_sessionsSubscribed && _app.Agents is not null) _app.Agents.Changed -= NoticesChanged;
+        _sessionsSubscribed = false;
+        _sessionNotices.Clear();
+        _sessionPlaces.Clear();
+    }
+
     // The page comes into view, or the panel closed: the rows are placed afresh, and the turns give way to the list.
     private void ResetSessionPlaces()
     {
