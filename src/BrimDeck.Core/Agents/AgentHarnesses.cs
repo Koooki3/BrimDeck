@@ -50,8 +50,8 @@ public sealed record AgentPlugin(string Marker, Func<string, string> Text)
 }
 
 // One hook BrimDeck adds: the event, its matcher (null: every one), and whether the tool waits for it (an approval, a question)
-// or runs it in the background (a state report).
-public sealed record HookEntry(string Event, string? Matcher, bool Waits);
+// or runs it in the background (a state report). Timeout/Async override the default 10 s async handler when a tool caps them.
+public sealed record HookEntry(string Event, string? Matcher, bool Waits, int? Timeout = null, bool Async = true);
 
 // Where a tool's approval, or its question, is answered, as the settings page's table says it.
 public enum AgentAnswer
@@ -158,11 +158,13 @@ public static class AgentHarnesses
     ];
 
     // Codex ends a session with SessionEnd (and each run of "codex exec" with it), a turn the user stopped with Interrupt in
-    // place of Stop, and shows its question (request_user_input, in plan mode) once the hook before it returned.
+    // place of Stop, and shows its question (request_user_input, in plan mode) once the hook before it returned. Codex caps
+    // SessionEnd and Interrupt timeouts at 3 s and runs SessionEnd synchronously.
     private static readonly HookEntry[] CodexHooks =
     [
-        new("SessionStart", null, false), new("UserPromptSubmit", null, false), new("PostToolUse", null, false), new("Stop", null, false), new("SessionEnd", null, false),
-        new("Interrupt", null, false), new("PreToolUse", "request_user_input", false), new("PermissionRequest", null, true)
+        new("SessionStart", null, false), new("UserPromptSubmit", null, false), new("PostToolUse", null, false), new("Stop", null, false),
+        new("SessionEnd", null, false, Timeout: 3, Async: false), new("Interrupt", null, false, Timeout: 3),
+        new("PreToolUse", "request_user_input", false), new("PermissionRequest", null, true)
     ];
 
     private static readonly HookEntry[] CursorHooks =
@@ -450,9 +452,10 @@ public static class AgentHarnesses
             handler["args"] = new JsonArray([.. Arguments(harness).Select(a => (JsonNode)JValue.Create(a)!)]);
         }
         else handler["command"] = CommandLine(harness, brim);
-        if (entry.Waits) handler["timeout"] = WaitingTimeoutSeconds;
-        else if (harness.Shape == HookFileShape.Nested && harness.Async) { handler["async"] = true; handler["timeout"] = 10; }
-        else handler["timeout"] = 10;
+        int timeout = entry.Timeout ?? (entry.Waits ? WaitingTimeoutSeconds : 10);
+        if (entry.Waits) handler["timeout"] = timeout;
+        else if (harness.Shape == HookFileShape.Nested && harness.Async && entry.Async) { handler["async"] = true; handler["timeout"] = timeout; }
+        else handler["timeout"] = timeout;
         if (entry.Matcher is not null && harness.Shape == HookFileShape.Flat) handler["matcher"] = entry.Matcher;
         return handler;
     }
