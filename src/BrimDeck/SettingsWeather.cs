@@ -476,12 +476,14 @@ public sealed partial class SettingsWindow
                 if (!state.TrySnapshot(key, out var snap)) { PreviewNote(Loc.T("暂无天气数据", "No weather data yet")); return; }
                 (name, temperature, feels, code, day) = (snap.Name, snap.Temperature, snap.FeelsLike, snap.WeatherCode, snap.IsDay);
             }
-            var badge = CompactWeatherBadge.Build(name, temperature, feels, code, day, S.Weather, 1, PanelTheme.Hex("textPrimary"));
+            var badge = CompactWeatherBadge.Build(name, temperature, feels, code, day, S.Weather, 1, PanelTheme.Hex("textPrimary"), PanelTheme.Main);
             if (badge is null) { PreviewNote(Loc.T("收起时不显示任何内容", "Nothing shows when collapsed")); return; }
             var capsule = new Border
             {
-                Height = 32, CornerRadius = new CornerRadius(16), Padding = new Thickness(14, 4, 14, 4), Child = badge,
+                Height = 32, CornerRadius = new CornerRadius(PanelTheme.Corner(16)), Padding = new Thickness(14, 4, 14, 4), Child = badge,
                 Background = UI.Brush(PanelTheme.Hex("surface")),
+                BorderBrush = PanelTheme.RimBrush(PanelTheme.Current),
+                BorderThickness = new Thickness(Math.Max(1, PanelTheme.Current.Effects.RimWidth)),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 LayoutTransform = new ScaleTransform(1.5, 1.5)
             };
@@ -513,7 +515,11 @@ public sealed partial class SettingsWindow
         dotPreviewOverlay.Children.Add(dotPreviewTemp);
         dotPreviewOverlay.Children.Add(dotPreviewCond);
         var dotPreviewLayer = new Grid { ClipToBounds = true };
-        dotPreviewLayer.SizeChanged += (_, e) => dotPreviewLayer.Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 9, 9);
+        dotPreviewLayer.SizeChanged += (_, e) =>
+        {
+            double r = Math.Max(0, PanelTheme.Corner(dotPreviewPalette.IsCut ? 4 : 10) - 1);
+            dotPreviewLayer.Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), r, r);
+        };
         dotPreviewLayer.Children.Add(dotPreviewCanvas);
         dotPreviewLayer.Children.Add(dotPreviewOverlay);
         var dotPreviewCard = new Border
@@ -565,10 +571,10 @@ public sealed partial class SettingsWindow
         Group(
             MusicChoice(Loc.T("天气样式", "Weather style"), (int)S.Weather.Style,
                 [((int)WeatherViewStyle.Standard, Loc.T("经典", "Classic")), ((int)WeatherViewStyle.DotMatrix, Loc.T("点阵天空", "Dot matrix"))],
-                value => { Change(s => s.Weather.Style = (WeatherViewStyle)value); FillDotPreview(); NotifyWeatherSelection(); }),
+                value => { Resize(s => s.Weather.Style = (WeatherViewStyle)value, DeckPage.Weather); FillDotPreview(); NotifyWeatherSelection(); }),
             Toggle(Loc.T("点阵天空动画", "Dot-matrix sky animation"), S.Weather.DotSkyAnimate,
                 value => { Change(s => s.Weather.DotSkyAnimate = value); FillDotPreview(); NotifyWeatherSelection(); },
-                help: Loc.T("点阵天空的云、雨、雪、雷电与星月逐帧动效；面板隐藏或系统减少动效时自动暂停。", "Frame-by-frame dot-matrix sky motion; pauses automatically when hidden or with reduced motion.")));
+                help: Loc.T("点阵天空的云、雨、雪、雷电与星月逐帧动效；遵循全局动画设置，隐藏或省电时自动暂停。", "Frame-by-frame dot-matrix sky motion; follows global animation settings and pauses when hidden or in battery saver.")));
         WeatherChipControls();
         LifestyleControls();
         // 更新与请求状态放页尾：城市与来源才是高频改动项，运行状态看一眼就够。
@@ -821,9 +827,14 @@ public sealed partial class SettingsWindow
 
     private void WeatherSizeControls()
     {
+        bool dot = S.Weather.Style == WeatherViewStyle.DotMatrix;
         var dimensions = new Grid { Margin = new Thickness(0, 8, 0, 0) }; dimensions.ColumnDefinitions.Add(new()); dimensions.ColumnDefinitions.Add(new());
-        var width = Dimension(Loc.T("宽度", "Width"), S.WeatherWidth, 440, 1200, value => Resize(s => s.WeatherWidth = value, DeckPage.Weather)); width.Margin = new Thickness(0, 0, 20, 0); dimensions.Children.Add(width);
-        var height = Dimension(Loc.T("高度", "Height"), S.WeatherHeight, 140, 400, value => Resize(s => s.WeatherHeight = value, DeckPage.Weather)); height.Margin = new Thickness(20, 0, 0, 0); Grid.SetColumn(height, 1); dimensions.Children.Add(height);
+        var width = Dimension(Loc.T("宽度", "Width"), dot ? S.WeatherDotWidth : S.WeatherWidth, 440, 1200,
+            value => Resize(s => { if (s.Weather.Style == WeatherViewStyle.DotMatrix) s.WeatherDotWidth = value; else s.WeatherWidth = value; }, DeckPage.Weather));
+        width.Margin = new Thickness(0, 0, 20, 0); dimensions.Children.Add(width);
+        var height = Dimension(Loc.T("高度", "Height"), dot ? S.WeatherDotHeight : S.WeatherHeight, 140, 400,
+            value => Resize(s => { if (s.Weather.Style == WeatherViewStyle.DotMatrix) s.WeatherDotHeight = value; else s.WeatherHeight = value; }, DeckPage.Weather));
+        height.Margin = new Thickness(20, 0, 0, 0); Grid.SetColumn(height, 1); dimensions.Children.Add(height);
         Target.Children.Add(dimensions);
     }
 }

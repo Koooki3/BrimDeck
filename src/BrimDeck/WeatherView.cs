@@ -120,22 +120,35 @@ internal sealed partial class WeatherView : UserControl
     private Brush ColWind => Ink(Color.FromRgb(160,205,235));
     private Brush ChartTemp => Ink(Color.FromRgb(102,194,255));
     private Brush Ink(Color color) => new SolidColorBrush(_look.Readable(color, PanelThemes.TextContrast));
+    private Brush GraphicInk(Color color) => new SolidColorBrush(_look.Readable(color, PanelThemes.GraphicContrast));
     internal void ApplyWeatherTheme(PanelLook look)
     {
         _look = look;
         Foreground = UI.Brush(_look.Primary);
+        _look.Text(this);
         minuteTitle.Foreground = footerNote.Foreground = ColMuted;
         minuteNote.Foreground = ColText;
+        if (minuteStrip is not null)
+        {
+            minuteStrip.Background = UI.Brush(_look.Fill);
+            minuteStrip.CornerRadius = new CornerRadius(_look.Corner(8));
+        }
+        todayGlow.CornerRadius = new CornerRadius(_look.Corner(15));
         _renderSignature = 0;
         if (_last is not { } snap) return;
         Render(snap);
     }
-    private static readonly Brush NowRuleBrush = Frozen(150, 143, 208, 255);
-    private Brush NowTextBrush => Ink(Color.FromRgb(143, 208, 255));
-    private static readonly Brush TodayFill = Frozen(26, 255, 255, 255);
-    private static readonly Brush TodayEdge = Frozen(56, 255, 255, 255);
-    private static Brush Frozen(byte r, byte g, byte b) { var brush = new SolidColorBrush(Color.FromRgb(r, g, b)); brush.Freeze(); return brush; }
-    private static Brush Frozen(byte a, byte r, byte g, byte b) { var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b)); brush.Freeze(); return brush; }
+    private Brush NowRuleBrush
+    {
+        get
+        {
+            var c = _look.Readable(Color.FromRgb(102, 194, 255), PanelThemes.GraphicContrast);
+            return new SolidColorBrush(Color.FromArgb(165, c.R, c.G, c.B));
+        }
+    }
+    private Brush NowTextBrush => Ink(Color.FromRgb(102, 194, 255));
+    private Brush TodayFill => UI.Brush(_look.Fill);
+    private Brush TodayEdge => UI.Brush(_look.Hairline);
     private double _lastAvail = -1;       // 上次参与状态决策的可用高度，高度没变就跳过整段决策
     private string _autoCityName = "";   // 最近一次自动定位到的城市
     private int _columns = 7;
@@ -429,8 +442,8 @@ internal sealed partial class WeatherView : UserControl
         minutePanel.Children.Add(minuteNote);
         minuteStrip = new Border
         {
-            Child = minutePanel, Margin = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)),
+            Child = minutePanel, Margin = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(_look.Corner(8)),
+            Background = UI.Brush(_look.Fill),
             Padding = new Thickness(8, 2, 8, 2), Visibility = Visibility.Collapsed
         };
         var root = new Grid { Margin = new Thickness(14, 0, 14, 0) };

@@ -69,9 +69,13 @@ internal sealed partial class WeatherView : UserControl
             : (w.Title.Length > 0 ? w.Title : w.Level);
         row.Children.Add(new TextBlock { Text = name, FontSize = 11, Foreground = Ink(fg), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
         if (warnings.Count > 1) row.Children.Add(new TextBlock { Text = $"+{warnings.Count - 1}", FontSize = 10, Foreground = Ink(fg), Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        var fgColor = _look.Readable(fg);
         var badge = new Border
         {
-            Child = row, Background = new SolidColorBrush(bg), CornerRadius = new CornerRadius(7),
+            Child = row, Background = new SolidColorBrush(bg),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(SystemParameters.HighContrast ? (byte)0xFF : (byte)0x55, fgColor.R, fgColor.G, fgColor.B)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(_look.Corner(7)),
             Padding = new Thickness(6, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center,
             Cursor = System.Windows.Input.Cursors.Hand,
             ToolTip = w.Text.Length > 0
@@ -114,7 +118,7 @@ internal sealed partial class WeatherView : UserControl
         {
             Child = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 320 },
             Background = UI.Brush(_look.Hex("popup")), BorderBrush = UI.Brush(_look.Hex("popupBorder")),
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 8),
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(_look.Corner(8)), Padding = new Thickness(10, 8, 10, 8),
             MaxWidth = 340, Focusable = true
         };
         var popup = new Popup
@@ -190,7 +194,7 @@ internal sealed partial class WeatherView : UserControl
         summary.RowDefinitions.Add(new RowDefinition { Height = _compactSummary ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         var hero = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 2, 10, 2), VerticalAlignment = VerticalAlignment.Center };
         // 左上角大图标是视图切换入口：悬浮播放天气动效，点击在「逐时/逐日预报」与「生活指数」间互换。
-        var heroGlyph = new WeatherGlyph(s.WeatherCode ?? -1, s.IsDay, animated: true)
+        var heroGlyph = new WeatherGlyph(s.WeatherCode ?? -1, s.IsDay, animated: true, look: _look)
         {
             Width = plan.Icon, Height = plan.Icon, Margin = new Thickness(0, 0, 12, 0),
             VerticalAlignment = VerticalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand,
@@ -309,51 +313,56 @@ internal sealed partial class WeatherView : UserControl
             body.ColumnDefinitions.Add(new ColumnDefinition());
             // 风速卡用 8 方位箭头指示风向；箭头优先跟标题文字同档，文字缺失时才按角度分档。
             // 其余卡用各自的元信息图标。
+            var metricInk = _look.Readable(ink, PanelThemes.GraphicContrast);
             double windAngle = WeatherCodes.Wind8Angle(s.WindDirection, s.WindDirectionDeg ?? double.NaN);
             if (lens == Lens.Wind && !double.IsNaN(windAngle))
             {
-                var windArrow = WeatherVisuals.WindArrowIcon(windAngle, ink);
+                var windArrow = WeatherVisuals.WindArrowIcon(windAngle, metricInk);
                 windArrow.Margin = new Thickness(0, 0, metaGap, 0);
                 body.Children.Add(windArrow);
             }
             else
-                body.Children.Add(new WeatherMetaIcon(kind, ink) { Width = metaGlyph, Height = metaGlyph, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, metaGap, 0) });
+                body.Children.Add(new WeatherMetaIcon(kind, metricInk) { Width = metaGlyph, Height = metaGlyph, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, metaGap, 0) });
             Grid.SetColumn(text, 1);
             body.Children.Add(text);
             bool active = lens is { } chosen && _lens == chosen;
-            // 这些卡是同一组读数，底色统一用「白色低透明」叠在天空渐变上：哪一张都不抢眼，
-            // 天空换季（晴/雨/夜）时也不用为每张卡单独配深色底。选中态才是唯一的例外——蓝色淡底 + 蓝描边。
-            // 圆角 14 在只有 44px 高的格子里几乎成了胶囊，收到 10 才像卡片而不是药丸。
-            Color fillIdle = active ? Color.FromArgb(44, 116, 172, 255) : Color.FromArgb(20, 255, 255, 255);
-            Color fillHot = active ? Color.FromArgb(62, 128, 186, 255) : Color.FromArgb(36, 255, 255, 255);
-            Color edgeIdle = active ? Color.FromArgb(140, 120, 178, 255) : Color.FromArgb(22, 255, 255, 255);
-            Color edgeHot = active ? Color.FromArgb(196, 142, 196, 255) : Color.FromArgb(54, 255, 255, 255);
+            // Theme-aware tile fills & edges: legible across dark, light, glass, pixel, cut, and high-contrast themes.
+            Color accent = _look.ColorOf("accent");
+            Color idleBase = _look.ColorOf("fill");
+            Color hoverBase = _look.ColorOf("hover");
+            Color hairBase = _look.ColorOf("hairline");
+            Color fillIdle = active ? Color.FromArgb(48, accent.R, accent.G, accent.B) : idleBase;
+            Color fillHot = active ? Color.FromArgb(72, accent.R, accent.G, accent.B) : hoverBase;
+            Color edgeIdle = active ? Color.FromArgb(156, accent.R, accent.G, accent.B) : hairBase;
+            Color edgeHot = active ? Color.FromArgb(220, accent.R, accent.G, accent.B) : Color.FromArgb((byte)Math.Min(255, hairBase.A + 48), hairBase.R, hairBase.G, hairBase.B);
             var fill = new SolidColorBrush(fillIdle); var edge = new SolidColorBrush(edgeIdle);
             var tile = new Border
             {
                 Background = fill, BorderBrush = edge,
-                CornerRadius = new CornerRadius(10), Margin = new Thickness(3), Padding = new Thickness(7, 4, 7, 4), Child = body,
+                CornerRadius = new CornerRadius(_look.Corner(10)), Margin = new Thickness(3), Padding = new Thickness(7, 4, 7, 4), Child = body,
                 BorderThickness = new Thickness(1)
             };
             tile.ToolTip = tip is null ? value : $"{value} · {tip}";
-            // 悬浮只换底色与描边，就是普通按钮的反馈：不缩放、不位移。
-            // 卡片在窄窗口 2×2 里彼此只隔 6px，整体放大 1.035 会顶到邻卡、看着像在互相推挤；
-            // 里面的图标也被同一个放大带着抖，所以这里连 WeatherMotion 都不挂。
-            void Ink(Color toFill, Color toEdge)
+            // 悬浮只换底色与描边，对齐 BrimDeck 全局 Soft 节奏并遵守 Soft.At。
+            void TileInk(Color toFill, Color toEdge, int ms)
             {
-                fill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(toFill, TimeSpan.FromMilliseconds(110)));
-                edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(toEdge, TimeSpan.FromMilliseconds(110)));
+                if (!Soft.At(tile))
+                {
+                    fill.BeginAnimation(SolidColorBrush.ColorProperty, null); fill.Color = toFill;
+                    edge.BeginAnimation(SolidColorBrush.ColorProperty, null); edge.Color = toEdge;
+                    return;
+                }
+                fill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(toFill, TimeSpan.FromMilliseconds(ms)) { EasingFunction = Soft.Follow });
+                edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(toEdge, TimeSpan.FromMilliseconds(ms)) { EasingFunction = Soft.Follow });
             }
-            // 只有绑定镜头的卡可点；其余卡保持静态，避免“能点却没反应”的错觉。
-            // 可聚焦 + Enter/空格触发，读数卡对键盘用户同样可达。
             if (lens is { } pick)
             {
                 tile.Cursor = System.Windows.Input.Cursors.Hand;
                 tile.Focusable = true;
                 tile.KeyDown += (_, e) => { if (e.Key is System.Windows.Input.Key.Enter or System.Windows.Input.Key.Space) { PickLens(pick); e.Handled = true; } };
                 AutomationProperties.SetName(tile, label);
-                tile.MouseEnter += (_, _) => Ink(fillHot, edgeHot);
-                tile.MouseLeave += (_, _) => Ink(fillIdle, edgeIdle);
+                tile.MouseEnter += (_, _) => TileInk(fillHot, edgeHot, Soft.Hover);
+                tile.MouseLeave += (_, _) => TileInk(fillIdle, edgeIdle, Soft.HoverOut);
                 tile.MouseLeftButtonUp += (_, e) => { e.Handled = true; PickLens(pick); };
             }
             stats.Children.Add(tile);

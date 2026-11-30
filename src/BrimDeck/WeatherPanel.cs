@@ -310,7 +310,7 @@ internal static class CompactWeatherBadge
         if (weather.CompactGlyph && shown >= 0)
             Add(weather.CompactDotGlyph
                 ? new WeatherDotGlyph(shown, day, look ?? PanelTheme.Main) { Width = height, Height = height }
-                : new WeatherGlyph(shown, day) { Width = height, Height = height });
+                : new WeatherGlyph(shown, day, look: look ?? PanelTheme.Main) { Width = height, Height = height });
         string? condition = weather.CompactCondition && shown >= 0 ? WeatherVisuals.Condition(shown) : null;
         double? degrees = weather.CompactFeelsLike ? feels ?? temperature : temperature;
         string? figure = weather.CompactTemperature ? degrees is { } number && double.IsFinite(number) ? $"{number:0}°" : "—" : null;

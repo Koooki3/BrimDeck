@@ -137,5 +137,37 @@ internal static class WeatherDotSkyTests
         check("DotSky: city clock hides in same timezone and shows in different timezone",
             !WeatherDotSky.ShouldShowCityClock(new DateTimeOffset(2026, 11, 30, 22, 34, 0, TimeSpan.FromHours(8)), TimeSpan.FromHours(8))
             && WeatherDotSky.ShouldShowCityClock(new DateTimeOffset(2026, 11, 30, 14, 34, 0, TimeSpan.Zero), TimeSpan.FromHours(8)));
+
+        // 8. Independent Classic vs DotMatrix expanded panel sizes & normalization
+        var ds = new DeckSettings();
+        ds.Normalize();
+        var classicSize = DeckPages.Size(ds, DeckPage.Weather);
+        ds.Weather.Style = WeatherViewStyle.DotMatrix;
+        var dotSize = DeckPages.Size(ds, DeckPage.Weather);
+        DeckPages.SetSize(ds, DeckPage.Weather, 700, 240);
+        var updatedDot = DeckPages.Size(ds, DeckPage.Weather);
+        ds.Weather.Style = WeatherViewStyle.Standard;
+        var preservedClassic = DeckPages.Size(ds, DeckPage.Weather);
+        ds.WeatherDotWidth = 9999; ds.WeatherDotHeight = 10;
+        ds.Normalize();
+        check("DotSky: Weather page keeps independent Classic (660x360) and DotMatrix (650x250) dimensions and clamps",
+            classicSize == (660, 360)
+            && dotSize == (650, 250)
+            && updatedDot == (700, 240)
+            && preservedClassic == (660, 360)
+            && ds.WeatherDotWidth == 1200 && ds.WeatherDotHeight == 140);
+
+        // 9. Every built-in theme resolves valid colors, motion pace, and surface luminance (day & night)
+        bool allThemesValid = PanelThemes.BuiltIns.Count >= 14;
+        foreach (var entry in PanelThemes.BuiltIns)
+        {
+            foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
+            {
+                var pal = PanelThemes.Resolve(entry, dl);
+                if (pal.Surface.A == 0 || pal.Motion.Pace <= 0 || pal["textPrimary"].A == 0 || pal["accent"].A == 0 || pal["hairline"].A == 0 || pal["ringTrack"].A == 0 || pal["indicator"].A == 0)
+                    allThemesValid = false;
+            }
+        }
+        check("DotSky: all 14+ built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
     }
 }

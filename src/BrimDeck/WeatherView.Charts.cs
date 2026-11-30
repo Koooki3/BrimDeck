@@ -29,16 +29,16 @@ internal sealed partial class WeatherView : UserControl
         static bool Has(double[] a) => a.Length > 0 && a.Any(v => !double.IsNaN(v));
         switch (_lens)
         {
-            case Lens.Feels when Has(Series(h => h.FeelsLike)): DrawHourlyLine(Series(h => h.FeelsLike), new SolidColorBrush(Color.FromRgb(255, 176, 102)), true); return;
+            case Lens.Feels when Has(Series(h => h.FeelsLike)): DrawHourlyLine(Series(h => h.FeelsLike), GraphicInk(Color.FromRgb(255, 176, 102)), true); return;
             case Lens.Humidity when Series(h => h.Humidity).Any(v => !double.IsNaN(v)): DrawBars(Series(h => h.Humidity), 100, "%"); return;
             case Lens.Wind when Has(Series(h => h.WindKmh)): DrawBars(Series(h => h.WindKmh), double.NaN, ""); return;
             case Lens.Gust when Has(Series(h => h.WindGustKmh)): DrawBars(Series(h => h.WindGustKmh), double.NaN, "", 0, Color.FromRgb(126, 212, 226)); return;
             case Lens.Precip when Has(Series(h => h.PrecipMm)): DrawBars(Series(h => h.PrecipMm), double.NaN, "", 1, Color.FromRgb(96, 168, 246)); return;
-            case Lens.Pressure when Has(Series(h => h.PressureHpa)): DrawHourlyLine(Series(h => h.PressureHpa), new SolidColorBrush(Color.FromRgb(168, 186, 208)), false); return;
-            case Lens.DewPoint when Has(Series(h => h.DewPointC)): DrawHourlyLine(Series(h => h.DewPointC), new SolidColorBrush(Color.FromRgb(88, 146, 220)), true); return;
+            case Lens.Pressure when Has(Series(h => h.PressureHpa)): DrawHourlyLine(Series(h => h.PressureHpa), GraphicInk(Color.FromRgb(168, 186, 208)), false); return;
+            case Lens.DewPoint when Has(Series(h => h.DewPointC)): DrawHourlyLine(Series(h => h.DewPointC), GraphicInk(Color.FromRgb(88, 146, 220)), true); return;
             case Lens.Uv when Has(Series(h => h.Uv)): DrawBars(Series(h => h.Uv), double.NaN, "", 1, Color.FromRgb(255, 206, 112)); return;
             case Lens.Cloud when Has(Series(h => h.CloudPercent)): DrawBars(Series(h => h.CloudPercent), 100, "%", 0, Color.FromRgb(196, 214, 232)); return;
-            case Lens.Visibility when Has(Series(h => h.VisibilityKm)): DrawHourlyLine(Series(h => h.VisibilityKm), new SolidColorBrush(Color.FromRgb(150, 204, 232)), false, 1); return;
+            case Lens.Visibility when Has(Series(h => h.VisibilityKm)): DrawHourlyLine(Series(h => h.VisibilityKm), GraphicInk(Color.FromRgb(150, 204, 232)), false, 1); return;
             // 空气质量逐时预报：和风 /airquality/v1/hourly 的 AQI，按小时对齐；该小时无 AQI（null）跳过。
             case Lens.Aqi when Series(h => h.Aqi).Any(v => !double.IsNaN(v)):
                 DrawBars(Series(h => h.Aqi), double.NaN, "", 0, Color.FromRgb(126, 208, 154)); return;
@@ -61,7 +61,7 @@ internal sealed partial class WeatherView : UserControl
         double X(int p) => (p + 0.5) * col;                              // 列中心：与 UniformGrid 每列几何一致
         double bandTop = 17, bandBottom = ChartBand() - 11;              // 弹性高度带：随画布实际高度伸缩，上留标签、下留圆点半径
         double Y(double v) => bandBottom - (v - min) / range * (bandBottom - bandTop);
-        foreach (var (series, brush) in new[] { (high, (Brush)Brushes.Goldenrod), (low, (Brush)Brushes.DodgerBlue) })
+        foreach (var (series, brush) in new[] { (high, GraphicInk(Colors.Goldenrod)), (low, GraphicInk(Colors.DodgerBlue)) })
         {
             DrawTrend(Enumerable.Range(0, n).Where(p => !double.IsNaN(series[order[p]])).Select(p => new Point(X(p), Y(series[order[p]]))).ToArray(), brush);
             for (int p = 0; p < n; p++)
@@ -160,7 +160,8 @@ internal sealed partial class WeatherView : UserControl
         var valid = Enumerable.Range(0, Math.Min(n, data.Length)).Where(i => !double.IsNaN(data[i])).ToArray();
         if (valid.Length == 0) return;
         if (double.IsNaN(max) || max <= 0) max = Math.Max(1, valid.Max(i => data[i]));
-        var brush = new SolidColorBrush(barColor ?? Color.FromRgb(112, 178, 255));
+        var brush = GraphicInk(barColor ?? Color.FromRgb(112, 178, 255));
+        double barCorner = _look.Corner(2);
         // 固定「每 4 格一个」在宽窗口太空、窄窗口又太挤：量一次最长标签，按列宽决定间隔。
         string labelText(int p) => data[p].ToString(fmt, CultureInfo.InvariantCulture) + suffix;
         var probe = new TextBlock { Text = valid.Select(labelText).OrderByDescending(t => t.Length).First(), FontSize = 9 };
@@ -172,7 +173,7 @@ internal sealed partial class WeatherView : UserControl
         foreach (var p in valid)
         {
             double h = Math.Max(2, data[p] / max * span);
-            var bar = new System.Windows.Shapes.Rectangle { Width = Math.Max(3, col * 0.42), Height = h, Fill = brush, RadiusX = 2, RadiusY = 2, Opacity = 0.85 };
+            var bar = new System.Windows.Shapes.Rectangle { Width = Math.Max(3, col * 0.42), Height = h, Fill = brush, RadiusX = barCorner, RadiusY = barCorner, Opacity = 0.85 };
             Canvas.SetLeft(bar, X(p) - bar.Width / 2); Canvas.SetTop(bar, baseY - h); chart.Children.Add(bar);
             if (ordinal++ % step != 0) continue;
             var label = new TextBlock { Text = labelText(p), FontSize = 9, Foreground = brush is SolidColorBrush solid ? Ink(solid.Color) : brush };

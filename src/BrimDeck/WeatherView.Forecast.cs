@@ -26,6 +26,7 @@ internal sealed partial class WeatherView : UserControl
         {
             if (_indicesMode) DrawDotIndices(snap);
             SyncWeatherStyleVisibility();
+            Soft.Enter(_indicesMode ? _dotIndicesView : _dotForecastPanel, drop: 4);
             return;
         }
         if (_indicesMode) DrawIndices(snap);
@@ -34,6 +35,7 @@ internal sealed partial class WeatherView : UserControl
         SyncSummaryAlignment();
         UpdateMinuteVisibility();
         Fit(Width, Height, true);
+        Soft.Enter(_indicesMode ? indicesView : days, drop: 4);
     }
 
     // 生活指数视图：清空后重建卡片，只展示指数本身，无数据时给一行轻提示。
@@ -85,7 +87,7 @@ internal sealed partial class WeatherView : UserControl
                     card.Children.Add(new TextBlock { Text = item.Text, FontSize = 11.5, Foreground = ColText,
                         Margin = new Thickness(0, 5, 0, 0), TextWrapping = TextWrapping.Wrap });
                 var tile = new Border { Child = card, Margin = new Thickness(2, 0, 2, 5), Padding = new Thickness(10, 8, 10, 8),
-                    Background = new SolidColorBrush(Color.FromArgb(16, 255, 255, 255)), CornerRadius = new CornerRadius(7) };
+                    Background = UI.Brush(_look.Fill), CornerRadius = new CornerRadius(_look.Corner(7)) };
                 if (i % 2 == 0)
                     grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 Grid.SetRow(tile, i / 2);
@@ -258,7 +260,7 @@ internal sealed partial class WeatherView : UserControl
             }
             if (code >= 0)
             {
-                var hourGlyph = new WeatherGlyph(code, day) { Width = ColGlyph, Height = ColGlyph, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                var hourGlyph = new WeatherGlyph(code, day, look: _look) { Width = ColGlyph, Height = ColGlyph, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 CellAt(column, hourGlyph, HourlyGlyphRow);
                 columnGlyphs.Add(hourGlyph);
             }
@@ -276,7 +278,7 @@ internal sealed partial class WeatherView : UserControl
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 Width = 64, TextWrapping = TextWrapping.NoWrap
             }, 5);
-            forecast.Children.Add(new Border { CornerRadius = new CornerRadius(15), Margin = new Thickness(3, 0, 3, 0), Padding = new Thickness(4, 2, 4, 2), Background = Brushes.Transparent, Child = column });
+            forecast.Children.Add(new Border { CornerRadius = new CornerRadius(_look.Corner(15)), Margin = new Thickness(3, 0, 3, 0), Padding = new Thickness(4, 2, 4, 2), Background = Brushes.Transparent, Child = column });
             // 时刻行：与列同宽同序，逐列对齐，统一压暗一档不与温度抢视线；「现在」由上方那条分界线表达，不占这一行。
             // 必须显式 NoWrap：App.xaml 里 TextBlock 全局默认 Wrap，列宽卡在 48px 上下时（7 列的小窗、24 列的大窗）
             // 「11月20日」比格子宽几个像素就会折成两行，把整行时刻撑高、连带上方的列一起错位。
@@ -391,7 +393,7 @@ internal sealed partial class WeatherView : UserControl
             // 折线上方画「转后」（夜间），夜间缺失就退回白天；只有真变了才用夜间样式区分。
             int topCode = DayTopCode(s, i);
             bool changed = night >= 0 && night != before;
-            var dayGlyph = new WeatherGlyph(topCode, !changed) { Width = ColGlyph, Height = ColGlyph, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var dayGlyph = new WeatherGlyph(topCode, !changed, look: _look) { Width = ColGlyph, Height = ColGlyph, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             CellAt(column, dayGlyph, DailyGlyphRow);
             columnGlyphs.Add(dayGlyph);
             var condition = new TextBlock { Text = HourCondition(topCode), FontSize = ColNote, TextWrapping = TextWrapping.NoWrap, TextAlignment = TextAlignment.Center, Foreground = ColCondition };
@@ -401,7 +403,7 @@ internal sealed partial class WeatherView : UserControl
             var high = new TextBlock { Text = Degree(s.Days[i].HighC), FontSize = ColValue, FontWeight = FontWeights.Bold, TextAlignment = TextAlignment.Center, Width = 64, TextWrapping = TextWrapping.NoWrap, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             tempLabels.Add(high); CellAt(column, high, 4);
             // 今天列的选择态高亮由垫底的 todayGlow 贯穿整列承担，列自身保持透明。
-            forecast.Children.Add(new Border { CornerRadius = new CornerRadius(15), Margin = new Thickness(3, 0, 3, 0), Padding = new Thickness(4, 2, 4, 2), Background = Brushes.Transparent, Child = column });
+            forecast.Children.Add(new Border { CornerRadius = new CornerRadius(_look.Corner(15)), Margin = new Thickness(3, 0, 3, 0), Padding = new Thickness(4, 2, 4, 2), Background = Brushes.Transparent, Child = column });
             var low = new TextBlock { Text = Degree(s.Days[i].LowC), Foreground = UI.Brush(_look.Primary), FontSize = ColValue, FontWeight = FontWeights.Bold, TextAlignment = TextAlignment.Center, Width = 64, TextWrapping = TextWrapping.NoWrap, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             tempLabels.Add(low); lowRow.Children.Add(low);
             // 转前天气名单独占辅注行（与上方天气名同字号同色），信息行只剩 28px 图标与风两行。
@@ -411,7 +413,7 @@ internal sealed partial class WeatherView : UserControl
             var info = new Grid();
             info.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ColGlyph, GridUnitType.Star) });
             info.RowDefinitions.Add(new RowDefinition { Height = new GridLength(DayInfoCompact - ColGlyph, GridUnitType.Star) });
-            var lowerGlyph = new WeatherGlyph(before, true) { Width = ColGlyph, Height = ColGlyph, HorizontalAlignment = HorizontalAlignment.Center };
+            var lowerGlyph = new WeatherGlyph(before, true, look: _look) { Width = ColGlyph, Height = ColGlyph, HorizontalAlignment = HorizontalAlignment.Center };
             lowerGlyph.VerticalAlignment = VerticalAlignment.Center;
             CellAt(info, lowerGlyph, 0);
             lowerGlyphs.Add(lowerGlyph);
@@ -422,7 +424,7 @@ internal sealed partial class WeatherView : UserControl
             var windRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             if (!double.IsNaN(dir))
             {
-                var arrow = WeatherVisuals.WindArrowIcon(dir, Color.FromRgb(160, 205, 235));
+                var arrow = WeatherVisuals.WindArrowIcon(dir, _look.Readable(Color.FromRgb(160, 205, 235), PanelThemes.GraphicContrast));
                 arrow.Width = 12; arrow.Height = 12; arrow.Margin = new Thickness(0, 0, 2, 0);
                 windRow.Children.Add(arrow);
             }

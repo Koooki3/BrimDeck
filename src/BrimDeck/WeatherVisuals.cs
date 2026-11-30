@@ -12,19 +12,23 @@ internal static class WeatherMotion
     internal static void Attach(FrameworkElement element)
     {
         var scale=new ScaleTransform(1,1); element.RenderTransform=scale; element.RenderTransformOrigin=new Point(.5,.5);
-        void Go(double value)
+        void Go(double value, int ms)
         {
-            // 系统设置「减少动态效果」时不做缩放动画，直接落到目标值。
-            if (!SystemParameters.ClientAreaAnimation)
+            // Follows BrimDeck's single global animation rule (Soft.At: profile setting, Windows animation effects, high contrast).
+            if (!Soft.At(element))
             {
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
                 scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
                 scale.ScaleX=scale.ScaleY=value;
                 return;
             }
-            foreach(var property in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty}) scale.BeginAnimation(property,new DoubleAnimation(value,System.TimeSpan.FromMilliseconds(160)) { EasingFunction=new CubicEase { EasingMode=EasingMode.EaseOut } });
+            foreach(var property in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
+                scale.BeginAnimation(property, new DoubleAnimation(value, TimeSpan.FromMilliseconds(ms)) { EasingFunction = Soft.Out });
         }
-        element.MouseEnter+=(_,_)=>Go(1.035); element.MouseLeave+=(_,_)=>Go(1); element.PreviewMouseLeftButtonDown+=(_,_)=>Go(.95); element.PreviewMouseLeftButtonUp+=(_,_)=>Go(1.035);
+        element.MouseEnter+=(_,_)=>Go(1.035, Soft.Hover);
+        element.MouseLeave+=(_,_)=>Go(1, Soft.HoverOut);
+        element.PreviewMouseLeftButtonDown+=(_,_)=>Go(Soft.PressScale, Soft.Press);
+        element.PreviewMouseLeftButtonUp+=(_,_)=>Go(1.035, Soft.Quick);
     }
 }
 internal enum WeatherMetaKind { Gust, DewPoint, Uv, AirQuality, WindSock, NoPrecip, Precipitation, Thermo, Droplet, Rain, Snow, Ice, Mixed, Wind, Sunrise, Gauge, Eye, Cloud, Location }
@@ -69,22 +73,34 @@ internal sealed class WeatherMetaIcon : FrameworkElement
         d.Pop();
     }
 }
-internal sealed class WeatherGlyph : FrameworkElement
+internal sealed class WeatherGlyph : FrameworkElement, IMotionClient
 {
-    private readonly int code; private readonly bool day; private readonly bool animated;
-    private System.Windows.Threading.DispatcherTimer? timer; private double phase;
+    private readonly int code; private readonly bool day; private readonly bool animated; private readonly bool lightSurface; private readonly bool highContrast;
+    private bool _running; private double phase;
     // 只有左上角大图标传 animated=true：悬浮时播放天气动效；小图标保持静态，避免指针掠过预报列时成片抖动。
-    internal WeatherGlyph(int code,bool day,bool animated=false)
+    internal WeatherGlyph(int code, bool day, bool animated = false, PanelLook? look = null)
     {
-        this.code=code;this.day=day;this.animated=animated;
-        if(!animated) return;
-        MouseEnter += (_, _) => { if(!SystemParameters.ClientAreaAnimation) return; timer ??= new System.Windows.Threading.DispatcherTimer { Interval=System.TimeSpan.FromMilliseconds(28) }; timer.Tick -= Tick; timer.Tick += Tick; timer.Start(); };
-        MouseLeave += (_, _) => { if(timer is null) return; timer.Stop(); phase=0; InvalidateVisual(); };
-        Unloaded += (_, _) => timer?.Stop();
+        this.code = code; this.day = day; this.animated = animated;
+        if (look is not null)
+        {
+            highContrast = look.HighContrast;
+            var s = look.Current["surface"];
+            lightSurface = (0.299 * s.R + 0.587 * s.G + 0.114 * s.B) > 135;
+        }
+        if (!animated) return;
+        MouseEnter += (_, _) => { if (!Soft.At(this)) return; if (!_running) { _running = true; MotionTicker.Add(this, 28); } };
+        MouseLeave += (_, _) => { if (!_running) return; _running = false; MotionTicker.Remove(this); phase = 0; InvalidateVisual(); };
+        Unloaded += (_, _) => { if (_running) { _running = false; MotionTicker.Remove(this); } };
     }
     // 整个图标矩形都参与命中测试：雨滴/光线之间是透明的，不补这个重写点图标会有点不到的空隙。
-    protected override HitTestResult? HitTestCore(PointHitTestParameters p) => new PointHitTestResult(this,p.HitPoint);
-    private void Tick(object? sender,System.EventArgs e) { phase=(phase+0.02)%1; InvalidateVisual(); }
+    protected override HitTestResult? HitTestCore(PointHitTestParameters p) => new PointHitTestResult(this, p.HitPoint);
+    int IMotionClient.Tick(double now)
+    {
+        if (!_running || !IsVisible || !Soft.At(this)) { _running = false; return 0; }
+        phase = (phase + 0.02) % 1;
+        InvalidateVisual();
+        return 28;
+    }
     private static LinearGradientBrush Shading(uint top, uint bottom)
     {
         static Color Rgb(uint value) => Color.FromRgb((byte)(value >> 16), (byte)(value >> 8), (byte)value);
@@ -95,17 +111,24 @@ internal sealed class WeatherGlyph : FrameworkElement
 
     private static readonly Brush sunlight = Shading(0xfff4ac, 0xffaa32);
     private static readonly Brush moonlight = Shading(0xf2f9ff, 0x98b8ec);
+    private static readonly Brush moonlightLight = Shading(0x6e8cb8, 0x45608a);
     private static readonly Brush fairCloud = Shading(0xf7fcff, 0xa3b9d4);
+    private static readonly Brush fairCloudLight = Shading(0xdce6f2, 0x8da4c2);
     private static readonly Brush stormCloud = Shading(0xd3e0ee, 0x7185a4);
     private static readonly Brush water = Shading(0x81e2ff, 0x3998df);
+    private static readonly Brush waterLight = Shading(0x3a9ce8, 0x1c6fc2);
     private static readonly Geometry cloud = Geometry.Parse("M20,54 C10,54 6,48 7,41 C8,34 13,30 20,30 C23,18 34,14 44,19 C49,21 52,25 54,30 C63,28 71,34 71,42 C71,49 66,54 58,54 Z");
     private static readonly Geometry bolt = Geometry.Parse("M41,48 L54,48 45,59 52,59 32,77 38,63 31,63 Z");
 
     private static readonly Pen sunRay = Frozen(RoundedPen(sunlight, 3));
     private static readonly Pen fogLine = Frozen(RoundedPen(moonlight, 4));
+    private static readonly Pen fogLineLight = Frozen(RoundedPen(moonlightLight, 4));
     private static readonly Pen snowArm = Frozen(RoundedPen(moonlight, 2.6));
+    private static readonly Pen snowArmLight = Frozen(RoundedPen(moonlightLight, 2.6));
     private static readonly Pen rainLine = Frozen(RoundedPen(water, 4));
+    private static readonly Pen rainLineLight = Frozen(RoundedPen(waterLight, 4));
     private static readonly Pen cloudOutline = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(110, 108, 133, 165)), 1.6));
+    private static readonly Pen cloudOutlineLight = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(175, 76, 98, 128)), 1.8));
     private static readonly Brush dayGlow = Frozen(new RadialGradientBrush(Color.FromArgb(125, 255, 192, 78), Colors.Transparent));
     private static readonly Brush nightGlow = Frozen(new RadialGradientBrush(Color.FromArgb(80, 159, 203, 255), Colors.Transparent));
     private static readonly Geometry star = Frozen(Geometry.Parse("M0,-6 Q1,-1 5,0 Q1,1 0,6 Q-1,1 -5,0 Q-1,-1 0,-6 Z"));
@@ -126,30 +149,44 @@ internal sealed class WeatherGlyph : FrameworkElement
         d.PushTransform(new ScaleTransform(scale, scale));
         double wave = Math.Sin(2 * Math.PI * phase);
         bool cloudy = code > 0;
+        var moonBrush = highContrast ? SystemColors.WindowTextBrush : lightSurface ? moonlightLight : moonlight;
+        var sunBrush = highContrast ? SystemColors.HighlightBrush : sunlight;
+        var cloudLightBrush = highContrast ? SystemColors.WindowTextBrush : lightSurface ? fairCloudLight : fairCloud;
+        var cloudDarkBrush = highContrast ? SystemColors.WindowTextBrush : stormCloud;
+        var cloudPen = highContrast ? RoundedPen(SystemColors.WindowTextBrush, 1.8) : lightSurface ? cloudOutlineLight : cloudOutline;
+        var waterBrush = highContrast ? SystemColors.HighlightBrush : lightSurface ? waterLight : water;
+        var rainPen = highContrast ? RoundedPen(SystemColors.HighlightBrush, 4) : lightSurface ? rainLineLight : rainLine;
+        var snowPen = highContrast ? RoundedPen(SystemColors.WindowTextBrush, 2.6) : lightSurface ? snowArmLight : snowArm;
+        var fogPen = highContrast ? RoundedPen(SystemColors.WindowTextBrush, 4) : lightSurface ? fogLineLight : fogLine;
+        var sunPen = highContrast ? RoundedPen(SystemColors.HighlightBrush, 3) : sunRay;
+
         if (code <= 2)
         {
             var center = cloudy ? new Point(55, 25) : new Point(38, 39);
             double radius = cloudy ? 13 : 21;
-            var glow = day ? dayGlow : nightGlow;
-            d.DrawEllipse(glow, null, center, radius * 1.75, radius * 1.75);
+            if (!highContrast)
+            {
+                var glow = day ? dayGlow : nightGlow;
+                d.DrawEllipse(glow, null, center, radius * 1.75, radius * 1.75);
+            }
             if (day)
             {
                 for (int i = 0; i < 8; i++)
                 {
                     double angle = i * Math.PI / 4 + wave * .08;
                     var axis = new Vector(Math.Cos(angle), Math.Sin(angle));
-                    d.DrawLine(sunRay, center + axis * (radius + 5), center + axis * (radius + 10));
+                    d.DrawLine(sunPen, center + axis * (radius + 5), center + axis * (radius + 10));
                 }
-                d.DrawEllipse(sunlight, null, center, radius, radius);
+                d.DrawEllipse(sunBrush, null, center, radius, radius);
             }
             else
             {
                 var crescent = new CombinedGeometry(GeometryCombineMode.Exclude,
                     new EllipseGeometry(center, radius, radius),
                     new EllipseGeometry(center + new Vector(radius * .50, -radius * .38), radius * .92, radius * .92));
-                d.DrawGeometry(moonlight, null, crescent);
+                d.DrawGeometry(moonBrush, null, crescent);
                 d.PushTransform(new TranslateTransform(center.X + radius * .85, center.Y - radius * .55));
-                d.DrawGeometry(moonlight, null, star);
+                d.DrawGeometry(moonBrush, null, star);
                 d.Pop();
             }
         }
@@ -157,21 +194,21 @@ internal sealed class WeatherGlyph : FrameworkElement
         {
             d.PushTransform(new TranslateTransform(0, wave + (code <= 3 ? 7 : 0)));
             if (code == 1) d.PushTransform(new ScaleTransform(.80, .80, 15, 45));
-            d.DrawGeometry(code >= 51 || code == 3 ? stormCloud : fairCloud,
-                cloudOutline, cloud);
+            d.DrawGeometry(code >= 51 || code == 3 ? cloudDarkBrush : cloudLightBrush,
+                cloudPen, cloud);
             if (code == 1) d.Pop();
             d.Pop();
         }
         if (code is 45 or 48)
         {
-            d.DrawLine(fogLine, new Point(12, 59), new Point(58, 59));
-            d.DrawLine(fogLine, new Point(25, 67), new Point(68, 67));
+            d.DrawLine(fogPen, new Point(12, 59), new Point(58, 59));
+            d.DrawLine(fogPen, new Point(25, 67), new Point(68, 67));
         }
         else if (code >= 95)
         {
-            d.DrawGeometry(sunlight, null, bolt);
+            d.DrawGeometry(sunBrush, null, bolt);
             if (code >= 96)
-                foreach (double x in new[] { 22d, 59d }) d.DrawEllipse(moonlight, null, new Point(x, 65 + wave), 3.8, 3.8);
+                foreach (double x in new[] { 22d, 59d }) d.DrawEllipse(moonBrush, null, new Point(x, 65 + wave), 3.8, 3.8);
         }
         else if (code >= 51)
         {
@@ -187,13 +224,13 @@ internal sealed class WeatherGlyph : FrameworkElement
                     for (int j = 0; j < 3; j++)
                     {
                         var arm = new Vector(5 * Math.Cos(j * Math.PI / 3), 5 * Math.Sin(j * Math.PI / 3));
-                        d.DrawLine(snowArm, center - arm, center + arm);
+                        d.DrawLine(snowPen, center - arm, center + arm);
                     }
                 }
                 else if (ice && i == 1 || code < 60)
-                    d.DrawEllipse(ice ? moonlight : water, null, center, 2.6, 3.2);
+                    d.DrawEllipse(ice ? moonBrush : waterBrush, null, center, 2.6, 3.2);
                 else
-                    d.DrawLine(rainLine, center + new Vector(2, -3), center + new Vector(-2, 5));
+                    d.DrawLine(rainPen, center + new Vector(2, -3), center + new Vector(-2, 5));
             }
         }
         d.Pop();

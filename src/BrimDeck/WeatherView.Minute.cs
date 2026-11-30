@@ -101,12 +101,12 @@ internal sealed partial class WeatherView : UserControl
             double ratio = Math.Min(1, v / peakValue);
             minuteBars.Children.Add(new Border
             {
-                Width = 8, CornerRadius = new CornerRadius(2), Margin = new Thickness(1, 0, 0, 0),
+                Width = 8, CornerRadius = new CornerRadius(_look.Corner(2)), Margin = new Thickness(1, 0, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
                 Height = v <= 0 ? 2 : 2 + ratio * 20,
-                Background = new SolidColorBrush(v <= 0
-                    ? Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)
-                    : ratio > 0.66 ? Color.FromRgb(0x4F, 0x93, 0xFF) : ratio > 0.33 ? Color.FromRgb(0x7F, 0xB4, 0xFF) : Color.FromRgb(0xA9, 0xCD, 0xFF))
+                Background = v <= 0
+                    ? UI.Brush(_look.Track)
+                    : GraphicInk(ratio > 0.66 ? Color.FromRgb(0x4F, 0x93, 0xFF) : ratio > 0.33 ? Color.FromRgb(0x7F, 0xB4, 0xFF) : Color.FromRgb(0xA9, 0xCD, 0xFF))
             });
         }
         UpdateMinuteVisibility();

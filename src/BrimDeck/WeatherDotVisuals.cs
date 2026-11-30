@@ -2,16 +2,20 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Threading;
 using BrimDeck.Core;
 
 namespace BrimDeck;
 
-// Theme-aware color palette for the dot-matrix weather style.
-// Adapted from jiuyang5354/bilibili-margin (MIT) to harmonize with BrimDeck dark, light, glass, and high-contrast themes.
+// Theme-aware color palette for the dot-matrix weather style across all 14 built-in themes + High Contrast.
+// Adapted from jiuyang5354/bilibili-margin (MIT) and harmonized with BrimDeck PanelLook & ThemeMotion.
 internal sealed class WeatherDotPalette
 {
     internal bool IsLight { get; }
+    internal bool IsPixel { get; }
+    internal bool IsCut { get; }
+    internal bool IsGlass { get; }
+    internal bool HighContrast { get; }
+    internal int FrameMs { get; }
     internal Brush WellBg { get; }
     internal Brush WellBorder { get; }
     internal Brush Divider { get; }
@@ -33,44 +37,79 @@ internal sealed class WeatherDotPalette
 
     internal WeatherDotPalette(PanelLook look)
     {
-        var surface = look.Current["surface"];
+        var palette = look.Current;
+        var effects = palette.Effects;
+        var surface = palette["surface"];
         double lum = (0.299 * surface.R + 0.587 * surface.G + 0.114 * surface.B) / 255.0;
         IsLight = lum > 0.52;
-        bool hc = look.HighContrast;
+        IsPixel = effects.Pixel > 0;
+        IsCut = effects.Cut > 0;
+        IsGlass = effects.Glass is not null;
+        HighContrast = look.HighContrast;
+
+        double pace = palette.Motion.Pace is > 0.4 and <= 2.5 ? palette.Motion.Pace : 1.0;
+        FrameMs = Math.Clamp((int)Math.Round(WeatherDotSky.FrameMs * pace), 110, 320);
 
         Primary = UI.Brush(look.Primary);
         Secondary = UI.Brush(look.Secondary);
         Tertiary = UI.Brush(look.Tertiary);
         Divider = UI.Brush(look.Hairline);
 
-        if (hc)
+        Color surfaceColor = Color.FromRgb(surface.R, surface.G, surface.B);
+        Color accentColor = look.ColorOf("accent");
+
+        if (HighContrast)
         {
-            WellBg = UI.Brush(look.Hex("surface"));
-            WellBorder = Primary;
+            WellBg = Freeze(SystemColors.WindowColor);
+            WellBorder = Freeze(SystemColors.WindowTextColor);
+        }
+        else if (IsGlass)
+        {
+            WellBg = IsLight ? Freeze(Color.FromArgb(24, 23, 24, 26)) : Freeze(Color.FromArgb(148, 10, 12, 18));
+            WellBorder = IsLight ? Freeze(Color.FromArgb(30, 23, 24, 26)) : Freeze(Color.FromArgb(32, 255, 255, 255));
         }
         else if (IsLight)
         {
-            WellBg = Freeze(Color.FromArgb(14, 23, 24, 26));
-            WellBorder = Freeze(Color.FromArgb(24, 23, 24, 26));
+            // Recessed slightly darker than the theme's own light surface (works for Light, GitHub Light, Island Holiday).
+            Color well = Mix(surfaceColor, Color.FromRgb(18, 22, 28), 0.065);
+            WellBg = Freeze(well);
+            WellBorder = IsPixel ? UI.Brush(look.Hairline) : Freeze(Color.FromArgb(28, 23, 24, 26));
         }
         else
         {
-            WellBg = Freeze(Color.FromArgb(168, 10, 12, 18));
-            WellBorder = Freeze(Color.FromArgb(26, 255, 255, 255));
+            // Deepened version of the theme's own dark surface (preserves Dracula purple, Night Owl navy, Endfield carbon).
+            Color well = Mix(surfaceColor, Color.FromRgb(4, 6, 10), 0.42);
+            WellBg = Freeze(well);
+            WellBorder = IsCut ? UI.Brush(look.Hex("rim"))
+                : IsPixel ? UI.Brush(look.Hairline)
+                : Freeze(Color.FromArgb(28, 255, 255, 255));
         }
 
-        Color off = hc ? Color.FromArgb(64, 140, 140, 140)
-            : IsLight ? Color.FromArgb(20, 23, 24, 26)
-            : Color.FromArgb(17, 255, 255, 255);
-        Color sun = Color.FromRgb(0xF5, 0xA5, 0x24);
-        Color moon = IsLight ? Color.FromRgb(0x8D, 0x89, 0x7F) : Color.FromRgb(0xEC, 0xEC, 0xEE);
-        Color star = IsLight ? Color.FromRgb(0x8D, 0x93, 0x9C) : Color.FromRgb(0xC9, 0xCC, 0xD2);
-        Color cloud = IsLight ? Color.FromRgb(0xA4, 0xA9, 0xB3) : Color.FromRgb(0x8B, 0x8F, 0x98);
-        Color cloudDark = IsLight ? Color.FromRgb(0x73, 0x78, 0x82) : Color.FromRgb(0x5D, 0x61, 0x69);
-        Color rain = IsLight ? Color.FromRgb(0xD4, 0x2D, 0x65) : Color.FromRgb(0xDF, 0x3B, 0x73);
-        Color snow = IsLight ? Color.FromRgb(0x78, 0x95, 0xB8) : Color.FromRgb(0xDB, 0xE6, 0xF3);
-        Color hill = IsLight ? Color.FromRgb(0x6F, 0x71, 0x77) : Color.FromRgb(0x9A, 0x9B, 0xA0);
-        Color hz = IsLight ? Color.FromRgb(0xA3, 0xA5, 0xAA) : Color.FromRgb(0x64, 0x65, 0x6A);
+        Color Fit(Color c, double minContrast = PanelThemes.GraphicContrast)
+            => HighContrast ? c : look.Readable(c, minContrast);
+
+        Color off = HighContrast ? Color.FromArgb(56, SystemColors.GrayTextColor.R, SystemColors.GrayTextColor.G, SystemColors.GrayTextColor.B)
+            : IsLight ? Color.FromArgb(22, 23, 24, 26)
+            : Color.FromArgb(18, 255, 255, 255);
+
+        Color sun = HighContrast ? SystemColors.HighlightColor
+            : Fit(IsLight ? Color.FromRgb(0xD9, 0x82, 0x0B) : Color.FromRgb(0xF5, 0xA5, 0x24));
+        Color moon = HighContrast ? SystemColors.WindowTextColor
+            : Fit(IsLight ? Color.FromRgb(0x5F, 0x5C, 0x54) : Color.FromRgb(0xEC, 0xEC, 0xEE));
+        Color star = HighContrast ? SystemColors.WindowTextColor
+            : Fit(IsLight ? Color.FromRgb(0x6E, 0x74, 0x7E) : Color.FromRgb(0xC9, 0xCC, 0xD2));
+        Color cloud = HighContrast ? SystemColors.WindowTextColor
+            : IsLight ? Color.FromRgb(0x88, 0x8E, 0x99) : Color.FromRgb(0x8B, 0x8F, 0x98);
+        Color cloudDark = HighContrast ? SystemColors.GrayTextColor
+            : IsLight ? Color.FromRgb(0x5E, 0x64, 0x70) : Color.FromRgb(0x5D, 0x61, 0x69);
+        Color rainBase = IsCut ? accentColor : (IsLight ? Color.FromRgb(0xCC, 0x26, 0x5E) : Color.FromRgb(0xDF, 0x3B, 0x73));
+        Color rain = HighContrast ? SystemColors.HighlightColor : Fit(rainBase);
+        Color snow = HighContrast ? SystemColors.WindowTextColor
+            : Fit(IsLight ? Color.FromRgb(0x5B, 0x7B, 0xA2) : Color.FromRgb(0xDB, 0xE6, 0xF3));
+        Color hill = HighContrast ? SystemColors.GrayTextColor
+            : IsLight ? Color.FromRgb(0x64, 0x67, 0x6F) : Color.FromRgb(0x9A, 0x9B, 0xA0);
+        Color hz = HighContrast ? SystemColors.WindowTextColor
+            : IsLight ? Color.FromRgb(0x8C, 0x90, 0x98) : Color.FromRgb(0x64, 0x65, 0x6A);
 
         _layers = new Brush[18];
         _layers[(int)WeatherDotLayer.Off] = Freeze(off);
@@ -92,17 +131,20 @@ internal sealed class WeatherDotPalette
         _layers[(int)WeatherDotLayer.Hill] = Freeze(hill);
         _layers[(int)WeatherDotLayer.Horizon] = Freeze(hz);
 
-        BarOff = Freeze(IsLight ? Color.FromArgb(26, 23, 24, 26) : Color.FromArgb(30, 255, 255, 255));
+        BarOff = HighContrast ? Freeze(Color.FromArgb(72, SystemColors.GrayTextColor.R, SystemColors.GrayTextColor.G, SystemColors.GrayTextColor.B))
+            : Freeze(IsLight ? Color.FromArgb(28, 23, 24, 26) : Color.FromArgb(30, 255, 255, 255));
         BarNow = Primary;
         BarSun = _layers[(int)WeatherDotLayer.Sun];
         BarCloud = _layers[(int)WeatherDotLayer.CloudDark];
         BarRain = _layers[(int)WeatherDotLayer.Rain];
         BarSnow = _layers[(int)WeatherDotLayer.Snow];
 
-        LiveLed = Freeze(Color.FromRgb(0x30, 0xA4, 0x6C));
-        LiveHalo = Freeze(Color.FromArgb(56, 0x30, 0xA4, 0x6C));
-        StaleLed = Freeze(sun);
-        StaleHalo = Freeze(Color.FromArgb(56, 0xF5, 0xA5, 0x24));
+        Color live = HighContrast ? SystemColors.HighlightColor : look.ColorOf("success");
+        Color stale = HighContrast ? SystemColors.GrayTextColor : look.ColorOf("caution");
+        LiveLed = Freeze(live);
+        LiveHalo = Freeze(WithAlpha(live, 56));
+        StaleLed = Freeze(stale);
+        StaleHalo = Freeze(WithAlpha(stale, 56));
     }
 
     internal Brush Layer(WeatherDotLayer layer) => _layers[(int)layer];
@@ -115,6 +157,10 @@ internal sealed class WeatherDotPalette
         _ => BarSun
     };
 
+    private static Color Mix(Color a, Color b, double t) => Color.FromRgb(
+        (byte)Math.Round(a.R + (b.R - a.R) * t),
+        (byte)Math.Round(a.G + (b.G - a.G) * t),
+        (byte)Math.Round(a.B + (b.B - a.B) * t));
     private static Color WithAlpha(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
     private static Brush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 }
@@ -311,10 +357,9 @@ internal sealed class WeatherDotRangeBar : FrameworkElement
     }
 }
 
-// Animated dot-matrix sky canvas rendered directly via DrawingContext (zero DOM churn, 6 FPS when visible).
-internal sealed class WeatherDotSkyCanvas : FrameworkElement
+// Animated dot-matrix sky canvas riding on BrimDeck's shared MotionTicker (zero private timers, respects Soft.At + MotionEnvironment).
+internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
 {
-    private readonly DispatcherTimer _timer;
     private WeatherDotPalette _palette;
     private WeatherDotKind _kind = WeatherDotKind.Partly;
     private double _localHour = 12;
@@ -322,6 +367,8 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
     private bool? _forceDay;
     private bool _animate = true;
     private bool _paused;
+    private bool _ticking;
+    private double _lastStepAt;
     private int _tick;
     private WeatherDotLayer[]? _buffer;
 
@@ -330,11 +377,9 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         _palette = palette;
         IsHitTestVisible = false;
         SnapsToDevicePixels = true;
-        _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(WeatherDotSky.FrameMs) };
-        _timer.Tick += (_, _) => { _tick++; InvalidateVisual(); };
-        IsVisibleChanged += (_, _) => SyncTimer();
-        Unloaded += (_, _) => _timer.Stop();
-        Loaded += (_, _) => SyncTimer();
+        IsVisibleChanged += (_, _) => SyncMotion();
+        Unloaded += (_, _) => StopMotion();
+        Loaded += (_, _) => SyncMotion();
     }
 
     internal void SetState(WeatherDotKind kind, double localHour, double moonPhase, bool? forceDay, bool animate, WeatherDotPalette palette)
@@ -345,7 +390,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         _forceDay = forceDay;
         _animate = animate;
         _palette = palette;
-        SyncTimer();
+        SyncMotion();
         InvalidateVisual();
     }
 
@@ -353,20 +398,55 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
     {
         if (_paused == paused) return;
         _paused = paused;
-        SyncTimer();
+        SyncMotion();
     }
 
-    private void SyncTimer()
+    internal void RefreshMotion() => SyncMotion();
+
+    private bool ShouldAnimate()
     {
-        bool shouldRun = IsLoaded && IsVisible && !_paused && _animate && SystemParameters.ClientAreaAnimation;
-        if (shouldRun)
+        if (!IsLoaded || !IsVisible || _paused || !_animate) return false;
+        if (!Soft.At(this)) return false;
+        var env = MotionEnvironment.Conditions(visible: true);
+        return env.Animations && env.SystemAnimations && !env.HighContrast && !env.DisplayOff && !env.Locked && !env.BatterySaver;
+    }
+
+    private void SyncMotion()
+    {
+        if (ShouldAnimate())
         {
-            if (!_timer.IsEnabled) _timer.Start();
+            if (!_ticking)
+            {
+                _ticking = true;
+                _lastStepAt = Eased.Now;
+                MotionTicker.Add(this, _palette.FrameMs);
+            }
         }
-        else if (_timer.IsEnabled)
+        else StopMotion();
+    }
+
+    private void StopMotion()
+    {
+        if (!_ticking) return;
+        _ticking = false;
+        MotionTicker.Remove(this);
+    }
+
+    int IMotionClient.Tick(double now)
+    {
+        if (!ShouldAnimate())
         {
-            _timer.Stop();
+            _ticking = false;
+            return 0;
         }
+        double periodSec = _palette.FrameMs / 1000.0;
+        if (now - _lastStepAt >= periodSec * 0.85)
+        {
+            _lastStepAt = now;
+            _tick++;
+            InvalidateVisual();
+        }
+        return _palette.FrameMs;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -379,7 +459,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         int cols = Math.Clamp((int)Math.Round(w / targetPitch), 20, 46);
         double pitch = w / cols;
         int rows = Math.Clamp((int)Math.Floor(h / pitch), 12, 32);
-        int groundRows = Math.Clamp((int)Math.Ceiling(48.0 / pitch), 5, Math.Max(5, rows / 3));
+        int groundRows = Math.Clamp((int)Math.Ceiling(44.0 / pitch), 5, Math.Max(5, rows / 3));
         int horizon = Math.Clamp(rows - groundRows, 7, rows - 3);
 
         int total = cols * rows;

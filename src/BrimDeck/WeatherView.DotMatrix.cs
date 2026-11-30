@@ -46,7 +46,7 @@ internal sealed partial class WeatherView : UserControl
 
         _dotRoot = new Grid
         {
-            Margin = new Thickness(14, 4, 14, 8),
+            Margin = new Thickness(14, 2, 14, 6),
             Visibility = Visibility.Collapsed
         };
         _dotRoot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46, GridUnitType.Star) });
@@ -194,7 +194,7 @@ internal sealed partial class WeatherView : UserControl
             Rows = 1,
             Columns = 6,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 6, 0, 6)
+            Margin = new Thickness(0, 4, 0, 4)
         };
         Grid.SetRow(_dotHoursGrid, 1);
         _dotForecastPanel.Children.Add(_dotHoursGrid);
@@ -203,7 +203,7 @@ internal sealed partial class WeatherView : UserControl
         {
             Height = 1,
             Background = _dotPalette.Divider,
-            Margin = new Thickness(0, 2, 0, 8)
+            Margin = new Thickness(0, 2, 0, 5)
         };
         Grid.SetRow(_dotDivider, 2);
         _dotForecastPanel.Children.Add(_dotDivider);
@@ -280,6 +280,11 @@ internal sealed partial class WeatherView : UserControl
         _dotClockTimer?.Stop();
     }
 
+    internal void MotionEnvironmentChanged()
+    {
+        _dotSkyCanvas?.RefreshMotion();
+    }
+
     private void RefreshDotClock()
     {
         if (!IsDotMatrixStyle || _dotClockText is null || _last is not { } snap) return;
@@ -304,9 +309,16 @@ internal sealed partial class WeatherView : UserControl
         double localHour = now.Hour + now.Minute / 60.0;
         var kind = WeatherDotSky.FromWmo(s.WeatherCode, s.WindKmh, s.Temperature);
 
-        _dotSkyCard!.CornerRadius = new CornerRadius(_look.Corner(12));
+        double corner = _look.Corner(12);
+        _dotSkyCard!.CornerRadius = new CornerRadius(corner);
         _dotSkyCard.Background = palette.WellBg;
         _dotSkyCard.BorderBrush = palette.WellBorder;
+        _dotSkyCard.BorderThickness = new Thickness(palette.IsPixel ? 2 : 1);
+        if (_dotSkyCard.Child is Grid skyLayer && skyLayer.ActualWidth > 0 && skyLayer.ActualHeight > 0)
+        {
+            double cr = Math.Max(0, corner - (palette.IsPixel ? 2 : 1));
+            skyLayer.Clip = new RectangleGeometry(new Rect(0, 0, skyLayer.ActualWidth, skyLayer.ActualHeight), cr, cr);
+        }
 
         _dotSkyCanvas!.SetState(kind, localHour, WeatherDotSky.MoonAge(DateTimeOffset.UtcNow), s.Current.IsDay, _app.Settings.Weather.DotSkyAnimate, palette);
 
@@ -414,8 +426,8 @@ internal sealed partial class WeatherView : UserControl
             }
         }
 
-        // Daily forecast rows with discrete segmented temperature range bars.
-        int maxDays = Height < 200 ? 2 : Height >= 315 ? 4 : 3;
+        // Daily forecast rows with discrete segmented temperature range bars (3 days down to compact height ~165 DIP).
+        int maxDays = Height < 165 ? 2 : Height >= 285 ? 4 : 3;
         var dailyPlan = WeatherDotSky.SelectDailyRows(
             s, now, maxDays,
             todayLabel: Loc.T("今天", "Today"),
@@ -429,7 +441,7 @@ internal sealed partial class WeatherView : UserControl
         _dotDaysStack.Visibility = dailyPlan.Rows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var day in dailyPlan.Rows)
         {
-            var row = new Grid { Margin = new Thickness(0, 2.5, 0, 2.5) };
+            var row = new Grid { Margin = new Thickness(0, Height < 215 ? 1.5 : 2.5, 0, Height < 215 ? 1.5 : 2.5) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Loc.IsEnglish ? 42 : 34) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
@@ -576,8 +588,8 @@ internal sealed partial class WeatherView : UserControl
                 Child = card,
                 Margin = new Thickness(0, 0, 0, 6),
                 Padding = new Thickness(10, 7, 10, 7),
-                Background = new SolidColorBrush(Color.FromArgb(16, 255, 255, 255)),
-                CornerRadius = new CornerRadius(7)
+                Background = UI.Brush(_look.Fill),
+                CornerRadius = new CornerRadius(_look.Corner(7))
             });
         }
     }

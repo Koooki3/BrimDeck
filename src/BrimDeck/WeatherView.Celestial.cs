@@ -24,7 +24,8 @@ internal sealed partial class WeatherView : UserControl
         bool showArcs = ChartHeightFor(_forecastLevel) >= CelestialArcHeight;
         double band = Math.Max(26, height - 26);
         double horizon = showArcs ? Math.Max(26, height - 72) : Math.Max(26, band - 34);
-        Color gold = Color.FromRgb(255, 201, 77), silver = Color.FromRgb(226, 236, 248);
+        Color gold = _look.Readable(Color.FromRgb(255, 201, 77), PanelThemes.GraphicContrast);
+        Color silver = _look.Readable(Color.FromRgb(176, 196, 222), PanelThemes.GraphicContrast);
         var marks = new List<(DateTime at, string name, bool sun)>();
         var arcs = new List<(DateTime rise, DateTime set, DateTime peak, bool sun)>();
         var estimatedRises = new HashSet<(DateTime rise, bool sun)>();
@@ -78,7 +79,7 @@ internal sealed partial class WeatherView : UserControl
         double X(DateTime at) => (at - start).TotalHours * width / 24;
         void Line(double x1, double y1, double x2, double y2, Brush ink, double thickness)
             => chart.Children.Add(new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, Stroke = ink, StrokeThickness = thickness });
-        var muted = new SolidColorBrush(Color.FromArgb(55, 155, 172, 194));
+        var muted = UI.Brush(_look.Hairline);
         Line(0, horizon, width, horizon, muted, 1);
         Line(0, band, width, band, muted, 5);
         var visible = arcs.Where(a => a.rise < end && a.set > start).ToArray();
@@ -134,13 +135,13 @@ internal sealed partial class WeatherView : UserControl
             }
             chart.Children.Add(curve);
             if (now < arc.rise || now >= arc.set) continue;
-            var glyph = new WeatherGlyph(0, arc.sun) { Width = 24, Height = 24 };
+            var glyph = new WeatherGlyph(0, arc.sun, look: _look) { Width = 24, Height = 24 };
             Canvas.SetLeft(glyph, X(now) - 12); Canvas.SetTop(glyph, Y(now) - 12); chart.Children.Add(glyph);
         }
         int today = Array.FindIndex(s.Days, d => d.Date == now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         bool daylight = arcs.Any(a => a.sun && a.rise.Date == now.Date) ? active.sun : s.IsDay;
         FrameworkElement? centerGlyph = !showArcs ? null
-            : daylight ? new WeatherGlyph(0, true)
+            : daylight ? new WeatherGlyph(0, true, look: _look)
             : today >= 0 && today < s.Days.Length && !string.IsNullOrWhiteSpace(s.Days[today].MoonPhase)
                 ? new MoonPhaseIcon(s.Days[today].MoonPhase!) : null;
         if (centerGlyph is not null)
@@ -200,7 +201,7 @@ internal sealed partial class WeatherView : UserControl
             Canvas.SetLeft(tick, Math.Clamp(X(at) - tick.DesiredSize.Width / 2, 0, Math.Max(0, width - tick.DesiredSize.Width)));
             Canvas.SetTop(tick, height - 12); chart.Children.Add(tick);
         }
-        var dot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = Brushes.White };
+        var dot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = UI.Brush(_look.Primary) };
         Canvas.SetLeft(dot, X(now) - 3.5); Canvas.SetTop(dot, band - 3.5); chart.Children.Add(dot);
     }
     // 风向箭头：几何按「指向上」画，直接旋到风的来向；气象风向就是来向，北风指北（向上）。

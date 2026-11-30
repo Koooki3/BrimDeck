@@ -981,6 +981,9 @@ public sealed class DeckSettings
     public bool WeatherPage { get; set; } = true;
     public double WeatherWidth { get; set; } = 660;
     public double WeatherHeight { get; set; } = 360;
+    // Dot-matrix weather style keeps its own sleek horizontal card size so toggling styles never squishes or stretches the other.
+    public double WeatherDotWidth { get; set; } = 650;
+    public double WeatherDotHeight { get; set; } = 250;
     // Cities, the selected city and the per-domain source schedule are ordinary settings, saved in settings.json like every
     // other settings page. WeatherData keeps only downloaded snapshots under weather/snapshot/.
     public List<City> WeatherCities { get; set; } = [];
@@ -1415,6 +1418,8 @@ public sealed class DeckSettings
         ClipboardHeight = double.IsFinite(ClipboardHeight) ? Math.Clamp(ClipboardHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : ShelfSizes.Default.Height;
         WeatherWidth = double.IsFinite(WeatherWidth) ? Math.Clamp(WeatherWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 660;
         WeatherHeight = double.IsFinite(WeatherHeight) ? Math.Clamp(WeatherHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 360;
+        WeatherDotWidth = double.IsFinite(WeatherDotWidth) ? Math.Clamp(WeatherDotWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 650;
+        WeatherDotHeight = double.IsFinite(WeatherDotHeight) ? Math.Clamp(WeatherDotHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 250;
         if (!Enum.IsDefined(TransferDragOut)) TransferDragOut = TransferDragOut.Copy;
         if (!Enum.IsDefined(ShelfShown)) ShelfShown = ShelfShown.Both;
         if (!Enum.IsDefined(ShelfArrangement)) ShelfArrangement = ShelfArrangement.Split;
