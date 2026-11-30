@@ -20,6 +20,21 @@ public sealed partial class SettingsWindow
     private readonly Dictionary<string, (bool On, string Reason)> _agentProblems = new(StringComparer.Ordinal);
     // Set once the user looked for the tools while this window is open: the page then says what was found.
     private bool _agentsLooked;
+    // Set while a background lookup runs (so WSL distros never block the UI thread).
+    private bool _agentsLooking;
+    // Cached hook states for discovered WSL tools, keyed by WslAgentEntry.Key.
+    private readonly Dictionary<string, HookState> _agentWslStates = new(StringComparer.Ordinal);
+    private bool _agentWslStatesLoading;
+
+    // A Windows or WSL tool row in the "Agent" table.
+    private sealed record AgentTarget(AgentHarness Harness, WslAgentEntry? Wsl)
+    {
+        public string Key => Wsl is null ? Harness.Id : Wsl.Key;
+        public string SeenKey => Wsl is null ? Harness.Id : WslAgentHarnesses.SeenKey(Wsl.Distro, Harness.Id);
+        public bool IsWsl => Wsl is not null;
+        public bool NeedsWslNotices(DeckSettings settings)
+            => Wsl is not null && !settings.NoticeWslDistros.Contains(Wsl.Distro, StringComparer.OrdinalIgnoreCase);
+    }
 
     // brim.exe beside BrimDeck (or the development router BRIMDECK_HOOK_BRIM names), as the hooks run it; the hooks need it, so
     // without it nothing can be turned on.
@@ -31,6 +46,11 @@ public sealed partial class SettingsWindow
     internal Func<bool> AgentBrimPresent = () => File.Exists(BrimFile);
     internal Func<AgentHarness, bool, string?> AgentHookChange = (harness, on)
         => on ? AgentHookFiles.Install(harness, AgentPaths.Current(), BrimFile) : AgentHookFiles.Uninstall(harness, AgentPaths.Current());
+    internal Func<IReadOnlyList<string>> AgentWslDistros = WslLocations.Distributions;
+    internal Func<IReadOnlyList<string>, List<WslAgentEntry>> AgentWslDiscover = distros => WslAgentHarnesses.Discover(distros);
+    internal Func<WslAgentEntry, AgentHarness, HookState> AgentWslHookState = (entry, harness) => WslAgentHarnesses.State(entry, harness);
+    internal Func<WslAgentEntry, AgentHarness, bool, string?> AgentWslHookChange = (entry, harness, on)
+        => on ? WslAgentHarnesses.Install(entry, harness) : WslAgentHarnesses.Uninstall(entry, harness);
 
     private void AgentsSettings()
     {
@@ -42,23 +62,68 @@ public sealed partial class SettingsWindow
         _content.Children.Add(intro);
 
         bool brim = AgentBrimPresent();
-        var found = S.AgentHarnessesFound.Select(AgentHarnesses.Find).OfType<AgentHarness>().ToList();
-        var states = found.ToDictionary(h => h.Id, AgentHookState);
+        var winTargets = S.AgentHarnessesFound.Select(AgentHarnesses.Find).OfType<AgentHarness>().Select(h => new AgentTarget(h, null)).ToList();
+        var wslTargets = S.AgentWslFound
+            .Select(e => (Entry: e, Harness: AgentHarnesses.Find(e.HarnessId)))
+            .Where(x => x.Harness is not null)
+            .Select(x => new AgentTarget(x.Harness!, x.Entry))
+            .ToList();
+        List<AgentTarget> targets = [.. winTargets, .. wslTargets];
+
+        var states = new Dictionary<string, HookState>(StringComparer.Ordinal);
+        foreach (var t in winTargets) states[t.Key] = AgentHookState(t.Harness);
+        var missingWslStates = new List<AgentTarget>();
+        foreach (var t in wslTargets)
+        {
+            if (_agentWslStates.TryGetValue(t.Key, out var cached)) states[t.Key] = cached;
+            else { states[t.Key] = HookState.Missing; missingWslStates.Add(t); }
+        }
+        if (missingWslStates.Count > 0 && !_agentWslStatesLoading) LoadWslAgentStates(missingWslStates);
+
         // "重新查找" once there is a list to look again for; until then the empty table holds the button that looks.
         Button? again = null;
-        if (found.Count > 0 || _agentsLooked)
+        if (targets.Count > 0 || _agentsLooked)
         {
-            again = ActionButton(Loc.T("重新查找", "Look again"), FindAgents);
+            again = ActionButton(_agentsLooking ? Loc.T("正在查找…", "Looking…") : Loc.T("重新查找", "Look again"), FindAgents);
             again.Style = (Style)FindResource("SettingsOutlineButton");
+            again.IsEnabled = !_agentsLooking;
         }
         SectionTitle(Loc.T("本机的工具", "Tools on this PC"), again, () => Loc.T(
             $"支持：{SupportedAgents()}。\n不支持：{UnsupportedAgents()}。\n开启时在工具的设置文件中加入 Hooks，关闭时删除。",
             $"Supported: {SupportedAgents()}.\nNot supported: {UnsupportedAgents()}.\nOn adds hooks to the tool’s settings file; off removes them."));
-        WatchAgents(found);
-        AgentToolsGroup(found, states, brim);
+        WatchAgents(targets);
+        AgentToolsGroup(targets, states, brim);
 
-        AgentStylesSection([.. found.Where(h => states[h.Id] is HookState.Installed or HookState.Outdated)]);
+        if (AgentWslDistros().Count > 0 || wslTargets.Count > 0)
+        {
+            string title = Loc.T("仅扫描已启用通知的 WSL 发行版", "Only scan WSL distributions with notices enabled");
+            var sub = TextLine(Loc.T("默认扫描全部已安装的 WSL 发行版；开启后，查找工具时仅检查“通知 › WSL”中已开启的发行版。",
+                "Scans all installed WSL distributions by default. When on, only distributions enabled under Notices › WSL are scanned."), 11.5, TextSecondary);
+            sub.TextWrapping = TextWrapping.Wrap;
+            var toggle = NoticeToggle(title, S.AgentWslEnabledOnly, v => Change(s => s.AgentWslEnabledOnly = v));
+            Group(Row(title, toggle, sub));
+        }
+
+        AgentStylesSection([.. targets.Where(t => IsOn(states[t.Key])).Select(t => t.Harness).DistinctBy(h => h.Id)]);
         OtherToolsSection();
+    }
+
+    private void LoadWslAgentStates(List<AgentTarget> targets)
+    {
+        _agentWslStatesLoading = true;
+        var checkState = AgentWslHookState;
+        Task.Run(() => targets.Select(t => (t.Key, State: checkState(t.Wsl!, t.Harness))).ToList())
+            .ContinueWith(task => Dispatcher.BeginInvoke(() =>
+            {
+                _agentWslStatesLoading = false;
+                if (!task.IsCompletedSuccessfully) return;
+                bool changed = false;
+                foreach (var (key, state) in task.Result)
+                {
+                    if (!_agentWslStates.TryGetValue(key, out var prev) || prev != state) { _agentWslStates[key] = state; changed = true; }
+                }
+                if (changed && _page == AgentsSettingsPage && _shownPopups.Count == 0) ShowPage(AgentsSettingsPage);
+            }), TaskScheduler.Default);
     }
 
     // Each name kept on one line where the list wraps ("TRAE CN" broke after "TRAE").
@@ -71,40 +136,87 @@ public sealed partial class SettingsWindow
 
     private static string AgentNames(IEnumerable<string> names) => string.Join(Loc.T("、", ", "), names.Select(name => name.Replace(' ', ' ')));
 
-    // Looks for the tools by their settings folders and program locations, and lists those found.
+    // Looks for the tools by their settings folders and program locations (Windows + WSL), and lists those found.
     private void FindAgents()
     {
-        var paths = AgentPaths.Current();
-        var found = AgentHarnesses.All.Where(h => AgentHarnesses.Detected(h, paths, p => File.Exists(p) || Directory.Exists(p))).Select(h => h.Id).ToList();
-        _agentsLooked = true; _agentProblems.Clear(); _agentFlyout = null;
-        Change(s => s.AgentHarnessesFound = found);
-        ShowPage(AgentsSettingsPage);
+        if (_agentsLooking) return;
+        _agentsLooking = true;
+        bool enabledOnly = S.AgentWslEnabledOnly;
+        IReadOnlyList<string> enabledDistros = [.. S.NoticeWslDistros];
+        var listDistros = AgentWslDistros;
+        var discoverWsl = AgentWslDiscover;
+        var checkWslState = AgentWslHookState;
+        if (_page == AgentsSettingsPage && _shownPopups.Count == 0) ShowPage(AgentsSettingsPage);
+
+        Task.Run(() =>
+        {
+            var paths = AgentPaths.Current();
+            var winFound = AgentHarnesses.All.Where(h => AgentHarnesses.Detected(h, paths, p => File.Exists(p) || Directory.Exists(p))).Select(h => h.Id).ToList();
+            var targetDistros = WslAgentHarnesses.TargetDistributions(listDistros(), enabledDistros, enabledOnly);
+            var wslFound = targetDistros.Count > 0 ? discoverWsl(targetDistros) : [];
+            var wslStates = new Dictionary<string, HookState>(StringComparer.Ordinal);
+            foreach (var entry in wslFound)
+                if (AgentHarnesses.Find(entry.HarnessId) is { } h)
+                    wslStates[entry.Key] = checkWslState(entry, h);
+            return (winFound, wslFound, wslStates);
+        }).ContinueWith(task => Dispatcher.BeginInvoke(() =>
+        {
+            _agentsLooking = false;
+            if (!task.IsCompletedSuccessfully)
+            {
+                if (_page == AgentsSettingsPage && _shownPopups.Count == 0) ShowPage(AgentsSettingsPage);
+                return;
+            }
+            var (winFound, wslFound, wslStates) = task.Result;
+            _agentsLooked = true;
+            _agentProblems.Clear();
+            _agentFlyout = null;
+            _agentWslStates.Clear();
+            foreach (var (key, state) in wslStates) _agentWslStates[key] = state;
+            Change(s => { s.AgentHarnessesFound = winFound; s.AgentWslFound = wslFound; });
+            if (_page == AgentsSettingsPage && _shownPopups.Count == 0) ShowPage(AgentsSettingsPage);
+        }), TaskScheduler.Default);
     }
 
     // Turns each tool on (installs or updates its hooks) or off, then builds the page again with what each now has. A tool turned
     // on, updated or off has a session to report again before it counts as connected. one: the tool's own switch, whose steps
     // (what is left to do in the tool) open once it is on.
-    private void TurnAgents(IEnumerable<AgentHarness> harnesses, bool on, bool one = false)
+    private void TurnAgents(IEnumerable<AgentTarget> targets, bool on, bool one = false)
     {
         var changed = new List<string>();
         _agentFlyout = null;
-        foreach (var harness in harnesses.ToList())
+        foreach (var target in targets.ToList())
         {
-            _agentProblems.Remove(harness.Id);
-            if (AgentHookChange(harness, on) is { } failed) { _agentProblems[harness.Id] = (on, failed); continue; }
-            changed.Add(harness.Id);
-            if (one && on && harness.Steps.Count > 0) _agentFlyout = harness.Id;
+            _agentProblems.Remove(target.Key);
+            string? failed = target.Wsl is { } wsl
+                ? AgentWslHookChange(wsl, target.Harness, on)
+                : AgentHookChange(target.Harness, on);
+            if (failed is not null) { _agentProblems[target.Key] = (on, failed); continue; }
+            if (target.Wsl is { } wslOk) _agentWslStates[target.Key] = AgentWslHookState(wslOk, target.Harness);
+            changed.Add(target.SeenKey);
+            if (one && on && (target.NeedsWslNotices(S) || target.Harness.Steps.Count > 0)) _agentFlyout = target.Key;
         }
         if (changed.Count > 0 && S.AgentHarnessesSeen.Intersect(changed).Any()) Change(s => s.AgentHarnessesSeen.RemoveAll(changed.Contains));
+        ShowPage(AgentsSettingsPage);
+    }
+
+    private void EnableWslDistro(string distro)
+    {
+        _agentFlyout = null;
+        Change(s =>
+        {
+            if (!s.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase))
+                s.NoticeWslDistros.Add(distro);
+        });
         ShowPage(AgentsSettingsPage);
     }
 
     // A tool's first session after it was turned on marks it seen (AgentHarnessesSeen), while this page may show: the page is built
     // again once the found tools' marks differ from those it was built with, so "已连接" shows without opening it again. Checked
     // whenever the notices change and every two seconds, while no list is open on the page.
-    private void WatchAgents(IReadOnlyList<AgentHarness> found)
+    private void WatchAgents(IReadOnlyList<AgentTarget> targets)
     {
-        string Seen() => string.Join(",", found.Where(h => S.AgentHarnessesSeen.Contains(h.Id)).Select(h => h.Id));
+        string Seen() => string.Join(",", targets.Where(t => S.AgentHarnessesSeen.Contains(t.SeenKey)).Select(t => t.Key));
         string built = Seen();
         void Check()
         {

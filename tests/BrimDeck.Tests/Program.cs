@@ -47,6 +47,7 @@ try
     AgentHookTests.Run(Check);
     AgentCodexHookLimitsTests.Run(Check);
     AgentApprovalButtonsTests.Run(Check);
+    WslAgentHarnessesTests.Run(Check);
     AgentConnectTests.Run(Check);
     await MailTests.Run(Check);
     BrimCliTests.Input(Check);

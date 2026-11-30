@@ -72,7 +72,7 @@ internal sealed class AgentCenter
         var before = _sessions.Find(harness, id);
         if (_sessions.Apply(message, DateTimeOffset.UtcNow)) Changed?.Invoke();
         var session = _sessions.Find(harness, id);
-        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness);
+        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness, message.Distro);
         // A session not known before says it started: its start shows when the tool's style shows it (NoticeCenter.PostAgentStart).
         if (before is null && session is { State: AgentState.Started }) _notices.PostAgentStart(session.Harness, session.Id, session.Name, session.Project);
         // The session no longer waits for the user (it ran the tool, took a new prompt, finished, ended): the notice of its
@@ -129,15 +129,17 @@ internal sealed class AgentCenter
     }
 
     // A tool of the catalog that reports a session is connected: the settings remember it (DeckSettings.AgentHarnessesSeen) until
-    // its hooks are installed again, updated or removed. Saved once per tool, not with every report.
-    private void Seen(string harness)
+    // its hooks are installed again, updated or removed. Saved once per tool (and per WSL distribution), not with every report.
+    private void Seen(string harness, string? distro)
     {
-        if (AgentHarnesses.Find(harness) is null || _notices.Settings.AgentHarnessesSeen.Contains(harness) || !_seen.Add(harness)) return;
+        if (AgentHarnesses.Find(harness) is null) return;
+        string key = string.IsNullOrWhiteSpace(distro) ? harness : WslAgentHarnesses.SeenKey(distro.Trim(), harness);
+        if (_notices.Settings.AgentHarnessesSeen.Contains(key) || !_seen.Add(key)) return;
         _notices.ChangeSettings(settings =>
         {
-            _seen.Remove(harness);
-            if (settings.AgentHarnessesSeen.Contains(harness)) return false;
-            settings.AgentHarnessesSeen.Add(harness);
+            _seen.Remove(key);
+            if (settings.AgentHarnessesSeen.Contains(key)) return false;
+            settings.AgentHarnessesSeen.Add(key);
             return true;
         });
     }
