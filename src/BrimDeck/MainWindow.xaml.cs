@@ -69,6 +69,7 @@ public partial class MainWindow : Window
     private EscapeDismissal? _escapeDismissal;
     private bool _queuedCompletionOnly = true;
     private bool _expanded, _refreshing, _syncAsked, _preview, _refreshRequested, _pointerInside;
+    private bool _compactWeatherDirty;   // 展开期间的天气变更先记下，收起时重建紧凑徽标
     // A preview from the settings window either holds the panel open or keeps it collapsed while a collapsed size is adjusted.
     private bool _previewExpanded;
     private Rect? _popupReturnArea;
@@ -165,6 +166,9 @@ public partial class MainWindow : Window
             if (_glassActive) QueueGlass();
         };
         InitializeComposition();
+        CompactRings.IsVisibleChanged += (_, _) => UpdateWeatherDemand();
+        Toolbar.SizeChanged += (_, _) => FitWeatherCityButton();
+        Closed += (_, _) => { _liveWeather?.Release(CompactWeatherChanged); _liveWeather = null; ReleaseWeatherView(); };
         MenuDismissal.Attach(this);
         // Out of sight until the boot (or, without animations, until it has its place): the window shows before it is placed.
         HoverZone.Opacity = 0;
@@ -209,7 +213,7 @@ public partial class MainWindow : Window
         _host.ContextChanged += context =>
         {
             _context = context;
-            bool close = !_preview && _detailPopup is null && _popupReturnArea is null && MediaSourceButton.ContextMenu?.IsOpen != true && !ShelfHolds;
+            bool close = !_preview && _detailPopup is null && _popupReturnArea is null && MediaSourceButton.ContextMenu?.IsOpen != true && !ToolbarMenuOpen && !ShelfHolds;
             ApplySettings(true);
             if (close && _expanded) SetExpanded(false);
         };
@@ -766,6 +770,7 @@ public partial class MainWindow : Window
         _grips?.InvalidateVisual();
         if (sameTheme) { Island.Pattern = Look.Texture(dpiScale: dpi) ?? Look.Scanlines(dpiScale: dpi); FitShadowCache(dpi); return; }
         Foreground = UI.Brush(Look.Primary);
+        _weatherView?.ApplyWeatherTheme(Look);
         Look.Dress(Island, dpiScale: dpi);
         if (IslandShadow.Effect is System.Windows.Media.Effects.DropShadowEffect shadow) Look.Dress(shadow);
         // Pixel art draws the island's text unsmoothed, as on a pixel screen, and casts a stepped shadow.
@@ -780,7 +785,7 @@ public partial class MainWindow : Window
         _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, Look);
         _musicRenderKey = ""; _compactRendered = null; _alertRendered = null;
         if (_detailPopup is { } popup) Dispatcher.BeginInvoke(() => { if (ReferenceEquals(_detailPopup, popup)) popup.Close(); });
-        if (MediaSourceButton.ContextMenu?.IsOpen == true) Dispatcher.BeginInvoke(CloseSourceMenu);
+        if (ToolbarMenuOpen) Dispatcher.BeginInvoke(CloseSourceMenu);
     }
     private double SurfaceOpacityFor(bool expanded, bool glass)
         => Look.HighContrast ? 1 : 1 - Settings.PanelBackgroundTransparency(expanded, glass) / 100d;
@@ -892,6 +897,7 @@ public partial class MainWindow : Window
     // The compact island shows one ring per enabled application: the highest used share among its quotas.
     internal void RenderCompact()
     {
+        UpdateWeatherDemand();
         _inRenderCompact = true;
         try
         {
@@ -1004,6 +1010,8 @@ public partial class MainWindow : Window
         NoticesPanelClosed();
         HotkeyPanelCollapsed();
         ReplayCompactTitle();
+        // 展开期间到达的天气变更此前被跳过：收起时补画一次，紧凑徽标不会停在旧温度。
+        if (_compactWeatherDirty) { _compactWeatherDirty = false; RenderCompact(); }
         _app.RequestTrim();
     }
     // The panel has just closed and the collapsed shape is laid out. The unread notices, the coding agents' sessions, the planner
@@ -1135,7 +1143,11 @@ public partial class MainWindow : Window
         int carried = !turning && !expanded ? _turn.Carried(now, false, duration) : 0;
         if (carried > 0) duration = carried;
         ExpandedContent.IsHitTestVisible = expanded;
-        if (expanded) ExpandedContent.Visibility = Visibility.Visible;
+        if (expanded)
+        {
+            if (IsWeatherPage && _weatherView is null) RenderWeather();
+            ExpandedContent.Visibility = Visibility.Visible;
+        }
         // The indicator has no content: it fades out with the other tracks and is hidden once gone.
         if (!line) Compact.Visibility = Visibility.Visible;
         else if (duration == 0) Compact.Visibility = Visibility.Hidden;
@@ -1293,9 +1305,10 @@ public partial class MainWindow : Window
         else _surface.BeginAnimation(SolidColorBrush.ColorProperty, Timed(new ColorAnimation { To = tone, EasingFunction = easeInOut }, duration, tint), HandoffBehavior.SnapshotAndReplace);
         // The panel is rebuilt when data or settings change, never here: a rebuild on the first frame reads as a stall.
         if (expanded) { RefreshStatus(); UpdateMusicPosition(); }
-        else RenderSyncButton();
+        else { RenderSyncButton(); RenderWeatherChrome(); }
         UpdateMusicTimer();
         UpdateMonitorDemand();
+        UpdateWeatherDemand();
         UpdateGrips();
         UpdateAmbient();
         ApplyClickThrough();
@@ -1437,7 +1450,7 @@ public partial class MainWindow : Window
             _hover.Stop();
             if (IslandFromLine && !_expanded) { StartPeekLeave(); return; }
             if (_expanded && !_preview) WatchOutsidePress(true);
-            if (!_expanded || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || MediaSourceButton.ContextMenu?.IsOpen == true || ShelfHolds) return;
+            if (!_expanded || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || ToolbarMenuOpen || ShelfHolds) return;
             // A press outside closes the panel at once (MainWindow.OutsidePress.cs).
             int delay = _pressedOutside ? 1 : Math.Max(_popupReturnArea is null ? 1 : 50, Settings.CloseDelay);
             _leftAt = Environment.TickCount64;
@@ -1449,7 +1462,7 @@ public partial class MainWindow : Window
     internal void CheckPointerExit(Point screenPoint)
     {
         if (IsHotkeyPinned || Resizing) { _leave.Stop(); return; }
-        if (_pointerInside || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || MediaSourceButton.ContextMenu?.IsOpen == true || ShelfHolds) { _leave.Stop(); return; }
+        if (_pointerInside || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || MediaSourceButton.ContextMenu?.IsOpen == true || ToolbarMenuOpen || ShelfHolds) { _leave.Stop(); return; }
         // The pointer has been away from the capsule of the line: it turns back into the line.
         if (IslandFromLine && !_expanded) { _leave.Stop(); EndPeek(); return; }
         // Closing a calendar with either button must leave a path back to the results.

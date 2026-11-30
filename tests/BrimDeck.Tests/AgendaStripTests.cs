@@ -218,7 +218,7 @@ static class AgendaStripTests
         check("Planner settings: survive saving and copying, \"no reminder\" among them", Same(back) && Same(back.Copy()));
         var older = SettingsMigrations.Read("""{"AppVersion":"1.3.0","NotchOrder":[4,0,3,1,2]}""");
         check("Planner settings: a file from before them has the defaults, and the part after the others",
-            older.NotchAgenda && older.AgendaRemindTimed == 15 && older.AgendaEventMinutes == 60 && older.NotchOrder[^1] == CompactPart.Agenda && older.NotchOrder[0] == CompactPart.Clock);
+            older.NotchAgenda && older.AgendaRemindTimed == 15 && older.AgendaEventMinutes == 60 && older.NotchOrder[^2] == CompactPart.Agenda && older.NotchOrder[^1] == CompactPart.Weather && older.NotchOrder[0] == CompactPart.Clock);
         check("Planner settings: what the part shows and the planner's habits are shared by every profile; the part's switches are a profile's",
             !Profiles.IsProfileKey(nameof(DeckSettings.AgendaStripMode)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaStripNote)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaWeekStart))
             && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaRemindTimed)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaFromNotices))

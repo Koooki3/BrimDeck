@@ -44,6 +44,9 @@ public partial class MainWindow
                     ShelfToolbar.Children.Clear(); _shelfRows.Clear(); _shelfTabs.Clear(); _fileFrame = null; _searchBox = null; _editBox = null;
                     _shelfBuilt = null; _shelfStale = true;
                     break;
+                case DeckPage.Weather:
+                    held |= ReleaseWeatherView();
+                    break;
                 case DeckPage.Agenda:
                     held |= _agenda is not null;
                     ReleaseAgenda();

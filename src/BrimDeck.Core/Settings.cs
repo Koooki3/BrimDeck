@@ -72,9 +72,9 @@ public sealed record IgnoredMediaApp(string AppId = "", string Name = "", string
 public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42 }
 public enum SettingsTheme { System, Light, Dark }
 // Pages are saved as numbers, so new members go at the end; their order in the page switch is DeckSettings.PageOrder.
-public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda }
+public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda, Weather }
 // Hover: the page of the collapsed part under the pointer (MainWindow.Hover.cs); over a part that names none, the last page.
-public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda }
+public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda, Weather }
 // What the mouse wheel does over the expanded panel. Saved as numbers, so new members go at the end.
 public enum MouseWheelAction { None, Pages, Volume }
 // What a double click on an end of the collapsed notch or capsule does: turn its auto width on or off, or start moving it
@@ -92,19 +92,160 @@ public enum EqualizerMode { Flow = 0, Spectrum = 1 }
 // a ring of its own. Single: one 12 DIP ring per application with its highest share, as before there were nested rings. Saved
 // as numbers, so new members go at the end; a file without it, or with a number not listed, is Single.
 public enum QuotaRingStyle { Nested = 0, Single = 1 }
+
+// Weather configuration lives with every other setting in settings.json. City is a saved value, so it belongs here rather
+// than in the UI project: the settings store serializes it as part of DeckSettings.
+// Name is the one and only place name: the full hierarchy as returned by the source ("洪山区 · 武汉市 · 湖北省 · 中国").
+// Nothing else stores province/city/country separately — every view slices the levels it needs out of this single string.
+public sealed record City(string Name, double Latitude, double Longitude, string LocationId = "")
+{
+    public string StorageKey() => FormattableString.Invariant($"city/{Uri.EscapeDataString(Name)}/{Latitude:R}/{Longitude:R}/{Uri.EscapeDataString(LocationId)}");
+
+    public string? TimeZoneId { get; init; }
+    // 层级分隔符与接口返回顺序一致：区县 · 城市 · 省级 · 国家。
+    public const string Separator = " · ";
+    public static string[] SplitLevels(string full)
+        => full.Split(Separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    // 把接口返回的各层级原样拼成完整名称，跳过空段；层级内容不做加工。
+    public static string Compose(params string?[] levels)
+        => string.Join(Separator, levels.Where(level => !string.IsNullOrWhiteSpace(level)));
+
+    [JsonIgnore] public string Brief => BriefOf(Name);
+    public static string BriefOf(string full)
+    {
+        var levels = SplitLevels(full);
+        return levels.Length <= 2 ? full : string.Join(Separator, levels[..2]);
+    }
+    public static string FirstOf(string full)
+    {
+        var levels = SplitLevels(full);
+        return levels.Length == 0 ? "" : levels[0];
+    }
+    // IP 定位只有城市精度：丢掉反查结果里的区县段，不冒充精确到区（洪山区·武汉市·湖北省·中国 → 武汉市·湖北省·中国）。
+    public static string WithoutDistrict(string full)
+    {
+        var levels = SplitLevels(full);
+        return string.Join(Separator, levels.Length >= 4 ? levels[1..] : levels);
+    }
+    // 城市级名称与省级名称：给只认城市级的天气接口用（区县用 LocationId 精确定位，国家不作为省份）。
+    [JsonIgnore] public (string City, string Province) GeoParts => GeoPartsOf(Name);
+    public string? CountryCode { get; init; }
+    public static (string City, string Province) GeoPartsOf(string full)
+    {
+        var levels = SplitLevels(full);
+        if (levels.Length >= 2) levels = levels[..^1];
+        string province = levels.Length >= 2 ? levels[^1] : "";
+        string city = levels.Length >= 3 ? levels[^2] : levels.Length > 0 ? levels[0] : "";
+        return (city, province);
+    }
+}
+
+// Weather domains requested by the aggregator.
+public enum WeatherDomain { Current, Hourly, Daily, Minutely, Warning, Indices, Air, History }
+
+public enum WeatherMetric { Wind, Feels, Humidity, Gust, DewPoint, Celestial, Precip, Pressure, Aqi, Cloud, Visibility, Uv, Temp }
+// QWeather lifestyle index IDs are also stored in settings.json.
+public enum LifestyleIndex
+{
+    Sport = 1, CarWash = 2, Clothing = 3, Fishing = 4, Ultraviolet = 5, Travel = 6,
+    Pollen = 7, Comfort = 8, ColdRisk = 9, AirDispersion = 10, AirConditioning = 11,
+    Sunglasses = 12, Makeup = 13, DryingClothes = 14, Traffic = 15, SunProtection = 16
+}
+public sealed record LifestyleSlot(LifestyleIndex Type, bool Visible = true);
+public sealed record WeatherChip(WeatherMetric Metric, bool Visible = true);
+
+// Per-city source choices and QWeather credentials.
+public sealed class WeatherSettings
+{
+    private static readonly WeatherMetric[] ChipMetrics = Enum.GetValues<WeatherMetric>().Where(metric => metric != WeatherMetric.Temp).ToArray();
+    private static readonly LifestyleIndex[] DefaultIndices =
+    [
+        LifestyleIndex.Clothing, LifestyleIndex.CarWash, LifestyleIndex.Ultraviolet, LifestyleIndex.Sport,
+        LifestyleIndex.ColdRisk, LifestyleIndex.AirDispersion, LifestyleIndex.Fishing, LifestyleIndex.Travel,
+        LifestyleIndex.Pollen, LifestyleIndex.Comfort, LifestyleIndex.AirConditioning, LifestyleIndex.Sunglasses,
+        LifestyleIndex.Makeup, LifestyleIndex.DryingClothes, LifestyleIndex.Traffic, LifestyleIndex.SunProtection
+    ];
+    public List<LifestyleSlot> LifestyleIndices { get; set; } = DefaultIndices.Select(type => new LifestyleSlot(type)).ToList();
+    public List<WeatherChip> Chips { get; set; } = ChipMetrics.Select(metric => new WeatherChip(metric)).ToList();
+    public Dictionary<string, string> CitySources { get; set; } = [];
+    public HashSet<string> MutedWarningCities { get; set; } = [];
+    public bool WarningsEnabled(City? city) => !MutedWarningCities.Contains(city?.StorageKey() ?? "auto");
+    public string SourceFor(City? city) => CitySources.GetValueOrDefault(city?.StorageKey() ?? "auto") ?? (HeFengKeyConfigured && HeFengHost.Trim().Length > 0 ? "hefeng" : "openmeteo");
+    public int HeFengDailyLimit { get; set; } = 1500;
+    public int HeFengMonthlyLimit { get; set; } = 50000;
+    // 「Key 是否已配置」只有一个来源：密钥存储本身。原来它是一个持久化布尔值，密钥另存 DPAPI，
+    // 两者一旦不同步（导入旧设置、恢复备份、档案接管、旧版本残留）就会矛盾：设置页手动测试能连通，
+    // 正式取数却因为这里为假把和风整个跳过，界面空白且没有任何提示。改成只读派生，无从失同步。
+    [JsonIgnore]
+    public bool HeFengKeyConfigured => WeatherSecrets.HasKey;
+    public string HeFengHost { get; set; } = "";
+    public bool CompactCity { get; set; }
+    public bool CompactGlyph { get; set; } = true;
+    public bool CompactCondition { get; set; }
+    public bool CompactTemperature { get; set; } = true;
+    public bool CompactFeelsLike { get; set; }
+    // Keep each six-slot row intact. A disabled slot can receive an overflow chip
+    // from the other row when their visible counts differ by at least three.
+    public List<WeatherChip>[] ChipRows(int columns)
+    {
+        var rows = Chips.Chunk(6).Select(row => row.ToList()).ToArray();
+        int Count(int row) => Math.Min(columns, rows[row].Count(chip => chip.Visible));
+        while (Math.Abs(Count(0) - Count(1)) >= 3)
+        {
+            int from = Count(0) > Count(1) ? 0 : 1;
+            var donor = rows[from];
+            var receiver = rows[1 - from];
+            var enabled = donor.Where(chip => chip.Visible).ToArray();
+            var moving = enabled[Math.Min(columns, enabled.Length - 1)];
+            var empty = receiver.First(chip => !chip.Visible);
+            donor[donor.IndexOf(moving)] = empty;
+            receiver.Remove(empty);
+            receiver.Add(moving);
+        }
+        return rows;
+    }
+
+    public WeatherSettings Copy() => new()
+    {
+        Chips = [.. Chips],
+        LifestyleIndices = [.. LifestyleIndices ?? []],
+        CitySources = new(CitySources ?? []),
+        MutedWarningCities = new(MutedWarningCities ?? []),
+        HeFengDailyLimit = HeFengDailyLimit,
+        HeFengMonthlyLimit = HeFengMonthlyLimit,
+        HeFengHost = HeFengHost ?? "",
+        CompactCity = CompactCity,
+        CompactGlyph = CompactGlyph,
+        CompactCondition = CompactCondition,
+        CompactTemperature = CompactTemperature,
+        CompactFeelsLike = CompactFeelsLike
+    };
+    public void Normalize()
+    {
+        LifestyleIndices = (LifestyleIndices ?? []).Where(slot => slot is not null && Enum.IsDefined(slot.Type))
+            .Concat(DefaultIndices.Select(type => new LifestyleSlot(type))).DistinctBy(slot => slot.Type).ToList();
+        Chips = (Chips ?? []).Where(chip => chip is not null && ChipMetrics.Contains(chip.Metric))
+            .Concat(ChipMetrics.Select(metric => new WeatherChip(metric))).DistinctBy(chip => chip.Metric).ToList();
+        MutedWarningCities ??= [];
+        CitySources = (CitySources ?? []).Where(pair => pair.Value is "hefeng" or "openmeteo")
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        HeFengHost = (HeFengHost ?? "").Trim();
+    }
+}
+
 // The parts of the collapsed notch and capsule that are put in order, left to right. The cover stays at the left; Music places
 // only the title or lyric. Saved as numbers, so new members go at the end. Agents is no longer a part of its own: the coding
 // agents show within Notices (the notices, MainWindow.CompactAttention.cs); a saved order that names it drops it. Agenda: the
 // planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs).
-public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda }
+public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda, Weather }
 public static class CompactParts
 {
     // The order of new settings and of restoring the defaults: the equalizer and the clock come last, the clock at the very end.
-    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Equalizer, CompactPart.Clock];
+    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Weather, CompactPart.Notices, CompactPart.Agenda, CompactPart.Equalizer, CompactPart.Clock];
     // The order in which parts missing from a saved file are added after its own. A file saved before the equalizer and the clock
     // were put in order adds them after its parts, the clock last, where they stood; the devices' batteries (1.3.0) and then the
     // notices' count join last, and after them the planner's part.
-    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda];
+    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather];
     // Each known part once, in the saved order; a part missing from the file takes its place after the others.
     public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part != CompactPart.Agents).Concat(Missing).Distinct()];
 }
@@ -824,6 +965,17 @@ public sealed class DeckSettings
     // The expanded page shows the whole machine's power draw with its curve, and the machine's own battery when it has one (PowerResolver,
     // BatteryModel); off, neither is read for it. The collapsed row's Power and Charge readings are chosen in its table.
     public bool MonitorPower { get; set; } = true;
+    // The maximum number of saved cities. Kept as one constant so the settings page and Normalize enforce the same limit.
+    public const int MaxWeatherCities = 10;
+    // The weather page: the forecast for the chosen city or automatic location (WeatherData); it fetches only while it shows.
+    public bool WeatherPage { get; set; } = true;
+    public double WeatherWidth { get; set; } = 660;
+    public double WeatherHeight { get; set; } = 360;
+    // Cities, the selected city and the per-domain source schedule are ordinary settings, saved in settings.json like every
+    // other settings page. WeatherData keeps only downloaded snapshots under weather/snapshot/.
+    public List<City> WeatherCities { get; set; } = [];
+    public int WeatherSelected { get; set; } = -1;
+    public WeatherSettings Weather { get; set; } = new();
     // The devices page: the battery of the connected wireless devices (Devices); it reads them only while it shows.
     public bool DevicesPage { get; set; } = true;
     public double DevicesWidth { get; set; } = 460;
@@ -879,6 +1031,8 @@ public sealed class DeckSettings
     // time to full on the devices page. Off by default; collects and keeps no readings while off.
     public bool DeviceBatteryEstimates { get; set; }
     // The notch and the capsule each show the devices' batteries (CompactPart.Devices).
+    public bool NotchWeather { get; set; } = true;
+    public bool CapsuleWeather { get; set; } = true;
     public bool NotchDevices { get; set; }
     public bool CapsuleDevices { get; set; }
     // The notch and the capsule each show the notices (CompactPart.Notices): the unread notices and, with NoticeStripAgents,
@@ -1053,6 +1207,7 @@ public sealed class DeckSettings
     public bool ShowsClock(CompactStyle style) => style switch { CompactStyle.Notch => NotchClock, CompactStyle.Capsule => CapsuleClock, _ => false };
     // The indicator is too thin for readings, as for the clock.
     public bool ShowsMonitor(CompactStyle style) => style switch { CompactStyle.Notch => NotchMonitor, CompactStyle.Capsule => CapsuleMonitor, _ => false };
+    public bool ShowsWeather(CompactStyle style) => style switch { CompactStyle.Notch => NotchWeather, CompactStyle.Capsule => CapsuleWeather, _ => false };
     public bool ShowsDevices(CompactStyle style) => style switch { CompactStyle.Notch => NotchDevices, CompactStyle.Capsule => CapsuleDevices, _ => false };
     // The coding agents show within the notices' part (NoticeStripAgents). The notices' count needs the notices page, which a
     // click on it opens.
@@ -1166,6 +1321,8 @@ public sealed class DeckSettings
         copy.NoticeStyles = (NoticeStyles ?? new()).Copy();
         copy.IgnoredMediaApps = [.. IgnoredMediaApps ?? []];
         copy.DeviceChoices = [.. (DeviceChoices ?? []).Select(device => device.Copy())];
+        copy.WeatherCities = [.. (WeatherCities ?? []).Select(city => city with { })];
+        copy.Weather = (Weather ?? new()).Copy();
         copy.Profiles = [.. (Profiles ?? []).Select(profile => profile.Copy())];
         copy.ProfileRules = [.. (ProfileRules ?? []).Select(rule => rule.Copy())];
         return copy;
@@ -1246,6 +1403,8 @@ public sealed class DeckSettings
         MonitorHeight = double.IsFinite(MonitorHeight) ? Math.Clamp(MonitorHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : MonitorSizes.Default.Height;
         ClipboardWidth = double.IsFinite(ClipboardWidth) ? Math.Clamp(ClipboardWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : ShelfSizes.Default.Width;
         ClipboardHeight = double.IsFinite(ClipboardHeight) ? Math.Clamp(ClipboardHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : ShelfSizes.Default.Height;
+        WeatherWidth = double.IsFinite(WeatherWidth) ? Math.Clamp(WeatherWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 660;
+        WeatherHeight = double.IsFinite(WeatherHeight) ? Math.Clamp(WeatherHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 360;
         if (!Enum.IsDefined(TransferDragOut)) TransferDragOut = TransferDragOut.Copy;
         if (!Enum.IsDefined(ShelfShown)) ShelfShown = ShelfShown.Both;
         if (!Enum.IsDefined(ShelfArrangement)) ShelfArrangement = ShelfArrangement.Split;
@@ -1381,6 +1540,21 @@ public sealed class DeckSettings
         DisplayMonitors = (DisplayMonitors ?? []).OfType<ChosenDisplay>().Where(d => !string.IsNullOrWhiteSpace(d.Id))
             .Select(d => d with { Id = d.Id.Trim(), Name = (d.Name ?? "").Trim() }).DistinctBy(d => d.Id).ToList();
         if (Display == DisplayPlacement.Chosen && DisplayMonitors.Count == 0) Display = DisplayPlacement.Primary;
+        // 过滤空白城市时保留原索引：选中项若被删掉就回退到自动定位（-1），不能被后面一座城顶替。
+        int selectedBefore = WeatherSelected;
+        var kept = new List<(int Original, City City)>();
+        var cities = WeatherCities ?? [];
+        for (int i = 0; i < cities.Count; i++)
+        {
+            var city = cities[i];
+            if (city is null || string.IsNullOrWhiteSpace(city.Name)) continue;
+            kept.Add((i, city with { Name = city.Name.Trim(), LocationId = (city.LocationId ?? "").Trim() }));
+        }
+        WeatherCities = kept.Take(MaxWeatherCities).Select(entry => entry.City).ToList();
+        int selectedAt = selectedBefore >= 0 ? kept.FindIndex(entry => entry.Original == selectedBefore) : -1;
+        // 被过滤或超限截断的选中项回退到自动定位，绝不滑到相邻城市。
+        WeatherSelected = selectedAt >= 0 && selectedAt < WeatherCities.Count ? selectedAt : -1;
+        Weather ??= new(); Weather.Normalize();
         NoticeWslDistros = (NoticeWslDistros ?? []).Where(name => name is not null).Select(name => name.Trim()).Where(NoticeIntake.IsDistroName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         NoticeStaySeconds = Math.Clamp(NoticeStaySeconds, MinNoticeStay, MaxNoticeStay);
         NoticeStyles ??= new();

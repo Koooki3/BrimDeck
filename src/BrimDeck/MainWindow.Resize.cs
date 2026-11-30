@@ -347,6 +347,17 @@ public partial class MainWindow
         bool stretched = _resizePage == DeckPage.Notices && NoticesContent.Visibility == Visibility.Visible && FitNoticeLayout();
         if (_resizePage == DeckPage.Monitor) RenderMonitor();
         else if (_resizePage == DeckPage.Devices) RenderDevices();
+        // 天气页：宽度每变一点，列数要重推、预报列与折线都要重画，整页重建（页头、刷新环、城市按钮、状态栏）更贵。
+        // 所以拖动时每帧只重排面板内容，整页按 40ms 节流重建，和配额页同一档。
+        else if (_resizePage == DeckPage.Weather)
+        {
+            FitWeather();
+            if (Environment.TickCount64 - _resizeRendered >= 40)
+            {
+                _resizeRendered = Environment.TickCount64;
+                RenderWeather();
+            }
+        }
         // The clipboard page is built again only where its sizes step; in between its columns stretch (StretchShelf). It is built
         // once more when the size is saved (FinishResize).
         else if (_resizePage == DeckPage.Clipboard) StretchShelf();

@@ -630,8 +630,8 @@ internal static class NoticeCoreTests
         var settings = new DeckSettings { NoticesPage = false };
         check("The notices page is hidden while its switch is off", !DeckPages.Shown(settings, DeckPage.Notices) && DeckPages.Resolve(settings, DeckPage.Notices) == DeckPage.Usage);
         settings.NoticesPage = true;
-        check("The notices page shows once its switch is on, last in the switch", DeckPages.Visible(settings).SequenceEqual([DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Notices, DeckPage.Agenda]));
-        settings.UsagePage = false; settings.MusicPage = false; settings.MonitorPage = false; settings.ClipboardPage = false; settings.DevicesPage = false; settings.AgendaPage = false;
+        check("The notices page shows once its switch is on, last in the switch", DeckPages.Visible(settings).SequenceEqual([DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Weather, DeckPage.Notices, DeckPage.Agenda]));
+        settings.UsagePage = false; settings.MusicPage = false; settings.MonitorPage = false; settings.ClipboardPage = false; settings.DevicesPage = false; settings.AgendaPage = false; settings.WeatherPage = false;
         check("With only the notices page it is the one shown", DeckPages.Resolve(settings, DeckPage.Usage) == DeckPage.Notices && DeckPages.Largest(settings) == (settings.NoticesWidth, settings.NoticesHeight));
         check("The notices page opens by choice", DeckPages.Opening(DefaultDeckPage.Notices) == DeckPage.Notices && DeckPages.Opening(DefaultDeckPage.Last) is null);
         check("The notices page is saved as number 5, after the clipboard and devices pages the upstream numbers keep (its opening choice after upstream's Hover)", (int)DeckPage.Clipboard == 3 && (int)DeckPage.Devices == 4 && (int)DeckPage.Notices == 5 && (int)DefaultDeckPage.Hover == 6 && (int)DefaultDeckPage.Notices == 7);
@@ -646,7 +646,7 @@ internal static class NoticeCoreTests
         check("The notices' count hides with the notices page", !strip.ShowsNotices(CompactStyle.Capsule));
         check("The notices are part 7, added at the end of an order saved without them; the coding agents' part 8 is dropped, they show within part 7",
             (int)CompactPart.Notices == 7 && (int)CompactPart.Agents == 8 && CompactParts.Normalize([CompactPart.Rings, CompactPart.Agents]) is var order
-            && order[^2] == CompactPart.Notices && order[^1] == CompactPart.Agenda && !order.Contains(CompactPart.Agents));
+            && order[^3] == CompactPart.Notices && order[^2] == CompactPart.Agenda && order[^1] == CompactPart.Weather && !order.Contains(CompactPart.Agents));
         strip.NotchNotices = true; strip.NoticeStripAgents = true;
         bool agentsOn = strip.ShowsAgents(CompactStyle.Notch) && !strip.ShowsAgents(CompactStyle.Line);
         strip.NoticeStripAgents = false;
