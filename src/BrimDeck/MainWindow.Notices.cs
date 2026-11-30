@@ -1111,7 +1111,7 @@ public partial class MainWindow
         // The notice's own buttons that can still do something (NoticeCenter.Buttons): one that answers its sender while the sender
         // waits, one that copies or opens always. When no application can be opened, the page's main one is the sender's main button,
         // else its first that opens something ("打开邮箱" of a mail), which then turns into the open icon as "打开应用" does.
-        var own = center.Buttons(notice).Take(NoticeIntake.MaxButtons).ToList();
+        var own = center.Buttons(notice).Take(NoticeIntake.ButtonLimit(notice.ReplaceKey)).ToList();
         var mainAction = PageMainAction(notice, center);
         // A coding agent's approval keeps its main answer and the first other one ("允许", "拒绝") in the row; what else the tool
         // offers ("总是允许 …（本项目）", "允许访问 …（本会话）", "在 Codex 中处理") is listed by "更多" beside the main one, as the tools
@@ -1172,7 +1172,7 @@ public partial class MainWindow
     private static NoticeAction? PageMainAction(Notice notice, NoticeCenter center)
     {
         if (center.CanOpen(notice)) return null;
-        var own = center.Buttons(notice).Take(NoticeIntake.MaxButtons).ToList();
+        var own = center.Buttons(notice).Take(NoticeIntake.ButtonLimit(notice.ReplaceKey)).ToList();
         return own.FirstOrDefault(action => action.Primary) ?? own.FirstOrDefault(action => action.Kind == NoticeActionKind.Open);
     }
 
