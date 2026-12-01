@@ -769,7 +769,7 @@ public partial class MainWindow
     {
         if (asSession is null && IsSession(notice) && SessionOf(notice) is { } session) return SessionColumn(notice, session, center, now, allWords);
         _focusScroll = null;
-        var (accent, glowBrush) = NoticeGlow.Of(NoticeLook.Current(), center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
+        var accent = Look.Readable(center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
         _focusWords.Clear();
         var column = new Grid { Margin = new Thickness(0, 4, 20, 0), ClipToBounds = false };
         // A faint glow in the color of the picture in front (the sender's avatar, or the application's icon) behind the column, as
@@ -781,7 +781,7 @@ public partial class MainWindow
         };
         PaintGlow(glow, notice);
         _focusGlow = (glow, notice);
-        if (glowBrush is not null) column.Children.Add(glow);
+        column.Children.Add(glow);
         var stack = new DockPanel { LastChildFill = true };
         column.Children.Add(stack);
 

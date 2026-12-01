@@ -92,7 +92,6 @@ internal static class Program
             RingLetterChecks.Run(Check);
             SettingsFocusTests.Run(Check);
             NoticePanelTests.Run(Check);
-            NoticeGlowTests.Run(Check);
             NoticeAppGlyphTests.Run(Check);
             NoticeGlyphFaceTests.Run(Check);
             ThemeCardChecks.Run(Check);
@@ -151,7 +150,6 @@ internal static class Program
         try { NoticeBannerRegistryTests.Run(bannerRoot, Check); }
         finally { if (System.IO.Directory.Exists(bannerRoot)) System.IO.Directory.Delete(bannerRoot, true); }
         NoticePanelTests.Run(Check);
-        NoticeGlowTests.Run(Check);
         NoticeAppGlyphTests.Run(Check);
         NoticeGlyphFaceTests.Run(Check);
         NoticeRowBatchTests.Run(Check);
