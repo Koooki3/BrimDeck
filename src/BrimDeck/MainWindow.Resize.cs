@@ -243,7 +243,7 @@ public partial class MainWindow
     {
         bool settling = SettlingHere(compact);
         if (_resizeSettling && !settling) { StopSpring(); FinishResize(); }
-        if (!compact) { _monitorView?.CloseCard(); _detailPopup?.Close(); }
+        if (!compact) { _monitorView?.CloseCard(); _detailPopup?.Close(); CloseActivityPopups(); }
         if (settling) _resizeFrom = (_springWidth.Target, _springHeight.Target);
         else
         {
@@ -361,6 +361,7 @@ public partial class MainWindow
         // The clipboard page is built again only where its sizes step; in between its columns stretch (StretchShelf). It is built
         // once more when the size is saved (FinishResize).
         else if (_resizePage == DeckPage.Clipboard) StretchShelf();
+        else if (_resizePage == DeckPage.Activity) FitActivity();
         else if (!stretched && Environment.TickCount64 - _resizeRendered >= 40)
         {
             _resizeRendered = Environment.TickCount64;

@@ -165,6 +165,7 @@ public partial class MainWindow
         if (IsShelfPage) { RenderShelf(lazy: true); return; }
         if (CurrentPage == DeckPage.Devices) { RenderDevices(); return; }
         if (CurrentPage == DeckPage.Agenda) { RenderAgendaPage(); return; }
+        if (IsActivityPage) { RenderActivity(); return; }
         // Only a page that was on screen hands over; one that arrives by the page switch or with the panel opening comes in whole.
         bool shown = UsageContent.IsVisible && _expanded && !_preview;
         ShowPageContent(DeckPage.Usage);

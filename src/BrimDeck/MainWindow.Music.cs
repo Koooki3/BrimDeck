@@ -101,6 +101,7 @@ public partial class MainWindow
     internal bool IsUsagePage => CurrentPage == DeckPage.Usage;
     internal bool IsShelfPage => CurrentPage == DeckPage.Clipboard;
     internal bool IsWeatherPage => CurrentPage == DeckPage.Weather;
+    internal bool IsActivityPage => CurrentPage == DeckPage.Activity;
 
     private void InitializeMusic()
     {
@@ -161,7 +162,7 @@ public partial class MainWindow
         if (!DeckPages.Shown(Settings, page)) return;
         bool changed = CurrentPage != page;
         // What the pointer lit belongs to the page that leaves.
-        if (changed) { CloseSourceMenu(); _fx?.Reset(); PageToolTips.CloseWithin(PageContent(CurrentPage)); if (CurrentPage == DeckPage.Agenda) LeaveAgenda(); if (CurrentPage == DeckPage.Notices) { CloseNoticeForm(); ResetNoticeSearch(); } }
+        if (changed) { CloseSourceMenu(); _fx?.Reset(); PageToolTips.CloseWithin(PageContent(CurrentPage)); if (CurrentPage == DeckPage.Agenda) LeaveAgenda(); if (CurrentPage == DeckPage.Notices) { CloseNoticeForm(); ResetNoticeSearch(); } if (CurrentPage == DeckPage.Activity) LeaveActivity(); }
         if (changed && _expanded && !_preview)
         {
             // Start before resizing: the shrinking surface can immediately fire MouseLeave.
@@ -191,7 +192,7 @@ public partial class MainWindow
             PageContent(page).Visibility = page == selected ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private FrameworkElement PageContent(DeckPage page) => page switch { DeckPage.Music => MusicContent, DeckPage.Monitor => MonitorContent, DeckPage.Clipboard => ShelfContent, DeckPage.Weather => WeatherContent, DeckPage.Devices => DevicesContent, DeckPage.Notices => NoticesContent, DeckPage.Agenda => AgendaContent, _ => UsageContent };
+    private FrameworkElement PageContent(DeckPage page) => page switch { DeckPage.Music => MusicContent, DeckPage.Monitor => MonitorContent, DeckPage.Clipboard => ShelfContent, DeckPage.Weather => WeatherContent, DeckPage.Devices => DevicesContent, DeckPage.Notices => NoticesContent, DeckPage.Agenda => AgendaContent, DeckPage.Activity => ActivityContent, _ => UsageContent };
     private void ShowPage(DeckPage page, bool animatePage)
     {
         // A switch the hand-over animates lets the page still leaving from the last one finish (PageHandover.Begin).
@@ -204,7 +205,7 @@ public partial class MainWindow
     // an open menu or the detail popup keeps the wheel to itself as well.
     private void PanelWheel(object sender, MouseWheelEventArgs e)
     {
-        if (Settings.MouseWheel == MouseWheelAction.None || !_expanded || _preview || _detailPopup is not null || ToolbarMenuOpen) return;
+        if (Settings.MouseWheel == MouseWheelAction.None || !_expanded || _preview || _detailPopup is not null || ToolbarMenuOpen || ActivityHolds) return;
         if (Settings.MouseWheel == MouseWheelAction.Volume) { WheelVolume(e.Delta); e.Handled = true; return; }
         var shown = DeckPages.Visible(Settings);
         if (shown.Count < 2) return;
@@ -254,7 +255,7 @@ public partial class MainWindow
         Toolbar.Height = header.Height;
         PageSwitch.Margin = new Thickness(header.Side, 0, 0, 0);
         FitPageButtons(header);
-        foreach (var button in new[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, PageMoreButton })
+        foreach (var button in new[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, ActivityPageButton, PageMoreButton })
         {
             // A local corner for these two buttons only; PanelIconButton keeps its 5 DIP corner elsewhere.
             button.ApplyTemplate();
@@ -270,13 +271,13 @@ public partial class MainWindow
     private void RenderPageSwitch()
     {
         SetValue(SuppressMusicToolTipsProperty, IsMusicPage);
-        foreach (var control in new FrameworkElement[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, PageMoreButton, MediaSourceButton, ClockLabel })
+        foreach (var control in new FrameworkElement[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, ActivityPageButton, PageMoreButton, MediaSourceButton, ClockLabel })
             ToolTipService.SetIsEnabled(control, !IsMusicPage);
         PageSwitch.Visibility = _details && IsUsagePage || IsShelfPage && ShelfHidesSwitch ? Visibility.Collapsed : Visibility.Visible;
         OrderPageButtons();
         if (!IsShelfPage) { ShelfToolbar.Visibility = Visibility.Collapsed; ShelfSearchButton.Visibility = Visibility.Collapsed; }
         if (CurrentPage != DeckPage.Notices) { NoticeToolbar.Visibility = Visibility.Collapsed; NoticeSearchButton.Visibility = Visibility.Collapsed; }
-        foreach (var (button, page) in new[] { (AIUsageButton, DeckPage.Usage), (MusicPageButton, DeckPage.Music), (MonitorPageButton, DeckPage.Monitor), (ShelfPageButton, DeckPage.Clipboard), (WeatherPageButton, DeckPage.Weather), (DevicesPageButton, DeckPage.Devices), (NoticesPageButton, DeckPage.Notices), (AgendaPageButton, DeckPage.Agenda) })
+        foreach (var (button, page) in new[] { (AIUsageButton, DeckPage.Usage), (MusicPageButton, DeckPage.Music), (MonitorPageButton, DeckPage.Monitor), (ShelfPageButton, DeckPage.Clipboard), (WeatherPageButton, DeckPage.Weather), (DevicesPageButton, DeckPage.Devices), (NoticesPageButton, DeckPage.Notices), (AgendaPageButton, DeckPage.Agenda), (ActivityPageButton, DeckPage.Activity) })
             button.Foreground = UI.Brush(CurrentPage == page ? Look.Primary : Look.Secondary);
         UpdateShelfPageButton();
         UpdateNoticeBadge();

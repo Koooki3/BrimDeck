@@ -30,7 +30,7 @@ public partial class MainWindow
     // Windows changed something motion depends on (lock, display, battery saver, animation effects, high contrast).
     private void EnvironmentChanged()
     {
-        UpdateAmbient(); UpdateMusicTimer(); UpdateMonitorDemand(); _weatherView?.MotionEnvironmentChanged();
+        UpdateAmbient(); UpdateMusicTimer(); UpdateMonitorDemand(); _weatherView?.MotionEnvironmentChanged(); _activityView?.MotionEnvironmentChanged();
     }
 
     private MotionConditions MotionState() => MotionEnvironment.Conditions(IsVisible, IsSuppressed, _poweringOff, _expanded || EffectiveStyle != CompactStyle.Line,

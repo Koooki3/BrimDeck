@@ -6,7 +6,7 @@ public static class DeckPages
 {
     // The page switch, left to right, until the order is changed in the settings (DeckSettings.PageOrder). The clipboard comes
     // before the devices, as their groups do in the settings' list; the recent notices and the planner come last.
-    public static readonly IReadOnlyList<DeckPage> Order = [DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Weather, DeckPage.Notices, DeckPage.Agenda];
+    public static readonly IReadOnlyList<DeckPage> Order = [DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Weather, DeckPage.Activity, DeckPage.Notices, DeckPage.Agenda];
     // Each known page once, in the saved order; a page missing from the file takes its default place after the others.
     public static List<DeckPage> Normalize(IEnumerable<DeckPage>? order) => [.. (order ?? []).Where(page => Enum.IsDefined(page)).Concat(Order).Distinct()];
 
@@ -14,7 +14,8 @@ public static class DeckPages
     public static bool Shown(DeckSettings settings, DeckPage page) => page switch
     {
         DeckPage.Usage => settings.UsagePage, DeckPage.Music => settings.MusicPage, DeckPage.Monitor => settings.MonitorPage, DeckPage.Devices => settings.DevicesPage,
-        DeckPage.Weather => settings.WeatherPage, DeckPage.Clipboard => settings.ClipboardPage, DeckPage.Notices => settings.NoticesPage, DeckPage.Agenda => settings.AgendaPage, _ => false
+        DeckPage.Weather => settings.WeatherPage, DeckPage.Clipboard => settings.ClipboardPage, DeckPage.Notices => settings.NoticesPage, DeckPage.Agenda => settings.AgendaPage,
+        DeckPage.Activity => settings.ActivityPage, _ => false
     };
 
     public static IReadOnlyList<DeckPage> Visible(DeckSettings settings) => settings.PageOrder.Where(page => Shown(settings, page)).ToList();
@@ -36,7 +37,8 @@ public static class DeckPages
     public static DeckPage? Opening(DefaultDeckPage choice) => choice switch
     {
         DefaultDeckPage.Usage => DeckPage.Usage, DefaultDeckPage.Music => DeckPage.Music, DefaultDeckPage.Monitor => DeckPage.Monitor, DefaultDeckPage.Devices => DeckPage.Devices,
-        DefaultDeckPage.Weather => DeckPage.Weather, DefaultDeckPage.Clipboard => DeckPage.Clipboard, DefaultDeckPage.Notices => DeckPage.Notices, DefaultDeckPage.Agenda => DeckPage.Agenda, _ => null
+        DefaultDeckPage.Weather => DeckPage.Weather, DefaultDeckPage.Clipboard => DeckPage.Clipboard, DefaultDeckPage.Notices => DeckPage.Notices, DefaultDeckPage.Agenda => DeckPage.Agenda,
+        DefaultDeckPage.Activity => DeckPage.Activity, _ => null
     };
 
     // Every page's size lies within these; the usage page is also at least as wide as its columns need (MinimumWidth).
@@ -65,6 +67,7 @@ public static class DeckPages
             case DeckPage.Devices: settings.DevicesWidth = width; settings.DevicesHeight = height; break;
             case DeckPage.Clipboard: settings.ClipboardWidth = width; settings.ClipboardHeight = height; break;
             case DeckPage.Agenda: settings.AgendaWidth = width; settings.AgendaHeight = height; break;
+            case DeckPage.Activity: settings.ActivityWidth = width; settings.ActivityHeight = height; break;
             default: settings.Width = width; settings.Height = height; break;
         }
     }
@@ -80,6 +83,7 @@ public static class DeckPages
         DeckPage.Devices => (settings.DevicesWidth, settings.DevicesHeight),
         DeckPage.Clipboard => (settings.ClipboardWidth, settings.ClipboardHeight),
         DeckPage.Agenda => (settings.AgendaWidth, settings.AgendaHeight),
+        DeckPage.Activity => (settings.ActivityWidth, settings.ActivityHeight),
         _ => (Math.Max(settings.Width, settings.MinimumWidth), settings.Height)
     };
 

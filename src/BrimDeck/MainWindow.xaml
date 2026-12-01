@@ -65,6 +65,8 @@
               <Grid Grid.Row="1" x:Name="NoticesContent" Visibility="Collapsed"/>
               <!-- The planner: a month and the chosen day's events, to-dos or note (MainWindow.Agenda.cs). -->
               <Grid Grid.Row="1" x:Name="AgendaContent" Visibility="Collapsed"/>
+              <!-- Activity heatmap: multi-source Tokens / GitHub Contributions / Local Git calendar (MainWindow.Activity.cs). -->
+              <Grid Grid.Row="1" x:Name="ActivityContent" Visibility="Collapsed"/>
               <!-- What a rebuilt usage or media page replaced, while it leaves (PageHandover). It spans the header row too and is
                    placed where the old content was: the next page's header row may be taller or shorter. -->
               <Grid Grid.Row="0" Grid.RowSpan="2" x:Name="LeavingContent"/>
@@ -123,6 +125,10 @@
                 <!-- The planner (MainWindow.Agenda.cs): a calendar page with a tick. -->
                 <Button x:Name="AgendaPageButton" Style="{StaticResource PanelIconButton}" Width="28" Height="24" Margin="1,0,0,0" Click="AgendaPage_Click">
                   <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M8 2.5V6M16 2.5V6M5 4.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM3 10h18M9 15.5l2 2 4-4" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox>
+                </Button>
+                <!-- Activity heatmap (MainWindow.Activity.cs): 3x3 dot-matrix heatmap grid. -->
+                <Button x:Name="ActivityPageButton" Style="{StaticResource PanelIconButton}" Width="28" Height="24" Margin="1,0,0,0" Click="ActivityPage_Click">
+                  <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M 4,4 H 7 V 7 H 4 Z M 10.5,4 H 13.5 V 7 H 10.5 Z M 17,4 H 20 V 7 H 17 Z M 4,10.5 H 7 V 13.5 H 4 Z M 10.5,10.5 H 13.5 V 13.5 H 10.5 Z M 17,10.5 H 20 V 13.5 H 17 Z M 4,17 H 7 V 20 H 4 Z M 10.5,17 H 13.5 V 20 H 10.5 Z M 17,17 H 20 V 20 H 17 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" StrokeLineJoin="Round"/></Canvas></Viewbox>
                 </Button>
                 <!-- The pages the switch has no room for, listed one per row (MainWindow.PageSwitch.cs). It shows three dots, or the chosen
                      page's icon while that page is one of them, and a chevron. -->
