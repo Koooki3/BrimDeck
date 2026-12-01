@@ -61,6 +61,11 @@ The file transfer holds files you will need shortly. It keeps only where each fi
 
 - The clipboard and the file transfer each have their own categories, made, renamed, reordered and deleted under Settings › Clipboard and Settings › File transfer. An entry or a file can be in several categories.
 - Each category can have a rule for what goes in by itself. The clipboard's conditions cover the kind of content, the text (contains, starts with, ends with, a built-in format or a regular expression), a link's domain and the app it was copied from; the file transfer's cover the file type, extension, file name and folder. Several conditions can require any or all of them.
+- The clipboard's kinds of content are text, emoji, symbol, formula, link, code, color and picture, and each entry is exactly one of them:
+  - **Emoji**: the whole entry is emoji, 50 at most, such as "😀👍". Text with emoji in it is still text.
+  - **Symbol**: the whole entry is symbols, 32 at most, such as "→", "★", "℃", "①" or "±". A "+" or "-" alone, or another mark on the keyboard, is not one. Emoji and symbols together are emoji.
+  - **Formula**: LaTeX (such as `$x^2 + y^2 = r^2$` or `\frac{a}{b}`), MathML, and formulas written with mathematical characters (such as "a² + b² = c²" or "x ≥ 0"). One typed with keyboard characters alone (such as "y = 2x + 1") cannot be told from a setting or code, and is not taken as a formula.
+  - **Text**: not emoji, symbols or formulas.
 - A clipboard category can be set to "Kept"; otherwise what is in it is cleared with the rest of the history, and its label shows "Cleared on exit" or the length kept.
 - The search button at the top right of the page searches the clipboard and the file transfer together.
 

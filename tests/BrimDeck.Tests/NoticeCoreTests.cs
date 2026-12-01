@@ -75,6 +75,15 @@ internal static class NoticeCoreTests
         hub.MarkViewed(gone.Id);
         int unviewed = hub.UnviewedCount;
         check("Marking viewed lowers the count", gone.Viewed && unviewed == hub.Notices.Count(n => !n.Viewed));
+        var two = hub.Notices.Where(n => !n.Viewed).Take(2).ToList();
+        int marks = 0;
+        void Count() => marks++;
+        hub.Changed += Count;
+        hub.MarkViewed(two.Select(n => n.Id));
+        hub.MarkViewed(two.Select(n => n.Id));
+        hub.Changed -= Count;
+        check("Marking several viewed marks only those, with one change", two.Count == 2 && two.All(n => n.Viewed) && marks == 1
+            && hub.UnviewedCount == unviewed - 2 && hub.UnviewedCount == hub.Notices.Count(n => !n.Viewed));
         hub.MarkAllViewed();
         check("Marking all viewed clears the count", hub.UnviewedCount == 0);
         int persisted = 0;
@@ -185,19 +194,18 @@ internal static class NoticeCoreTests
             && c.NextDeadline(T0.AddSeconds(4)) == T0.AddSeconds(6));
         c.Submit(Item("main", AttentionKind.Notice, "n4", "A"), T0.AddSeconds(5));
         check("A merge near the end keeps the notice long enough to be read", c.Current("main") is { Key: "n4", Count: 4 } && c.NextDeadline(T0.AddSeconds(5)) == T0.AddSeconds(6.5));
-        c.Submit(Item("main", AttentionKind.Quota, "q"), T0.AddSeconds(5));
         var trackDropped = c.Submit(Item("main", AttentionKind.Track, "t", seconds: 4), T0.AddSeconds(5));
         check("A track change that cannot show at once is dropped", trackDropped.Count == 0 && c.Queued("main").All(i => i.Kind != AttentionKind.Track));
         c.Hold("main", true, T0.AddSeconds(5.2));
-        check("While held, the only wake-up is for waiting items going stale", c.NextDeadline(T0.AddSeconds(5.2)) == T0.AddSeconds(35));
         c.Submit(Item("main", AttentionKind.Notice, "hp", "B", NoticePriority.High), T0.AddSeconds(5.5));
-        check("Nothing replaces a held item", c.Current("main")?.Key == "n4" && c.Queued("main").Select(i => i.Key).SequenceEqual(["hp", "q"]));
+        check("Nothing replaces a held item", c.Current("main")?.Key == "n4" && c.Queued("main").Select(i => i.Key).SequenceEqual(["hp"]));
+        check("While held, the only wake-up is for waiting items going stale", c.NextDeadline(T0.AddSeconds(5.5)) == T0.AddSeconds(5.5) + AttentionCoordinator.HighStaleness);
         c.Tick(T0.AddSeconds(60));
         check("A held item does not end on time", c.Current("main")?.Key == "n4");
         c.Hold("main", false, T0.AddSeconds(60));
         check("Released, it stays a moment before it ends or gives way", c.NextDeadline(T0.AddSeconds(60)) == T0.AddSeconds(61.5) && c.Tick(T0.AddSeconds(61)).Count == 0);
         var ended = c.Tick(T0.AddSeconds(61.5));
-        check("Stale alerts are not shown after 30 s; high priority notices still are", ended.Any(ch => ch.Ended?.Key == "n4") && c.Current("main")?.Key == "hp"
+        check("A high priority notice still shows after a long hold", ended.Any(ch => ch.Ended?.Key == "n4") && c.Current("main")?.Key == "hp"
             && c.Queued("main").Count == 0);
 
         // Another conversation's notice shows at once: it takes the island over as soon as the one that shows has been up 1.5 s.
@@ -330,37 +338,36 @@ internal static class NoticeCoreTests
         var opening = new AttentionCoordinator();
         foreach (var lane in new[] { "a", "b" }) { opening.Submit(On(lane, "call"), T0); opening.Submit(On(lane, "alarm"), T0); }
         opening.Submit(On("c", "alarm"), T0);
-        opening.Submit(Item("d", AttentionKind.Quota, "quota", seconds: 30), T0);
+        opening.Submit(Item("d", AttentionKind.Track, "track", seconds: 30), T0);
         var opened = opening.SetBusy("a", true, T0.AddSeconds(1));
         check("Opening the panel on one screen ends the notices on every screen and starts none of those waiting",
             new[] { "a", "b", "c" }.All(lane => opening.Current(lane) is null && opening.Queued(lane).Count == 0) && opened.All(change => change.Started is null));
-        check("Another screen's quota alert stays", opening.Current("d")?.Key == "quota");
+        check("Another screen's track change stays", opening.Current("d")?.Key == "track");
         var other = new AttentionCoordinator();
         other.Submit(On("b", "call"), T0);
         other.SetBusy("a", true, T0.AddSeconds(1));
         check("Opening a panel that showed no notice still ends the one on another screen", other.Current("b") is null);
         var arriving = other.Submit(On("b", "late"), T0.AddSeconds(2));
         check("While a panel is open, a notice that arrives shows on no other screen", arriving.Count == 0 && other.Current("b") is null && other.Queued("b").Count == 0 && other.AnyOpen);
-        other.Submit(Item("b", AttentionKind.Quota, "quota", seconds: 30), T0.AddSeconds(2));
-        check("Another screen's quota alert still shows while a panel is open", other.Current("b")?.Key == "quota");
+        other.Submit(Item("b", AttentionKind.Track, "track", seconds: 30), T0.AddSeconds(2));
+        check("Another screen's track change still shows while a panel is open", other.Current("b")?.Key == "track");
         other.Dismiss("b", T0.AddSeconds(3));
         other.SetLeaving("a", true);
         other.Submit(On("b", "after"), T0.AddSeconds(4));
         check("Once the pointer has left the open panel, other screens show arriving notices again", other.Current("b")?.Key == "after" && !other.AnyOpen);
 
         var busy = new AttentionCoordinator();
-        busy.Submit(Item("b", AttentionKind.Quota, "q1", seconds: 5), T0);
+        busy.Submit(Item("b", AttentionKind.Notice, "n0", "Z"), T0);
         busy.SetBusy("b", true, T0.AddSeconds(1));
-        check("Opening the panel ends the item; a quota alert waits", busy.Current("b") is null && busy.Queued("b").Single().Key == "q1");
+        check("Opening the panel ends what shows and leaves nothing waiting", busy.Current("b") is null && busy.Queued("b").Count == 0);
         busy.Submit(Item("b", AttentionKind.Notice, "n", "A"), T0.AddSeconds(2));
-        check("Notices are not queued while the panel is open", busy.Queued("b").Count == 1);
+        check("Notices are not queued while the panel is open", busy.Queued("b").Count == 0);
         var resumed = busy.SetBusy("b", false, T0.AddSeconds(3));
-        check("Closing the panel resumes the alert with its remaining time", resumed.Single().Started?.Key == "q1" && busy.NextDeadline(T0.AddSeconds(3)) == T0.AddSeconds(7));
+        check("Closing the panel shows nothing that came while it was open", resumed.Count == 0 && busy.Current("b") is null);
+        busy.Submit(Item("b", AttentionKind.Track, "t", seconds: 4), T0.AddSeconds(3.5));
         busy.Submit(Item("b", AttentionKind.Notice, "n2", "B"), T0.AddSeconds(4));
-        check("A notice takes over a quota alert", busy.Current("b")?.Key == "n2");
-        busy.Dismiss("b", T0.AddSeconds(5));
-        check("Dismissing shows what waits next", busy.Current("b")?.Key == "q1");
-        busy.Withdraw("q1", T0.AddSeconds(5));
+        check("A notice takes over a track change, which is not shown again", busy.Current("b")?.Key == "n2" && busy.Queued("b").Count == 0);
+        busy.Withdraw("n2", T0.AddSeconds(5));
         check("A withdrawn item ends", busy.Current("b") is null);
 
         // N50-4: a notice that arrives once the pointer has left the open panel shows from the island after it has closed.
@@ -377,22 +384,19 @@ internal static class NoticeCoreTests
         leaving.SetBusy("l", true, T0.AddSeconds(20));
         leaving.SetLeaving("l", true);
         leaving.Submit(Item("l", AttentionKind.Notice, "back", "C"), T0.AddSeconds(21));
-        leaving.Submit(Item("l", AttentionKind.Quota, "quota", seconds: 5), T0.AddSeconds(21));
         leaving.SetLeaving("l", false);
-        check("Coming back to the panel, the waiting notices are on its page and no longer wait; a quota alert still does",
-            leaving.Queued("l").Single().Key == "quota");
+        check("Coming back to the panel, the waiting notices are on its page and no longer wait", leaving.Queued("l").Count == 0);
         leaving.SetLeaving("l", true);
         leaving.SetBusy("l", false, T0.AddSeconds(22));
         leaving.SetBusy("l", true, T0.AddSeconds(23));
         leaving.Submit(Item("l", AttentionKind.Notice, "late", "D"), T0.AddSeconds(24));
-        check("A panel opened anew keeps its notices to its page until the pointer leaves it again", leaving.Queued("l").Single().Key == "quota");
+        check("A panel opened anew keeps its notices to its page until the pointer leaves it again", leaving.Queued("l").Count == 0);
 
         var quiet = new AttentionCoordinator();
         quiet.Submit(Item("m", AttentionKind.Notice, "a", "A"), T0);
         quiet.Submit(Item("m", AttentionKind.Notice, "b", "B"), T0);
         var silenced = quiet.SetSuppressed(true, T0.AddSeconds(1), out _);
         quiet.Submit(Item("m", AttentionKind.Notice, "c", "C"), T0.AddSeconds(2));
-        quiet.Submit(Item("m", AttentionKind.Quota, "q"), T0.AddSeconds(2));
         quiet.SetSuppressed(false, T0.AddSeconds(3), out int arrived);
         check("Suppression ends what shows and counts waiting and arriving notices for one summary", silenced.Single().Ended?.Key == "a" && arrived == 2 && quiet.Current("m") is null && quiet.Queued("m").Count == 0);
 
@@ -419,10 +423,9 @@ internal static class NoticeCoreTests
         cancel.Submit(Item("c", AttentionKind.Notice, "n1", "a"), T0);
         cancel.Submit(Item("c", AttentionKind.Notice, "n2", "b", NoticePriority.High), T0.AddSeconds(1));
         cancel.Submit(Item("c", AttentionKind.Notice, "n3", "c"), T0.AddSeconds(2));
-        cancel.Submit(Item("c", AttentionKind.Quota, "q"), T0.AddSeconds(2));
         var cancelled = cancel.Remove(item => item.IsNotice, T0.AddSeconds(3));
         check("Removing notices cancels the shown one and all waiting ones at once", cancelled.All(c => c.Started?.IsNotice != true)
-            && cancel.Queued("c").All(i => !i.IsNotice) && cancel.Current("c")?.Kind is null or AttentionKind.Quota);
+            && cancel.Queued("c").Count == 0 && cancel.Current("c") is null);
         // The last check refuses items that may no longer show; the next allowed one starts instead.
         var gated = new AttentionCoordinator();
         var deleted = new HashSet<string> { "g2" };
@@ -569,15 +572,15 @@ internal static class NoticeCoreTests
         var settings = new DeckSettings { NoticesPage = false };
         check("The notices page is hidden while its switch is off", !DeckPages.Shown(settings, DeckPage.Notices) && DeckPages.Resolve(settings, DeckPage.Notices) == DeckPage.Usage);
         settings.NoticesPage = true;
-        check("The notices page shows once its switch is on, last in the switch", DeckPages.Visible(settings).SequenceEqual([DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Notices, DeckPage.Agenda]));
-        settings.UsagePage = false; settings.MusicPage = false; settings.MonitorPage = false; settings.ClipboardPage = false; settings.DevicesPage = false; settings.AgendaPage = false;
+        check("The notices page shows once its switch is on, last in the switch", DeckPages.Visible(settings).SequenceEqual([DeckPage.Usage, DeckPage.Music, DeckPage.Monitor, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Weather, DeckPage.Notices, DeckPage.Agenda]));
+        settings.UsagePage = false; settings.MusicPage = false; settings.MonitorPage = false; settings.ClipboardPage = false; settings.DevicesPage = false; settings.AgendaPage = false; settings.WeatherPage = false;
         check("With only the notices page it is the one shown", DeckPages.Resolve(settings, DeckPage.Usage) == DeckPage.Notices && DeckPages.Largest(settings) == (settings.NoticesWidth, settings.NoticesHeight));
         check("The notices page opens by choice", DeckPages.Opening(DefaultDeckPage.Notices) == DeckPage.Notices && DeckPages.Opening(DefaultDeckPage.Last) is null);
         check("The notices page is saved as number 5, after the devices page; as the opening page, 7, after the part under the pointer", (int)DeckPage.Devices == 4 && (int)DeckPage.Notices == 5 && (int)DefaultDeckPage.Notices == 7);
         DeckPages.SetSize(settings, DeckPage.Notices, 100, 9999);
         check("Dragging the notices page keeps it within the page limits", settings.NoticesWidth == DeckPages.MinWidth && settings.NoticesHeight == DeckPages.MaxHeight);
-        var strip = new DeckSettings { NotchNotices = false, NoticesPage = false };
-        check("The notices' count is on by default, shows the apps' icons and needs the notices page", new DeckSettings().NotchNotices && new DeckSettings().CapsuleNotices
+        var strip = new DeckSettings { NotchNotices = false, CapsuleNotices = true, NoticesPage = false };
+        check("The notices' count is off in the notch and the capsule by default, shows the apps' icons and needs the notices page", !new DeckSettings().NotchNotices && !new DeckSettings().CapsuleNotices
             && new DeckSettings().NoticeStripIcons && !strip.ShowsNotices(CompactStyle.Capsule));
         strip.NoticesPage = true;
         check("The notices' count shows on the style it is on for, never on the indicator", strip.ShowsNotices(CompactStyle.Capsule) && !strip.ShowsNotices(CompactStyle.Notch) && !strip.ShowsNotices(CompactStyle.Line));
@@ -585,7 +588,7 @@ internal static class NoticeCoreTests
         check("The notices' count hides with the notices page", !strip.ShowsNotices(CompactStyle.Capsule));
         check("The notices are part 7, added at the end of an order saved without them; the coding agents' part 8 is dropped, they show within part 7",
             (int)CompactPart.Notices == 7 && (int)CompactPart.Agents == 8 && CompactParts.Normalize([CompactPart.Rings, CompactPart.Agents]) is var order
-            && order[^2] == CompactPart.Notices && order[^1] == CompactPart.Agenda && !order.Contains(CompactPart.Agents));
+            && order[^3] == CompactPart.Notices && order[^2] == CompactPart.Agenda && order[^1] == CompactPart.Weather && !order.Contains(CompactPart.Agents));
         strip.NotchNotices = true; strip.NoticeStripAgents = true;
         bool agentsOn = strip.ShowsAgents(CompactStyle.Notch) && !strip.ShowsAgents(CompactStyle.Line);
         strip.NoticeStripAgents = false;

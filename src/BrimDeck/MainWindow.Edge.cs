@@ -63,7 +63,7 @@ public partial class MainWindow
         MusicIndicator.ClearValue(WidthProperty); MusicIndicator.ClearValue(HeightProperty);
         MusicIndicator.HorizontalAlignment = _frame.Across ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         MusicIndicator.VerticalAlignment = _frame.Across ? VerticalAlignment.Top : VerticalAlignment.Center;
-        _compactRendered = null; _alertRendered = null;
+        _compactRendered = null;
         // The row was built for the other orientation.
         if (turned) { _compactWanted = double.NaN; _compactColumn = double.NaN; }
         return changed;

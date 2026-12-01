@@ -649,14 +649,17 @@ public partial class MainWindow
         if (_shelfMenu is { IsOpen: true } menu) menu.IsOpen = false;
     }
     // The menu's frame keeps 12 DIP around it for its shadow (ShelfResources.xaml); the offsets take that back.
+    // 从按钮下方弹出时，偏移量按按钮的坐标计算，WPF 换算到屏幕时已经乘上面板的缩放；
+    // 跟随鼠标弹出时，WPF 只按屏幕 DPI 换算偏移量，所以只在这种情况下乘 _scale。
     private void OpenMenu(ContextMenu menu, FrameworkElement target, bool atPointer = false)
     {
         CloseMenu();
         _shelfMenu = menu;
         menu.PlacementTarget = target;
         menu.Placement = atPointer ? PlacementMode.MousePoint : PlacementMode.Bottom;
-        menu.HorizontalOffset = -12 * _scale;
-        menu.VerticalOffset = (atPointer ? -12 : 4 - 12) * _scale;
+        double scale = atPointer ? _scale : 1;
+        menu.HorizontalOffset = -12 * scale;
+        menu.VerticalOffset = (atPointer ? -12 : 4 - 12) * scale;
         UI.Scale(menu, _scale);
         // The panel does not take the foreground, so a press in another app goes to that app and the menu never learns of it:
         // the menu would stay open, and hold the panel open with it. A press outside this app's windows closes it.

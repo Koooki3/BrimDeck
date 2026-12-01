@@ -75,6 +75,17 @@ public partial class SettingsWindow
             Row(Loc.T("告警阈值", "Critical threshold"), low, help: () => Loc.T("电量不高于此值时显示为低电量，使用告警颜色。", "At or under this level a battery shows as low, in its critical color.")));
         Group(EstimatesRow());
 
+        // Plain notices of the devices (DeviceNotices), always across the whole island.
+        SectionTitle(Loc.T("提示", "Notices"));
+        int charged = DeviceArrivals.ChargedPercent;
+        Group([
+            Toggle(Loc.T("设备接入时提示", "Notify when a device connects"), S.DeviceConnectNotice, v => Change(s => s.DeviceConnectNotice = v),
+                help: Loc.T("设备接入后，名称和电量在岛上显示几秒。BrimDeck 只在收起时显示设备或打开了设备页时读取设备，其他时候不会提示。",
+                    "When a device connects, its name and battery show on the island for a few seconds. BrimDeck reads the devices only while the collapsed island shows them or the devices page is open; at other times nothing shows.")),
+            Toggle(Loc.T("电量提示", "Battery notices"), S.DeviceBatteryNotice, v => Change(s => s.DeviceBatteryNotice = v),
+                help: Loc.T($"充电中的设备电量达到 {charged}%，或未充电的设备电量降到预警阈值、告警阈值时，在岛上显示几秒。",
+                    $"When a charging device reaches {charged}%, or a device not charging falls to the warning or the critical threshold, it shows on the island for a few seconds."))]);
+
         SectionTitle(Loc.T("设备", "Devices"));
         var headings = DeviceColumns(); headings.Height = 34;
         AddHeadings(headings, new[]

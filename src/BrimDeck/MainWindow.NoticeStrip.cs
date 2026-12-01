@@ -12,9 +12,11 @@ namespace BrimDeck;
 
 // The collapsed count of unread notices (CompactPart.Notices): the round icons of the applications the newest unread notices
 // came from, stacked from left to right with the newest at the right on top (at most NoticeStripApps, however many applications
-// there are; NoticeStripIcons off, a bell in a round plate), and one number, every unread notice. An unread call takes its
+// there are; NoticeStripIcons off, a bell in a round plate), and one number, every unread notice (a coding agent's once for their
+// session, UnreadCount). An unread call takes its
 // application's place as a phone in the call's color. Nothing shows while every notice has been seen. A notice counts as seen
-// once the notices page has shown it (NoticesPageShown), as the page switch's dot does; a pointer on the count opens that page.
+// once the notices page has shown it in the focus (MarkReadOnPage), as the page switch's dot does; a pointer on the count opens
+// that page.
 public partial class MainWindow
 {
     // At most this many applications' icons; the number counts every unread notice.
@@ -30,13 +32,14 @@ public partial class MainWindow
     {
         if (_app.Notices is not { } center || !Settings.ShowsNotices(EffectiveStyle)) return (0, []);
         var hub = center.Hub;
-        if (hub.UnviewedCount == 0) return (0, []);
+        int count = UnreadCount(hub);
+        if (count == 0) return (0, []);
         var apps = Settings.NoticeStripIcons
             // An unread call comes first, in front of the applications.
             ? hub.Notices.Where(notice => !notice.Viewed).DistinctBy(notice => notice.Call ? "call:" + notice.Id : notice.AppKey, StringComparer.Ordinal)
                 .OrderByDescending(notice => notice.Call).Take(NoticeStripApps).ToList()
             : [];
-        return (hub.UnviewedCount, apps);
+        return (count, apps);
     }
 
     private static string NoticeStripKey(int count, List<Notice> apps)
@@ -88,6 +91,7 @@ public partial class MainWindow
         {
             return CompactStacks.Plate(size, s, Look, NoticeBadges.Glyph(NoticeGlyph.Call, Math.Round(size * .5), Look.ColorOf(notice.SourcePresent ? "success" : "danger")));
         }
+        if (QuotaNotices.StripMark(notice, Settings, Look, size) is { } quota) return quota;
         if (notice.IconRef is { } iconRef) _noticeStripIcons.Add(iconRef);
         var image = _app.Notices.Icons.Get(notice.IconRef, out _);
         var accent = PanelTheme.Readable(_app.Notices.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));

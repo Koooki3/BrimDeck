@@ -11,8 +11,8 @@ namespace BrimDeck;
 
 // Dynamic notices for the whole application: it runs the sources the settings switch on (the Windows notification list,
 // brim-notify's pipe, the WSL agents), keeps the recent notices (NoticeHub, saved by NoticeHistory), and decides with the
-// AttentionCoordinator which panel briefly shows what. Quota alerts and track changes go through the same coordinator, so
-// the three never cover each other. Everything here runs on the UI thread; the sources hand over to it.
+// AttentionCoordinator which panel briefly shows what. Track changes go through the same coordinator, so the two never cover
+// each other. Everything here runs on the UI thread; the sources hand over to it.
 internal sealed partial class NoticeCenter : IDisposable
 {
     public const string TestAppKey = "brimdeck:test";
@@ -172,8 +172,7 @@ internal sealed partial class NoticeCenter : IDisposable
             StopChatFlash(); ApplyWeChat(false); ApplyDingTalk(false); ApplyFeishu(false);
             _maintenance.Stop(); _quietCheck.Stop();
             ScheduleDue();
-            // Whatever shows ends and nothing waiting shows later; quota alerts and track changes keep working through the
-            // coordinator.
+            // Whatever shows ends and nothing waiting shows later; track changes keep working through the coordinator.
             EndResume();
             if (Attention.Suppressed) Apply(Attention.SetSuppressed(false, DateTimeOffset.UtcNow, out _));
             Apply(Attention.Remove(item => item.IsNotice, DateTimeOffset.UtcNow));
@@ -604,7 +603,7 @@ internal sealed partial class NoticeCenter : IDisposable
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or FileNotFoundException or UnauthorizedAccessException) { Log(ex); return false; }
     }
 
-    // A notice of one of BrimDeck's own features (a track change, a quota alert): the same input and the same way in as every
+    // A notice of one of BrimDeck's own features (a quota's level, the weather, a device): the same input and the same way in as every
     // other notice, handed over inside the process. Its key is BrimDeck's own (NoticeKeys.Internal), which no sender can take.
     public NoticeOutcome Post(NoticeInput input)
     {
@@ -755,9 +754,6 @@ internal sealed partial class NoticeCenter : IDisposable
         _attentionTimer.Start();
     }
 
-    // A quota alert from a panel. It shows when nothing more important does; while the panel is open it waits.
-    public void SubmitQuota(MainWindow deck, object alert, string key)
-        => Apply(Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Quota, Key = key, Payload = alert, Duration = MainWindow.AlertShown }, DateTimeOffset.UtcNow));
     // A track change shows only if nothing else does right now. True when it shows.
     public bool TryTrack(MainWindow deck, TimeSpan duration)
     {

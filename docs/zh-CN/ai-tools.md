@@ -19,6 +19,7 @@ AI 用量页的每一列可以在"设置 › 配额与统计"中分别配置：
 | DeepSeek Harness | ✓ | ✓ | 在 DeepSeek Harness 桌面版或本地 Web 版中登录 DeepSeek 账户，或在其中保存 API 密钥 |
 | Kimi Code | ✓ | ✓ | 在本机登录 Kimi Code（CLI、桌面版或 VS Code 扩展） |
 | Pi | | ✓ | 在本机使用 Pi Coding Agent（读取会话 Token 与费用统计） |
+| Hermes | | ✓ | 在本机使用 Hermes Agent（读取会话 Token 与费用统计） |
 | OpenCode | ✓ | ✓ | 配额：在本机的 OpenCode（CLI 或桌面版）中登录 OpenCode Console，且工作区订阅了 OpenCode Go。用量统计只需在本机使用 OpenCode |
 | Command Code | ✓ | ✓ | 在本机登录 Command Code（CLI 或桌面版） |
 | WorkBuddy | ✓ | ✓ | 配额：在设置中通过浏览器登录 WorkBuddy 官网。用量统计只需在本机使用 WorkBuddy 国内版桌面应用 |
@@ -109,6 +110,15 @@ Kimi Code CLI、桌面版与 VS Code 扩展共用同一个数据目录与登录�
 - **统计应用**：在“统计应用”中选择 Pi，可与现有配额来源搭配使用；“配额来源”中不提供 Pi。不读取 Pi 登录、不查询第三方订阅额度，也不提供 Pi 多账号切换。
 - **Token 用量与费用**：读取 `~/.pi/agent/sessions` 中的会话记录，统计各模型的今日与七日 Token 用量；费用采用 Pi 记录的数值，不代表订阅账单。
 - **会话路径**：`PI_CODING_AGENT_SESSION_DIR` 优先；未设置时读取 `PI_CODING_AGENT_DIR` 下的 `sessions`，两者均未设置时使用默认目录。Pi 专用解析支持 `~`、`~/...`、相对路径和本地 `file://` URL；Windows 下也支持 `~\...` 与 Git Bash/MSYS/Cygwin/WSL 的盘符路径。相对路径以 BrimDeck 进程的工作目录为基准，不保证与另一个终端中 Pi 的工作目录相同。只读取所选目录，不自动扫描所有 Pi 配置。
+
+## Hermes
+
+支持读取 Hermes Agent（Nous Research）在本机的会话用量与费用统计，CLI 与桌面版的记录都包括在内。
+
+- **统计应用**：在“统计应用”中选择 Hermes，可与现有配额来源搭配使用；“配额来源”中不提供 Hermes。Hermes 没有可查询的账户额度，也不读取登录。
+- **读取位置**：默认 profile 的记录在 `%LOCALAPPDATA%\hermes\state.db`，其他 profile 在 `%LOCALAPPDATA%\hermes\profiles\<名称>\state.db`，全部合并统计；已删除的 profile 不读取。设置了 `HERMES_HOME` 时按 Hermes 的规则从对应目录读取。数据库以只读方式打开，Hermes 运行时也可以读取。
+- **按天统计**：Hermes 只保存每个会话在每个模型上的累计用量和最后使用时间，没有逐次请求的记录。因此一个会话的全部用量计入它最后使用的那一天；会话跨天继续使用时，“今日”会包含之前几天的用量。
+- **费用**：Hermes 记录了实际费用时使用实际费用，记录了估算费用时使用它的估算；订阅已包含或免费的用量记为 0；Hermes 没有单价的模型按 BrimDeck 的单价表估算，单价表中也没有的模型只统计 Token。模型名称按 Hermes 记录的原样显示。
 
 ## OpenCode
 

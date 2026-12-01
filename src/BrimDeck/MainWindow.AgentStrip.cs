@@ -126,6 +126,17 @@ public partial class MainWindow
 
     private void StopAgentClock() => _agentClock?.Stop();
 
+    // The panel closed on a row that was not built again (RefreshCompactCounts): the clock stopped while the panel was open, so
+    // the time shown is the one from before. It shows the time now and counts on; a time that needs another digit builds the row.
+    private void ResumeAgentClock()
+    {
+        if (_agentElapsed is not { } shown || _expanded) return;
+        var time = DateTimeOffset.UtcNow - _agentSince;
+        if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RenderCompact(); return; }
+        shown.Text = AgentStacks.Elapsed(time);
+        StartAgentClock();
+    }
+
     // The tool's own program icon (AgentIcons), round; while it is read or when the tool has none, its first letter in its color.
     private FrameworkElement AgentIcon(AgentSession session, double s)
     {

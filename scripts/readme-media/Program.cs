@@ -116,6 +116,9 @@ internal sealed partial class Renderer(App app, string output, string language, 
         _shelf = Activator.CreateInstance(Type.GetType("BrimDeck.ShelfService, BrimDeck")!, Program.Any, null, [folder, Dispatcher.CurrentDispatcher], null)!;
         Program.SetProperty(app, "Shelf", _shelf);
         FillShelf(folder);
+        // The clipboard page's toolbar asks the clipboard sync whether it is connected on every render. Made on the empty folder of
+        // this run and never applied, it connects to nothing and says it is not connected; ClipboardSyncScene sets up its own.
+        Program.SetProperty(app, "ClipboardSync", Activator.CreateInstance(Type.GetType("BrimDeck.ClipboardSyncService, BrimDeck")!, Program.Any, null, [app, folder], null)!);
         // The devices: the object the panels read, made without its constructor, so none of its sources exists. Disposed, it
         // ignores every demand; its roster holds the invented readings.
         var devices = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(Type.GetType("BrimDeck.Native.DeviceBatteries, BrimDeck")!);
@@ -158,6 +161,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (Wants("stills")) await Stills();
             if (Wants("themes")) await Themes();
             if (Wants("monitor")) await Monitor();
+            if (scenes.Contains("process-gpu")) await ProcessGpuScene();
             if (Wants("devices")) await DevicesScene();
             if (Wants("shelf")) await ShelfScene();
             if (Wants("hero")) await Hero();
@@ -185,8 +189,12 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("transfer-settings")) { await DragHints(); await SettingsPage("transfer-settings", 14, tips: true); }
             // A notice on the island at each level and alignment, in each collapsed form; for checking, not for the README.
             if (scenes.Contains("notice-levels")) await NoticeLevelsScene();
+            // A quota notice (QuotaNotices) over the whole island and in the quota rings' place, with the island under it; for checking.
+            if (scenes.Contains("quota-notice")) await QuotaNoticeScene();
             // A notice's buttons on the island, by how the panel opens and by what the notice offers; for checking.
             if (scenes.Contains("notice-buttons")) await NoticeButtonsScene();
+            // A notice on the island on every edge and wherever the capsule is, with where its window lies; for checking.
+            if (scenes.Contains("notice-edges")) await NoticeEdgesScene();
             // The row of the notices' "Apps" settings that says brim is not on PATH, in each of its states; for checking.
             if (scenes.Contains("brim-path")) await BrimPathScene();
             // The AI coding tools' settings page with its switches for answering on the island; for checking.
@@ -218,6 +226,9 @@ internal sealed partial class Renderer(App app, string output, string language, 
             // What one frame of dragging the panel's edges costs on the notices page, beside the system monitor; for checking.
             if (scenes.Contains("notice-resize")) await NoticeResizeScene();
             if (scenes.Contains("notice-perf")) await NoticePerfScene();
+            // What switching to each page of the open panel costs; for checking.
+            if (scenes.Contains("page-switch-perf")) await PageSwitchPerfScene();
+            if (scenes.Contains("page-toolbar")) await PageToolbarScene();
             // The notices page refreshed while its list is at the top: the scroll bar keeps its length; for checking.
             if (scenes.Contains("notice-refresh")) await NoticeRefreshScene();
             // The collapsed count of unread notices on each form, and where it is set; for checking.
@@ -230,6 +241,10 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("clock-dates")) await ClockDatesScene();
             if (scenes.Contains("clock-settings")) await ClockSettingsScene();
             if (scenes.Contains("agenda")) await AgendaScene();
+            // The weather page in each of its states, sizes and themes, the collapsed part, the alerts and the settings; for checking.
+            if (scenes.Contains("weather")) await WeatherScene();
+            // The window that adds a city with real search results, nothing found and the search unavailable; for checking.
+            if (scenes.Contains("add-city")) await AddCityScenes();
             // The collapsed row with the planner part in each of its states; for checking.
             if (scenes.Contains("agenda-strip")) await AgendaStripScene();
             // Memory and the drives showing what is in use and what is free, expanded and collapsed, and the option; for checking.
@@ -381,6 +396,14 @@ internal sealed partial class Renderer(App app, string output, string language, 
                 Shot("Level 1 in the quota rings' place (--slot usage)", NoticeLevel.Plain, first, reply, slot: NoticeSlot.Usage);
                 Shot("Level 1 in the rings' place, a long line scrolls there", NoticeLevel.Plain, first, longer, slot: NoticeSlot.Usage);
                 Shot("Level 1 in the clock's place, not shown: the whole island", NoticeLevel.Plain, first, reply, slot: NoticeSlot.Clock);
+                // A quota that rose to its critical level (QuotaNotices): its ring in place of an icon, across the whole island.
+                void Quota(Notice n)
+                {
+                    n.Origin = NoticeOrigin.Internal; n.AppKey = NoticeKeys.Internal("usage"); n.AppName = Loc.T("AI 用量", "AI usage");
+                    n.IconRef = "quota:" + _settings.Apps[0].InstanceId.ToString("N") + ":91"; n.Title = _settings.Apps[0].Name;
+                }
+                string quota = Loc.T("5 小时 已用 91% · 16:43 重置", "5-hour 91% used · resets 16:43");
+                Shot("Quota alert", NoticeLevel.Plain, first, quota, setup: Quota);
                 Shot("Align left asked by the sender", NoticeLevel.Plain, first, reply, asked: NoticeAlign.Left);
                 Shot("Align right asked by the sender", NoticeLevel.Plain, first, reply, asked: NoticeAlign.Right);
                 Shot("Merged, count 3, center", NoticeLevel.Plain, first, reply, count: 3);
@@ -426,6 +449,107 @@ internal sealed partial class Renderer(App app, string output, string language, 
         _settings.Style = CompactStyle.Notch; Refresh();
     }
 
+    // A quota's notice on the island as it shows, next to the island without it: the island is drawn under the notice window, lined
+    // up by the island's box in each, as the screen shows them together. Words longer than their room scroll; their start, middle
+    // and end are shown. The ring's middle, its box's and the island's are written out, to check that the ring is centred.
+    private async Task QuotaNoticeScene()
+    {
+        const double scale = 3, pad = 14, labelHeight = 22;
+        Program.SetProperty(app, "Notices", Activator.CreateInstance(Type.GetType("BrimDeck.NoticeCenter, BrimDeck")!, Program.Any, null, [app], null)!);
+        var type = Type.GetType("BrimDeck.IslandNotice, BrimDeck")!;
+        var claude = _settings.Apps[0];
+        string body = Loc.T("5 小时 已用 91% · 16:43 重置", "5-hour 91% used · resets 16:43");
+        var island = (FrameworkElement)_deck.FindName("Island")!;
+        var shots = new List<(string Label, BitmapSource Picture, Size Size)>();
+        BitmapSource Compose(BitmapSource under, Rect box, Rect at, Size size, BitmapSource? over)
+        {
+            var both = new DrawingVisual();
+            using (var context = both.RenderOpen())
+            {
+                context.PushClip(new RectangleGeometry(new Rect(size)));
+                context.DrawImage(under, new Rect(at.X - box.X, at.Y - box.Y, under.PixelWidth / scale, under.PixelHeight / scale));
+                if (over is not null) context.DrawImage(over, new Rect(size));
+                context.Pop();
+            }
+            var composed = new RenderTargetBitmap((int)Math.Ceiling(size.Width * scale), (int)Math.Ceiling(size.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+            composed.Render(both); composed.Freeze();
+            return composed;
+        }
+        async Task Shot(string form, CompactStyle style, double? width)
+        {
+            _settings.Style = style;
+            if (style == CompactStyle.Notch) { _settings.NotchAutoWidth = width is null; if (width is { } w) _settings.NotchWidth = w; }
+            else { _settings.CapsuleAutoWidth = width is null; if (width is { } w) _settings.CapsuleWidth = w; }
+            Refresh();
+            await Settle();
+            Equalizer(1.3);
+            var under = Capture(scale);
+            _stage.UpdateLayout();
+            var box = island.TransformToAncestor(_stage).TransformBounds(new Rect(0, 0, island.ActualWidth, island.ActualHeight));
+            var window = (Window)Activator.CreateInstance(type, Program.Any, null, [_deck, app], null)!;
+            var notice = new Notice
+            {
+                Origin = NoticeOrigin.Internal, AppKey = NoticeKeys.Internal("usage"), AppName = Loc.T("AI 用量", "AI usage"), Category = NoticeCategory.Warning,
+                IconRef = "quota:" + claude.InstanceId.ToString("N") + ":91", Title = claude.Name, Body = body, ReceivedAt = _now, CreatedAt = _now
+            };
+            var item = new AttentionItem { Lane = "main", Kind = AttentionKind.Notice, Key = notice.Id, Payload = notice, Level = NoticeLevel.Plain, Duration = TimeSpan.FromSeconds(6),
+                Style = _settings.NoticeStyles.For(NoticeLevel.Plain) };
+            Program.SetField(window, "_item", item);
+            Program.Call(window, "Layout", []); Program.Call(window, "Dress", []); Program.Call(window, "BuildContent", []); Program.Call(window, "KeepAt", [typeof(double)], scale);
+            (Program.Field(window, "_scrollStop") as Action)?.Invoke();
+            var stage = (FrameworkElement)window.Content;
+            var size = new Size(window.Width, window.Height);
+            var at = (Rect)Program.Field(window, "_island")!;
+            shots.Add((form + " · 平时（没有提醒）", Compose(under, box, at, size, null), size));
+            var content = (System.Windows.Controls.Canvas)Program.Field(window, "_content")!;
+            var line = content.Children.OfType<System.Windows.Controls.Canvas>().SelectMany(view => view.Children.OfType<System.Windows.Controls.TextBlock>()).FirstOrDefault();
+            double room = line?.Parent is System.Windows.Controls.Canvas holder ? holder.Width : 0;
+            double travel = line is null ? 0 : Math.Max(0, line.DesiredSize.Width - room);
+            var frames = travel > 0 ? new[] { (0d, "开头"), (.5, "滚动中"), (1d, "结尾") } : new[] { (0d, "") };
+            foreach (var (share, moment) in frames)
+            {
+                if (line is not null && travel > 0) line.RenderTransform = new TranslateTransform(-travel * share, 0);
+                stage.Measure(size); stage.Arrange(new Rect(size)); stage.UpdateLayout();
+                var picture = new RenderTargetBitmap((int)Math.Ceiling(size.Width * scale), (int)Math.Ceiling(size.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                picture.Render(stage); picture.Freeze();
+                shots.Add((form + " · 配额提醒" + (moment.Length > 0 ? "（" + moment + "）" : ""), Compose(under, box, at, size, picture), size));
+            }
+            // Whether the ring is centred: its middle against its box's and against the island's, in DIPs.
+            if (content.Children.Count > 0 && content.Children[0] is System.Windows.Controls.Grid { Children.Count: > 0 } mark && mark.Children[0] is FrameworkElement ring)
+            {
+                Rect Bounds(FrameworkElement element) => element.TransformToAncestor(stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                Rect outer = Bounds(mark), inner = Bounds(ring);
+                double islandMiddle = at.Y + at.Height / 2;
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"{form}: box {outer.Width:0.##} at ({outer.X + outer.Width / 2:0.##}, {outer.Y + outer.Height / 2:0.##}); ring {inner.Width:0.##} at ({inner.X + inner.Width / 2:0.##}, {inner.Y + inner.Height / 2:0.##}); island middle y {islandMiddle:0.##}"));
+            }
+            Program.SetField(window, "_item", null);
+            window.Close();
+        }
+        await Shot("刘海", CompactStyle.Notch, null);
+        await Shot("胶囊", CompactStyle.Capsule, null);
+        await Shot("胶囊加宽到 520", CompactStyle.Capsule, 520);
+        double width = shots.Max(shot => shot.Size.Width) + 2 * pad, height = shots.Sum(shot => shot.Size.Height + labelHeight + pad) + pad;
+        var sheet = new DrawingVisual();
+        using (var context = sheet.RenderOpen())
+        {
+            context.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x4A, 0x55, 0x66)), null, new Rect(0, 0, width, height));
+            double y = pad;
+            foreach (var (label, picture, size) in shots)
+            {
+                context.DrawText(new FormattedText(label, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 12, Brushes.White, 1), new Point(pad, y));
+                y += labelHeight;
+                context.DrawImage(picture, new Rect(pad, y, size.Width, size.Height));
+                y += size.Height + pad;
+            }
+        }
+        var bitmap = new RenderTargetBitmap((int)(width * scale), (int)(height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        bitmap.Render(sheet); bitmap.Freeze();
+        Write(bitmap, Path.Combine(output, "quota-notice.png"));
+        Console.WriteLine("quota-notice");
+        _settings.Style = CompactStyle.Notch; _settings.NotchAutoWidth = true; _settings.CapsuleAutoWidth = true; Refresh();
+    }
+
     private DeckSettings BuildSettings()
     {
         var settings = new DeckSettings
@@ -437,6 +561,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             MusicTrackNotice = false, QuotaAlerts = true, UsageAutoSync = true, MusicText = CompactMusicText.None,
             // The file transfer's count joins the collapsed row only in the image that is about it (DevicesScene).
             NotchTransfer = false, CapsuleTransfer = false,
+            // The weather is never fetched here: neither the collapsed part nor the alerts read it in the background.
+            NotchWeather = false, CapsuleWeather = false, Weather = new() { Warnings = false, RainAlerts = false },
             // Off by default; the monitor page's image shows them.
             MonitorTemperatures = true,
             Apps =
@@ -740,38 +866,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
         await Save("compact-line", scale);
 
         _settings.Style = CompactStyle.Notch; Refresh();
-        await QuotaAlert(scale);
         await ClockStyles();
-    }
-
-    // The quota notice replaces the collapsed row and scrolls through it when the row is too short, so it is shown on a notch
-    // just wide enough for the whole notice plus a 12 DIP margin, with the same invented data. A notice that fits is the row of
-    // its parts itself; one that scrolls is a clipping Canvas around that row (MainWindow.LayoutCompactAlert).
-    private async Task QuotaAlert(double scale)
-    {
-        var claude = _settings.Apps[0];
-        var alert = (System.Windows.Controls.Panel)_deck.FindName("CompactAlert")!;
-        async Task Show(double width)
-        {
-            _settings.NotchWidth = width; Refresh();
-            Program.Call(_deck, "ShowAlert", [typeof(AppEntry), typeof(string), typeof(double), typeof(DateTimeOffset?)],
-                claude, Loc.T("5 小时", "5-hour"), 91.0, (DateTimeOffset?)_now.AddHours(2).AddMinutes(13).AddSeconds(30));
-            await Settle();
-        }
-        // The notch otherwise takes the width of its usual content, whatever width is set.
-        _settings.NotchAutoWidth = false;
-        double fit = 0;
-        for (double width = CollapsedLimits.NotchWidthDefault; width <= CollapsedLimits.NotchWidthDefault + 400 && fit == 0; width += 2)
-        {
-            await Show(width);
-            if (alert.Children.Count == 1 && alert.Children[0] is System.Windows.Controls.StackPanel) fit = width;
-        }
-        if (fit == 0) throw new InvalidOperationException("No notch width shows the whole quota notice.");
-        await Show(fit + 12);
-        await Save("compact-alert", scale);
-        Program.Call(_deck, "ClearAlert", []);
-        _settings.NotchWidth = CollapsedLimits.NotchWidthDefault; _settings.NotchAutoWidth = true; Refresh();
-        await Settle();
     }
 
     // Compact → usage page → music page → system monitor page → clipboard and file transfer → devices → compact, with the configured
@@ -1068,7 +1163,73 @@ internal sealed partial class Renderer(App app, string output, string language, 
         _deck.SetExpanded(false, true); Refresh();
         await Settle(); Feed();
         await Save("compact-monitor", scale);
+        // For checking: the temperatures with their unit ("62°C"), the CPU's below its share, the GPU's beside it, a drive's alone.
+        var readings = _settings.CompactReadings;
+        _settings.CompactReadings = [new CompactReading { Item = CompactMonitorItems.Cpu, Figures = [CompactFigures.Usage, CompactFigures.Temperature] },
+            new CompactReading { Item = CompactMonitorItems.Gpu, Figures = [CompactFigures.Usage, CompactFigures.Temperature], FiguresInLine = true },
+            new CompactReading { Item = CompactMonitorItems.Storage, Figures = [CompactFigures.Temperature] }];
+        Refresh(); await Settle(); Feed(); await Settle(); await Task.Delay(400); Feed(); await Settle();
+        await Save("compact-monitor-heat", scale);
+        _settings.CompactReadings = readings;
         _settings.NotchMonitor = false; _settings.NotchMusic = true; Refresh();
+        Program.SetProperty(app, "Exiting", false);
+        _settings.Animations = true;
+        await Settle();
+    }
+
+    // For checking the process list's GPU (only when asked for, "process-gpu"): rows sorted by GPU, detailed and compact, on a
+    // wide and a narrow page; the CPU sort, which has no GPU column; the figures before they are read ("—"); a machine that cannot
+    // read them (two pills, the GPU sort shown as CPU); an app's card with the GPU, before it is read, and without it.
+    private async Task ProcessGpuScene()
+    {
+        const double scale = 2;
+        Program.SetProperty(app, "Exiting", true);
+        _settings.Animations = false;
+        var sample = MonitorSample();
+        var plain = sample.Processes.OrDefault!;
+        // By pid, as MonitorSample names the apps: Chrome, the desktop window manager, Cursor, Code, Edge, NetEase, Explorer, PowerShell.
+        var gpu = new Dictionary<int, double> { [6388] = 23.4, [1876] = 12, [9012] = 8.1, [4120] = 4.6, [2210] = 1.2, [5320] = 0.8, [7740] = 0.3, [3304] = 0 };
+        ProcessSample With(ProcessSample entry, bool read) => entry with
+        {
+            GpuPercent = read ? gpu.GetValueOrDefault(entry.Pid) : null,
+            Members = [.. entry.Members.Select((member, i) => member with { GpuPercent = read ? Math.Round(gpu.GetValueOrDefault(entry.Pid) / (i + 1.6), 1) : null })]
+        };
+        ProcessList Of(bool read, bool readable) => new(
+            [.. plain.Top.Select(entry => With(entry, read))], [.. plain.ByMemory.Select(entry => With(entry, read))],
+            [.. plain.Top.Select(entry => With(entry, read)).OrderByDescending(entry => entry.GpuPercent ?? 0).ThenByDescending(entry => entry.CpuPercent)]) { GpuReadable = readable };
+        var monitorKey = _deck.GetType().GetField("_monitorKey", Program.Any)!;
+        async Task Shot(string name, ProcessSort sort, ProcessList list, double width, double height, bool card = false)
+        {
+            _settings.MonitorSort = sort;
+            _settings.MonitorWidth = width; _settings.MonitorHeight = height;
+            // Built again for each picture, so the sort and the rows are the page's own from the start.
+            monitorKey.SetValue(_deck, "");
+            SelectPage(DeckPage.Usage); SelectPage(DeckPage.Monitor);
+            _deck.SetExpanded(true, true);
+            var snapshot = sample with { Processes = list };
+            await Settle(); Program.Call(_deck, "MonitorUpdated", [typeof(MonitorSnapshot)], snapshot); await Settle();
+            if (card)
+            {
+                var page = Program.Field(_deck, "_monitorView")!;
+                var first = list.Ranked(list.Shown(sort))[0];
+                Program.Call(page, "Open", [typeof(ProcessSample), typeof(Rect)], first, new Rect(0, 40, 300, 24));
+                await Settle();
+            }
+            await Save("process-gpu-" + name, scale);
+        }
+        // The side list from its narrowest (a page of 520 gives it 220) to wide: every column where the name keeps room, else the
+        // sorted figure alone.
+        foreach (double width in new[] { 520.0, 560, 600, 640, 760 })
+            await Shot($"gpu-{width:0}", ProcessSort.Gpu, Of(true, true), width, 260);
+        await Shot("cpu-760", ProcessSort.Cpu, Of(true, true), 760, 260);
+        await Shot("cpu-520", ProcessSort.Cpu, Of(true, true), 520, 260);
+        await Shot("waiting", ProcessSort.Gpu, Of(false, true), 760, 260);
+        await Shot("unreadable", ProcessSort.Gpu, Of(false, false), 760, 260);
+        await Shot("card", ProcessSort.Gpu, Of(true, true), 760, 300, card: true);
+        await Shot("card-waiting", ProcessSort.Cpu, Of(false, true), 760, 300, card: true);
+        await Shot("card-unreadable", ProcessSort.Cpu, Of(false, false), 760, 300, card: true);
+        _settings.MonitorSort = ProcessSort.Cpu;
+        SelectPage(DeckPage.Usage);
         Program.SetProperty(app, "Exiting", false);
         _settings.Animations = true;
         await Settle();
@@ -1390,7 +1551,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
             App(3304, "Windows PowerShell", "powershell.exe", [9, 8, 9, 8, 9], 160, 2, Path.Combine(system, @"WindowsPowerShell\v1.0\powershell.exe")),
             App(2210, "Microsoft Edge", "msedge.exe", [6, 7, 6, 7, 6], 720, 5)
         ];
-        var processes = new ProcessList(ProcessSample.Folded(apps, ProcessSort.Cpu), ProcessSample.Folded(apps, ProcessSort.Memory));
+        var processes = new ProcessList(ProcessSample.Folded(apps, ProcessSort.Cpu), ProcessSample.Folded(apps, ProcessSort.Memory), ProcessSample.Folded(apps, ProcessSort.Gpu));
         double[] History(Func<int, double> reading) => [.. Enumerable.Range(tick - 59, 60).Select(reading)];
         // Two solid-state drives, the first split into two letters; a laptop on mains, charging; and the power the processor and
         // the graphics card report, which the page calls an estimate.

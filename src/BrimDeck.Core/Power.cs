@@ -5,7 +5,8 @@ namespace BrimDeck.Core;
 // The whole machine's power draw for the monitor page and the collapsed row. The probes (SystemSampler) hand over what the machine
 // reports in PowerInputs; PowerResolver chooses what to show, in this order, and says where each figure comes from:
 //   1. SystemMeter: a meter of the whole platform that Windows exposes through the Energy Meter Interface or the ACPI power meter
-//      (the "Energy Meter" and "Power Meter" performance counters). Measured. Few machines have one (some tablets and servers).
+//      (the "Energy Meter" and "Power Meter" performance counters). Measured. Where one is present, it is passed over when it
+//      sits below the processor plus the discrete GPU board: those meters often miss the GPU's rail.
 //   2. Battery: the power the battery supplies while the machine runs on it (Windows.Devices.Power.Battery's charge rate), which is
 //      all that the machine draws, display and fans included. Measured, but only on battery.
 //   3. Components: the processor package (RAPL, through the Energy Meter counters), memory where it has a meter of its own, and each
@@ -77,7 +78,15 @@ public static class PowerResolver
         }
         PowerSample Make(double watts, PowerOrigin origin, PowerSource source) => new(watts, origin, source, parts) { Missing = missing };
 
-        if (Value(inputs.SystemMeter) is { } meter && meter >= MeterFloor) return Make(meter, PowerOrigin.Measured, PowerSource.SystemMeter);
+        // A meter that sits below the processor plus the discrete graphics board cannot be the whole machine: RAPL PSYS and many
+        // ACPI meters miss the GPU's PCIe rail, so trusting them would under-read (e.g. 60 W "system" while the CPU and board
+        // draw 65 W). Fall through to the component sum when that happens.
+        if (Value(inputs.SystemMeter) is { } meter && meter >= MeterFloor)
+        {
+            double? cpuGpu = null;
+            foreach (var part in parts) if (part.Key is "cpu" or "gpu") cpuGpu = (cpuGpu ?? 0) + part.Watts;
+            if (cpuGpu is null || meter + MeterFloor >= cpuGpu) return Make(meter, PowerOrigin.Measured, PowerSource.SystemMeter);
+        }
         if (Value(inputs.BatteryDischarge) is { } battery && battery >= BatteryFloor) return Make(battery, PowerOrigin.Measured, PowerSource.Battery);
         if (parts.Count > 0) return Make(parts.Sum(part => part.Watts), PowerOrigin.Estimated, PowerSource.Components);
         string reason = inputs.NoSourceReason.Length > 0 ? inputs.NoSourceReason

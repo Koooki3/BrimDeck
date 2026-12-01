@@ -5,8 +5,6 @@ namespace BrimDeck.Core;
 // The system monitor's choices beyond its colors. All are saved as numbers, so new members go at the end.
 // MonitorMain: the gauge the page shows large; the other one shows small beside it, and a click swaps them.
 public enum MonitorMain { Cpu, Gpu }
-// MonitorProcessView: Auto shows the detailed rows (CPU, memory and the number of processes) where the list is wide enough.
-public enum MonitorProcessView { Auto, Compact, Detailed }
 // CompactMonitorMode: what the notch or capsule shows of the system, after ftop's menu bar strip and corner badges.
 // Full is every reading as a strip; Brief is three ring gauges; Custom is the readings chosen in CompactMonitorItems.
 // Since the table of readings (CompactReading) these are its presets: Full and Brief set which readings show and which rings

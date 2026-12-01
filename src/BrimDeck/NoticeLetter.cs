@@ -51,7 +51,7 @@ internal static class NoticeLetter
         double fontSize = Math.Round(size * .45);
         // The plate lies on the surface, on a list row in any of its states and, as the focus's cover, on the glow behind the focus.
         var palette = PanelTheme.Current;
-        var glow = new ThemeColor(NoticeLines.GlowAlpha, accent.R, accent.G, accent.B);
+        var glow = new ThemeColor(NoticeGlow.Bright, accent.R, accent.G, accent.B);
         var grounds = new List<ThemeColor>(palette.SurfaceStops);
         grounds.AddRange(new[] { "fill", "fillSelected", "hover", "pressed" }.Select(key => palette[key].Over(palette.Surface)));
         grounds.AddRange(palette.SurfaceStops.Select(stop => glow.Over(stop)));
@@ -60,12 +60,27 @@ internal static class NoticeLetter
         // Drawn as the letter's outline, centred on the outline's own bounds: a TextBlock centres its line box, whose room above
         // and below the letter differs, so the letter sat off the plate's middle.
         var fill = new SolidColorBrush(PanelTheme.ToColor(ink));
+        plate.Children.Add(new System.Windows.Shapes.Path { Data = Outline(letter, fontSize, size), Fill = fill, Width = size, Height = size, Stretch = Stretch.None });
+        return plate;
+    }
+
+    // The letters' outlines, centred on a plate of each size, made once and shared: making one took most of a plate's time, and the
+    // notices page makes a plate for every row it builds (ReadmeMedia page-switch-perf, 2026-11-30). Kept by the font they were made
+    // with, as the display font follows the language.
+    private static readonly Dictionary<(string Letter, double FontSize, double Size, FontFamily Font, string Culture), Geometry> Outlines = [];
+    private static Geometry Outline(string letter, double fontSize, double size)
+    {
+        var key = (letter, fontSize, size, UI.DisplayFont, Loc.Culture.Name);
+        if (Outlines.TryGetValue(key, out var kept)) return kept;
         var text = new FormattedText(letter, Loc.Culture, FlowDirection.LeftToRight, new Typeface(UI.DisplayFont, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
-            fontSize, fill, 1.0);
+            fontSize, Brushes.Transparent, 1.0);
         var outline = text.BuildGeometry(new Point(0, 0));
         var bounds = outline.Bounds;
         if (!bounds.IsEmpty) outline.Transform = new TranslateTransform(size / 2 - (bounds.X + bounds.Width / 2), size / 2 - (bounds.Y + bounds.Height / 2));
-        plate.Children.Add(new System.Windows.Shapes.Path { Data = outline, Fill = fill, Width = size, Height = size, Stretch = Stretch.None });
-        return plate;
+        outline.Freeze();
+        // The applications' letters at the few sizes in use are a few hundred at most; a run that somehow made far more starts over.
+        if (Outlines.Count >= 1024) Outlines.Clear();
+        Outlines[key] = outline;
+        return outline;
     }
 }

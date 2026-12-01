@@ -483,7 +483,7 @@ public sealed partial class SettingsWindow
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(_app.Lifetime.Token);
         shell.Window.Closed += (_, _) => stop.Cancel();
         if (existing is null) ShowMailProviders(shell, stop.Token); else ShowMailForm(shell, MailProviders.Find(existing.Provider), existing, stop.Token);
-        shell.Window.ShowDialog();
+        shell.Window.ShowModal();
         ShowPage(MailSettingsPage);
     }
 

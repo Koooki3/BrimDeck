@@ -37,6 +37,8 @@ internal static class NoticePageFocusTests
 
         check("page focus: the list lists today's notices only until earlier ones are asked for",
             NoticePageFocus.Listed(newest, all, today, none) && !NoticePageFocus.Listed(old, all, today, none) && NoticePageFocus.Listed(old, new(true, false), today, none));
+        check("page focus: the unread filter lists an earlier day's unread notice, and no read one",
+            NoticePageFocus.Listed(old, unread, today, new HashSet<string> { "old" }) && !NoticePageFocus.Listed(old, unread, today, none));
 
         check("page focus: a row whole above the fade keeps the list at its top", NoticePageFocus.Offset(100, 50, 200, 24) == 0);
         check("page focus: a row reaching into the fade moves to the top of the view", NoticePageFocus.Offset(140, 50, 200, 24) == 140);

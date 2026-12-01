@@ -217,7 +217,6 @@ public sealed record NoticeGlyphColors(
     ThemeColor Success, ThemeColor Warning, ThemeColor Danger, ThemeColor Info, ThemeColor BadgeInk, bool HighContrast)
 {
     public const double Minimum = PanelThemes.GraphicContrast;
-    public const string SuccessDefault = "#34C759";
 
     public static NoticeGlyphColors FromPalette(PanelPalette palette)
     {
@@ -227,7 +226,7 @@ public sealed record NoticeGlyphColors(
         ThemeColor On(ThemeColor color) => color.Over(surface).EnsureContrast(backdrops, Minimum);
         var accent = On(palette["accent"]);
         return new(surface, plate, backdrops, On(palette["textPrimary"]), On(palette["textSecondary"]), accent,
-            On(ThemeColor.Parse(SuccessDefault)), On(palette.WarningColor), On(palette["danger"]), accent, surface, false);
+            On(palette["success"]), On(palette.WarningColor), On(palette["danger"]), accent, surface, false);
     }
 
     // High contrast: text on the window color, states in the highlight with the highlight's text inside. A scheme whose

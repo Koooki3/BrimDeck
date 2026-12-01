@@ -32,6 +32,7 @@ internal static class UI
     public static FontFamily DisplayFont => Fonts.Display;
     // Text and structure on the panel's surface, from the panel theme (see PanelTheme): three label levels, hairlines and fills.
     public static string Accent => PanelTheme.Hex("accent");
+    public static string Reminder => PanelTheme.Hex("reminder");
     public static string Primary => PanelTheme.Hex("textPrimary");
     public static string Secondary => PanelTheme.Hex("textSecondary");
     public static string Tertiary => PanelTheme.Hex("textTertiary");
@@ -208,7 +209,7 @@ internal static class UI
         return period == "每周" ? Loc.Label(group + " 每周") : group + " " + Loc.Label(period);
     }
     public static string DisplayPlan(string plan) => plan.Trim().ToLowerInvariant() switch
-    { "prolite" => "Pro Lite", "pro" or "google ai pro" => "Pro", "google ai ultra" => "Ultra", "plus" => "Plus", "free" => "Free", "max" => "Max", "team" => "Team", "business" => "Business", "enterprise" => "Enterprise", _ => plan.Trim() };
+    { "prolite" => "Pro Lite", "pro" or "google ai pro" => "Pro", "google ai ultra" => "Ultra", "plus" => "Plus", "free" => "Free", "max" => "Max", "team" => "Team", "business" => "Business", "ent26" or "enterprise" => "Enterprise", _ => plan.Trim() };
     public static void OpenUrl(string url) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
 }
 

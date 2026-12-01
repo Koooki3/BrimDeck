@@ -253,7 +253,7 @@ public partial class SettingsWindow
             case RuleField.Kind or RuleField.FileType:
                 var chips = new WrapPanel { Margin = new Thickness(0, 2, 0, -6) };
                 var names = condition.Field == RuleField.Kind
-                    ? Enum.GetValues<ClipKind>().Select(kind => (kind.ToString(), ShelfRules.Name(kind)))
+                    ? Enum.GetValues<ContentKind>().Select(kind => (kind.ToString(), ShelfRules.Name(kind)))
                     : Enum.GetValues<FileKind>().Select(kind => (kind.ToString(), ShelfRules.Name(kind)));
                 foreach (var (key, name) in names)
                 {
@@ -261,6 +261,8 @@ public partial class SettingsWindow
                     AutomationProperties.SetName(chip, name);
                     if (condition.Field == RuleField.FileType && Enum.TryParse<FileKind>(key, out var kind) && ShelfRules.ExtensionsOf(kind) is { Count: > 0 } extensions)
                         chip.ToolTip = string.Join(" ", extensions.Select(e => "." + e));
+                    else if (condition.Field == RuleField.Kind && Enum.TryParse<ContentKind>(key, out var content) && ShelfRules.Example(content) is { } example)
+                        chip.ToolTip = example;
                     chip.Checked += (_, _) => { if (!condition.Values.Contains(key)) condition.Values.Add(key); Saved(); };
                     chip.Unchecked += (_, _) => { condition.Values.Remove(key); Saved(); };
                     chips.Children.Add(chip);

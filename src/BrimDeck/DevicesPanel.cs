@@ -50,9 +50,9 @@ public partial class MainWindow
         bool seen = IsVisible && !IsSuppressed && !DisplayPower.Off;
         bool page = _expanded && CurrentPage == DeckPage.Devices && seen;
         // The collapsed part is read for while it is chosen, before it shows: it joins the row only once a device reports.
-        bool strip = !_expanded && Settings.ShowsDevices(EffectiveStyle) && seen && _alert is null;
+        bool strip = !_expanded && Settings.ShowsDevices(EffectiveStyle) && seen;
         // The line that opens into the capsule or the notch keeps that style's devices read, as it would (MonitorPanel.UpdateMonitorDemand).
-        bool ahead = !_expanded && LineIsland is { } island && Settings.ShowsDevices(island) && EffectiveStyle == CompactStyle.Line && seen && _alert is null;
+        bool ahead = !_expanded && LineIsland is { } island && Settings.ShowsDevices(island) && EffectiveStyle == CompactStyle.Line && seen;
         _app.PresentDevices(this, page, strip || ahead);
         // Opened again, the page shows the readings as they are now, not as it left them. Devices that came or went while it was
         // closed (DevicesChanged skips the page then) can need another layout step: one device's layout puts every device in the
@@ -84,7 +84,7 @@ public partial class MainWindow
     {
         if (!_expanded)
         {
-            if (!Settings.ShowsDevices(EffectiveStyle) || _alert is not null) return;
+            if (!Settings.ShowsDevices(EffectiveStyle)) return;
             UpdateCompactDevices();
             return;
         }
@@ -131,8 +131,7 @@ public partial class MainWindow
     {
         bool shown = handover && DevicesContent.Visibility == Visibility.Visible && _devicesView is not null && DevicesContent.Children.Contains(_devicesView);
         RefreshStatus();
-        UsageContent.Visibility = Visibility.Collapsed; MusicContent.Visibility = Visibility.Collapsed; MonitorContent.Visibility = Visibility.Collapsed; ShelfContent.Visibility = Visibility.Collapsed; NoticesContent.Visibility = Visibility.Collapsed; AgendaContent.Visibility = Visibility.Collapsed;
-        DevicesContent.Visibility = Visibility.Visible;
+        ShowPageContent(DeckPage.Devices);
         ModelToolbar.Visibility = Visibility.Collapsed; ApplicationPages.Visibility = Visibility.Collapsed; ClockLabel.Visibility = Visibility.Visible;
         double width = ContentCanvas.Width, height = ContentCanvas.Height;
         if (!double.IsFinite(width) || !double.IsFinite(height)) return;

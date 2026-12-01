@@ -326,12 +326,12 @@ internal static class ShelfTests
             && new DeckSettings { ShelfShown = ShelfShown.Files }.Copy() is { ShelfShown: ShelfShown.Files }
             && new DeckSettings { ShelfArrangement = ShelfArrangement.Stacked }.ShelfStacked()
             && !new DeckSettings { ShelfArrangement = ShelfArrangement.Stacked, ShelfShown = ShelfShown.Clipboard }.ShelfStacked()
-            && !new DeckSettings { ShelfShown = ShelfShown.Clipboard }.ShowsTransfer(CompactStyle.Notch)
-            && new DeckSettings { ShelfShown = ShelfShown.Files }.ShowsTransfer(CompactStyle.Notch));
+            && !new DeckSettings { ShelfShown = ShelfShown.Clipboard, CapsuleTransfer = true }.ShowsTransfer(CompactStyle.Capsule)
+            && new DeckSettings { ShelfShown = ShelfShown.Files, CapsuleTransfer = true }.ShowsTransfer(CompactStyle.Capsule));
         DeckPages.SetSize(settings, DeckPage.Clipboard, 2000, 100);
         check("Shelf settings: the page's size is its own and kept within the limits", DeckPages.Size(settings, DeckPage.Clipboard) == (1200, 140) && settings.MonitorWidth == MonitorSizes.Default.Width);
-        settings.ClipboardPage = false;
-        check("Shelf settings: the file transfer's count needs the page", !settings.ShowsTransfer(CompactStyle.Notch) && new DeckSettings().ShowsTransfer(CompactStyle.Capsule)
+        settings.ClipboardPage = false; settings.NotchTransfer = true;
+        check("Shelf settings: the file transfer's count needs the page", !settings.ShowsTransfer(CompactStyle.Notch) && new DeckSettings { CapsuleTransfer = true }.ShowsTransfer(CompactStyle.Capsule)
             && !new DeckSettings().ShowsTransfer(CompactStyle.Line));
         var normalized = new DeckSettings { ClipboardExcluded = ["KeePass.exe", " keepass ", "", "1Password", @" C:\Apps\Bitwarden.exe ", "bitwarden", @"D:\.exe"], ClipboardWidth = double.NaN };
         normalized.Normalize();
@@ -341,7 +341,7 @@ internal static class ShelfTests
             ClipboardExclusions.Excludes(normalized.ClipboardExcluded, "bitwarden") && ClipboardExclusions.Excludes(normalized.ClipboardExcluded, "KEEPASS")
             && !ClipboardExclusions.Excludes(normalized.ClipboardExcluded, "Bitwarden.exe") && !ClipboardExclusions.Excludes(normalized.ClipboardExcluded, ""));
         check("Shelf settings: the page order of an older file gains the page at the end",
-            DeckPages.Normalize([DeckPage.Monitor, DeckPage.Usage, DeckPage.Music]).SequenceEqual([DeckPage.Monitor, DeckPage.Usage, DeckPage.Music, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Notices, DeckPage.Agenda]));
+            DeckPages.Normalize([DeckPage.Monitor, DeckPage.Usage, DeckPage.Music]).SequenceEqual([DeckPage.Monitor, DeckPage.Usage, DeckPage.Music, DeckPage.Clipboard, DeckPage.Devices, DeckPage.Weather, DeckPage.Notices, DeckPage.Agenda]));
     }
 
 
@@ -356,6 +356,39 @@ internal static class ShelfTests
         var linksAndPictures = new ShelfRule { Conditions = [Kinds(ClipKind.Link, ClipKind.Image)] };
         check("Shelf rules: kinds picked together are either of them",
             ShelfRules.Matches(linksAndPictures, picture) && ShelfRules.Matches(linksAndPictures, Clip("https://example.com/a")) && !ShelfRules.Matches(linksAndPictures, Clip("hello")));
+
+        // Text told apart into emoji, symbols and formulas (ClipContent), each apart from "文字".
+        ContentKind Of(string text) => ClipContent.Of(Clip(text));
+        bool All(ContentKind kind, params string[] texts) => texts.All(text => Of(text) == kind);
+        check("Shelf content: emoji alone, with skin tones, flags, keycaps and joined ones, are emoji",
+            All(ContentKind.Emoji, "😀", "👍🏽", "🇨🇳", "1️⃣", "👨‍👩‍👧", "❤️", "😀 👍 🎉", "🎉→", "  🐱\r\n"));
+        check("Shelf content: emoji among words, and more than 50, are text",
+            All(ContentKind.Text, "好的👍", "😀 hello", string.Concat(Enumerable.Repeat("😀", 51))));
+        check("Shelf content: symbols alone are symbols, ❤ and © drawn as text among them",
+            All(ContentKind.Symbol, "→", "★ ☆ ✓", "℃", "①②③", "±", "≤ ≥ ≠", "©", "❤", "¥ €", "§", "┻━┻"));
+        check("Shelf content: keyboard marks alone, figures and plain words are text, and so are more than 32 symbols",
+            All(ContentKind.Text, "+", "-", "...", "#", "1", "12", "abc", "", "   ", string.Concat(Enumerable.Repeat("★", 33))));
+        check("Shelf content: LaTeX and MathML are formulas, whether read as code or as text",
+            All(ContentKind.Formula, @"\frac{a}{b}", @"$x^2 + y^2 = r^2$", @"$$\int_0^1 x\,dx$$", @"\[ E = mc^2 \]", @"\(a+b\)",
+                "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}", @"\sum_{i=1}^{n} i", @"\alpha + \beta",
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>"));
+        check("Shelf content: formulas written out with mathematical characters are formulas",
+            All(ContentKind.Formula, "E = mc²", "a² + b² = c²", "x = (−b ± √(b²−4ac)) / 2a", "x ≥ 0", "Area = πr²", "sin²θ + cos²θ = 1", "∑xᵢ = n"));
+        check("Shelf content: settings, keyboard-only sums, paths, menus, prose, code and Chinese are not formulas",
+            All(ContentKind.Text, "PORT=8080", "y = 2x + 1", "1 + 1 = 2", @"D:\pi\sum_x\a.txt", "设置 → 显示 = 开", "温度 ≥ 30℃",
+                "The total price ≥ the budget", "$5 and $10", "$HOME", @"C:\Users\alpha\frac", "hello\\nworld")
+            && Of("var a = b ≥ c;") == ContentKind.Code && Of("if (a == b) { x = π; }") != ContentKind.Formula);
+        check("Shelf content: links, colors, code and pictures keep their kinds",
+            Of("https://example.com") == ContentKind.Link && Of("#0A84FF") == ContentKind.Color
+            && Of("var total = items.Sum(item => item.Price);") == ContentKind.Code && ClipContent.Of(picture) == ContentKind.Image);
+        RuleCondition Contents(params ContentKind[] kinds) => new() { Field = RuleField.Kind, Values = [.. kinds.Select(k => k.ToString())] };
+        var emojiRule = new ShelfRule { Conditions = [Contents(ContentKind.Emoji)] };
+        var textRule = new ShelfRule { Conditions = [Kinds(ClipKind.Text)] };
+        check("Shelf rules: emoji, symbols and formulas go by their own kinds, and no longer into a rule for text",
+            ShelfRules.Matches(emojiRule, Clip("😀")) && !ShelfRules.Matches(emojiRule, Clip("好的👍")) && !ShelfRules.Matches(textRule, Clip("😀"))
+            && !ShelfRules.Matches(textRule, Clip("→")) && !ShelfRules.Matches(textRule, Clip("E = mc²")) && ShelfRules.Matches(textRule, Clip("好的👍"))
+            && ShelfRules.Matches(new ShelfRule { Conditions = [Contents(ContentKind.Symbol, ContentKind.Formula)] }, Clip(@"\frac{1}{2}"))
+            && ShelfRules.Summary(new ShelfRule { Conditions = [Contents(ContentKind.Emoji, ContentKind.Formula)] }, ShelfSide.Clipboard) == Loc.T("表情或公式", "Emoji or Formula"));
 
         var repo = new ShelfRule { Match = RuleMatch.All, Conditions = [Kinds(ClipKind.Link),
             new() { Field = RuleField.Site, Value = "github.com" }, new() { Field = RuleField.Source, Value = "chrome, msedge.exe" }] };

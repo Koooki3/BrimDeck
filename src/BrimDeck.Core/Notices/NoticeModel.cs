@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace BrimDeck.Core.Notices;
 
 // Where a notice came from: the Windows notification center, a WSL desktop notification, brim-notify (from Windows or WSL),
-// BrimDeck's own test notice, or one of BrimDeck's own features (Internal: a track change, a quota alert), which hand their
+// BrimDeck's own test notice, or one of BrimDeck's own features (Internal: a quota's level, the weather, a device), which hand their
 // notices over inside the process (NoticeCenter.Post).
 public enum NoticeOrigin { Windows, Wsl, Cli, Test, Internal }
 // Shown as a small status mark beside the application's icon; never as the application's color.
@@ -13,7 +13,7 @@ public enum NoticePriority { Low, Normal, High }
 // Plain is level 1 (文字): the island keeps still and only shows the words. Glow is level 2 (闪动): it flashes as well, with the
 // backlight alone or with the liquid as NoticeStyle.Liquid says. Persistent is level 3 (常驻): as level 2, and it stays until it is
 // handled, playing again every few seconds. Lively is an older name of level 2 that a sender may still use; for an item without a
-// style (a quota alert) it plays the liquid. Auto: not chosen; NoticeLevels.Resolve decides.
+// style it plays the liquid. Auto: not chosen; NoticeLevels.Resolve decides.
 public enum NoticeLevel { Auto, Silent, Plain, Glow, Lively, Persistent }
 // Where a sender asks its plain notice to show (NoticeMessage.Slot): the whole island, or the place of one part of the collapsed
 // content. Not given, the whole island.
@@ -93,8 +93,12 @@ public sealed record NoticeInput
     public NoticeAlign? Align { get; init; }
     // Where a plain notice shows (NoticeMessage.Slot); null is the whole island.
     public NoticeSlot? Slot { get; init; }
-    // "#RRGGBB" for the backlight of a notice that stays until handled; null takes the category's or the setting's.
+    // "#RRGGBB" for the backlight of a notice that stays until handled; null takes the category's or the setting's. A notice of
+    // BrimDeck's own (Internal) uses it for level 2 as well (the weather's alerts).
     public string? Glow { get; init; }
+    // The color of the title on the island: a theme color key ("accent", "caution", "danger") or "#RRGGBB" (made readable); null is
+    // the primary text color. Only BrimDeck's own notices set it (the weather's alerts).
+    public string? Ink { get; init; }
     // A second line beside the source's name.
     public string Context { get; init; } = "";
     public bool HideIcon { get; init; }
@@ -141,8 +145,8 @@ public sealed class Notice
     public NoticeCapabilities Capabilities { get; set; }
     // Whether the notice still exists at its source (still in the notification center, not closed by the application).
     public bool SourcePresent { get; set; } = true;
-    // Seen in BrimDeck: its details were opened or it was listed on the recent notices page. Says nothing about the source
-    // application's own read state.
+    // Seen in BrimDeck: the recent notices page showed it in its focus (or another of its conversation there), or one of its
+    // buttons was used. Says nothing about the source application's own read state.
     public bool Viewed { get; set; }
     // The strip offering to add the notice to the planner (or showing what it added) was closed: the page no longer offers it,
     // in the focus or in the list. A plain flag, as Call is, so that an older BrimDeck still reads the saved notices.
@@ -160,6 +164,7 @@ public sealed class Notice
     public NoticeAlign? Align { get; set; }
     public NoticeSlot? Slot { get; set; }
     public string? Glow { get; set; }
+    public string? Ink { get; set; }
     public string Context { get; set; } = "";
     public bool HideIcon { get; set; }
     // NoticeInput.Unlisted, Awaited and Timeout. None of them outlives BrimDeck: an unlisted notice is never saved, and after a

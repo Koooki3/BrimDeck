@@ -61,12 +61,13 @@ public sealed class AgentStyle
 
     // The moments as the default style has them, set apart from the applications' notices (the user's call, 2026-11-29): a
     // session's start as words alone (level 1); a finished turn, an approval and a question flash with a look of their own for
-    // the general level 2's three seconds, each with a sound made for it (NoticeSounds: "finish", "request", "query"), an
-    // approval glowing orange and a question blue where the general look is white.
+    // the general level 2's three seconds, each with a sound made for it (NoticeSounds: "finish", "request", "query"), a
+    // finished turn glowing green, an approval amber and a question blue where the general look is white (NoticeStyle.Swatches:
+    // the colors of the collapsed ring's and the notices page's states).
     private static AgentMomentLook DefaultStart() => new() { Show = AgentShow.Text };
-    private static AgentMomentLook DefaultDone() => new() { Show = AgentShow.Flash, Own = true, Look = new() { Sound = "finish" } };
-    private static AgentMomentLook DefaultApproval() => new() { Show = AgentShow.Flash, Own = true, Look = new() { Color = "#F0A35E", Sound = "request" } };
-    private static AgentMomentLook DefaultQuestion() => new() { Show = AgentShow.Flash, Own = true, Look = new() { Color = "#6E9CF0", Sound = "query" } };
+    private static AgentMomentLook DefaultDone() => new() { Show = AgentShow.Flash, Own = true, Look = new() { Color = "#6CC892", Sound = "finish" } };
+    private static AgentMomentLook DefaultApproval() => new() { Show = AgentShow.Flash, Own = true, Look = new() { Color = "#EDA067", Sound = "request" } };
+    private static AgentMomentLook DefaultQuestion() => new() { Show = AgentShow.Flash, Own = true, Look = new() { Color = "#6FA0F2", Sound = "query" } };
 
     public bool IsDefault => Id == DefaultId;
 

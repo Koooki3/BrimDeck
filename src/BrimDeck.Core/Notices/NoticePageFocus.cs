@@ -1,8 +1,9 @@
 namespace BrimDeck.Core.Notices;
 
 // What the recent notices page lists: today's notices unless earlier ones were asked for ("查看更早的通知"), only the unseen
-// ones under the "未读" filter, only one family under the source filter (NoticeFamilies). A search (Query) looks through all kept
-// notices, earlier ones too, within the family and "未读"; CodesHidden: hidden codes are searched as the dots the row shows.
+// ones under the "未读" filter, earlier days' too (a notice stays unread until the page shows it in the focus, so the filter is
+// where an earlier one is found), only one family under the source filter (NoticeFamilies). A search (Query) looks through all
+// kept notices, earlier ones too, within the family and "未读"; CodesHidden: hidden codes are searched as the dots the row shows.
 public readonly record struct NoticeListFilter(bool Earlier, bool UnreadOnly, NoticeFamily Family = NoticeFamily.All, string Query = "", bool CodesHidden = false)
 {
     public IReadOnlyList<string> Terms => NoticeSearch.Terms(Query);
@@ -21,7 +22,7 @@ public static class NoticePageFocus
     {
         terms ??= filter.Terms;
         bool searching = terms.Count > 0;
-        return (searching || filter.Earlier || notice.ReceivedAt.ToLocalTime().Date == today) && (!filter.UnreadOnly || fresh.Contains(notice.Id))
+        return (searching || filter.Earlier || filter.UnreadOnly || notice.ReceivedAt.ToLocalTime().Date == today) && (!filter.UnreadOnly || fresh.Contains(notice.Id))
             && NoticeFamilies.In(notice, filter.Family) && (!searching || NoticeSearch.Matches(notice, terms, filter.CodesHidden));
     }
 

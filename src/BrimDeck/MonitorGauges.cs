@@ -889,7 +889,7 @@ internal sealed class StorageBlock : FrameworkElement
         var (shown, total, unit) = Storage.Sizes(_free ? drive.Total - Math.Min(drive.Used, drive.Total) : drive.Used, drive.Total);
         string text = drive.Letters + (drive.Model.Length > 0 ? " · " + drive.Model : "") + $" · {FreeWord}{shown} / {total} {unit}";
         if (drive.Temperature is { } heat)
-            text += " · " + Temperatures.Detail(heat.Celsius) + (heat.Warning is { } warning ? Loc.T($"（警告 {Temperatures.Format(warning)} °C）", $" (warning at {Temperatures.Format(warning)} °C)") : "");
+            text += " · " + Temperatures.Detail(heat.Celsius) + (heat.Warning is { } warning ? Loc.T($"（警告 {Temperatures.Format(warning)}°C）", $" (warning at {Temperatures.Format(warning)}°C)") : "");
         if (drive.Volumes.Count > 1)
             foreach (var volume in drive.Volumes)
             {

@@ -81,8 +81,8 @@ internal static class NoticeSoundTests
         check("Sound: a notice of level 2 or 3 plays its sound whatever sent it, a Windows application's as BrimDeck's own, the command line's and WSL's; level 1 plays none",
             NoticeSounds.For(Item(NoticeLevel.Persistent, NoticeOrigin.Windows)) == NoticeSounds.DefaultLoop && NoticeSounds.For(Item(NoticeLevel.Plain, NoticeOrigin.Windows)) == ""
             && new[] { NoticeOrigin.Windows, NoticeOrigin.Cli, NoticeOrigin.Wsl, NoticeOrigin.Test, NoticeOrigin.Internal }.All(origin => NoticeSounds.For(Item(NoticeLevel.Glow, origin)) == NoticeSounds.DefaultShort));
-        check("Sound: a quota alert and a track change play none; the summary after a quiet spell plays as a notice",
-            NoticeSounds.For(Item(NoticeLevel.Lively, kind: AttentionKind.Quota)) == "" && NoticeSounds.For(Item(NoticeLevel.Plain, kind: AttentionKind.Track)) == ""
+        check("Sound: a track change plays none; the summary after a quiet spell plays as a notice",
+            NoticeSounds.For(Item(NoticeLevel.Lively, kind: AttentionKind.Track)) == ""
             && NoticeSounds.For(Item(NoticeLevel.Glow, kind: AttentionKind.Summary)) == NoticeSounds.DefaultShort);
         // Beyond the rate limit a notice shows as a plain one (AttentionCoordinator.Count): the fourth within ten seconds.
         var attention = new AttentionCoordinator();

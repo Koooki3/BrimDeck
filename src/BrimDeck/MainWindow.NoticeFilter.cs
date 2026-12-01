@@ -111,12 +111,15 @@ public partial class MainWindow
             // again for another reason (a notice arrived, the clock's minute), a box on its way keeps going.
             if (opening && !wasShown) { host.BeginAnimation(WidthProperty, null); host.Width = NoticeToolbarFit.SearchButton; }
             if (opening || (double)host.GetAnimationBaseValue(WidthProperty) != plan.BoxWidth)
-                Soft.Glide(host, WidthProperty, plan.BoxWidth, opening && Animates && !_preview, Soft.Choose);
+                Soft.Glide(host, WidthProperty, plan.BoxWidth, opening && Animates && !_preview, SearchGrow);
         }
         else if (_noticeSearchClosing) NoticeSearchButton.Visibility = Visibility.Collapsed;
         else { host.Visibility = Visibility.Collapsed; NoticeSearchButton.Visibility = Visibility.Visible; }
         ClipNoticeFilter();
     }
+
+    // How long the box takes to grow out of the magnifier and to shrink back into it, in milliseconds; the way back is quicker.
+    private const int SearchGrow = 200, SearchShrink = Soft.Quick;
 
     // The gap kept between the filter's visible part and the box that covers the rest of it.
     private const double BoxFilterGap = 4;
@@ -313,7 +316,7 @@ public partial class MainWindow
         if (_noticeSearchClear is { } clear) clear.Visibility = Visibility.Hidden;
         host.BeginAnimation(WidthProperty, null);
         host.Width = to;
-        var shrink = Soft.Fade(from, to, Soft.Choose, Soft.Follow);
+        var shrink = Soft.Fade(from, to, SearchShrink, Soft.Follow);
         shrink.FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop;
         shrink.Completed += (_, _) =>
         {

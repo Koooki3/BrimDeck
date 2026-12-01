@@ -35,6 +35,8 @@ public static class SettingsMigrations
         DateFromTwoLineClock(root);
         NoticeSwitchesPerProfile(root);
         AgentNoticeRules(root);
+        WeatherWithoutPerCity(root);
+        WeatherDefaultSize(root);
         var settings = root.Deserialize<DeckSettings>() ?? new();
         settings.Normalize();
         return settings;
@@ -176,6 +178,49 @@ public static class SettingsMigrations
             values["NoticesPage"] = received && Flag(values, "NoticesPage");
         }
         root.Remove("NoticesEnabled"); root.Remove("NoticeScreen");
+    }
+
+    // The weather settings of the first weather page (1.4.0 development builds): a source per city (CitySources) and alert switches
+    // per city (MutedWarningCities) became one source (WeatherSettings.Source) and one switch for warnings (Warnings). One source
+    // chosen for every place stays chosen; different ones go back to automatic. Warnings stay on unless they were off for the
+    // current location; a city with no source of its own was on automatic, so one source counts as chosen only when every saved
+    // city names it. Not a step: the builds that wrote these count as 1.4.0, which a 1.4.0 step skips. It runs on any file or
+    // profile whose weather settings have either old member.
+    private static void WeatherWithoutPerCity(JsonObject root)
+    {
+        var profiles = (root[nameof(DeckSettings.Profiles)] as JsonArray ?? []).OfType<JsonObject>().Select(profile => profile[nameof(DeckProfile.Values)]).OfType<JsonObject>();
+        foreach (var values in profiles.Prepend(root))
+        {
+            if (values[nameof(DeckSettings.Weather)] is not JsonObject weather || !weather.ContainsKey("CitySources") && !weather.ContainsKey("MutedWarningCities")) continue;
+            if (weather["CitySources"] is JsonObject sources)
+            {
+                var ids = sources.Select(pair => pair.Value is NodeValue value && value.TryGetValue(out string? id) ? id : null).ToList();
+                var chosen = ids.Where(id => id is "hefeng" or "openmeteo").Distinct().ToList();
+                int cities = (values[nameof(DeckSettings.WeatherCities)] as JsonArray)?.Count ?? 0;
+                bool every = ids.Count(id => id is "hefeng" or "openmeteo") >= cities;
+                if (!weather.ContainsKey(nameof(WeatherSettings.Source))) weather[nameof(WeatherSettings.Source)] = chosen.Count == 1 && every ? chosen[0] : WeatherSettings.AutoSource;
+            }
+            if (weather["MutedWarningCities"] is JsonArray muted && !weather.ContainsKey(nameof(WeatherSettings.Warnings)))
+                weather[nameof(WeatherSettings.Warnings)] = !muted.Any(key => key is NodeValue value && value.TryGetValue(out string? text) && text == "auto");
+            foreach (var old in new[] { "CitySources", "MutedWarningCities", "Chips", "LifestyleIndices", "HeFengDailyLimit", "HeFengMonthlyLimit", "CompactGlyph", "CompactTemperature" })
+                weather.Remove(old);
+        }
+    }
+
+    // The weather page's earlier default sizes, 660 x 360 and then 760 x 330, take the present one (760 x 350), in the ordinary
+    // settings and in every profile; a size the user chose stays. Once only: the file then carries WeatherLayout, which the builds
+    // with the earlier defaults did not write. Not a step, for the reason WeatherWithoutPerCity gives.
+    private static void WeatherDefaultSize(JsonObject root)
+    {
+        if (root.ContainsKey(nameof(DeckSettings.WeatherLayout))) return;
+        var profiles = (root[nameof(DeckSettings.Profiles)] as JsonArray ?? []).OfType<JsonObject>().Select(profile => profile[nameof(DeckProfile.Values)]).OfType<JsonObject>();
+        foreach (var values in profiles.Prepend(root))
+        {
+            if (values[nameof(DeckSettings.WeatherWidth)] is not NodeValue width || !width.TryGetValue(out double w)
+                || values[nameof(DeckSettings.WeatherHeight)] is not NodeValue height || !height.TryGetValue(out double h)) continue;
+            if (w == 660 && h == 360 || w == 760 && h == 330) { values[nameof(DeckSettings.WeatherWidth)] = 760.0; values[nameof(DeckSettings.WeatherHeight)] = 350.0; }
+        }
+        root[nameof(DeckSettings.WeatherLayout)] = 2;
     }
 
     private static bool Flag(JsonObject root, string name) => root[name] is not NodeValue value || !value.TryGetValue(out bool flag) || flag;

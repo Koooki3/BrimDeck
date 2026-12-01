@@ -27,7 +27,7 @@ public sealed partial class SettingsWindow
         read.Checked += (_, _) =>
         {
             var ask = ChatReadWindow.WeChat(S.Theme); ask.Owner = this;
-            if (ask.ShowDialog() != true) { ShowPage(_page); return; }
+            if (ask.ShowModal() != true) { ShowPage(_page); return; }
             EditRule(WeChatRows.AppKey, name, r => r.ReadContent = true);
             ShowPage(_page);
         };

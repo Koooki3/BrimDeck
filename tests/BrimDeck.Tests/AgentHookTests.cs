@@ -683,6 +683,12 @@ internal static partial class AgentHookTests
             (string?)codexHooks["PermissionRequest"]![0]!["hooks"]![0]!["command"] == "& 'C:\\Program Files\\BrimDeck\\brim.exe' hook codex");
         check("Hook settings: Codex reports a stopped turn and tells of its plan-mode question before it is asked",
             codexHooks["Interrupt"] is not null && (string?)codexHooks["PreToolUse"]![0]!["matcher"] == "request_user_input");
+        JsonNode CodexHandler(string name) => codexHooks[name]![0]!["hooks"]![0]!;
+        check("Hook settings: Codex's session end runs in place within 3 seconds, its interrupt in the background within 3, as Codex allows",
+            CodexHandler("SessionEnd")["async"] is null && (int?)CodexHandler("SessionEnd")["timeout"] == 3
+            && (bool?)CodexHandler("Interrupt")["async"] == true && (int?)CodexHandler("Interrupt")["timeout"] == 3
+            && (bool?)CodexHandler("Stop")["async"] == true && (int?)CodexHandler("Stop")["timeout"] == 10
+            && CodexHandler("PermissionRequest")["async"] is null && (int?)CodexHandler("PermissionRequest")["timeout"] == AgentHarnesses.WaitingTimeoutSeconds);
         check("Hook settings: a path without spaces needs no call operator in PowerShell", AgentHarnesses.CommandLine(cursor, @"C:\B\brim.exe") == @"C:\B\brim.exe hook cursor");
         check("Hook settings: BrimDeck's hooks are told by brim.exe and \"hook\", and nothing else is",
             AgentHarnesses.Ours(JsonNode.Parse("""{"command":"C:\\B\\brim.exe","args":["hook","claude"]}""")) && AgentHarnesses.Ours(JsonNode.Parse("""{"command":"& 'C:\\B b\\brim.exe' hook cursor"}"""))

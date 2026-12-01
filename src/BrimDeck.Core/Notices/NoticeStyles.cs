@@ -15,8 +15,16 @@ public sealed class NoticeStyle
     public const double DefaultSeconds = 3;
     // The times a level-2 notice may stay, in seconds.
     public static readonly double[] SecondsSteps = [.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    // The level-3 backlights offered next to white and the application's color.
-    public static readonly string[] Swatches = ["#6E9CF0", "#5DC98C", "#F0A35E", "#EF6A6A", "#B58CF0"];
+    // The level-3 backlights offered next to white and the application's color: blue, green, amber, red and violet, of the middle
+    // lightness and softened saturation of the dark theme's state colors.
+    public static readonly string[] Swatches = ["#6FA0F2", "#6CC892", "#EDA067", "#EC7B7B", "#A88DEE"];
+    // The swatches offered before them, which a saved look still names, and the one of the same hue that took each one's place:
+    // the first set, then a lighter set a development build offered for a while.
+    private static readonly Dictionary<string, string> Replaced = new(StringComparer.Ordinal)
+    {
+        ["#6E9CF0"] = "#6FA0F2", ["#5DC98C"] = "#6CC892", ["#F0A35E"] = "#EDA067", ["#EF6A6A"] = "#EC7B7B", ["#B58CF0"] = "#A88DEE",
+        ["#9CB9FF"] = "#6FA0F2", ["#98DBB0"] = "#6CC892", ["#F0B37E"] = "#EDA067", ["#E78284"] = "#EC7B7B", ["#B9A8FF"] = "#A88DEE"
+    };
 
     public double Seconds { get; set; } = DefaultSeconds;
     public bool Liquid { get; set; }
@@ -37,6 +45,7 @@ public sealed class NoticeStyle
         if (!Liquid) Light = true;
         var color = (Color ?? "").Trim();
         Color = color == AppColor ? AppColor : AppPresets.NormalizeColor(color);
+        if (Replaced.TryGetValue(Color, out var replacement)) Color = replacement;
     }
 }
 

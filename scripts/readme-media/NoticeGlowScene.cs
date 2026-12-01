@@ -100,7 +100,7 @@ internal sealed partial class Renderer
                 var window = (Window)Activator.CreateInstance(type, Program.Any, null, [_deck, app], null)!;
                 bool line = style == CompactStyle.Line;
                 var white = Take(window, 2, line ? IslandLiquid.Breath / 2 : .42, NoticeLevel.Glow, new NoticeStyle { Liquid = true }, out var size);
-                var red = Take(window, 2, line ? IslandLiquid.Breath / 2 : .12, NoticeLevel.Persistent, new NoticeStyle { Liquid = false, Color = "#EF6A6A" }, out _);
+                var red = Take(window, 2, line ? IslandLiquid.Breath / 2 : .12, NoticeLevel.Persistent, new NoticeStyle { Liquid = false, Color = "#EC7B7B" }, out _);
                 var rest = Take(window, 2, 5, NoticeLevel.Glow, new NoticeStyle { Liquid = false }, out _);
                 Program.SetField(window, "_item", null);
                 window.Close();

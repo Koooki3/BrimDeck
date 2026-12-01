@@ -102,7 +102,7 @@ public partial class MainWindow
         _agendaStripShown = AgendaStripKey(state); _compactAgenda = null; _compactAgendaKinds = []; _compactAgendaDown = false;
         ScheduleAgendaStrip();
         if (state is not var (content, shown, now)) return null;
-        var built = AgendaStripView.Row(content, shown, now, Settings.AgendaStripEventForm, Settings.AgendaStripTodoForm, level, slot, scale, VisualTreeHelper.GetDpi(this).DpiScaleX, Look, _agendaStripRested);
+        var built = AgendaStripView.Row(content, shown, now, Settings.AgendaStripEventForm, Settings.AgendaStripTodoForm, level, slot, scale, VisualTreeHelper.GetDpi(this).DpiScaleX, Look, _agendaStripRested, inkFade: MarqueeInkFade(compact: true));
         if (built.Marquee is { } marquee)
         {
             if (_agendaStripRested != marquee.Text) _agendaStripRested = null;

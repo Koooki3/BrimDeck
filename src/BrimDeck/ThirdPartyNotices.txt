@@ -1599,10 +1599,12 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-Material Symbols 0.48.3 (Rounded, filled, weight 400: mouse, headphones, stadia_controller, stylus, speaker, mobile, devices_other, bolt)
+Material Symbols 0.48.3 (Rounded, filled, weight 400: mouse, headphones, stadia_controller, stylus, speaker, mobile, devices_other, bolt;
+sunny, bedtime, partly_cloudy_day, partly_cloudy_night, cloud, rainy, thunderstorm, weather_snowy, weather_hail, foggy, mist, air)
 https://github.com/google/material-design-icons
 
-The devices page's and the collapsed row's other device icons and the charging bolt are these icons' paths.
+The devices page's and the collapsed row's other device icons and the charging bolt are these icons' paths. The weather icons
+(WeatherIcons.cs) are the weather symbols' shapes, each colored on its own, some with only part of a symbol's shapes.
 
 Apache License 2.0
 

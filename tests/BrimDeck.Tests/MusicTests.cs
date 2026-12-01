@@ -224,16 +224,16 @@ internal static class MusicTests
             foreach (var (width, height) in new[] { (w, h), (1200.0, 400.0), (440.0, 140.0) })
             {
                 var l = MusicLayout.Calculate(width, height, true, true); var cols = l.Columns(true);
-                double lyricsHeight = cols.CurrentLine + (cols.LyricLines - 1) * l.Metrics.LyricLine;
+                double lyricsHeight = cols.CurrentLine * Math.Max(1, cols.WrapLines) + (cols.Before + cols.After) * l.Metrics.LyricLine;
                 double titles = l.Metrics.TitleLine + (cols.ShowAlbum ? 2 : 1) * l.Metrics.ArtistLine + (cols.EqualizerBelow ? cols.EqualizerGap + l.Metrics.Equalizer : 0);
                 columnsOk &= cols.LyricLines >= 1 && lyricsHeight <= cols.Height + 1e-9 && titles <= cols.Height + 1e-9
                     && cols.InfoWidth + 2 * cols.DividerGap + 1 + cols.LyricsWidth == l.BodyWidth && cols.LyricsWidth > cols.InfoWidth
-                    && Math.Abs(cols.After - cols.Before) <= 1 && (cols.EqualizerBelow ? cols.Before <= cols.After : cols.Before >= cols.After) && cols.CurrentLyric > l.Metrics.Lyric;
+                    && cols.Before == MusicLayout.LinesBefore(cols.Before + cols.After) && cols.CurrentLyric > l.Metrics.Lyric;
             }
         }
         var wideColumns = MusicLayout.Calculate(1200, 400, true, true).Columns(true);
         check("Without the cover the titles take the left column and the lyrics the rest, as many lines as fit around the larger current one",
-            columnsOk && wideColumns.LyricLines > MusicLayout.Calculate(1200, 400, true, true).LyricLines
+            columnsOk && wideColumns.WrapLines >= 2 && wideColumns.Before >= 1 && wideColumns.After >= 2
             && MusicLayout.Calculate(440, 200, true, true).Columns(false) is { InfoWidth: 440 - 40, LyricsWidth: 0, LyricLines: 0 });
         // With the cover, the column layout gives it the room first: above the titles where it can have its share of the height,
         // beside them where it cannot, and shown at every page size, with a lyrics column or without one.
@@ -274,37 +274,50 @@ internal static class MusicTests
         check("Column layout without the cover: at the usual sizes the equalizer is under the titles, with a lyrics column or without one",
             MusicLayout.Calculate(440, 200, true, true).Columns(true).EqualizerBelow && MusicLayout.Calculate(760, 300, true, true).Columns(true).EqualizerBelow
             && MusicLayout.Calculate(440, 200, false, true).Columns(false).EqualizerBelow);
-        // An even count of lyric lines has the current one in the lower half while the equalizer is at the top right (with the
-        // cover), and in the upper half while it is under the titles; an odd count has it in the middle either way.
-        var linesFailures = new List<string>(); var counts = new HashSet<int>();
+        // Current wraps 2–3 rows with only the next line under it (no previous).
+        var linesFailures = new List<string>(); var wraps = new HashSet<int>(); var others = new HashSet<int>();
         for (double height = DeckPages.MinHeight; height <= DeckPages.MaxHeight; height += 4)
             foreach (bool withCover in new[] { true, false })
             {
-                var cols = MusicLayout.Calculate(760, height, true, true).Columns(true, withCover); int lines = cols.LyricLines;
-                if (withCover) counts.Add(lines);
-                int expected = lines % 2 == 1 || cols.EqualizerBelow ? (lines - 1) / 2 : lines / 2;
-                if (cols.Before != expected || cols.Before + 1 + cols.After != lines) linesFailures.Add($"{height} cover={withCover}: {cols.Before} before, {cols.After} after");
+                var cols = MusicLayout.Calculate(760, height, true, true).Columns(true, withCover);
+                wraps.Add(cols.WrapLines);
+                if (cols.Before != MusicLayout.LinesBefore(cols.Before + cols.After)) linesFailures.Add($"{height} cover={withCover}: {cols.Before} before, {cols.After} after");
+                others.Add(cols.Before + cols.After);
+                double slot = cols.CurrentLine * Math.Max(1, cols.WrapLines) + (cols.Before + cols.After) * MusicLayout.Calculate(760, height, true, true).Metrics.LyricLine;
+                if (slot > cols.Height + 1e-9) linesFailures.Add($"{height} cover={withCover}: wrap {cols.WrapLines} overflows {slot} in {cols.Height}");
             }
-        check("Column layout: five lyric lines have the current one third, and six have it fourth beside the cover" + (linesFailures.Count > 0 ? " (" + string.Join("; ", linesFailures.Take(4)) + ")" : ""),
-            linesFailures.Count == 0 && counts.Contains(5) && counts.Contains(6));
-        check("The extra line of an even count goes after the current one, and before it only beside the equalizer at the top right",
-            MusicLayout.LinesBefore(0) == 0 && MusicLayout.LinesBefore(1) == 0 && MusicLayout.LinesBefore(2) == 0 && MusicLayout.LinesBefore(3) == 1
-            && MusicLayout.LinesBefore(4) == 1 && MusicLayout.LinesBefore(2, nearBars: true) == 1 && MusicLayout.LinesBefore(4, nearBars: true) == 2
-            && MusicLayout.LinesBefore(3, nearBars: true) == 1);
+        check("Column layout: the wrapped current line has as many lines around it as fit, more in a taller panel" + (linesFailures.Count > 0 ? " (" + string.Join("; ", linesFailures.Take(4)) + ")" : ""),
+            linesFailures.Count == 0 && wraps.Contains(2) && wraps.IsSubsetOf([1, 2, 3]) && others.Contains(1) && others.Max() >= 4);
+        check("The current lyric stands in the middle, the upper of the two middle lines of an even count: four lines have it second",
+            MusicLayout.LinesBefore(0) == 0 && MusicLayout.LinesBefore(1) == 0 && MusicLayout.LinesBefore(2) == 1 && MusicLayout.LinesBefore(3) == 1
+            && MusicLayout.LinesBefore(4) == 2 && MusicLayout.LinesBefore(5) == 2);
+        // The stacked layout's room under the titles holds the wrapped current line and the lines after it, and no more.
+        var stackedFailures = new List<string>(); var stackedAfters = new HashSet<int>();
+        foreach (double width in new[] { 440.0, 760, 1200 })
+            for (double height = DeckPages.MinHeight; height <= DeckPages.MaxHeight; height += 4)
+            {
+                var l = MusicLayout.Calculate(width, height, true, true); var m = l.Metrics;
+                double room = l.MiddleHeight - m.MiddleGap;
+                var (_, line, wrap) = MusicLayout.CurrentLyricMetrics(m, room, lyrics: true);
+                if (l.LyricOthers > 0 && line * wrap + l.LyricOthers * m.LyricLine > room + 1e-9) stackedFailures.Add($"{width}x{height}: {l.LyricOthers} lines overflow {room}");
+                stackedAfters.Add(l.LyricOthers);
+            }
+        check("Stacked layout: the wrapped current line has the lines around it that fit under the titles" + (stackedFailures.Count > 0 ? " (" + string.Join("; ", stackedFailures.Take(4)) + ")" : ""),
+            stackedFailures.Count == 0 && stackedAfters.Contains(0) && stackedAfters.Max() >= 1);
         // The type grows with the height in rounded steps, so a smaller line height could fit one more line into a slightly
         // shorter panel: dragging it shorter went 3, 2, 3, 2 lines. Each count only falls as the panel gets shorter.
         var rising = new List<string>();
         foreach (double width in new[] { 440.0, 560, 760, 1000, 1200 })
             foreach (bool timelineShown in new[] { true, false })
             {
-                int stacked = int.MaxValue, columnLines = int.MaxValue;
+                int stacked = int.MaxValue, columnLines = int.MaxValue, stackedAfter = int.MaxValue;
                 for (double height = DeckPages.MaxHeight; height >= DeckPages.MinHeight; height -= .5)
                 {
                     var l = MusicLayout.Calculate(width, height, true, timelineShown, lyricsExpected: true);
                     int columnsNow = l.Columns(true).LyricLines;
-                    if (l.LyricLines > stacked || l.LyricRoom != l.LyricLines || columnsNow > columnLines)
-                        rising.Add($"{width}x{height} timeline={timelineShown}: stacked {l.LyricLines} after {stacked}, columns {columnsNow} after {columnLines}");
-                    stacked = l.LyricLines; columnLines = columnsNow;
+                    if (l.LyricLines > stacked || l.LyricRoom != l.LyricLines || columnsNow > columnLines || l.LyricOthers > stackedAfter)
+                        rising.Add($"{width}x{height} timeline={timelineShown}: stacked {l.LyricLines} after {stacked}, columns {columnsNow} after {columnLines}, lines around the current {l.LyricOthers} after {stackedAfter}");
+                    stacked = l.LyricLines; columnLines = columnsNow; stackedAfter = l.LyricOthers;
                 }
             }
         check("Dragging the panel shorter never brings a lyric line back" + (rising.Count > 0 ? " (" + string.Join("; ", rising.Take(3)) + ")" : ""), rising.Count == 0);
@@ -540,31 +553,6 @@ internal static class MusicTests
             carouselFits &= k >= 1 && k <= rings - 1 && allRings - k * step <= span - fade + 1e-9 && fade <= span - l.RingSize + 1e-9;
         }
         check("The rotating rings' fade and glide keep the first and last rings whole at rest", carouselFits);
-
-        // The quota notice: the reset time gives way first, then the name, then the ring; the used text last.
-        var full = CompactAlertLayout.Calculate(300, 1, 60, 70, 40);
-        check("A notice with room shows every part at the default sizes", full.RingWidth == 22 && full.NameWidth == 68 && full.TextWidth == 70 && full.ResetWidth == 48
-            && full.RingSize == 14 && full.FontSize == 11.5 && full.LineHeight == 16 && Math.Abs(full.RingThickness - 2.2) < 1e-9);
-        var longName = CompactAlertLayout.Calculate(300, 1, 120, 70, 0);
-        check("The name keeps its 76 DIP cap", longName.NameWidth == 84 && longName.ResetWidth == 0);
-        var noReset = CompactAlertLayout.Calculate(150, 1, 60, 70, 40);
-        check("The reset time gives way before the name", noReset.ResetWidth == 0 && noReset.NameWidth == 58 && noReset.RingWidth == 22 && noReset.TextWidth == 70);
-        var textOnly = CompactAlertLayout.Calculate(60, 1, 60, 70, 40);
-        check("The name, then the ring give way before the used text", textOnly.NameWidth == 0 && textOnly.RingWidth == 0 && textOnly.TextWidth == 60 && textOnly.Total == 60);
-        var bigAlert = CompactAlertLayout.Calculate(1000, 2, 60, 70, 40);
-        check("A taller notice scales its ring and type", bigAlert.RingSize == 28 && bigAlert.FontSize == 23 && bigAlert.LineHeight == 32 && bigAlert.Gap == 16 && bigAlert.NameWidth == 76);
-        bool alertSane = true;
-        foreach (var w in widths) foreach (var s in scales) foreach (var part in new[] { 0, 30, double.NaN, -4, 1e6 })
-        {
-            var a = CompactAlertLayout.Calculate(w, s, part, part, part);
-            double row = double.IsFinite(w) && w > 0 ? w : 0;
-            alertSane &= new[] { a.RingWidth, a.NameWidth, a.TextWidth, a.ResetWidth, a.RingSize, a.FontSize }.All(v => double.IsFinite(v) && v >= 0) && a.Total <= row + 1e-9;
-        }
-        check("Every notice width and scale gives finite, non-negative regions within the row", alertSane);
-        var shortScroll = CompactAlertLayout.Scroll(24, 5);
-        var longScroll = CompactAlertLayout.Scroll(500, 5);
-        check("A notice longer than its row scrolls at the lyric's pace, or faster to finish with a rest at the end",
-            shortScroll == (1, 2) && longScroll == (1, 4) && CompactAlertLayout.Scroll(double.NaN, 5) == (1, 1) && CompactAlertLayout.Scroll(50, 0) == (0, 0));
 
         // Every size in the row follows the height alone: across widths 0 to 800, for each style and height, the rings, cover,
         // equalizer, clock and type keep one size; only the regions change.

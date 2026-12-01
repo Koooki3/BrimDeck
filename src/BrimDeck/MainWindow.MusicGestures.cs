@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -46,7 +46,7 @@ public partial class MainWindow
         MusicContent.LostMouseCapture += (_, _) => { if (_dragging) EndTrail(); };
     }
 
-    private bool GesturesAllowed => _expanded && !_preview && IsMusicPage && _detailPopup is null && MediaSourceButton.ContextMenu?.IsOpen != true;
+    private bool GesturesAllowed => _expanded && !_preview && IsMusicPage && _detailPopup is null && !ToolbarMenuOpen;
 
     private void BeginMusicDrag(MouseButtonEventArgs e)
     {
@@ -57,7 +57,11 @@ public partial class MainWindow
     private bool OnControl(DependencyObject? node)
     {
         for (; node is not null && !ReferenceEquals(node, MusicContent); node = node is Visual ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node))
+        {
             if (node is ButtonBase or RangeBase or Thumb or TextBoxBase or Hyperlink) return true;
+            // Player / lyrics column split: resizing must not start a music gesture drag.
+            if (ReferenceEquals(node, _musicSplitGrip)) return true;
+        }
         return false;
     }
 

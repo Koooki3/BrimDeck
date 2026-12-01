@@ -12,7 +12,7 @@ namespace BrimDeck;
 // The marks an arriving notice shows that are not its application's icon, the same as the collapsed row's (CompactStacks):
 // a call that rings, a green phone whose ring spreads out, with the time it has rung at the right; a call that has stopped, the
 // phone in the danger color; a coding agent's approval or question, the tool's own icon in the waiting state's ring with its
-// badge, and what it waits for at the right.
+// badge, and what it waits for at the right; a device's notice, the device's battery ring with its icon inside.
 internal sealed partial class IslandNotice
 {
     // Counts a ringing call's time once a second while it shows.
@@ -30,6 +30,9 @@ internal sealed partial class IslandNotice
         var look = PanelLook.Of(_deck);
         double s = _shape.Scale;
         if (notice.Call) return CompactStacks.Call(size, s, look, notice.SourcePresent, Soft.Enabled);
+        // A device's notice (DeviceNotices): the device as the collapsed row draws it, its battery ring with its icon inside.
+        if (notice.Origin == NoticeOrigin.Internal && DeviceIcon.Read(notice.IconRef) is { } device)
+            return new DeviceNoticeMark(device, size, s, new DeviceInks(MonitorThemeColors.For(Settings, look), Settings.DeviceChoices, Settings.DeviceWarningPercent, Settings.DeviceLowPercent, look), look);
         if (AgentAsk(notice) is not var (harness, state)) return null;
         double diameter = CompactStacks.Diameter(s), whole = diameter + 2 * CompactStacks.RingPad(s);
         var icon = Center.Icons.Get(AgentIcons.Ref(harness), out _);

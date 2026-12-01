@@ -8,7 +8,7 @@ internal static class NoticeThemeFitTests
     // Every color the notices page reads from the theme.
     internal static readonly string[] PageKeys =
     [
-        "surface", "textPrimary", "textSecondary", "textTertiary", "accent", "onAccent", "danger", "success", "caution",
+        "surface", "textPrimary", "textSecondary", "textTertiary", "accent", "onAccent", "danger", "success", "caution", "working", "reminder",
         "hairline", "fill", "fillSelected", "hover", "pressed"
     ];
 
@@ -24,15 +24,15 @@ internal static class NoticeThemeFitTests
         {
             var layer = night ? theme.File.Night! : theme.File;
             var written = (layer.Colors ?? []).Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var key in new[] { "success", "caution" }.Concat(night ? [] : PageKeys))
+            foreach (var key in new[] { "success", "caution", "working", "reminder" }.Concat(night ? [] : PageKeys))
                 if (!written.Contains(key)) missing.Add($"{theme.Id}{(night ? " (night)" : "")}.{key}");
         }
         check("Every built-in theme writes the keys the notices page reads, in both looks" + (missing.Count > 0 ? ": " + string.Join(", ", missing) : ""), missing.Count == 0);
         check("Every resolved built-in palette has the page's keys", looks.All(look => PageKeys.All(key => PanelThemes.Resolve(look.Theme, look.Night).Colors.ContainsKey(key))));
-        check("The theme template lists success and caution", PanelThemes.Parse(PanelThemes.Template).Colors is { } template && template.ContainsKey("success") && template.ContainsKey("caution"));
-        check("Success and caution are tokens held to the body-text minimum on the surface and pop-ups",
-            PanelThemes.Tokens.Where(token => token.Key is "success" or "caution").All(token => token.Minimum == PanelThemes.TextContrast && token.Against == PanelThemeBackdrop.SurfaceAndPopup)
-            && PanelThemes.Tokens.Count(token => token.Key is "success" or "caution") == 2);
+        check("The theme template lists success, caution, working and reminder", PanelThemes.Parse(PanelThemes.Template).Colors is { } template && template.ContainsKey("success") && template.ContainsKey("caution") && template.ContainsKey("working") && template.ContainsKey("reminder"));
+        check("Success, caution, working and reminder are tokens held to the body-text minimum on the surface and pop-ups",
+            PanelThemes.Tokens.Where(token => token.Key is "success" or "caution" or "working" or "reminder").All(token => token.Minimum == PanelThemes.TextContrast && token.Against == PanelThemeBackdrop.SurfaceAndPopup)
+            && PanelThemes.Tokens.Count(token => token.Key is "success" or "caution" or "working" or "reminder") == 4);
 
         // What the page draws on its fills, in every built-in theme and look, measured as ThemeCoverageTests measures the panel.
         var failures = new List<string>();

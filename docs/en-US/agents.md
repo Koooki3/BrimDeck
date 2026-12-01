@@ -114,9 +114,11 @@ The approvals and questions of Kimi Code, TRAE and TRAE CN, and the questions of
 - General · Flash or General · Stay: as "Flash" or "Stay" is set in Settings › Notices › General.
 - Its own · Flash or Its own · Stay: its own time, effect, glow color and sound.
 
-In the "Default" style a session's start shows as text only, and a finished turn, an approval and a question flash for 3 seconds with settings of their own, so that they are told apart from apps' notices: a finished turn with a white glow and the sound "Finished", an approval with an orange glow and "Request", a question with a blue glow and "Query". Each tool uses one style, and a tool that was just turned on uses "Default". To make one tool differ from the others, choose "New style", then "Add a tool" beside "Tools using this style"; to put it back on "Default", choose × after its name. A tool turned off or removed is not listed, and uses its style again once it is turned on. When a style is deleted, the tools that used it use "Default" again. While "Default" is the only style, the styles' tabs and the list of tools do not show.
+In the "Default" style a session's start shows as text only, and a finished turn, an approval and a question flash for 3 seconds with settings of their own, so that they are told apart from apps' notices: a finished turn with a green glow and the sound "Finished", an approval with an amber glow and "Request", a question with a blue glow and "Query". Each tool uses one style, and a tool that was just turned on uses "Default". To make one tool differ from the others, choose "New style", then "Add a tool" beside "Tools using this style"; to put it back on "Default", choose × after its name. A tool turned off or removed is not listed, and uses its style again once it is turned on. When a style is deleted, the tools that used it use "Default" again. While "Default" is the only style, the styles' tabs and the list of tools do not show.
 
 The play button at the right of each moment (Send an example) sends the island an example notice of that moment, to see how it looks.
+
+"Restore defaults" at the top right of the page puts the "Default" style back as described above, deletes the styles you made so that every tool uses "Default", and puts every "Island only" item back to "Notice only". Tools that are on stay on.
 
 ## Collapsed row
 

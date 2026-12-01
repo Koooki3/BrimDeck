@@ -38,7 +38,7 @@ public partial class MainWindow
         string cells = string.Join(",", tiles.Select(tile => $"{tile.Item}/{tile.Letter}/{tile.Column}/{tile.Row}/{tile.Columns}/{tile.Rows}"));
         return string.Join("|", "grid", layout, columns, cells, Settings.MonitorPalette,
             Settings.MonitorPalette == MonitorPalette.Custom ? Settings.MonitorCustomColors.Key : "", Loc.Language, Look.Generation,
-            Settings.MonitorTemperatures, Native.BatteryProvider.SystemHasBattery, Settings.MonitorProcessView, Settings.MonitorShowFree,
+            Settings.MonitorTemperatures, Native.BatteryProvider.SystemHasBattery, Settings.MonitorShowFree,
             Settings.CoreDisplay, Settings.CoreMatrixColumns);
     }
 
@@ -57,7 +57,7 @@ public partial class MainWindow
         old?.CloseCard();
         var message = tiles.Count == 0 ? MonitorGridEmptyMessage(layout) : null;
         _monitorView = new MonitorView(tiles, columns, layout, MonitorThemeColors.For(Settings, Look), Settings.MonitorMain, Settings.MonitorSort,
-            Settings.MonitorProcessView, SortProcesses, hold => { if (_app.Monitor is { } sampler) sampler.HoldProcesses = hold; }, SwitchMonitorGpu,
+            SortProcesses, hold => { if (_app.Monitor is { } sampler) sampler.HoldProcesses = hold; }, SwitchMonitorGpu,
             Settings.MonitorTemperatures,
             PowerBlockFor(old is null && MonitorMotion && !Resizing), Settings.CoreDisplay, Settings.MonitorShowFree,
             Settings.CoreMatrixColumns, message);

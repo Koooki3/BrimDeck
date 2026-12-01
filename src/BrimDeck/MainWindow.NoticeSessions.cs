@@ -91,15 +91,16 @@ public partial class MainWindow
         return notice;
     }
 
-    // The list's notices with the sessions among them: none while only unread notices are listed or another family is chosen;
-    // under "Agent" first, the most urgent first; under "全部" by when each last changed. A search finds a session by its name,
-    // its tool and its folder.
+    // The list's notices with the sessions among them: none while another family is chosen, only those with unread notices while
+    // only unread notices are listed (Listed's _sessionsUnread); under "Agent" first, the most urgent first; under "全部" by when
+    // each last changed. A search finds a session by its name, its tool and its folder.
     private List<Notice> WithSessions(List<Notice> heads, NoticeListFilter filter, IReadOnlyList<string> terms, Dictionary<string, AgentSession> sessions)
     {
-        if (sessions.Count == 0 || filter.UnreadOnly || filter.Family is not (NoticeFamily.All or NoticeFamily.Agents)) return heads;
+        if (sessions.Count == 0 || filter.Family is not (NoticeFamily.All or NoticeFamily.Agents)) return heads;
         var listed = new List<(Notice Notice, int Rank, long Time)>();
         foreach (var (key, session) in sessions)
         {
+            if (filter.UnreadOnly && !_sessionsUnread.GetValueOrDefault(key).Listed) continue;
             var notice = SessionNotice(session);
             if (terms.Count > 0 && !NoticeSearch.Matches(notice, terms, filter.CodesHidden)) continue;
             if (!_sessionPlaces.TryGetValue(key, out var place)) _sessionPlaces[key] = place = (SessionRank(session), session.UpdatedAt.UtcTicks);
@@ -132,7 +133,7 @@ public partial class MainWindow
     private static (string Text, string Color) SessionWord(AgentState state) => (AgentStateName(state), state switch
     {
         AgentState.Approval or AgentState.Question => WaitColor,
-        AgentState.Working => UI.Accent,
+        AgentState.Working => WorkColor,
         AgentState.Done => CallColor,
         _ => UI.Tertiary
     });
@@ -350,7 +351,7 @@ public partial class MainWindow
         (string Text, string Color, int Count)[] groups =
         [
             (Loc.T("待处理", "waiting"), WaitColor, all.Count(s => SessionRank(s) == 0)),
-            (AgentStateName(AgentState.Working), UI.Accent, all.Count(s => SessionRank(s) == 1)),
+            (AgentStateName(AgentState.Working), WorkColor, all.Count(s => SessionRank(s) == 1)),
             (AgentStateName(AgentState.Done), CallColor, all.Count(s => SessionRank(s) == 2)),
             (AgentStateName(AgentState.Idle), UI.Tertiary, all.Count(s => SessionRank(s) == 3))
         ];
