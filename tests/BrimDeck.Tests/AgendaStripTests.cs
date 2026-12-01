@@ -178,19 +178,19 @@ static class AgendaStripTests
     private static void Settings(Action<string, bool> check)
     {
         var defaults = new DeckSettings();
-        check("Planner settings: the part is on for the notch and the capsule, Auto, every kind, the event with its title, the to-dos as a number",
-            defaults.NotchAgenda && defaults.CapsuleAgenda && defaults.AgendaStripMode == AgendaStripMode.Auto && defaults.AgendaStripEvents && defaults.AgendaStripTodos && defaults.AgendaStripNote
+        check("Planner settings: the part is off for the notch and the capsule, Auto, every kind, the event with its title, the to-dos as a number",
+            !defaults.NotchAgenda && !defaults.CapsuleAgenda && defaults.AgendaStripMode == AgendaStripMode.Auto && defaults.AgendaStripEvents && defaults.AgendaStripTodos && defaults.AgendaStripNote
             && defaults.AgendaStripEventForm == AgendaStripEventForm.Title && defaults.AgendaStripTodoForm == AgendaStripTodoForm.Count);
         check("Planner settings: by default everything is as it was before there were settings",
             defaults.AgendaWeekStart == AgendaWeekStart.Monday && defaults.AgendaEventMinutes == 60 && defaults.AgendaRemindTimed == AgendaReminders.DefaultTimed
             && defaults.AgendaRemindAllDay == AgendaReminders.DefaultAllDay && defaults.AgendaRemind(false) == 15 && defaults.AgendaRemind(true) == -9 * 60
             && defaults.AgendaSnoozeMinutes == 5 && defaults.AgendaLeftTodos == AgendaLeftTodos.Ask && defaults.AgendaDoneTodos == AgendaDoneTodos.Stay && defaults.AgendaFromNotices);
-        check("Planner part: shown for the notch and the capsule, never for the line", defaults.ShowsAgenda(CompactStyle.Notch) && defaults.ShowsAgenda(CompactStyle.Capsule) && !defaults.ShowsAgenda(CompactStyle.Line));
+        check("Planner part: shown for the notch and the capsule, never for the line", new DeckSettings { NotchAgenda = true }.ShowsAgenda(CompactStyle.Notch) && new DeckSettings { CapsuleAgenda = true }.ShowsAgenda(CompactStyle.Capsule) && !new DeckSettings { NotchAgenda = true, CapsuleAgenda = true }.ShowsAgenda(CompactStyle.Line));
         check("Planner part: hides with the planner page, with its own switch, and with every kind switched off",
-            !new DeckSettings { AgendaPage = false }.ShowsAgenda(CompactStyle.Notch) && !new DeckSettings { NotchAgenda = false }.ShowsAgenda(CompactStyle.Notch)
-            && new DeckSettings { NotchAgenda = false }.ShowsAgenda(CompactStyle.Capsule)
-            && !new DeckSettings { AgendaStripEvents = false, AgendaStripTodos = false, AgendaStripNote = false }.ShowsAgenda(CompactStyle.Capsule)
-            && new DeckSettings { AgendaStripEvents = false, AgendaStripTodos = false }.ShowsAgenda(CompactStyle.Capsule));
+            !new DeckSettings { AgendaPage = false, NotchAgenda = true }.ShowsAgenda(CompactStyle.Notch) && !new DeckSettings { NotchAgenda = false }.ShowsAgenda(CompactStyle.Notch)
+            && new DeckSettings { NotchAgenda = false, CapsuleAgenda = true }.ShowsAgenda(CompactStyle.Capsule)
+            && !new DeckSettings { CapsuleAgenda = true, AgendaStripEvents = false, AgendaStripTodos = false, AgendaStripNote = false }.ShowsAgenda(CompactStyle.Capsule)
+            && new DeckSettings { CapsuleAgenda = true, AgendaStripEvents = false, AgendaStripTodos = false }.ShowsAgenda(CompactStyle.Capsule));
         var odd = new DeckSettings
         {
             AgendaStripMode = (AgendaStripMode)9, AgendaStripEventForm = (AgendaStripEventForm)9, AgendaStripTodoForm = (AgendaStripTodoForm)9, AgendaWeekStart = (AgendaWeekStart)9,
@@ -206,25 +206,25 @@ static class AgendaStripTests
         check("Planner settings: the offered choices stay", kept.AgendaEventMinutes == 90 && kept.AgendaSnoozeMinutes == 30 && kept.AgendaRemindTimed == 60 && kept.AgendaRemindAllDay == 900);
         var saved = new DeckSettings
         {
-            CapsuleAgenda = false, AgendaStripMode = AgendaStripMode.All, AgendaStripNote = false, AgendaStripEventForm = AgendaStripEventForm.Time, AgendaStripTodoForm = AgendaStripTodoForm.Text,
+            NotchAgenda = false, CapsuleAgenda = true, AgendaStripMode = AgendaStripMode.All, AgendaStripNote = false, AgendaStripEventForm = AgendaStripEventForm.Time, AgendaStripTodoForm = AgendaStripTodoForm.Text,
             AgendaWeekStart = AgendaWeekStart.Sunday, AgendaEventMinutes = 30, AgendaRemindTimed = null, AgendaRemindAllDay = 900, AgendaSnoozeMinutes = 15,
             AgendaLeftTodos = AgendaLeftTodos.Move, AgendaDoneTodos = AgendaDoneTodos.Hidden, AgendaFromNotices = false
         };
         var back = SettingsMigrations.Read(JsonSerializer.Serialize(saved));
-        bool Same(DeckSettings read) => !read.CapsuleAgenda && read.NotchAgenda && read.AgendaStripMode == AgendaStripMode.All && !read.AgendaStripNote && read.AgendaStripEvents
+        bool Same(DeckSettings read) => read.CapsuleAgenda && !read.NotchAgenda && read.AgendaStripMode == AgendaStripMode.All && !read.AgendaStripNote && read.AgendaStripEvents
             && read.AgendaStripEventForm == AgendaStripEventForm.Time && read.AgendaStripTodoForm == AgendaStripTodoForm.Text && read.AgendaWeekStart == AgendaWeekStart.Sunday
             && read.AgendaEventMinutes == 30 && read.AgendaRemindTimed is null && read.AgendaRemindAllDay == 900 && read.AgendaSnoozeMinutes == 15
             && read.AgendaLeftTodos == AgendaLeftTodos.Move && read.AgendaDoneTodos == AgendaDoneTodos.Hidden && !read.AgendaFromNotices;
         check("Planner settings: survive saving and copying, \"no reminder\" among them", Same(back) && Same(back.Copy()));
         var older = SettingsMigrations.Read("""{"AppVersion":"1.3.0","NotchOrder":[4,0,3,1,2]}""");
         check("Planner settings: a file from before them has the defaults, and the part after the others",
-            older.NotchAgenda && older.AgendaRemindTimed == 15 && older.AgendaEventMinutes == 60 && older.NotchOrder[^2] == CompactPart.Agenda && older.NotchOrder[^1] == CompactPart.Weather && older.NotchOrder[0] == CompactPart.Clock);
+            !older.NotchAgenda && !older.CapsuleAgenda && older.AgendaRemindTimed == 15 && older.AgendaEventMinutes == 60 && older.NotchOrder[^2] == CompactPart.Agenda && older.NotchOrder[^1] == CompactPart.Weather && older.NotchOrder[0] == CompactPart.Clock);
         check("Planner settings: what the part shows and the planner's habits are shared by every profile; the part's switches are a profile's",
             !Profiles.IsProfileKey(nameof(DeckSettings.AgendaStripMode)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaStripNote)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaWeekStart))
             && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaRemindTimed)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaFromNotices))
             && Profiles.IsProfileKey(nameof(DeckSettings.NotchAgenda)) && Profiles.IsProfileKey(nameof(DeckSettings.CapsuleAgenda)) && Profiles.IsProfileKey(nameof(DeckSettings.AgendaPage)));
-        check("Planner part: number 9, before the equalizer and the clock by default",
-            (int)CompactPart.Agenda == 9 && CompactParts.Default[^3] == CompactPart.Agenda && CompactParts.Default[^4] == CompactPart.Notices
+        check("Planner part: number 9, before the weather, the equalizer and the clock by default",
+            (int)CompactPart.Agenda == 9 && CompactParts.Default[^4] == CompactPart.Agenda && CompactParts.Default[^5] == CompactPart.Notices
             && CompactParts.Normalize([CompactPart.Agenda, CompactPart.Rings])[0] == CompactPart.Agenda);
     }
 

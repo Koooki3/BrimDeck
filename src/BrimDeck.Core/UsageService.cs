@@ -404,6 +404,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             if (id == ProviderId.Kimi) _kimi.Read(snapshot, _locations.KimiHome, start, now);
             if (id == ProviderId.OpenCode) OpenCodeUsage.Read(snapshot, desktop, _locations.OpenCodeDatabase, start, now);
             if (id == ProviderId.MiMo) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now);
+            if (id == ProviderId.Hermes) HermesUsage.Read(snapshot, desktop, _locations.HermesRoot, start, now);
             if (id is ProviderId.Qoder or ProviderId.QoderCn)
                 QoderUsage.ReadTokens(snapshot, desktop, _locations.Roaming, id == ProviderId.QoderCn ? _locations.QoderCnHome : _locations.QoderHome, QoderUsage.For(id), start, now,
                     (QoderSwitch ?? QoderUsage.UserSwitch)(QoderUsage.For(id)));
@@ -432,6 +433,11 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                     snapshot.UsageNote += Loc.T(" · 费用取自 Pi 记录，非订阅账单", " · Costs recorded by Pi, not subscription charges");
                     snapshot.StatusLabel = Loc.T("仅本地统计", "Local usage only");
                     snapshot.Status = Loc.T("Pi 仅统计本机会话的 Token 与费用，无在线额度", "Pi tracks local session tokens and costs; no online quota.");
+                    break;
+                case ProviderId.Hermes:
+                    snapshot.UsageNote += Loc.T(" · 跨天会话的用量计入最后使用的那一天", " · A session used across days counts on its last day");
+                    snapshot.StatusLabel = Loc.T("仅本地统计", "Local usage only");
+                    snapshot.Status = Loc.T("Hermes 仅统计本机会话的 Token 与费用，无在线额度", "Hermes tracks local session tokens and costs; no online quota.");
                     break;
                 case ProviderId.Codex:
                 {

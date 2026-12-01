@@ -930,7 +930,7 @@ internal sealed class AgendaRemindField : ContentControl
     }
 
     // The bell: in the accent while there is a reminder.
-    private Viewbox Bell(bool on) => AgendaDraw.CentredIcon(BellIcon, 12, on ? _look.Accent : _look.Secondary);
+    private Viewbox Bell(bool on) => AgendaDraw.CentredIcon(BellIcon, 12, on ? _look.Reminder : _look.Secondary);
 
     // The reminder, null for none. Setting it shows the choices (or the custom amount for one that is not among them).
     public int? Remind
@@ -961,7 +961,7 @@ internal sealed class AgendaRemindField : ContentControl
 
     private void Show()
     {
-        _bell.Stroke = UI.Brush(_remind is not null ? _look.Accent : _look.Secondary);
+        _bell.Stroke = UI.Brush(_remind is not null ? _look.Reminder : _look.Secondary);
         _label.Text.Text = AgendaReminders.Text(_remind, _allDay);
         _label.InvalidateMeasure(); _label.InvalidateArrange();
         if (_customMode)

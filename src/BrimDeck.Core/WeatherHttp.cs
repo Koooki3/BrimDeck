@@ -31,12 +31,17 @@ public static class RequestGate
     {
         [ChinaDailySupplement.Id] = 600,
         ["openmeteo"] = 1200,
+        ["hefeng"] = 1500,
+        // 小米天气与中国天气网的格点实况：不是公开接口，额度没有说明；后台最多每 10 分钟一次，这里只防跑飞。
+        [XiaomiSource.Id] = 1000,
+        [WeatherCnGrid.Id] = 600,
         // 地名搜索与天气取数分通道：冷却互不牵连，额度单独配置，不落到默认 500 次且无月上限的策略。
         [HeFengSource.GeoId] = 500
     };
     private static readonly Dictionary<string, int> MonthlyLimit = new(StringComparer.Ordinal)
     {
-        [HeFengSource.GeoId] = 10000
+        [HeFengSource.GeoId] = 10000,
+        ["hefeng"] = 50000
     };
     private static readonly object Sync = new();
     private static bool _dirty;
@@ -45,7 +50,7 @@ public static class RequestGate
     private static int _flushFailures;
 
     // generation 与准入在同一临界区取出，避免两步之间别处递增代次让本次响应带着过期代次放行。
-    public static bool TryEnter(string source, WeatherSettings? limits, out int generation)
+    public static bool TryEnter(string source, out int generation)
     {
         lock (Sync)
         {
@@ -57,8 +62,8 @@ public static class RequestGate
             if (state.Day.Year != today.Year || state.Day.Month != today.Month) state.MonthCount = 0;
             if (state.Day != today) { state.Day = today; state.Count = 0; }
             if (state.Until > clock) return false;
-            int daily = source == "hefeng" ? limits?.HeFengDailyLimit ?? 1500 : DailyLimit.GetValueOrDefault(source, 500);
-            int monthly = source == "hefeng" ? limits?.HeFengMonthlyLimit ?? 50000 : MonthlyLimit.GetValueOrDefault(source, 0);
+            int daily = DailyLimit.GetValueOrDefault(source, 500);
+            int monthly = MonthlyLimit.GetValueOrDefault(source, 0);
             if ((daily > 0 && state.Count >= daily) || (monthly > 0 && state.MonthCount >= monthly)) return false;
             state.Count++;
             state.MonthCount++;
@@ -238,10 +243,10 @@ public static class WeatherHttp
         }
     }
 
-    public static async Task<HttpResult> GetAsync(string source, string url, CancellationToken token, Action<HttpRequestMessage>? decorate = null, int seconds = 20, WeatherSettings? limits = null)
+    public static async Task<HttpResult> GetAsync(string source, string url, CancellationToken token, Action<HttpRequestMessage>? decorate = null, int seconds = 20)
     {
         token.ThrowIfCancellationRequested();
-        if (!RequestGate.TryEnter(source, limits, out int generation)) return new(null, 0);   // 代次与准入同一临界区，响应回来据此决定能否更新退避
+        if (!RequestGate.TryEnter(source, out int generation)) return new(null, 0);   // 代次与准入同一临界区，响应回来据此决定能否更新退避
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         cts.CancelAfter(TimeSpan.FromSeconds(seconds));
         try

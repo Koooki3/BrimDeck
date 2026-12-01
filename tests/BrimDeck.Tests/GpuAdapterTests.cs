@@ -17,6 +17,9 @@ internal static class GpuAdapterTests
 
     private static void Parsing(Action<string, bool> check)
     {
+        check("GPU PID: from an engine instance", GpuReadings.Pid("pid_11904_luid_0x00000000_0x0001795E_phys_0_eng_0_engtype_3D") == 11904);
+        check("GPU PID: none without a process", GpuReadings.Pid("luid_0x00000000_0x0000C5E2_phys_0") is null && GpuReadings.Pid("_Total") is null
+            && GpuReadings.Pid("pid_x_luid_0x0") is null);
         check("GPU LUID: from an engine instance", GpuReadings.Luid("pid_11904_luid_0x00000000_0x0001795E_phys_0_eng_0_engtype_3D") == Nvidia);
         check("GPU LUID: from an adapter memory instance", GpuReadings.Luid("luid_0x00000000_0x0000C5E2_phys_0") == Intel);
         check("GPU LUID: the high part comes first", GpuReadings.Luid("luid_0x00000001_0x00000002_phys_0") == (1UL << 32 | 2));
@@ -61,8 +64,23 @@ internal static class GpuAdapterTests
         check("GPU totals: each adapter on its own, processes summed", totals[Nvidia].Engines["3D"] == 30 && totals[Intel].Engines["3D"] == 55 && totals.Count == 4);
         check("GPU totals: an adapter's usage is its busiest engine type", totals[Nvidia].Usage == 40 && totals[Intel].Usage == 55);
         check("GPU totals: memory per adapter, unlisted is unknown", totals[Nvidia].Dedicated == 1_180_934_144 && totals[Intel].Shared == 600_000_000 && totals[Warp].Shared is null);
+        var usage = counters.ProcessUsage!;
+        check("GPU process usage: each process's busiest engine (Task Manager)", usage.Of(100) == 40 && usage.Of(200) == 15
+            && usage.Of(300) == 90 && usage.Of(400) == 70 && usage.Of(999) == 0);
+        // 100 and 200 share the NVIDIA 3D engine (15 + 15) and 100 also decodes video at 40: the busiest engine is 40, not 40 + 15.
+        check("GPU process usage: an app's processes are summed per engine, then the busiest kept", usage.Of([100, 200]) == 40);
+        // 300 is at 55 on the Intel adapter and 90 on another: the adapters are not added up.
+        check("GPU process usage: engines of other adapters are not added up", usage.Of([300]) == 90 && usage.Of([100, 300]) == 90);
+        check("GPU process usage: none listed is 0", usage.Of([998, 999]) == 0 && GpuProcessUsage.None.Of(1) == 0);
+        check("GPU process usage: one process listed twice on an engine is summed",
+            new GpuProcessUsage([(1, 0, 10), (1, 0, 5), (1, 1, 12), (2, 0, 30)]).Of(1) == 15
+            && new GpuProcessUsage([(1, 0, 10), (1, 0, 5), (1, 1, 12), (2, 0, 30)]).Of([1, 2]) == 45);
+        counters.ForgetProcessUsage();
+        check("GPU process usage: a failed or closed reading drops the last shares", counters.ProcessUsage is null);
         var again = Counters(counters, nvidia3D: 80);
         check("GPU totals: a new reading starts from nothing", again[Nvidia].Engines["3D"] == 80 && again[Nvidia].Usage == 80);
+        check("GPU process usage: a new reading fills the shares again", counters.ProcessUsage!.Of(100) == 40 && counters.ProcessUsage.Of(200) == 40
+            && counters.ProcessUsage.Of([100, 200]) == 80);
         var copies = counters.Sum([("pid_1_luid_0x00000000_0x0001795E_phys_0_eng_3_engtype_Copy", 35), ("pid_2_luid_0x00000000_0x0001795E_phys_0_eng_3_engtype_Copy", 25),
             ("pid_1_luid_0x00000000_0x0001795E_phys_0_eng_4_engtype_Copy", 50), ("pid_1_luid_0x00000000_0x0001795E_phys_1_eng_3_engtype_Copy", 20)], [], []);
         check("GPU totals: engines of one type are read apart, the busiest kept (Task Manager)", copies[Nvidia].Engines["Copy"] == 60 && copies[Nvidia].Usage == 60);
@@ -104,6 +122,9 @@ internal static class GpuAdapterTests
         check("GPU driver: rates from growing counters", GpuDriverReadings.Rate(10, 100, 10.5, 101) == .5 && GpuDriverReadings.Rate(10, 100, 9, 101) is null
             && GpuDriverReadings.Rate(10, 100, 11, 100) is null);
         check("GPU driver: the bus of a location", GpuDriverReadings.Bus("1:0.0") == 1 && GpuDriverReadings.Bus("10:2.1") == 10 && GpuDriverReadings.Bus(null) is null && GpuDriverReadings.Bus("x") is null);
+        check("GPU driver: board power is applied only when it is wanted; usage and temperature stay",
+            GpuDriverReadings.Apply(discrete, 31, 42.5, 61, power: false) is { DriverWatts: null, Usage: .31, DriverTemperature: 61 }
+            && GpuDriverReadings.Apply(discrete, 31, 42.5, 61, power: true).DriverWatts == 42.5);
 
         var gate = new GpuDriverGate();
         var idle = discrete with { EngineUsage = 0 };

@@ -19,6 +19,7 @@ The same tool can appear in several columns. It is read only once, and totals ar
 | DeepSeek Harness | ✓ | ✓ | Sign in to a DeepSeek account in the DeepSeek Harness desktop app or local web app, or save an API key there |
 | Kimi Code | ✓ | ✓ | Sign in to Kimi Code (CLI, desktop app or VS Code extension) on this PC |
 | Pi | | ✓ | Use Pi Coding Agent on this PC (reads session token and cost statistics) |
+| Hermes | | ✓ | Use Hermes Agent on this PC (reads session token and cost statistics) |
 | OpenCode | ✓ | ✓ | Quota: sign in to OpenCode Console in OpenCode (CLI or desktop app) on this PC, with an OpenCode Go plan on the workspace. Usage only needs OpenCode to be used on this PC |
 | Command Code | ✓ | ✓ | Sign in to Command Code (CLI or desktop app) on this PC |
 | WorkBuddy | ✓ | ✓ | Quota: sign in on the WorkBuddy website in the browser from settings. Usage only needs the WorkBuddy China edition desktop app to be used on this PC |
@@ -109,6 +110,15 @@ Reads local session usage and cost statistics from Pi Coding Agent (`~/.pi/agent
 - **Usage app**: select Pi under "Usage app" and pair it with an existing quota source. Pi is not offered under "Quota source". No Pi sign-in, third-party subscription quota or Pi account switching is read or provided.
 - **Tokens and cost**: reads session records from `~/.pi/agent/sessions` and counts token usage and Pi-recorded costs for Today and Week, not subscription charges.
 - **Session path**: `PI_CODING_AGENT_SESSION_DIR` takes precedence; otherwise reads `sessions` under `PI_CODING_AGENT_DIR`, or the default directory when neither is set. Pi-specific resolution supports `~`, `~/...`, relative paths and local `file://` URLs; Windows also supports `~\...` and Git Bash/MSYS/Cygwin/WSL drive paths. Relative paths use the BrimDeck process working directory, which may differ from Pi running in another terminal. Only the selected directory is read; other Pi profiles are not automatically scanned.
+
+## Hermes
+
+Reads local session usage and cost statistics from Hermes Agent (Nous Research), covering both its CLI and its desktop app.
+
+- **Usage app**: select Hermes under "Usage app" and pair it with an existing quota source. Hermes is not offered under "Quota source": it has no account quota to read, and its sign-in is not read.
+- **Location**: the default profile's records are in `%LOCALAPPDATA%\hermes\state.db` and other profiles' in `%LOCALAPPDATA%\hermes\profiles\<name>\state.db`; all of them are counted together, except deleted profiles. When `HERMES_HOME` is set, the folder it names is read the way Hermes uses it. The databases are opened read-only and can be read while Hermes runs.
+- **Days**: Hermes keeps only each session's total usage on each model and when it was last used, not a record of each request. All of a session's usage therefore counts on the day it was last used; when a session continues across days, Today includes the usage of the earlier days.
+- **Cost**: the actual cost when Hermes recorded one, otherwise Hermes's own estimate; usage included in a subscription or free costs 0. Models Hermes has no price for are estimated from BrimDeck's price list, and models missing from it too count tokens only. Model names are shown as Hermes records them.
 
 ## OpenCode
 

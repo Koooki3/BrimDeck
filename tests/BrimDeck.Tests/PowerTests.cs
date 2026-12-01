@@ -45,6 +45,16 @@ static class PowerTests
         // A whole-system meter wins over everything and is a measurement.
         var metered = PowerResolver.Resolve(new PowerInputs { SystemMeter = W(95.5), BatteryDischarge = W(30), Cpu = W(40) });
         check("Power: a system meter is measured and comes first", metered.TryGet(out var m) && m.Watts == 95.5 && !m.Estimated && m.Source == PowerSource.SystemMeter);
+        // A meter below the processor plus the discrete GPU board is incomplete (PSYS / ACPI without the GPU rail): use the parts.
+        var underGpu = PowerResolver.Resolve(new PowerInputs { SystemMeter = W(53), Cpu = W(12), Gpus = [new GpuPowerInput("NVIDIA GeForce RTX 4060 Ti", W(159.6))] });
+        check("Power: a system meter below the CPU plus GPU board falls back to the component sum",
+            underGpu.TryGet(out var ug) && ug.Estimated && ug.Source == PowerSource.Components && Math.Abs(ug.Watts - 171.6) < 1e-9);
+        // Mid load: the GPU alone (50 W) is under the meter (60 W), but CPU + GPU (65 W) is not.
+        var midLoad = PowerResolver.Resolve(new PowerInputs { SystemMeter = W(60), Cpu = W(15), Gpus = [new GpuPowerInput("GPU", W(50))] });
+        check("Power: a system meter below the CPU plus GPU mid-load also falls back to the component sum",
+            midLoad.TryGet(out var mid) && mid.Estimated && mid.Source == PowerSource.Components && Math.Abs(mid.Watts - 65) < 1e-9);
+        check("Power: a system meter still wins when it covers the CPU plus GPU board",
+            PowerResolver.Resolve(new PowerInputs { SystemMeter = W(220), Cpu = W(15), Gpus = [new GpuPowerInput("GPU", W(160))] }).OrDefault is { Source: PowerSource.SystemMeter, Watts: 220 });
 
         // On battery the discharge is the whole machine, measured, with the parts kept for the breakdown.
         var discharging = PowerResolver.Resolve(new PowerInputs { BatteryDischarge = W(23.4), Cpu = W(9.1) });

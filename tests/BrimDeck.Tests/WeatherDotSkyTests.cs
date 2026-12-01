@@ -150,11 +150,11 @@ internal static class WeatherDotSkyTests
         var preservedClassic = DeckPages.Size(ds, DeckPage.Weather);
         ds.WeatherDotWidth = 9999; ds.WeatherDotHeight = 10;
         ds.Normalize();
-        check("DotSky: Weather page keeps independent Classic (660x360) and DotMatrix (650x250) dimensions and clamps",
-            classicSize == (660, 360)
+        check("DotSky: Weather page keeps independent Classic (760x350) and DotMatrix (650x250) dimensions and clamps",
+            classicSize == (760, 350)
             && dotSize == (650, 250)
             && updatedDot == (700, 240)
-            && preservedClassic == (660, 360)
+            && preservedClassic == (760, 350)
             && ds.WeatherDotWidth == 1200 && ds.WeatherDotHeight == 140);
 
         // 9. Every built-in theme resolves valid colors, motion pace, and surface luminance (day & night)

@@ -37,8 +37,8 @@ static class WeatherCacheTests
                 var firstForecast = await WeatherAggregator.FetchAsync(city, new(), source.Info.Id, CancellationToken.None);
                 var moved = city with { Latitude = 30.50001 };
                 var saved = WeatherHourHistory.Read(WeatherHourHistory.Key(moved, source.Info.Id));
-                check("Hourly history persists all 48 forecast points behind the 24-column view",
-                    firstForecast.Hours.Length == 24 && saved.Count == 48);
+                check("Hourly history persists all 48 forecast points, and the snapshot keeps the 48 hours the source gives",
+                    firstForecast.Hours.Length == 48 && saved.Count == 48);
                 source.Hours = source.Hours.Skip(1).ToList();
                 var refreshed = await WeatherAggregator.FetchAsync(moved, new(), source.Info.Id, CancellationToken.None);
                 check("Relocating the same district recovers the missing first hour from disk",
@@ -137,5 +137,9 @@ static class WeatherCacheTests
             try { if (Directory.Exists(root)) Directory.Delete(root, true); }
             catch { }
         }
+        // 海外地点的分钟降水与美国预警（WeatherAbroadTests.cs）随天气缓存的测试一起运行。
+        await WeatherAbroadTests.Run(check);
+        // 小米天气、中国天气网格点实况与“自动”按地点选来源（WeatherXiaomiTests.cs）。
+        await WeatherXiaomiTests.Run(check);
     }
 }

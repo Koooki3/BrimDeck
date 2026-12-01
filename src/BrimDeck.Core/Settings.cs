@@ -70,7 +70,7 @@ public sealed record IgnoredMediaApp(string AppId = "", string Name = "", string
 // VolcengineArk and BytePlusArk read Coding Plan, Agent Plan (personal, team and enterprise seats) and account balance with an AccessKey ID and Secret Access Key entered by hand, or with an OAuth device sign-in from settings (VolcengineArkUsage).
 // Statistics sources are saved as numbers. 8 and 9 were a short-lived split of Claude and are retired:
 // SettingsMigrations maps them back to Claude, and later members keep their saved numbers.
-public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42 }
+public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42, Hermes = 43 }
 public enum SettingsTheme { System, Light, Dark }
 // Pages are saved as numbers, so new members go at the end; their order in the page switch is DeckSettings.PageOrder.
 public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda, Weather, Activity }
@@ -144,102 +144,60 @@ public sealed record City(string Name, double Latitude, double Longitude, string
 // Weather domains requested by the aggregator.
 public enum WeatherDomain { Current, Hourly, Daily, Minutely, Warning, Indices, Air, History }
 
-public enum WeatherMetric { Wind, Feels, Humidity, Gust, DewPoint, Celestial, Precip, Pressure, Aqi, Cloud, Visibility, Uv, Temp }
-// QWeather lifestyle index IDs are also stored in settings.json.
-public enum LifestyleIndex
-{
-    Sport = 1, CarWash = 2, Clothing = 3, Fishing = 4, Ultraviolet = 5, Travel = 6,
-    Pollen = 7, Comfort = 8, ColdRisk = 9, AirDispersion = 10, AirConditioning = 11,
-    Sunglasses = 12, Makeup = 13, DryingClothes = 14, Traffic = 15, SunProtection = 16
-}
-public sealed record LifestyleSlot(LifestyleIndex Type, bool Visible = true);
-public sealed record WeatherChip(WeatherMetric Metric, bool Visible = true);
+// Which of the right column's three views the weather page shows; the last one chosen is kept.
+public enum WeatherPane { Hours, Days, Details }
+// The temperature unit of the weather page and the collapsed part. Fahrenheit also shows pressure in inHg and distances in miles.
+public enum TemperatureUnit { Celsius, Fahrenheit }
+// How wind speed is written: the Beaufort scale ("东北 3 级"), or a speed.
+public enum WindUnit { Scale, Kmh, Ms, Mph }
 
 // Expanded weather page visual style. Stored as int so new styles append at the end.
 public enum WeatherViewStyle { Standard = 0, DotMatrix = 1 }
 
-// Per-city source choices and QWeather credentials.
+// The weather settings (the settings page "天气"): the source, the units, the collapsed part and the two alerts.
+// Source: "auto" (by the place: Xiaomi Weather in China, else Open-Meteo), or "hefeng". Open-Meteo is no longer offered on its
+// own; a file that chose it is read as "auto".
 public sealed class WeatherSettings
 {
-    private static readonly WeatherMetric[] ChipMetrics = Enum.GetValues<WeatherMetric>().Where(metric => metric != WeatherMetric.Temp).ToArray();
-    private static readonly LifestyleIndex[] DefaultIndices =
-    [
-        LifestyleIndex.Clothing, LifestyleIndex.CarWash, LifestyleIndex.Ultraviolet, LifestyleIndex.Sport,
-        LifestyleIndex.ColdRisk, LifestyleIndex.AirDispersion, LifestyleIndex.Fishing, LifestyleIndex.Travel,
-        LifestyleIndex.Pollen, LifestyleIndex.Comfort, LifestyleIndex.AirConditioning, LifestyleIndex.Sunglasses,
-        LifestyleIndex.Makeup, LifestyleIndex.DryingClothes, LifestyleIndex.Traffic, LifestyleIndex.SunProtection
-    ];
-    public List<LifestyleSlot> LifestyleIndices { get; set; } = DefaultIndices.Select(type => new LifestyleSlot(type)).ToList();
-    public List<WeatherChip> Chips { get; set; } = ChipMetrics.Select(metric => new WeatherChip(metric)).ToList();
-    public Dictionary<string, string> CitySources { get; set; } = [];
-    public HashSet<string> MutedWarningCities { get; set; } = [];
-    public bool WarningsEnabled(City? city) => !MutedWarningCities.Contains(city?.StorageKey() ?? "auto");
-    public string SourceFor(City? city) => CitySources.GetValueOrDefault(city?.StorageKey() ?? "auto") ?? (HeFengKeyConfigured && HeFengHost.Trim().Length > 0 ? "hefeng" : "openmeteo");
-    public int HeFengDailyLimit { get; set; } = 1500;
-    public int HeFengMonthlyLimit { get; set; } = 50000;
-    // 「Key 是否已配置」只有一个来源：密钥存储本身。原来它是一个持久化布尔值，密钥另存 DPAPI，
-    // 两者一旦不同步（导入旧设置、恢复备份、档案接管、旧版本残留）就会矛盾：设置页手动测试能连通，
-    // 正式取数却因为这里为假把和风整个跳过，界面空白且没有任何提示。改成只读派生，无从失同步。
+    public const string AutoSource = "auto";
+    public string Source { get; set; } = AutoSource;
+    // Whether the current location is offered in the city menu and shown when no saved city is chosen.
+    public bool UseLocation { get; set; } = true;
+    // The first-use hint (location estimated from the network address) was answered; it does not show again.
+    public bool LocationChosen { get; set; }
+    public TemperatureUnit Temperature { get; set; }
+    public WindUnit Wind { get; set; }
+    public WeatherPane Pane { get; set; }
+    public bool Warnings { get; set; } = true;
+    public bool RainAlerts { get; set; } = true;
+    // The collapsed part: the icon and the temperature always; the place (its last level) and the condition when switched on;
+    // the temperature as measured or as it feels.
+    public bool CompactCity { get; set; }
+    public bool CompactCondition { get; set; }
+    public bool CompactFeelsLike { get; set; }
+    // 「Key 是否已配置」只有一个来源：密钥存储本身，不另存布尔值，避免两者失同步。
     [JsonIgnore]
     public bool HeFengKeyConfigured => WeatherSecrets.HasKey;
     public string HeFengHost { get; set; } = "";
     public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
     public bool DotSkyAnimate { get; set; } = true;
-    public bool CompactCity { get; set; }
     public bool CompactGlyph { get; set; } = true;
     public bool CompactDotGlyph { get; set; }
-    public bool CompactCondition { get; set; }
     public bool CompactTemperature { get; set; } = true;
-    public bool CompactFeelsLike { get; set; }
-    // Keep each six-slot row intact. A disabled slot can receive an overflow chip
-    // from the other row when their visible counts differ by at least three.
-    public List<WeatherChip>[] ChipRows(int columns)
-    {
-        var rows = Chips.Chunk(6).Select(row => row.ToList()).ToArray();
-        int Count(int row) => Math.Min(columns, rows[row].Count(chip => chip.Visible));
-        while (Math.Abs(Count(0) - Count(1)) >= 3)
-        {
-            int from = Count(0) > Count(1) ? 0 : 1;
-            var donor = rows[from];
-            var receiver = rows[1 - from];
-            var enabled = donor.Where(chip => chip.Visible).ToArray();
-            var moving = enabled[Math.Min(columns, enabled.Length - 1)];
-            var empty = receiver.First(chip => !chip.Visible);
-            donor[donor.IndexOf(moving)] = empty;
-            receiver.Remove(empty);
-            receiver.Add(moving);
-        }
-        return rows;
-    }
+    [JsonIgnore]
+    public bool HeFengReady => HeFengKeyConfigured && HeFengHost.Trim().Length > 0;
+    // The source asked for: the chosen one, or "auto", which the weather data turns per place into Xiaomi Weather (a place in
+    // China) or Open-Meteo (WeatherRoute). The place does not change the answer: the snapshots of a place are kept under it.
+    public string SourceFor(City? city) => Source is "hefeng" ? Source : AutoSource;
 
-    public WeatherSettings Copy() => new()
-    {
-        Chips = [.. Chips],
-        LifestyleIndices = [.. LifestyleIndices ?? []],
-        CitySources = new(CitySources ?? []),
-        MutedWarningCities = new(MutedWarningCities ?? []),
-        HeFengDailyLimit = HeFengDailyLimit,
-        HeFengMonthlyLimit = HeFengMonthlyLimit,
-        HeFengHost = HeFengHost ?? "",
-        Style = Style,
-        DotSkyAnimate = DotSkyAnimate,
-        CompactCity = CompactCity,
-        CompactGlyph = CompactGlyph,
-        CompactDotGlyph = CompactDotGlyph,
-        CompactCondition = CompactCondition,
-        CompactTemperature = CompactTemperature,
-        CompactFeelsLike = CompactFeelsLike
-    };
+    public WeatherSettings Copy() => (WeatherSettings)MemberwiseClone();
     public void Normalize()
     {
+        Source = Source is "hefeng" ? Source : AutoSource;
+        if (!Enum.IsDefined(Temperature)) Temperature = TemperatureUnit.Celsius;
+        if (!Enum.IsDefined(Wind)) Wind = WindUnit.Scale;
+        if (!Enum.IsDefined(Pane)) Pane = WeatherPane.Hours;
         if (!Enum.IsDefined(Style)) Style = WeatherViewStyle.Standard;
-        LifestyleIndices = (LifestyleIndices ?? []).Where(slot => slot is not null && Enum.IsDefined(slot.Type))
-            .Concat(DefaultIndices.Select(type => new LifestyleSlot(type))).DistinctBy(slot => slot.Type).ToList();
-        Chips = (Chips ?? []).Where(chip => chip is not null && ChipMetrics.Contains(chip.Metric))
-            .Concat(ChipMetrics.Select(metric => new WeatherChip(metric))).DistinctBy(chip => chip.Metric).ToList();
-        MutedWarningCities ??= [];
-        CitySources = (CitySources ?? []).Where(pair => pair.Value is "hefeng" or "openmeteo")
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         HeFengHost = (HeFengHost ?? "").Trim();
     }
 }
@@ -251,8 +209,9 @@ public sealed class WeatherSettings
 public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda, Weather }
 public static class CompactParts
 {
-    // The order of new settings and of restoring the defaults: the equalizer and the clock come last, the clock at the very end.
-    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Weather, CompactPart.Notices, CompactPart.Agenda, CompactPart.Equalizer, CompactPart.Clock];
+    // The order of new settings and of restoring the defaults: the weather after the planner, then the equalizer and the clock,
+    // the clock at the very end.
+    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
     // The order in which parts missing from a saved file are added after its own. A file saved before the equalizer and the clock
     // were put in order adds them after its parts, the clock last, where they stood; the devices' batteries (1.3.0) and then the
     // notices' count join last, and after them the planner's part.
@@ -719,8 +678,8 @@ public sealed class DeckSettings
     // The rings' arcs show what is left of each quota instead of what is used. Off by default; a file without it reads as off.
     public bool QuotaRingRemaining { get; set; }
     public bool CapsuleMusic { get; set; } = true;
-    // The notch and the capsule each switch the equalizer on. It shows while a song plays (or is paused), or, with EqualizerAlways,
-    // at all times: then it reads the whole system's sound while no song plays.
+    // The notch and the capsule each switch the equalizer on. It shows while a song is playing, or, with EqualizerAlways,
+    // at all times: then it reads the whole system's sound while nothing plays.
     public bool NotchEqualizer { get; set; } = true;
     public bool CapsuleEqualizer { get; set; } = true;
     public bool EqualizerAlways { get; set; }
@@ -730,12 +689,13 @@ public sealed class DeckSettings
     // color, Cover the playing song's, Custom EqualizerCustomColor. Gradient is not offered and reads as White.
     public ClockColor EqualizerColor { get; set; } = ClockColor.Cover;
     public string EqualizerCustomColor { get; set; } = ClockColors.DefaultCustom;
-    // The notch and the capsule each switch the clock on; its style, color, hour format and seconds are shared.
-    public bool NotchClock { get; set; }
-    public bool CapsuleClock { get; set; }
-    // The file transfer's count on the notch and the capsule; shown only while the file transfer holds files.
-    public bool NotchTransfer { get; set; } = true;
-    public bool CapsuleTransfer { get; set; } = true;
+    // The notch and the capsule each switch the clock on; its style, color, hour format and seconds are shared. Both show it by
+    // default. A file without the switch predates the clock, which then starts as a new part does.
+    public bool NotchClock { get; set; } = true;
+    public bool CapsuleClock { get; set; } = true;
+    // The file transfer's count on the notch and the capsule; shown only while the file transfer holds files. Off by default.
+    public bool NotchTransfer { get; set; }
+    public bool CapsuleTransfer { get; set; }
     public ClockStyle ClockStyle { get; set; }
     public ClockColor ClockColor { get; set; }
     public string ClockCustomColor { get; set; } = ClockColors.DefaultCustom;
@@ -773,6 +733,15 @@ public sealed class DeckSettings
     // page's left edge or be centred.
     public MusicLyricsLayout MusicLyricsLayout { get; set; } = MusicLyricsLayout.Columns;
     public MusicLyricsAlign MusicLyricsAlign { get; set; } = MusicLyricsAlign.Left;
+    // Order of title and artist in merged captions (Settings › Music › General).
+    public MusicCaptionOrder MusicCaptionOrder { get => _musicCaptionOrder; set => _musicCaptionOrder = Enum.IsDefined(value) ? value : MusicCaptionOrder.TitleArtist; }
+    private MusicCaptionOrder _musicCaptionOrder = MusicCaptionOrder.TitleArtist;
+    // Collapsed notch/capsule backdrop while music plays (Settings › Music › When collapsed). Default none keeps the plain surface.
+    public MusicBackdrop MusicCompactBackdrop { get => _musicCompactBackdrop; set => _musicCompactBackdrop = Enum.IsDefined(value) ? value : MusicBackdrop.None; }
+    private MusicBackdrop _musicCompactBackdrop = MusicBackdrop.None;
+    // Expanded music page backdrop: plain surface, soft cover tint, or blurred cover (Settings › Music › When expanded). Default none.
+    public MusicBackdrop MusicBackdrop { get => _musicBackdrop; set => _musicBackdrop = Enum.IsDefined(value) ? value : MusicBackdrop.None; }
+    private MusicBackdrop _musicBackdrop = MusicBackdrop.None;
     // What dragging with the left button over the expanded music page does in each direction, and a two-finger touchpad swipe
     // to either side (MusicGestures). A number not listed does nothing.
     public MusicGestureAction MusicDragLeft { get => _musicDragLeft; set => _musicDragLeft = Gesture(value); }
@@ -967,7 +936,6 @@ public sealed class DeckSettings
     public string? MonitorGpuName { get; set; }
     // Where the graphics adapters' usage comes from, on the page and the collapsed row alike (GpuUsageSource).
     public GpuUsageSource MonitorGpuUsage { get; set; }
-    public MonitorProcessView MonitorProcessView { get; set; }
     // The expanded page shows the temperatures the system reports (Temperatures); off, none are read for it. Off by default: asking
     // a driver for a temperature froze one laptop (SensorStops), so a new user turns them on knowingly.
     public bool MonitorTemperatures { get; set; }
@@ -978,10 +946,14 @@ public sealed class DeckSettings
     public bool MonitorPower { get; set; } = true;
     // The maximum number of saved cities. Kept as one constant so the settings page and Normalize enforce the same limit.
     public const int MaxWeatherCities = 10;
-    // The weather page: the forecast for the chosen city or automatic location (WeatherData); it fetches only while it shows.
+    // The weather page: the forecast for the chosen city or the current location (WeatherData). While it does not show, WeatherLive
+    // keeps the collapsed part's reading and the alerts up to date.
     public bool WeatherPage { get; set; } = true;
-    public double WeatherWidth { get; set; } = 660;
-    public double WeatherHeight { get; set; } = 360;
+    public double WeatherWidth { get; set; } = 760;
+    public double WeatherHeight { get; set; } = 350;
+    // The weather page's default size the saved one was taken under: 2 is 760 x 350. A file without it was written by a build whose
+    // default was 660 x 360 or 760 x 330 (SettingsMigrations.WeatherDefaultSize).
+    public int WeatherLayout { get; set; } = 2;
     // Dot-matrix weather style keeps its own sleek horizontal card size so toggling styles never squishes or stretches the other.
     public double WeatherDotWidth { get; set; } = 650;
     public double WeatherDotHeight { get; set; } = 250;
@@ -1016,9 +988,9 @@ public sealed class DeckSettings
     public AgendaView AgendaView { get; set; }
     public bool AgendaBlocks { get; set; }
     // The notch and the capsule each show the planner's part (CompactPart.Agenda): today's event, to-dos and note, as chosen
-    // below; shown only while there is any. On by default.
-    public bool NotchAgenda { get; set; } = true;
-    public bool CapsuleAgenda { get; set; } = true;
+    // below; shown only while there is any. Off by default.
+    public bool NotchAgenda { get; set; }
+    public bool CapsuleAgenda { get; set; }
     // What the planner's part shows. The three switches choose the kinds it may show; AgendaStripMode, whether one of them at a
     // time (Auto, AgendaStrip.Shown) or all that have something. The event shows its time with or without its title, the to-dos
     // their number or the first one's words.
@@ -1058,15 +1030,19 @@ public sealed class DeckSettings
     // Remembers recent battery readings on this PC (DeviceBatteryPace / device-battery-pace.json) to estimate time left and
     // time to full on the devices page. Off by default; collects and keeps no readings while off.
     public bool DeviceBatteryEstimates { get; set; }
+    // Plain notices of the devices (DeviceArrivals): one connects; one charging reaches DeviceArrivals.ChargedPercent or one on its
+    // battery falls to LowPercent. They show across the whole island.
+    public bool DeviceConnectNotice { get; set; } = true;
+    public bool DeviceBatteryNotice { get; set; } = true;
     // The notch and the capsule each show the devices' batteries (CompactPart.Devices).
     public bool NotchWeather { get; set; } = true;
     public bool CapsuleWeather { get; set; } = true;
     public bool NotchDevices { get; set; }
     public bool CapsuleDevices { get; set; }
     // The notch and the capsule each show the notices (CompactPart.Notices): the unread notices and, with NoticeStripAgents,
-    // the coding agents' sessions; shown only while there is any. On by default.
-    public bool NotchNotices { get; set; } = true;
-    public bool CapsuleNotices { get; set; } = true;
+    // the coding agents' sessions; shown only while there is any. Off by default.
+    public bool NotchNotices { get; set; }
+    public bool CapsuleNotices { get; set; }
     // The coding agents found on this PC the last time the settings looked (AgentHarnesses ids), listed again without looking.
     public List<string> AgentHarnessesFound { get; set; } = [];
     // The coding agents found inside WSL distributions the last time the settings looked.
@@ -1145,7 +1121,7 @@ public sealed class DeckSettings
     public double? SettingsWindowWidth { get; set; }
     public double? SettingsWindowHeight { get; set; }
     public bool SettingsWindowMaximized { get; set; }
-    // Shows the compact notice when a quota rises into the warning or critical level.
+    // A quota that rises into the warning or critical level sends a level-1 notice (QuotaNotices).
     public bool QuotaAlerts { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
@@ -1458,8 +1434,8 @@ public sealed class DeckSettings
         MonitorHeight = double.IsFinite(MonitorHeight) ? Math.Clamp(MonitorHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : MonitorSizes.Default.Height;
         ClipboardWidth = double.IsFinite(ClipboardWidth) ? Math.Clamp(ClipboardWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : ShelfSizes.Default.Width;
         ClipboardHeight = double.IsFinite(ClipboardHeight) ? Math.Clamp(ClipboardHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : ShelfSizes.Default.Height;
-        WeatherWidth = double.IsFinite(WeatherWidth) ? Math.Clamp(WeatherWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 660;
-        WeatherHeight = double.IsFinite(WeatherHeight) ? Math.Clamp(WeatherHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 360;
+        WeatherWidth = double.IsFinite(WeatherWidth) ? Math.Clamp(WeatherWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 760;
+        WeatherHeight = double.IsFinite(WeatherHeight) ? Math.Clamp(WeatherHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 350;
         WeatherDotWidth = double.IsFinite(WeatherDotWidth) ? Math.Clamp(WeatherDotWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 650;
         WeatherDotHeight = double.IsFinite(WeatherDotHeight) ? Math.Clamp(WeatherDotHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 250;
         if (!Enum.IsDefined(TransferDragOut)) TransferDragOut = TransferDragOut.Copy;
@@ -1490,7 +1466,6 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(MonitorGpuUsage)) MonitorGpuUsage = GpuUsageSource.Driver;
         MonitorGpu = string.IsNullOrWhiteSpace(MonitorGpu) ? null : MonitorGpu.Trim();
         MonitorGpuName = MonitorGpu is null || string.IsNullOrWhiteSpace(MonitorGpuName) ? null : MonitorGpuName.Trim();
-        if (!Enum.IsDefined(MonitorProcessView)) MonitorProcessView = MonitorProcessView.Auto;
         if (!Enum.IsDefined(CompactSmoothing)) CompactSmoothing = CompactSmoothing.Ten;
         if (!Enum.IsDefined(CoreDisplay)) CoreDisplay = CoreDisplay.Auto;
         CoreMatrixColumns = CoreMatrix.NormalizeColumns(CoreMatrixColumns);
@@ -1511,6 +1486,9 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(MusicText)) MusicText = CompactMusicText.None;
         if (!Enum.IsDefined(MusicLyricsLayout)) MusicLyricsLayout = MusicLyricsLayout.Columns;
         if (!Enum.IsDefined(MusicLyricsAlign)) MusicLyricsAlign = MusicLyricsAlign.Left;
+        if (!Enum.IsDefined(MusicCaptionOrder)) MusicCaptionOrder = MusicCaptionOrder.TitleArtist;
+        if (!Enum.IsDefined(MusicCompactBackdrop)) MusicCompactBackdrop = MusicBackdrop.None;
+        if (!Enum.IsDefined(MusicBackdrop)) MusicBackdrop = MusicBackdrop.None;
         if (!Enum.IsDefined(ClockStyle)) ClockStyle = ClockStyle.Minimal;
         if (!Enum.IsDefined(ClockColor)) ClockColor = ClockColor.White;
         if (!Enum.IsDefined(ClockDatePosition)) ClockDatePosition = ClockDatePosition.Right;
@@ -1612,6 +1590,8 @@ public sealed class DeckSettings
         // 被过滤或超限截断的选中项回退到自动定位，绝不滑到相邻城市。
         WeatherSelected = selectedAt >= 0 && selectedAt < WeatherCities.Count ? selectedAt : -1;
         Weather ??= new(); Weather.Normalize();
+        // Without the current location the page shows a saved city: the first one when none is chosen.
+        if (!Weather.UseLocation && WeatherSelected < 0 && WeatherCities.Count > 0) WeatherSelected = 0;
         NoticeWslDistros = (NoticeWslDistros ?? []).Where(name => name is not null).Select(name => name.Trim()).Where(NoticeIntake.IsDistroName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         NoticeStaySeconds = Math.Clamp(NoticeStaySeconds, MinNoticeStay, MaxNoticeStay);
         NoticeStyles ??= new();

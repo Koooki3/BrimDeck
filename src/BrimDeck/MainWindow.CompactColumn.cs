@@ -89,7 +89,7 @@ public partial class MainWindow
         if (cover)
         {
             var image = MusicVisuals.Cover(_mediaCover, layout.CoverSize, layout.CoverRadius, look: Look);
-            System.Windows.Automation.AutomationProperties.SetName(image, _mediaTrack!.Caption);
+            System.Windows.Automation.AutomationProperties.SetName(image, TrackCaption(_mediaTrack!));
             Add(image, layout.CoverSize, "cover");
         }
         foreach (var part in Settings.CompactOrder(EffectiveStyle))

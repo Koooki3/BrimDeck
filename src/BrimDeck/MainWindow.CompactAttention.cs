@@ -80,6 +80,8 @@ public partial class MainWindow
             words.Inlines.Add(new Run(AgentWords(stack)) { Foreground = UI.Brush(Look.Secondary) });
             if (stack.Label == AgentLabel.Elapsed)
             {
+                // The clock sets the block's text, which replaces the run: the color goes on the block as well.
+                words.Foreground = UI.Brush(Look.Secondary);
                 _agentElapsed = words; _agentSince = stack.Front.Since;
                 reserve = _agentElapsedPattern = AgentStacks.ElapsedPattern(DateTimeOffset.UtcNow - _agentSince);
             }

@@ -52,18 +52,39 @@ internal static class ShelfFiles
 
     public sealed class FolderStats { public int? Items; public long? Size; public bool Counting; }
 
-    public static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
-    public static bool IsFolder(string path) => Directory.Exists(path);
+    public static bool Exists(string path) => Facts(path).Exists;
+    public static bool IsFolder(string path) => Facts(path).Folder;
+    public static long? FileSize(string path) => Facts(path) is { Exists: true, Folder: false } facts ? facts.Size : null;
+    public static DateTime? Modified(string path) => Facts(path).Modified;
 
-    public static long? FileSize(string path)
+    // Whether a path is there, as a file or a folder, a file's size and when it was last written (local time), from one query of
+    // the file system (FileInfo reads them together and keeps them). A row of the file transfer asked for them one by one, five to
+    // six queries a row, and the header's total asked for every file's size: each build of the page queried every file several
+    // times on the UI thread. What was read is kept for a moment (FactsFor), so the questions of one build share one query.
+    public readonly record struct PathFacts(bool Exists, bool Folder, long? Size, DateTime? Modified);
+    private static readonly TimeSpan FactsFor = TimeSpan.FromMilliseconds(750);
+    private static readonly ConcurrentDictionary<string, (long At, PathFacts Facts)> Known = new(StringComparer.OrdinalIgnoreCase);
+    public static PathFacts Facts(string path)
     {
-        try { return File.Exists(path) ? new FileInfo(path).Length : null; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+        long now = Environment.TickCount64;
+        if (Known.TryGetValue(path, out var known) && now - known.At < FactsFor.TotalMilliseconds) return known.Facts;
+        var facts = ReadFacts(path);
+        if (Known.Count > 4096) Known.Clear();
+        Known[path] = (now, facts);
+        return facts;
     }
-    public static DateTime? Modified(string path)
+    private static PathFacts ReadFacts(string path)
     {
-        try { return File.Exists(path) ? File.GetLastWriteTime(path) : Directory.Exists(path) ? Directory.GetLastWriteTime(path) : null; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+        try
+        {
+            // A folder is not a file to FileInfo (Exists is false): then it is asked as a folder.
+            var file = new FileInfo(path);
+            if (file.Exists) return new PathFacts(true, false, file.Length, file.LastWriteTime);
+            var folder = new DirectoryInfo(path);
+            return folder.Exists ? new PathFacts(true, true, null, folder.LastWriteTime) : default;
+        }
+        // An empty path, or one with characters a path cannot have, is not there, as File.Exists says.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) { return default; }
     }
 
     // The folder's figures so far; the first ask starts counting: the items in the folder itself first, then the total size.

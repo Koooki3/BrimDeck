@@ -27,6 +27,9 @@ namespace BrimDeck;
 //
 // The window lies over the island with room around it for the ripples and the backlight, and is shown only while a notice is.
 // While it shows, the island underneath is hidden (MainWindow.SetIslandCovered) and drawn here in the same outline and material.
+// Like the panel, it is laid out as if the island hung from the top of the screen and drawn through the frame of the edge it
+// hangs from (EdgeFrame, MainWindow.Edge.cs), so it lies over the island on every edge. The words are set the right way round
+// again (Upright): on the bottom edge they read as usual, on a side edge along it, from top to bottom.
 // A level-1 notice whose sender asks for a collapsed part's place (Notice.Slot) leaves the island as it is and draws over that
 // part alone, in the island's material, with the words inside it. It never takes focus.
 //
@@ -61,19 +64,21 @@ internal sealed partial class IslandNotice : Window
     // Back to front (see the constructor).
     private Layer[] Layers => [_shadow, _shade, _glowWide, _glowCore, _bloomWide, _bloomMiddle, _bloomSmall, _body, _parts, _edge, _beads];
     private readonly Border _hit = new() { Background = Brushes.Transparent, Cursor = Cursors.Hand };
-    private readonly Canvas _content = new() { IsHitTestVisible = false, ClipToBounds = true };
+    private readonly Canvas _content = new() { IsHitTestVisible = false, ClipToBounds = true, RenderTransformOrigin = new Point(.5, .5) };
     // The notice's buttons (BuildButtons), inside the pointer's area: the pointer on one is still on the notice.
-    private readonly Canvas _buttons = new();
+    private readonly Canvas _buttons = new() { RenderTransformOrigin = new Point(.5, .5) };
     private readonly PromptTimer _hoverOpen, _replay;
     private AttentionItem? _item;
     private CollapsedShape _shape = null!;
     private NoticeLook _look = NoticeLook.Current();
     private IslandDecor? _decor;
     private Geometry? _localRest;
-    private (Geometry Light, Geometry Shade)? _bevel;
+    private (Geometry Light, Geometry TopLight, Geometry Shade)? _bevel;
     // The display's scale the window was last dressed for.
     private double _dpi = 1;
+    // The stage and the island in the frame of the edge the island hangs from (_frame), as Collapsed.Surface is given.
     private Rect _stageRect, _island;
+    private EdgeFrame _frame;
     // In a part's place: the part's area in the stage, within _island; null while the notice takes the whole island.
     private Rect? _part;
     // The backlight's color of the shown item (NoticeStyle.Color for levels 2 and 3), white otherwise.
@@ -189,7 +194,8 @@ internal sealed partial class IslandNotice : Window
 
     private Rect? PartOf(AttentionItem? item)
     {
-        if (item is not { Level: NoticeLevel.Plain }) return null;
+        // On a side edge a part is one of the column's lines, too short for the words along the edge: the notice takes the island.
+        if (item is not { Level: NoticeLevel.Plain } || _deck.Frame.Across) return null;
         var slot = (item.Payload as Notice)?.Slot is { } asked ? NoticeKeys.Part(asked) : null;
         return slot is { } part ? _deck.CompactPartBounds(part) : null;
     }
@@ -386,7 +392,8 @@ internal sealed partial class IslandNotice : Window
     {
         var (bounds, _, scale) = WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen();
         var cursor = WindowsHost.Cursor();
-        return new Point((cursor.X - bounds.Left) / scale - _stageRect.X, (cursor.Y - bounds.Top) / scale - _stageRect.Y);
+        var framed = _frame.FromScreen(new DipRect((cursor.X - bounds.Left) / scale, (cursor.Y - bounds.Top) / scale, 0, 0));
+        return new Point(framed.X - _stageRect.X, framed.Y - _stageRect.Y);
     }
 
     // ----- Geometry -----
@@ -395,6 +402,7 @@ internal sealed partial class IslandNotice : Window
     private void Layout()
     {
         _shape = _deck.Collapsed;
+        _frame = _deck.Frame;
         var surface = _shape.Surface;
         var island = new Rect(surface.X, surface.Y, Math.Max(1, surface.Width), Math.Max(1, surface.Height));
         _k = Form switch { IslandForm.Capsule => island.Height / IslandLiquid.DesignHeight, IslandForm.Notch => Math.Max(.5, _shape.BottomRadius / CollapsedLimits.NotchCorner), _ => Math.Max(.5, _deck.Scale) };
@@ -405,6 +413,13 @@ internal sealed partial class IslandNotice : Window
         if (stage.IsEmpty) stage = island;
         _stageRect = stage;
         _island = new Rect(island.X - stage.X, island.Y - stage.Y, island.Width, island.Height);
+        // The stage keeps the frame's size and is drawn through the frame's mapping, as the panel's Stage is.
+        _stage.Width = stage.Width; _stage.Height = stage.Height;
+        _stage.LayoutTransform = Turn(_frame.Matrix);
+        // Where the frame mirrors the island (the bottom and the left edges), the words and the buttons are mirrored back.
+        bool mirrored = Mirrors(_frame);
+        var upright = mirrored ? FlipY : Transform.Identity;
+        _content.RenderTransform = upright; _buttons.RenderTransform = upright;
         Place();
         foreach (var layer in Layers) { layer.Width = stage.Width; layer.Height = stage.Height; layer.Fit(_dpi, stage.Width, stage.Height); }
         _part = PartOf(_item) is { } part ? new Rect(part.X - stage.X, part.Y - stage.Y, part.Width, part.Height) : null;
@@ -413,23 +428,40 @@ internal sealed partial class IslandNotice : Window
         Canvas.SetLeft(_hit, hit.X); Canvas.SetTop(_hit, hit.Y); _hit.Width = hit.Width; _hit.Height = hit.Height;
         // The content lies over the whole island and is clipped to its outline, and in a part's place to the part as well.
         Canvas.SetLeft(_content, _island.X); Canvas.SetTop(_content, _island.Y); _content.Width = _island.Width; _content.Height = _island.Height;
-        _still = null; _rest = null; _localRest = null; _bevel = null; _sampled = null; _edgeBrushes = null; _rimBrush = null; _gradient = null;
-        UpdateContentClip();
+        _still = null; _rest = null; _restRim = null; _localRest = null; _bevel = null; _sampled = null; _edgeBrushes = null; _rimBrush = null; _gradient = null;
+        UpdateContentClip(mirrored);
         Redraw();
     }
 
-    private void UpdateContentClip()
+    private void UpdateContentClip(bool mirrored = false)
     {
         if (_shape is null || _island.Width <= 0 || _island.Height <= 0) return;
         var outline = LocalRestOutline();
-        _content.Clip = _part is { } area ? Geometry.Combine(outline, new RectangleGeometry(new Rect(area.X - _island.X, area.Y - _island.Y, area.Width, area.Height)), GeometryCombineMode.Intersect, null) : outline;
+        var clip = _part is { } area ? Geometry.Combine(outline, new RectangleGeometry(new Rect(area.X - _island.X, area.Y - _island.Y, area.Width, area.Height)), GeometryCombineMode.Intersect, null) : outline;
+        // The clip lies under the content's own mirroring, so it is mirrored as well to keep the island's outline.
+        if (mirrored) { clip = clip.Clone(); clip.Transform = new ScaleTransform(1, -1, 0, _island.Height / 2); }
+        _content.Clip = clip;
     }
 
+    // The frame's linear mapping as a transform, as MainWindow.Turn makes it; and whether it mirrors (the bottom and the left edges).
+    private static Transform Turn((double M11, double M12, double M21, double M22) m)
+    {
+        if (m == (1, 0, 0, 1)) return Transform.Identity;
+        var transform = new MatrixTransform(new Matrix(m.M11, m.M12, m.M21, m.M22, 0, 0));
+        transform.Freeze();
+        return transform;
+    }
+    private static bool Mirrors(EdgeFrame frame) { var m = frame.Matrix; return m.M11 * m.M22 - m.M12 * m.M21 < 0; }
+    // Upside down within the element's own box (RenderTransformOrigin is its centre).
+    private static readonly Transform FlipY = Freeze(new ScaleTransform(1, -1));
+
+    // The stage's place on the screen is the frame's stage rectangle turned onto the edge.
     private void Place()
     {
         var (bounds, _, scale) = WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen();
-        Width = _stageRect.Width; Height = _stageRect.Height;
-        int x = (int)Math.Round(bounds.Left + _stageRect.X * scale), y = (int)Math.Round(bounds.Top + _stageRect.Y * scale);
+        var onScreen = _frame.ToScreen(new DipRect(_stageRect.X, _stageRect.Y, _stageRect.Width, _stageRect.Height));
+        Width = onScreen.Width; Height = onScreen.Height;
+        int x = (int)Math.Round(bounds.Left + onScreen.X * scale), y = (int)Math.Round(bounds.Top + onScreen.Y * scale);
         if (PresentationSource.FromVisual(this) is not null && VisualTreeHelper.GetDpi(this).DpiScaleX is var current && Math.Abs(current - scale) > .001)
             WindowsHost.MoveTo(this, x, y);
         double dpi = PresentationSource.FromVisual(this) is null ? scale : VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -502,6 +534,8 @@ internal sealed partial class IslandNotice : Window
         // For level 3 the notice's own (its sender's color, or the one of a warning, an error or a success) comes before the
         // level's style, unless the application has its own looks.
         if (_item.Level == NoticeLevel.Persistent && !OwnLooks(_item) && Notice is { } own && NoticeTones.Glow(own) is { } tone && ColorConverter.ConvertFromString(tone) is Color toned) return toned;
+        // BrimDeck's own notices that name a backlight (the weather's alerts) keep it at level 2 too.
+        if (_item.Level == NoticeLevel.Glow && !OwnLooks(_item) && Notice is { Origin: NoticeOrigin.Internal, Glow: { Length: > 0 } glow } && ColorConverter.ConvertFromString(glow) is Color lit) return lit;
         if (_item is not { Style.Color: { Length: > 0 } chosen }) return GlowColor;
         if (chosen == NoticeStyle.AppColor)
             return Notice is { } notice ? _look.AppColor(Center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey))) : GlowColor;
@@ -709,8 +743,9 @@ internal sealed partial class IslandNotice : Window
         if (bevel is { } b)
         {
             var light = b.Light.Clone(); light.Transform = new TranslateTransform(_island.X, _island.Y);
+            var topLight = b.TopLight.Clone(); topLight.Transform = new TranslateTransform(_island.X, _island.Y);
             var shade = b.Shade.Clone(); shade.Transform = new TranslateTransform(_island.X, _island.Y);
-            _bevel = (Freeze(light), Freeze(shade));
+            _bevel = (Freeze(light), Freeze(topLight), Freeze(shade));
         }
         else _bevel = null;
         return _localRest;
@@ -733,6 +768,19 @@ internal sealed partial class IslandNotice : Window
         double bandH = Math.Min(_island.Height, Math.Round(NoticeMetrics.PlateSize * scale) + 2);
         double top = Math.Max(0, (_island.Height - bandH) / 2);
         return new Rect(padX, top, Math.Max(0, _island.Width - 2 * padX), bandH);
+    }
+
+    // The line the rim is drawn along: the outline at rest, without its top edge where that lies against the screen's edge (the
+    // notch), as the island leaves it out (IslandBorder.IsTopDocked).
+    private Geometry? _restRim;
+    private Geometry RestRim()
+    {
+        if (_restRim is not null) return _restRim;
+        var corners = new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius);
+        if (Form == IslandForm.Line || !IslandBorder.IsTopDocked(_shape.Shoulder, corners)) return _restRim = RestOutline();
+        var rim = IslandBorder.BuildOutline(_island.Width, _island.Height, _shape.Shoulder, corners, openTop: true).Clone();
+        rim.Transform = new TranslateTransform(_island.X, _island.Y);
+        return _restRim = Freeze(rim);
     }
 
     // The island's shadow, from a copy of the island at rest: the few DIPs the liquid stands out do not show in it.
@@ -764,13 +812,16 @@ internal sealed partial class IslandNotice : Window
             if (_bevel is { } bevel && _look.Bevel is { } shade)
             {
                 drawing.DrawGeometry(Rim, null, bevel.Light);
+                var corners = new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius);
+                if (!IslandBorder.IsTopDocked(_shape.Shoulder, corners) && !bevel.TopLight.IsEmpty())
+                    drawing.DrawGeometry(Rim, null, bevel.TopLight);
                 drawing.DrawGeometry(shade, null, bevel.Shade);
             }
             else
             {
                 // Clipped to the body, the outer half of the stroke goes, so the pen is twice the rim's width (as IslandBorder's).
                 drawing.PushClip(body);
-                drawing.DrawGeometry(null, new Pen(Rim, _look.RimWidth * 2), body);
+                drawing.DrawGeometry(null, new Pen(Rim, _look.RimWidth * 2), RestRim());
                 drawing.Pop();
             }
         }
@@ -1131,6 +1182,15 @@ internal sealed partial class IslandNotice : Window
         if (_item is not null && !NoticeClock.IsLive(Notice?.Timing, now)) { _liveRun = null; _ring = null; WatchLive(); }
     }
 
+    // The title's color: a notice of BrimDeck's own may name one (NoticeInput.Ink), as a theme key or a color made readable.
+    private string TitleInk()
+    {
+        if (_look.HighContrast || Notice is not { Origin: NoticeOrigin.Internal, Ink: { Length: > 0 } ink }) return _look.Primary;
+        var look = PanelLook.Of(_deck);
+        if (ink.StartsWith('#')) return look.Readable(ink, PanelThemes.TextContrast);
+        try { return look.Hex(ink); } catch (KeyNotFoundException) { return _look.Primary; }
+    }
+
     // Where the icon and the words sit when they fit: the sender's choice for this notice, else in the middle.
     private NoticeAlign Align => Notice?.Align ?? NoticeAlign.Center;
 
@@ -1184,7 +1244,7 @@ internal sealed partial class IslandNotice : Window
             if (NoticeClock.IsLive(counting.Timing, DateTimeOffset.UtcNow)) _ring = drawn;
         }
         var line = new TextBlock { FontFamily = UI.PanelFont, FontSize = TextSize.Strong * scale, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center };
-        line.Inlines.Add(new Run(title) { FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(_look.Primary) });
+        line.Inlines.Add(new Run(title) { FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(TitleInk()) });
         if (summary.Length > 0)
         {
             var words = new Run("  " + summary) { Foreground = UI.Brush(_look.Secondary), FontSize = TextSize.Body * scale };
@@ -1359,6 +1419,8 @@ internal sealed partial class IslandNotice : Window
         var panelLook = PanelLook.Of(_deck);
         if (Track is { } track) return MusicVisuals.Cover(track.Cover, size, Math.Round(size * .22), look: panelLook);
         var notice = Notice;
+        // A quota's notice shows its ring (QuotaNotices).
+        if (notice is not null && QuotaNotices.IslandMark(notice, Settings, PanelLook.Of(_deck), size) is { } quota) return quota;
         // A call and a coding agent's question or approval have marks of their own (IslandNotice.Marks.cs).
         if (OwnMark(size) is { } mark) return mark;
         if (notice is not null && NoticeLetter.ShowsPicture(notice, Settings) && Center.Icons.Get(notice.Picture, out _) is { } avatar) return NoticeLetter.Round(avatar, size);

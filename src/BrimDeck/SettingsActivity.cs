@@ -626,7 +626,7 @@ public sealed partial class SettingsWindow
             var browse = ActionButton(Loc.T("浏览…", "Browse…"), () =>
             {
                 var dlg = new OpenFolderDialog { Title = Loc.T("选择目录", "Select folder") };
-                if (dlg.ShowDialog() == true) pathBox.Text = dlg.FolderName;
+                if (dlg.ShowDialog(this) == true) pathBox.Text = dlg.FolderName;
             });
             browse.Margin = new Thickness(8, 0, 0, 0);
             row.Children.Add(pathBox);
@@ -883,7 +883,7 @@ public sealed partial class SettingsWindow
     private void ImportActivityJson()
     {
         var dlg = new OpenFileDialog { Title = Loc.T("导入活动统计 JSON", "Import Activity JSON"), Filter = "JSON (*.json)|*.json" };
-        if (dlg.ShowDialog() != true) return;
+        if (dlg.ShowDialog(this) != true) return;
         try
         {
             var info = new FileInfo(dlg.FileName);

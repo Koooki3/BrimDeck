@@ -10,13 +10,20 @@ public sealed class MinutePoint
     public int SpanMinutes { get; set; }
 }
 
-// 气象预警：一条预警的标题、正文、等级与类型
+// 气象预警：一条预警的标题、正文、等级与类型。Level 是和风的颜色代码（blue、yellow、orange、red 等），
+// 没有颜色时是严重程度（minor、moderate、severe、extreme）；Instruction 是防御指引，IssuedAt 是发布时间，来源没给时为空。
 public sealed class WarningItem
 {
+    // 来源给的预警编号（和风 id），没有时为空。
+    public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Text { get; set; } = "";
     public string Level { get; set; } = "";
     public string Type { get; set; } = "";
+    public string Instruction { get; set; } = "";
+    // 发布单位（和风 senderName），来源没给时为空。
+    public string Sender { get; set; } = "";
+    public DateTimeOffset? IssuedAt { get; set; }
     // 和风 expireTime：到点即失效；来源没给（null）时按仍有效处理。
     public DateTimeOffset? ExpireTime { get; set; }
 }
@@ -136,6 +143,8 @@ public sealed class DayPoint
     public string? MoonTransit;
     // 日均温（和风 temperatureAvg；Open-Meteo 无）。
     public double? AvgTempC;
+    // 这一天的空气质量指数（小米 forecastDaily.aqi，国标）；其他来源没有时为空。
+    public int? Aqi;
     // 白天云量（和风 daytime.cloudCover）。
     public double? CloudPercent;
     // 夜间分段（和风 nighttime）：夜间天气、湿度、风、降水与云量，白天数据取上方字段。
@@ -166,6 +175,11 @@ public sealed class WeatherPart
     public List<IndexItem>? Indices { get; set; }
     // 城市所在时区（Open-Meteo 的 timezone 字段），用于确定“当地今天”和小时窗口。
     public string? TimeZone { get; set; }
+    // 来源自己的一句话摘要（小米逐小时接口的 desc，中文）；只在界面为中文时填写。
+    public string? Summary { get; set; }
+    // 某个域的数据实际来自哪些服务，与来源自己的名称不同时才写：小米来源的实况在取到中国天气网的格点实况时
+    // 写“中国天气网 + 小米天气”。没有写的域记来源自己的名称。
+    public Dictionary<WeatherDomain, string>? Credits { get; set; }
 }
 
 // Strongly-typed weather model; the only data contract between the data layer and the views. Views never touch JSON.
@@ -188,9 +202,14 @@ public sealed class WeatherSnapshot
     public CurrentPart Current {get;set;} = new();
     public AirPart? Air {get;set;}
     public HourPoint[] Hours {get;set;}=[];
+    // 今天已经过去的小时（当地 0 时到当前整点之前）：来源不提供过去的逐小时数据，取本机记下的逐小时历史（WeatherHourHistory）；
+    // 没有记录的小时不列出。
+    public HourPoint[] Earlier {get;set;}=[];
     public DayPoint[] Days {get;set;}=[];
     public MinutePoint[] Minutes {get;set;}=[];
     public string MinuteSummary {get;set;}="";
+    // 来源自己的一句话摘要（中文界面时小米天气的逐小时摘要），没有时为空。
+    public string Summary {get;set;}="";
     public WarningItem[] Warnings {get;set;}=[];
     public IndexItem[] Indices {get;set;}=[];
     // 每个数据域实际贡献的来源，例如 Daily → "和风天气 + 中国天气网"；页脚主来源取这里的 Daily/Current。

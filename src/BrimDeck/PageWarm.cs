@@ -30,12 +30,23 @@ internal static class PageWarm
         typeof(MusicVisuals), typeof(MusicEqualizer), typeof(MusicMarquee), typeof(MusicControlButton), typeof(MusicSeekSlider),
         typeof(ShelfRowList), typeof(DevicesView), typeof(QuotaBar), typeof(OffPeakBar),
         typeof(MusicLayout), typeof(MonitorLayout), typeof(PanelHeader), typeof(DeckPages),
+        typeof(NoticeLetter), typeof(FitLine), typeof(FitLineBox), typeof(ViewportStack), typeof(NoticeRowTexts), typeof(NoticeButtons), typeof(NoticeFade),
+        typeof(NoticeHead), typeof(BrimDeck.Core.Notices.RowBatches<BrimDeck.Core.Notices.Notice>),
     ];
+
+    // Classes whose own preparing is slow, prepared too. The verification codes' patterns are compiled as the class is first used:
+    // about 290 ms on the UI thread the first time the notices page was built (ReadmeMedia page-switch-perf, 2026-11-30).
+    private static readonly Type[] Prepared = [typeof(BrimDeck.Core.Notices.VerificationCode)];
 
     private static void Run()
     {
         const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         foreach (var type in Types) Prepare(type);
+        foreach (var type in Prepared)
+        {
+            try { RuntimeHelpers.RunClassConstructor(type.TypeHandle); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { System.Diagnostics.Debug.WriteLine(ex); }
+        }
 
         // The type and its nested types: lambdas and local functions are compiled into nested types of their own.
         static void Prepare(Type type)

@@ -120,20 +120,6 @@ public static class WeatherClock
         try { return new DateTimeOffset(local, s.TimeZoneId is { Length: > 0 } id && TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone) ? zone.GetUtcOffset(local) : Now(s).Offset); } catch { return null; }
     }
 
-    // 快照抓取时写下的今天在正序日期轴上的位置；找不到回退 0。用于选窗口这类不关心跨日的场景。
-    public static int SnapshotIndex(WeatherSnapshot s)
-    {
-        for (int i = 0; i < s.Days.Length; i++) if (s.Days[i].Date.StartsWith(s.Today, StringComparison.Ordinal)) return i;
-        return 0;
-    }
-
-    // 城市当前日期在日期轴上的位置；缓存跨日对不上时返回 -1，让视图把日期轴标成过期。
-    public static int LiveIndex(WeatherSnapshot s)
-    {
-        string today = DateKey(Now(s).DateTime);
-        for (int i = 0; i < s.Days.Length; i++) if (s.Days[i].Date.StartsWith(today, StringComparison.Ordinal)) return i;
-        return -1;
-    }
 }
 
 // 各来源的天气代码统一成 Open-Meteo 使用的 WMO code，界面图标与配色只认这一套。
@@ -145,6 +131,7 @@ public static class WeatherCodes
         if (string.IsNullOrWhiteSpace(text)) return 3;
         string value = text.Split('转')[0].Trim();
         if (value.Contains("雷")) return 95;
+        if (value.Contains("冻雨")) return 66;
         // 雨夹雪/雨雪是混合降水，必须排在通用「雨」「雪」之前：否则先命中 Contains("雨") 变成普通雨。
         if (value.Contains("雨夹雪") || value.Contains("雨雪")) return 68;
         if (value.Contains("暴雨")) return 65;
@@ -157,7 +144,8 @@ public static class WeatherCodes
         if (value.Contains("阵雪")) return 85;
         if (value.Contains("雪")) return 71;
         if (value.Contains("雾")) return 45;
-        if (value.Contains("霾") || value.Contains("浮尘") || value.Contains("扬沙") || value.Contains("沙尘")) return 45;
+        if (value.Contains("霾")) return 5;
+        if (value.Contains("浮尘") || value.Contains("扬沙") || value.Contains("沙尘")) return 7;
         if (value.Contains("阴")) return 3;
         if (value.Contains("多云")) return 2;
         if (value.Contains("晴")) return 0;
@@ -174,8 +162,9 @@ public static class WeatherCodes
         "399" => 61, "499" => 73, "400" or "408" => 71, "401" or "409" => 73, "402" or "410" or "403" => 75,
         // 404 雨夹雪 / 405 雨雪 / 406 阵雨夹雪是雨雪混合：并进 77（米雪）或 71（雪）都会把雨雪天气画成纯雪。
         "404" or "405" or "406" => 68, "407" => 85,
+        // 雾归 45；霾与沙尘不是 WMO 天气码的一档，借用地面观测的 05（霾）与 07（扬沙）区分，图标与名称随之不同。
         "500" or "501" or "509" or "510" or "514" or "515" => 45,
-        "502" or "511" or "512" or "513" => 45, "503" or "504" or "507" or "508" => 45,
+        "502" or "511" or "512" or "513" => 5, "503" or "504" or "507" or "508" => 7,
         "900" => 0, "901" => 0, "999" => 3, _ => 3
     };
 
@@ -235,12 +224,6 @@ public static class WeatherCodes
         < 0 => 0, <= 50 => 1, <= 100 => 2, <= 150 => 3, <= 200 => 4, <= 300 => 5, _ => 6
     };
 
-    public static string AqiText(int aqi) => AqiBand(aqi) switch
-    {
-        0 => "", 1 => Loc.T("优", "Good"), 2 => Loc.T("良", "Moderate"), 3 => Loc.T("轻度污染", "Light"),
-        4 => Loc.T("中度污染", "Moderate pollution"), 5 => Loc.T("重度污染", "Heavy"), _ => Loc.T("严重污染", "Severe")
-    };
-
     // Open-Meteo 的 us_aqi 用美国标准：同样的 140 在中国标准里是「轻度污染」，在美标里是「对敏感人群不健康」。
     public static string UsAqiText(int aqi) => aqi switch
     {
@@ -251,14 +234,6 @@ public static class WeatherCodes
         <= 200 => Loc.T("不健康", "Unhealthy"),
         <= 300 => Loc.T("非常不健康", "Very unhealthy"),
         _ => Loc.T("危险", "Hazardous")
-    };
-
-    public static string AqiStandardLabel(string standard) => standard switch
-    {
-        "us_aqi" => Loc.T("美国 AQI 标准", "US AQI"),
-        "cn-mee" => Loc.T("中国 HJ 633 标准", "China HJ 633"),
-        "qaqi" => Loc.T("国际 AQI 标准", "International AQI"),
-        _ => ""
     };
 
     // 中文/英文风向 → 角度，供箭头与文字保持同一档。

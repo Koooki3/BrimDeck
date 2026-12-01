@@ -25,7 +25,7 @@ public sealed partial class SettingsWindow
     private void OtherToolsSection()
     {
         SectionTitle(Loc.T("其他工具", "Other tools"));
-        var open = ActionButton(Loc.T("查看连接方法", "How to connect"), () => ConnectToolDialog().ShowDialog());
+        var open = ActionButton(Loc.T("查看连接方法", "How to connect"), () => ConnectToolDialog().ShowModal());
         open.Style = (Style)FindResource("SettingsOutlineButton");
         var about = TextLine(Loc.T("使用 brim 命令行将其 Hooks 接入 BrimDeck，或在脚本中报告会话状态。",
             "Point its hooks at BrimDeck with the brim command line, or report its sessions from a script."), 11.5, TextSecondary);

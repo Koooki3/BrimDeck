@@ -10,7 +10,7 @@ public static class WeatherKeys
 }
 
 // 本地逐时历史：每次快照落盘时把其中的整点数据按「城市 + 整点」累积，供下一个窗口的过去小时使用。
-// 和风逐小时只有未来、时光机不含今天，过去的小时只能靠本机历史；本地没有就留空，绝不联网补。
+// 和风逐小时只有未来、时光机不含今天，过去的小时先靠本机历史；本地没有的今天的小时由 Open-Meteo 补（WeatherAggregator）。
 public static class WeatherHourHistory
 {
     // 保留最近 48 小时：足以覆盖「过去 10 小时」，也给隔天再打开留余量。

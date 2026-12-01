@@ -60,7 +60,7 @@ public static class NoticeActions
 public static class NoticeTones
 {
     // The swatches of the settings (NoticeStyle.Swatches) that read as a warning, an error and a success.
-    public const string Warning = "#F0A35E", Error = "#EF6A6A", Success = "#5DC98C";
+    public const string Warning = "#EDA067", Error = "#EC7B7B", Success = "#6CC892";
 
     public static string? Glow(Notice notice) => notice.Glow ?? notice.Category switch
     {

@@ -104,8 +104,8 @@ internal sealed class PowerProvider(PdhQuery? pdh, Action stuck) : IDisposable
             // Identical cards are told apart by their bus, else by their order (the nth of this name).
             int ordinal = seen.GetValueOrDefault(name); seen[name] = ordinal + 1;
             string key = name + "#" + ordinal;
-            // Idle counts as under a few percent of Windows' figure (the desktop's own drawing): the helper takes about 25 MB while it
-            // runs, and starting it for an adapter that only draws the desktop is not worth it.
+            // Idle counts as under a few percent of Windows' figure (the busiest of every engine type, CUDA and Compute included):
+            // the helper takes about 25 MB while it runs, and starting it for an adapter that only draws the desktop is not worth it.
             if (gpu.EngineUsage >= Busy) _busyAt[key] = now;
             if (!_busyAt.TryGetValue(key, out var last) || now - last > Awake)
             {

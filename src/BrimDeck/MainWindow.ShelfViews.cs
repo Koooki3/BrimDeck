@@ -26,6 +26,53 @@ public partial class MainWindow
     {
         if (_shelfRows.TryGetValue(id, out var kept) && (kept.Row == row || kept.Row.Parent == row)) _shelfRows.Remove(id);
         if (_rowRules.TryGetValue(id, out var rule) && row.IsAncestorOf(rule)) _rowRules.Remove(id);
+        if (_shelfTimes.TryGetValue(id, out var time) && (time.Anchor == row || row.IsAncestorOf(time.Anchor))) _shelfTimes.Remove(id);
+    }
+
+    // ---- The times on the rows ----
+    // When each clipboard entry on a built row was copied, as the row says it ("3 分钟前"): the words as built, whether they are
+    // WhenExact's, and the label that shows them, or none where the row lays the words out with the rest (a block, which drops the
+    // time where its note leaves no room). The page used to be built again whenever the minute moved on, so it was built anew at
+    // nearly every switch to it and every time the panel opened on it after a while (ReadmeMedia page-switch-perf, 2026-11-30: the
+    // first frame 115 ms against 37 ms for the page kept); the words are now changed in place (ShelfRowsCurrent).
+    private sealed record ShelfTime(DateTimeOffset Copied, bool Exact, string Shown, FrameworkElement Anchor, TextBlock? Label);
+    private readonly Dictionary<Guid, ShelfTime> _shelfTimes = [];
+
+    private void TrackTime(ClipEntry clip, bool exact, FrameworkElement anchor, TextBlock? label)
+    {
+        if (clip.Manual) { _shelfTimes.Remove(clip.Id); return; }
+        _shelfTimes[clip.Id] = new ShelfTime(clip.Copied, exact, ShelfWhen(clip.Copied, exact, DateTimeOffset.Now), anchor, label);
+    }
+
+    private static string ShelfWhen(DateTimeOffset copied, bool exact, DateTimeOffset now) => exact ? Shelf.WhenExact(copied, now) : Shelf.When(copied, now);
+
+    // What the file rows were built with: whether each file was there, its size and when it was written (ShelfFiles.Facts). The page
+    // built again every minute showed a file deleted or changed meanwhile so; kept now, it is built again when one of them changed.
+    private readonly Dictionary<Guid, (string Path, ShelfFiles.PathFacts Facts)> _shelfFacts = [];
+    private void KeepFacts(TransferFile file) => _shelfFacts[file.Id] = (file.Path, ShelfFiles.Facts(file.Path));
+
+    // Whether the rows built still say what they would say now, bringing their times up to date in place: false when a file
+    // changed, or a row that has no label of its own says another time now, and the page is to be built again. A row showing a
+    // flash keeps the time to put back after it (ShowFlash). files: the files are asked about too; not while the panel is closed,
+    // where the minute's read would ask the file system every minute (a file on a network share can keep it waiting), but as it
+    // opens (ApplyDefaultMusicPage) and as the page is switched to.
+    private bool ShelfRowsCurrent(bool files)
+    {
+        foreach (var (id, (path, facts)) in files ? _shelfFacts.ToList() : [])
+        {
+            if (!_shelfRows.ContainsKey(id)) { _shelfFacts.Remove(id); continue; }
+            if (ShelfFiles.Facts(path) != facts) return false;
+        }
+        var now = DateTimeOffset.Now;
+        foreach (var (id, time) in _shelfTimes.ToList())
+        {
+            string words = ShelfWhen(time.Copied, time.Exact, now);
+            if (words == time.Shown) continue;
+            if (time.Label is not { } label) return false;
+            if (label.Tag is string) label.Tag = words; else label.Text = words;
+            _shelfTimes[id] = time with { Shown = words };
+        }
+        return true;
     }
     private FrameworkElement ClipList(List<ClipEntry> clips, ShelfLayout layout)
     {
@@ -247,6 +294,7 @@ public partial class MainWindow
         frame.Child = body;
         AutomationProperties.SetName(frame, file.Name);
         _shelfRows[file.Id] = (frame, slot);
+        KeepFacts(file);
         AttachFile(frame, slot, file, exists);
         return frame;
     }
@@ -362,6 +410,7 @@ public partial class MainWindow
         frame.Child = grid;
         AutomationProperties.SetName(frame, file.Name);
         _shelfRows[file.Id] = (frame, aux);
+        KeepFacts(file);
         AttachFile(frame, aux, file, exists);
         return frame;
     }
@@ -550,6 +599,7 @@ public partial class MainWindow
         lines.Children.Add(first);
         lines.Children.Add(side);
         var slot = new Grid { Tag = new RowEnd(when, more) { Others = side, Mark = mark } };
+        TrackTime(clip, exact: true, when, when);
         slot.Children.Add(lines); slot.Children.Add(more);
         Grid.SetColumn(slot, 2); grid.Children.Add(slot);
         var body = new Grid();
@@ -687,6 +737,7 @@ public partial class MainWindow
         for (int i = 0; i < clips.Length; i++)
         {
             var block = ClipBlock(clips[i], layout, width);
+            TrackTime(clips[i], exact: false, block, null);
             Grid.SetColumn(block, 2 * i); row.Children.Add(block);
         }
         return row;

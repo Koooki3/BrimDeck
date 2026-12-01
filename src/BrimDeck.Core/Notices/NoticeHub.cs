@@ -327,7 +327,7 @@ public sealed class NoticeHub
     // What a sender gave beside the words (NoticeInput.Slot and the fields after it), taken with every message.
     private static void Extras(Notice notice, NoticeInput input)
     {
-        notice.Slot = input.Slot; notice.Glow = input.Glow; notice.Context = input.Context; notice.HideIcon = input.HideIcon;
+        notice.Slot = input.Slot; notice.Glow = input.Glow; notice.Ink = input.Ink; notice.Context = input.Context; notice.HideIcon = input.HideIcon;
         notice.Awaited = input.Awaited; notice.Timeout = input.Timeout;
         notice.Questions = input.Questions; notice.Code = input.Code;
         // An update whose toast could not be read keeps the link it had.
@@ -355,6 +355,15 @@ public sealed class NoticeHub
     {
         if (Find(id) is not { Viewed: false } notice) return;
         notice.Viewed = true; Recount(); Changed?.Invoke(); Persist?.Invoke(true);
+    }
+    // Several at once (a conversation shown on the notices page): one Changed, one save.
+    public void MarkViewed(IEnumerable<string> ids)
+    {
+        bool changed = false;
+        foreach (string id in ids)
+            if (Find(id) is { Viewed: false } notice) { notice.Viewed = true; changed = true; }
+        if (!changed) return;
+        Recount(); Changed?.Invoke(); Persist?.Invoke(true);
     }
     public void DismissAgenda(string id)
     {

@@ -5,7 +5,7 @@ using BrimDeck.Core;
 namespace BrimDeck.Core;
 
 // 和风天气：需要用户自己的 Key/Host。v1 覆盖实况、逐时、每日（含日月与晨昏蒙影）与空气；
-// v7 补充分钟降水、官方预警与生活指数；时光机补过去 10 天。选定它时只读它的返回，缺项显示 "-"。
+// v7 补充分钟降水、官方预警与生活指数；时光机补昨天（摘要比较用）。选定它时只读它的返回，缺项显示 "-"。
 public sealed class HeFengSource : IWeatherSource
 {
     public const string Id = "hefeng";
@@ -45,7 +45,7 @@ public sealed class HeFengSource : IWeatherSource
     {
         // 先判空再归一化：NormalizeHost("") 会得到 "https://"，拿它当有效 Host 会白发一个必失败的请求。
         string rawHost = settings.HeFengHost.Trim(), key = WeatherSecrets.Key;
-        if (rawHost.Length == 0 || key.Length == 0) return new(HeFengState.NotSent, Loc.T("请填写 Host 和 Key", "Enter a host and key"), default);
+        if (rawHost.Length == 0 || key.Length == 0) return new(HeFengState.NotSent, Loc.T("请填写 API Host 和 API Key", "Enter the API host and the API key"), default);
         string host = NormalizeHost(rawHost);
         var context = new Context(host, key, new City("北京", 39.90, 116.41), settings, HeFengMonitor.Generation);
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -53,7 +53,7 @@ public sealed class HeFengSource : IWeatherSource
         HeFengMonitor.Report(context.Generation, result.Status, result.Body, watch.Elapsed);
         var (state, detail) = HeFengMonitor.Classify(result.Status, result.Body);
         return result.Status == 0
-            ? new(HeFengState.NotSent, Loc.T("请求额度或冷却限制", "Quota or cooldown limit"), watch.Elapsed)
+            ? new(HeFengState.NotSent, Loc.T("请求太频繁，请稍后再试", "Too many requests. Try again later."), watch.Elapsed)
             : new(state ?? HeFengState.Failed, detail ?? $"HTTP {result.Status}", watch.Elapsed);
     }
 
@@ -64,12 +64,15 @@ public sealed class HeFengSource : IWeatherSource
         // 延后轮次可能把历史与预警/指数等一起送来，这里按需拆分，互不干扰。
         bool wantHistory = need.Contains(WeatherDomain.History);
         var part = wantHistory ? await FetchV1(context, need.Where(d => d != WeatherDomain.History).ToArray(), token) : await FetchV1(context, need, token);
-        if (wantHistory && await FetchHistory(context, token) is { Count: > 0 } past)
+        if (wantHistory && await FetchHistory(context, token) is ({ Count: > 0 } past, var pastHours))
         {
             part ??= new WeatherPart();
             part.Days = part.Days is { Count: > 0 } existing
                 ? [.. existing.Concat(past.Where(p => !existing.Any(e => e.Date == p.Date)))]
                 : past;
+            // Yesterday's hours, for the hours chart to look back to yesterday's midnight.
+            if (pastHours.Count > 0)
+                part.Hours = part.Hours is { Count: > 0 } hours ? [.. hours.Concat(pastHours.Where(p => !hours.Any(h => h.Time == p.Time)))] : pastHours;
         }
         // v7 扩展域：分钟/预警/指数，按本轮真正缺的域请求，逐域并入同一份 part。
         var extraNeed = need.Where(d => d is WeatherDomain.Minutely or WeatherDomain.Warning or WeatherDomain.Indices).ToArray();
@@ -155,7 +158,7 @@ public sealed class HeFengSource : IWeatherSource
     // Key 走 X-QW-Api-Key 请求头：比放在查询字符串里安全，也避免同时使用两种认证方式。
     // 实测请求并回报探针状态，与通用传输层的 SendAsync 区分开。
     private static Task<HttpResult> RequestAsync(Context context, string url, CancellationToken token)
-        => WeatherHttp.GetAsync("hefeng", url, token, request => request.Headers.TryAddWithoutValidation("X-QW-Api-Key", context.Key), limits: context.Settings);
+        => WeatherHttp.GetAsync("hefeng", url, token, request => request.Headers.TryAddWithoutValidation("X-QW-Api-Key", context.Key));
 
     private static async Task<string?> FetchRawAsync(Context context, string url, CancellationToken token, bool probe = false)
     {
@@ -165,39 +168,41 @@ public sealed class HeFengSource : IWeatherSource
         return result.Body;
     }
 
-    // ---- 时光机：/v7/historical/weather 只认 LocationID、单日一次请求、最多回溯 10 天（不含今天）----
+    // ---- 时光机：/v7/historical/weather 只认 LocationID、单日一次请求；只取昨天（摘要的昨天最高温、小时图的昨天逐小时）----
 
-    private static async Task<List<DayPoint>?> FetchHistory(Context context, CancellationToken token)
+    private static async Task<(List<DayPoint>? Days, List<HourPoint> Hours)> FetchHistory(Context context, CancellationToken token)
     {
-        // 手动刷新（Fresh）只该强制实况/预报；历史是定稿数据，重拉 10 天纯属浪费配额。
+        var hours = new List<HourPoint>();
+        // 手动刷新（Fresh）只该强制实况/预报；历史是定稿数据，不必重拉。
         using var cached = WeatherCache.Cached();
         // 优先用城市自带的 LocationID：搜索/定位时 GeoAPI 已经返回并存在 City.LocationId 里，
         // 不必再靠坐标反查——反查受限流冷却/网络影响，一次失败就会让整段历史为空。
         // 只有城市没带 id 时才回退到坐标反查。
         string? id = context.City.LocationId is { Length: > 0 } known ? known : await LookupLocationIdAsync(context, token);
-        if (id is null) return null;
+        if (id is null) return (null, hours);
         // 按城市当地日期回溯：跨时区时用本机日期会整体错一天。
         var today = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(Geo.UtcOffsetHours(context.City))).Date;
-        // 并发 4 路：冷启动要补 10 天，但不该把 10 个请求同时砸出去。
+        // 并发上限仍为 4 路。
         using var gate = new SemaphoreSlim(4);
-        var days = await Task.WhenAll(Enumerable.Range(1, 10).Select(async offset =>
+        // 只取昨天：页面不再显示历史天气，摘要只用昨天的最高温比较。
+        var days = await Task.WhenAll(Enumerable.Range(1, 1).Select(async offset =>
         {
             string stamp = today.AddDays(-offset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             // 历史是定稿数据：昨天那条还可能被再分析修订，留 24 小时；更早的日期基本不再变，留 7 天。
-            // 于是稳态下每次刷新只补 1 个新日期，而不是重拉 10 天。
+            // 于是一天只请求一次。
             var ttl = offset == 1 ? TimeSpan.FromHours(24) : TimeSpan.FromDays(7);
             await gate.WaitAsync(token);
             try
             {
                 var body = await FetchBodyAsync(context, $"history|{id}|{context.Lang}|{stamp}", ttl, $"{context.Host}/v7/historical/weather?location={id}&date={stamp.Replace("-", "")}&lang={context.Lang}", token);
-                return ParseHistory(body, stamp);
+                return ParseHistory(body, stamp, context.City, hours);
             }
-            // 单日失败只丢这一天：历史是一天一条请求，不能因为某天超时/被限流就把整段 10 天清空。
+            // 失败只丢这一天，不影响其它数据。
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { return null; }
             finally { gate.Release(); }
         }));
-        return [.. days.Where(day => day is not null).Select(day => day!).OrderBy(day => day.Date, StringComparer.Ordinal)];
+        return ([.. days.Where(day => day is not null).Select(day => day!).OrderBy(day => day.Date, StringComparer.Ordinal)], hours);
     }
 
     // 时光机只接受 LocationID，用与本城相同的坐标反查一次并落盘 30 天；失败就整个历史域跳过，不影响其它数据。
@@ -216,7 +221,7 @@ public sealed class HeFengSource : IWeatherSource
     // 时光机返回 weatherDaily（高低温、降水、气压、日月相）+ weatherHourly（没有日级天气现象）。
     // 全球坐标都支持；lang 决定 hourly 的天气文本语言，不传会固定返回英文。
     // 天气现象与风取当地 12 点那一小时，风速取全天最大值，和每日预报的口径保持一致。
-    private static DayPoint? ParseHistory(string? body, string date)
+    private static DayPoint? ParseHistory(string? body, string date, City city, List<HourPoint> hours)
     {
         if (body is null) return null;
         try
@@ -251,6 +256,13 @@ public sealed class HeFengSource : IWeatherSource
                     string? time = Json.Text(item, "time");
                     if (time is null) continue;
                     if (noon is null && time.Length >= 13 && time[11..13] == "12") noon = item;
+                    if (Stamp(time, city) is { } at)
+                        lock (hours) hours.Add(new HourPoint
+                        {
+                            Time = at.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture), Temperature = Json.Number(item, "temp"), Code = WeatherCodes.FromHeFeng(Json.Text(item, "icon")),
+                            Humidity = Json.Integer(item, "humidity"), PrecipMm = Json.Number(item, "precip"), PressureHpa = Json.Number(item, "pressure"),
+                            WindKmh = Json.Number(item, "windSpeed"), WindDirDeg = Json.Number(item, "wind360")
+                        });
                     if (Json.Number(item, "windSpeed") is { } speed) maxWind = maxWind is null ? speed : Math.Max(maxWind.Value, speed);
                 }
                 var pick = noon ?? hourly.EnumerateArray().FirstOrDefault();
@@ -641,10 +653,15 @@ public sealed class HeFengSource : IWeatherSource
                 if (Json.Get(item, "color") is { } color) level = Json.Text(color, "code") ?? level;
                 result.Add(new WarningItem
                 {
+                    Id = Json.Text(item, "id") ?? "",
                     Title = Json.Text(item, "headline") ?? "",
                     Text = Json.Text(item, "description") ?? "",
                     Level = level,
                     Type = type,
+                    Instruction = Json.Text(item, "instruction") ?? "",
+                    Sender = Json.Text(item, "senderName") ?? "",
+                    IssuedAt = Json.Text(item, "issuedTime") is { } issued
+                        && DateTimeOffset.TryParse(issued, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at : null,
                     ExpireTime = Json.Text(item, "expireTime") is { } expiry
                         && DateTimeOffset.TryParse(expiry, CultureInfo.InvariantCulture, DateTimeStyles.None, out var expires) ? expires : null
                 });

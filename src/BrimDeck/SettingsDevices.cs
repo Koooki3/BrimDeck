@@ -75,14 +75,16 @@ public partial class SettingsWindow
             Row(Loc.T("告警阈值", "Critical threshold"), low, help: () => Loc.T("电量不高于此值时显示为低电量，使用告警颜色；低电量提醒也按它判断。", "At or under this level a battery shows as low, in its critical color; the low battery notice goes by it too.")));
         Group(EstimatesRow());
 
-        // The low battery notice goes through the live notices (LowBatteryWatch), so it shows only while those are on.
-        SectionTitle(Loc.T("低电量提醒", "Low battery notice"));
-        var off = TextLine(Loc.T("灵动提示未开启，提醒不会显示。", "Live notices are off, so the notice will not show."), TextSize.Body, TextSecondary);
-        off.TextWrapping = TextWrapping.Wrap; off.Visibility = S.NoticesEnabled ? Visibility.Collapsed : Visibility.Visible;
-        Group(Toggle(Loc.T("电量低时提醒", "Notify when a battery is low"), S.DeviceLowNotice, value => Change(s => s.DeviceLowNotice = value), enabled: S.NoticesEnabled,
-                help: Loc.T("设备电量降到告警阈值时，在岛上显示一次提醒；充电后或电量回升后才会再次提醒。在“收起时”和“展开页”都关掉的设备不提醒。提醒通过灵动提示显示，需先在“灵动提示”中开启。设备页没打开时，蓝牙设备随 Windows 的电量变化提醒，2.4G 接收器每 15 分钟读一次，设备自己发出的电量通知随时收到；Xbox 无线适配器上的手柄、AirPods，以及只能通过蓝牙电池服务读取电量的低功耗蓝牙设备，只在设备页打开时读取，不会在后台提醒。",
-                    "When a device's battery falls to the critical threshold, the island shows a notice once; it notices again only after the device charges or its level climbs back. A device switched off both when collapsed and on the page does not notice. The notice goes through live notices, which must be on. While the devices page is closed, Bluetooth devices notice as Windows' level changes, 2.4 GHz receivers are read every 15 minutes and the battery notices a device sends itself are heard at once; controllers on the Xbox Wireless adapter, AirPods, and Bluetooth LE devices whose level only their battery service gives are read only while the page is open, so they do not notice in the background.")));
-        off.Margin = new Thickness(0, 0, 0, Space.S12); Target.Children.Add(off);
+        // Plain notices of the devices (DeviceNotices), always across the whole island.
+        SectionTitle(Loc.T("提示", "Notices"));
+        int charged = DeviceArrivals.ChargedPercent;
+        Group([
+            Toggle(Loc.T("设备接入时提示", "Notify when a device connects"), S.DeviceConnectNotice, v => Change(s => s.DeviceConnectNotice = v),
+                help: Loc.T("设备接入后，名称和电量在岛上显示几秒。BrimDeck 只在收起时显示设备或打开了设备页时读取设备，其他时候不会提示。",
+                    "When a device connects, its name and battery show on the island for a few seconds. BrimDeck reads the devices only while the collapsed island shows them or the devices page is open; at other times nothing shows.")),
+            Toggle(Loc.T("电量提示", "Battery notices"), S.DeviceBatteryNotice, v => Change(s => s.DeviceBatteryNotice = v),
+                help: Loc.T($"充电中的设备电量达到 {charged}%，或未充电的设备电量降到预警阈值、告警阈值时，在岛上显示几秒。",
+                    $"When a charging device reaches {charged}%, or a device not charging falls to the warning or the critical threshold, it shows on the island for a few seconds."))]);
 
         SectionTitle(Loc.T("设备", "Devices"));
         var headings = DeviceColumns(); headings.Height = 34;

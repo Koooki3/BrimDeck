@@ -25,7 +25,7 @@ internal sealed partial class Renderer
         }
         var dingTalk = Rule(DingTalkPopups.AppKey, Loc.T("钉钉", "DingTalk"));
         dingTalk.ReadContent = true;
-        dingTalk.Styles = new() { Flash = new() { Color = "#EF6A6A", Liquid = true, Seconds = 3 }, Call = new() { Liquid = true } };
+        dingTalk.Styles = new() { Flash = new() { Color = "#EC7B7B", Liquid = true, Seconds = 3 }, Call = new() { Liquid = true } };
         var wechat = Rule(WeChatRows.AppKey, Loc.T("微信", "WeChat"));
         wechat.ReadContent = true; wechat.Calls = false; wechat.Styles = new() { Flash = new() { Seconds = 5 } };
         Rule("windows:Outlook", "Outlook").Styles = new() { Flash = new() { Liquid = true, Light = false, Seconds = .5 } };

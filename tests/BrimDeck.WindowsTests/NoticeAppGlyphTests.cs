@@ -34,7 +34,7 @@ internal static class NoticeAppGlyphTests
             {
                 var accent = PanelTheme.ToColor(palette.Readable(app));
                 if (NoticeBadges.AppGlyph(notice, 56, accent, palette) is not NoticeGlyphElement glyph) continue;
-                var glow = new ThemeColor(NoticeLines.GlowAlpha, accent.R, accent.G, accent.B);
+                var glow = new ThemeColor(NoticeGlow.Bright, accent.R, accent.G, accent.B);
                 var plates = grounds.Concat(palette.SurfaceStops.Select(stop => glow.Over(stop))).Select(ground => PlateOn(ground, accent)).ToList();
                 double ratio = new ThemeColor(255, glyph.Ink.R, glyph.Ink.G, glyph.Ink.B).MinimumContrast(plates);
                 measured++;

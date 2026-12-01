@@ -32,6 +32,7 @@ internal static class UI
     public static FontFamily DisplayFont => Fonts.Display;
     // Text and structure on the panel's surface, from the panel theme (see PanelTheme): three label levels, hairlines and fills.
     public static string Accent => PanelTheme.Hex("accent");
+    public static string Reminder => PanelTheme.Hex("reminder");
     public static string Primary => PanelTheme.Hex("textPrimary");
     public static string Secondary => PanelTheme.Hex("textSecondary");
     public static string Tertiary => PanelTheme.Hex("textTertiary");

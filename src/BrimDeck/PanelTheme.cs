@@ -269,6 +269,8 @@ internal sealed class PanelLook
     public Color ColorOf(string key) => PanelTheme.ToColor(Current[key]);
     // The panel's text and line colors as code draws them (UI's color properties are the main look's).
     public string Accent => Hex("accent");
+    // Reminders and countdowns: an event under way or about to start, a timer's time, a reminder's bell.
+    public string Reminder => Hex("reminder");
     public string Primary => Hex("textPrimary");
     public string Secondary => Hex("textSecondary");
     public string Tertiary => Hex("textTertiary");

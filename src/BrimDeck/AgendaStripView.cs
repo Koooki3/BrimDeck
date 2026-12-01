@@ -43,8 +43,9 @@ internal static class AgendaStripView
     public static double MinimumSlot(double scale) => CompactMusicLayout.Whole(36 * CompactMusicLayout.SafeScale(scale));
 
     // slot: the room of level 3's gliding text. rested: the text that has glided its laps already; shown again, it starts at rest.
+    // inkFade: the gliding text fades itself at its ends (MusicMarquee.InkFade), as over the music backdrop.
     public static Built Row(AgendaStripContent content, IReadOnlyList<AgendaStripKind> shown, DateTime now, AgendaStripEventForm eventForm, AgendaStripTodoForm todoForm,
-        int level, double slot, double scale, double dpi, PanelLook look, string? rested = null)
+        int level, double slot, double scale, double dpi, PanelLook look, string? rested = null, bool inkFade = false)
     {
         double s = CompactMusicLayout.SafeScale(scale), height = Height(scale), middle = CompactLine.Middle(height, dpi), font = Font(s);
         double icon = CompactMusicLayout.Whole(14 * s), afterIcon = CompactMusicLayout.Whole(4 * s), between = CompactMusicLayout.Whole(5 * s), apart = CompactMusicLayout.Whole(10 * s);
@@ -89,7 +90,7 @@ internal static class AgendaStripView
             marquee = new MusicMarquee
             {
                 Text = text, Width = room, Height = height, FontSize = font, EdgeWidth = CompactMusicLayout.Whole(6 * s), ScrollAllowed = room >= MinimumSlot(scale), CenterWhenFits = false,
-                Backdrop = look.MarqueeBackdrop, InkFade = look.InkFade, Baseline = CompactLine.Above(middle, font, dpi), Laps = true, Rested = text == rested,
+                Backdrop = inkFade || look.InkFade ? null : look.MarqueeBackdrop, InkFade = inkFade || look.InkFade, Baseline = CompactLine.Above(middle, font, dpi), Laps = true, Rested = text == rested,
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(start, 0, 0, 0)
             };
             grid.Children.Add(marquee);
@@ -105,11 +106,11 @@ internal static class AgendaStripView
                 case AgendaStripKind.Event when content.Event is { } item:
                 {
                     bool soon = item.State == AgendaStripState.Soon, running = item.State == AgendaStripState.Running;
-                    Mark(running ? Ring(item.Progress, icon, s, look) : Glyph(Calendar, icon, soon ? look.Accent : look.Secondary));
+                    Mark(running ? Ring(item.Progress, icon, s, look) : Glyph(Calendar, icon, soon ? look.Reminder : look.Secondary));
                     if (level >= 5) break;
                     string time = AgendaStrip.Time(item, now), title = AgendaStrip.Clip(item.Event.Title);
                     bool titled = eventForm == AgendaStripEventForm.Title && level < 4 && !(level >= 2 && hasNote);
-                    if (!titled) { Words(time, soon ? look.Accent : look.Primary, true, afterIcon); break; }
+                    if (!titled) { Words(time, soon ? look.Reminder : look.Primary, true, afterIcon); break; }
                     // Under way the title comes first and what is left after it; else the time, then the title.
                     if (running)
                     {
@@ -118,7 +119,7 @@ internal static class AgendaStripView
                     }
                     else
                     {
-                        Words(time, soon ? look.Accent : item.State == AgendaStripState.AllDay ? look.Secondary : look.Primary, item.State != AgendaStripState.AllDay, afterIcon);
+                        Words(time, soon ? look.Reminder : item.State == AgendaStripState.AllDay ? look.Secondary : look.Primary, item.State != AgendaStripState.AllDay, afterIcon);
                         if (glides == kind) Glide(title, between); else Words(title, look.Primary, false, between);
                     }
                     break;
@@ -187,7 +188,7 @@ internal static class AgendaStripView
             {
                 case AgendaStripKind.Event when content.Event is { } item:
                     bool soon = item.State == AgendaStripState.Soon;
-                    mark = item.State == AgendaStripState.Running ? Ring(item.Progress, icon, s, look) : Glyph(Calendar, icon, soon ? look.Accent : look.Secondary);
+                    mark = item.State == AgendaStripState.Running ? Ring(item.Progress, icon, s, look) : Glyph(Calendar, icon, soon ? look.Reminder : look.Secondary);
                     if (item.State == AgendaStripState.Later) figure = AgendaStrip.Time(item, now);
                     break;
                 case AgendaStripKind.Todo when content.Todos is { } todos:
@@ -236,11 +237,11 @@ internal static class AgendaStripView
         };
     }
 
-    // An event under way: a faint ring with the part gone by in the accent, from the top clockwise.
+    // An event under way: a faint ring with the part gone by in the reminder color, from the top clockwise.
     private static FrameworkElement Ring(double progress, double size, double s, PanelLook look)
     {
         double stroke = Math.Max(1.5, CompactMusicLayout.Half(2 * s)), diameter = size - CompactMusicLayout.Whole(2 * s), radius = (diameter - stroke) / 2, centre = size / 2;
-        var accent = look.ColorOf("accent");
+        var accent = look.ColorOf("reminder");
         var ring = new Canvas { Width = size, Height = size, IsHitTestVisible = false };
         var track = new Ellipse { Width = diameter, Height = diameter, Stroke = new SolidColorBrush(Color.FromArgb(64, accent.R, accent.G, accent.B)), StrokeThickness = stroke };
         Canvas.SetLeft(track, centre - diameter / 2); Canvas.SetTop(track, centre - diameter / 2);

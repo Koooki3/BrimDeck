@@ -194,7 +194,7 @@ public sealed partial class SettingsWindow
         dialog.Content = ConfirmFrame(dialog, title, message, action, danger, subject, chosen => { confirmed = chosen; dialog.Close(); }, out var cancel);
         // Cancel has the focus, so Enter alone does not delete.
         dialog.Loaded += (_, _) => cancel.Focus();
-        dialog.ShowDialog();
+        dialog.ShowModal();
         return confirmed;
     }
 

@@ -32,6 +32,9 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     // A pause between lines shorter than this many seconds keeps the line before it shown; a longer one is shown as "♪".
     public const double Gap = 5;
     public bool QqPreview { get; init; }
+    // No lyrics were found because no lyrics site could be reached: every request failed before any answer (no connection, a
+    // name that does not resolve, or a timeout). The page then says the PC is offline rather than that the song has none.
+    public bool Offline { get; init; }
     public bool CanSynchronize(MediaTrack track) => Synced && track.HasTimeline;
     public (string Previous, string Current, string Next) At(MediaTrack track, DateTimeOffset now, LyricHold? hold = null) => Nearest(Around(track, now, 1, 1, hold));
     public (string Previous, string Current, string Next) At(double seconds, LyricHold? hold = null) => Nearest(Around(seconds, 1, 1, hold));
@@ -370,6 +373,8 @@ public sealed partial class LyricsService : IDisposable
     private readonly Dictionary<string, Lyrics> _cache = new();
     private readonly LinkedList<string> _order = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
+    // The requests of the lookup under way (FindAsync holds _gate) that got an answer, and those that got none (Offline).
+    private int _answered, _unanswered;
     // A lyric reply is a few kilobytes; a larger one is given up rather than read into memory.
     public const int MaxResponseBytes = 2 * 1024 * 1024;
     private const int MaxRedirects = 2;
@@ -401,6 +406,7 @@ public sealed partial class LyricsService : IDisposable
         await _gate.WaitAsync(token);
         try
         {
+            _answered = _unanswered = 0;
             string cacheKey = string.Join("\n", track.Source, track.SongId, track.SongKey);
             // A third-party result for Apple Music is kept only until Apple Music caches its own lyrics, and one for KuGou until
             // KuGou keeps its own; those are looked for first.
@@ -425,6 +431,7 @@ public sealed partial class LyricsService : IDisposable
             token.ThrowIfCancellationRequested();
             // An empty result can be a temporary provider failure. Do not keep it for the entire app session.
             if (lyrics.Lines.Count > 0 || lyrics.Instrumental) Remember(cacheKey, lyrics);
+            else if (_unanswered > 0 && _answered == 0) return lyrics with { Offline = true };
             return lyrics;
         }
         finally { _gate.Release(); }
@@ -470,6 +477,7 @@ public sealed partial class LyricsService : IDisposable
                     if (address.Host == "music.163.com") request.Headers.Referrer = new Uri("https://music.163.com/");
                     if (address.Host is "u.y.qq.com" or "c.y.qq.com") request.Headers.Referrer = new Uri("https://y.qq.com/");
                     using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                    _answered++;
                     if ((int)response.StatusCode is >= 300 and < 400)
                     {
                         // Only to HTTPS on the same host, and only a few times: a lookup never ends up somewhere else.
@@ -494,6 +502,8 @@ public sealed partial class LyricsService : IDisposable
             {
                 bool temporary = ex is JsonException or OperationCanceledException || ex is HttpRequestException http &&
                     (http.StatusCode is null or HttpStatusCode.RequestTimeout || (int)http.StatusCode >= 500);
+                // A request that got no answer at all, the second time too: the site could not be reached.
+                if (attempt != 0 && ex is OperationCanceledException or HttpRequestException { StatusCode: null }) _unanswered++;
                 if (attempt != 0 || !temporary) return null;
                 await Task.Delay(200, token);
             }
@@ -621,7 +631,9 @@ public sealed partial class LyricsService : IDisposable
     private async Task<Lyrics> FindNetease(MediaTrack track, CancellationToken token)
     {
         var search = await Get("https://music.163.com/api/search/get/web?type=1&limit=8&s=" + Uri.EscapeDataString(SearchWords(track)), token);
-        if (search is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("result", out var result) || !result.TryGetProperty("songs", out var songs) || songs.ValueKind != JsonValueKind.Array) return Lyrics.Empty;
+        // Abroad replies put an opaque string in "result" instead of the song list; probing that string throws.
+        if (search is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object
+            || !result.TryGetProperty("songs", out var songs) || songs.ValueKind != JsonValueKind.Array) return Lyrics.Empty;
         static string Artists(JsonElement song) => song.TryGetProperty("artists", out var artists) && artists.ValueKind == JsonValueKind.Array ? string.Join(" / ", artists.EnumerateArray().Select(a => Str(a, "name"))) : "";
         foreach (var song in Fitting(track, songs.EnumerateArray().Where(song => song.TryGetProperty("id", out _)), song => (Str(song, "name"), Artists(song), Num(song, "duration") / 1000)))
         {

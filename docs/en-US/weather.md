@@ -1,79 +1,95 @@
 # Weather
 
-Search for saved cities in weather settings or select automatic location. Expand the source settings to choose providers separately for automatic location and each saved city. Weather details identify the sources actually used. The available providers are [QWeather](#qweather) and Open-Meteo; they differ in capability and whether configuration is required, and Open-Meteo works out of the box.
+The weather page shows the weather of the current location or a saved city: the left column is the weather now and what needs attention, and the right column switches between the hourly forecast, the daily forecast and the details. The source depends on the place: [Xiaomi Weather](#xiaomi-weather) for places in mainland China and [Open-Meteo](#open-meteo) elsewhere, neither needing any setup; [QWeather](#qweather) can be chosen instead (with your own API host and API key).
 
-| View | Available information |
-| --- | --- |
-| Current temperature and live readings | Enable weather in a supported compact style, or open the weather details and read current conditions. |
-| Changes ahead and trends | Minute precipitation, hourly and daily forecasts in the details. Historical weather and sun and moon times are shown where available. |
-| Lifestyle indices | Activity-specific ratings and explanations. |
-| Weather alerts | The alert title, severity and the issuing service’s description. |
+## The weather page
 
-## Weather details
+**Left column: now**
 
-The expanded weather page supports switching between **Classic** and **Dot matrix** styles under “Settings › Weather › When expanded › Weather style”:
+- **Place**: an arrow before the name means the current location. A click opens the city menu with the current location and the saved cities, each with its last temperature; "Manage cities…" opens the weather settings.
+- **Temperature and weather**: the temperature now, the weather, and today's range (such as "45–59°F"). Every temperature carries its unit (°C or °F).
+- **Hints**, only what matters now:
+  - Weather warnings, colored by level; several show as "and N more". A click shows the whole text in the right column, where you can page through them; a second click or Back returns.
+  - One sentence: rain or snow within two hours comes first, when it starts and stops (Xiaomi Weather's and QWeather's own words for it are used as they are, in Chinese only). Otherwise, in Chinese, the source's own summary (Xiaomi Weather's), followed by the difference from yesterday when it is 3 degrees or more; without a summary from the source (and always in English), when precipitation comes within 24 hours, or when the sky clears or clouds over, then tonight's low and the difference from yesterday.
+  - The next two hours' precipitation, when there is any: five minutes a bar in China; fifteen minutes a bar abroad, where only central Europe, the area around France and North America have it.
+- **Four readings**: feels like, humidity, wind and air quality.
+- **Update time and source**, with the update button at the right. After a failed update the line turns to the caution color and says "Update failed"; when the data is more than an hour old, the temperature and readings are dimmed, the sentence says how old the data is, and the hours that have passed are left out of the chart.
+- **Dot-matrix style** (Settings › Weather › Display › View style): pairs a recessed animated dot-matrix sky on the left with the city switcher, metrics, Live status (showing a city's local clock only in another time zone), multi-hour dot-glyph strip, and multi-day segmented temperature range bars on the right. Click the sky card to toggle the details view.
 
-- **Classic**: shows a large weather icon and the current temperature at the top, configurable live-readout cards beside it, and the forecast area below. The footer shows the data source and the time of the last successful update, and the city button in the header switches between saved cities.
-- **Dot matrix**: pairs a recessed animated dot-matrix sky on the left (sun arc, phased moon and twinkling stars, drifting clouds, rain, snow, lightning, mist, wind, and pixel temperature/condition overlay; frame animation can be toggled in Settings and pauses automatically when hidden or under reduced motion) with city metrics, Live status (showing the city's local clock only for cities in another time zone so it never duplicates the island clock), multi-hour dot-glyph strip, and multi-day segmented temperature range bars on the right. Click the sky card to toggle lifestyle indices.
+**Right column: Hourly, Daily, Details**, chosen with the switch at the top right; the choice is kept.
 
-**Live-readout cards** show felt temperature, humidity, wind, pressure, air quality, cloud cover, gusts, dew point, precipitation, visibility and UV index. Cards can be hidden or rearranged under “Settings › Weather › When expanded › Conditions”, or dragged directly on the page.
+- **Hourly**: the temperature and the chance of precipitation in one chart, one column an hour, as many hours as the width holds, from one to three hours before the current one (earlier when more hours fit), each hour with its icon, temperature and time; the past is dimmed and a line marks now. The daytime is slightly lighter, with the sunset, the sunrise (each with its icon) and the next day marked below. The title names the day the chart starts on, with its date. Point at an hour to see its weather, temperature, chance of precipitation, wind, air quality and more. The arrows beside the title (one hour a step; the chart slides there), the mouse wheel or a drag go back to midnight yesterday and on to 72 hours ahead at most (as far as the source goes; Xiaomi Weather gives 23 hours); the panel opens at the default place again. Today's past hours come from Open-Meteo itself; Xiaomi Weather and QWeather give none, so they come from the hours this PC recorded and, where it has none, from Open-Meteo. Hours with no data are not drawn.
+- **Daily**: a row a day with the weather, the chance of precipitation (from 30%), the low and the high, and a bar whose place and length show the day's range among the listed days; today's bar has a dot at the temperature now. Point at a day to see its wind and, where the source gives it, its air quality beside the title.
+- **Details**: Now, Sun and moon, Air quality and Indices; readings and groups the source does not give are left out. Indices show their level; point at one for its advice.
 
-Tap any readout card to switch the chart below to that variable’s hourly curve, and tap it again to return to temperature; tap the sunrise/sunset card to open the astronomy view with the day's arc and events. In the daily forecast the chart shows daily highs and lows.
+**First use**: when the location could only be estimated from the network address, the hints say so and offer "Use precise location" (opens the Windows location settings) and "Choose a city". After either, the hint does not show again.
 
-**The forecast area** shows hourly (default) or daily forecasts: each column is a current or future hour or day with a weather icon, conditions name, and highs and lows (hourly columns also carry precipitation chance and air quality). A curve runs along the bottom of the panel (hourly temperature or daily highs and lows), and tapping the forecast area switches between hourly and daily. The forecast area scales down to the available height, collapsing the conditions name, the curve, and the icons in turn, and finally folding entirely, while always keeping the temperature and the time. It restores in the reverse order as the panel grows taller.
-
-**Minute precipitation**: when rain is expected in the next two hours, a 24-cell strip appears above the forecast area, one cell per five minutes, with darker blue meaning heavier precipitation.
-
-**Lifestyle indices**: tap the large weather icon in the top-left corner to switch the forecast area to lifestyle-index cards listing each activity’s rating and advice (for example Sports, Car washing and Dressing). Tap the same icon again to return to the forecast. Indices and their order are configured under “Settings › Weather › When expanded › Lifestyle indices”.
-
-**Historical weather**: both QWeather and Open-Meteo provide roughly 10 days of recent daily history; switch between today and a past day to review it.
+**Panel size**: under 600 wide the page has one column; under 220 high the left column keeps the place, the temperature and one line, and the hourly chart becomes a row of cells, one an hour, as many as the width holds, which the arrows and the mouse wheel move the same way. The page's size is set in Settings › Expanded view.
 
 ## When collapsed
 
-With “Current weather” enabled under “Settings › Collapsed view › Content” for the notch or capsule styles, the collapsed state shows a weather badge. Its contents are chosen under “Settings › Weather › When collapsed”: whether to show the city, the weather icon (with an option for 7×7 dot-matrix icons) and the conditions name, and whether the temperature shows the actual temperature, the felt temperature, or nothing. When data is stale, the badge keeps only the city name and an em dash rather than showing outdated readings.
+Turn on "Weather" for the notch or the capsule in Settings › Collapsed view › Content, and the island shows the weather icon (with an optional 7×7 dot-matrix icon) and the temperature. Settings › Weather › When collapsed adds the place name (its last level) and the condition, and chooses the actual or the felt temperature. After two hours without a successful update the part is hidden rather than showing an old figure.
 
-### How the collapsed badge updates
+## Alerts
 
-With weather shown while collapsed, BrimDeck quietly fetches that city's current conditions and alerts on a fixed schedule (see “Update and caching” below), so fresh readings are available without opening the weather page; it also refreshes immediately after waking from sleep. While the panel is expanded, the collapsed display pauses and the page's automatic refresh takes over. Each successful refresh of the details also writes current conditions back into the collapsed state, so the two never show inconsistent temperatures.
+Alerts are [live notices](notices.md) that show once on the island, for the place the panel shows only:
 
-## Update and caching
+- **Weather warnings**: when a new warning is issued for the place, its name in its level's color. Places in mainland China have warnings from Xiaomi Weather (or QWeather when it is chosen), places in the US from the US National Weather Service; Open-Meteo gives none.
+- **Rain alerts**: once when rain or snow is to start within two hours, such as "Rain in 25 min"; once per spell. The source must give minute precipitation: Xiaomi Weather or QWeather (in China only, a value every 5 minutes), or Open-Meteo (only in central Europe, around France and in North America, a value every 15 minutes); elsewhere there are no rain alerts.
 
-- **Automatic refresh on the expanded page**: the weather page refreshes by itself every 15 minutes; the ring around the refresh button in the page header shows the countdown to the next refresh. Pressing the refresh button refetches right away, ignoring the cache validity. The collapsed badge updates every 10 minutes with QWeather and every 15 minutes with Open-Meteo; the data domains of both providers carry their own expiry (below).
-- **Per-domain caching**: current conditions, hourly (30 minutes), daily and indices each have their own validity; BrimDeck prefers fresh cache entries to save requests. Concurrent requests for the same city and provider are issued only once.
-- **Offline fallback**: if a refresh fails, the details page keeps showing the last successful weather, with the footer noting it is cached; offline it silently uses the local cache.
-- **Local cache cleanup**: weather data and hourly history are stored in the local disk cache (see “Sources and usage” below); entries unused for 14 days are cleaned up automatically.
+Both can be turned off in Settings › Weather › Alerts. A rain alert soon goes out of date, so it shows on the island only and is not kept in the notice list; weather warnings are kept there.
 
-## Receive weather alerts
+### Updates in the background
 
-1. Select **QWeather** for the target city or automatic location and configure its API host and key. The Open-Meteo integration does not supply warnings.
-2. Enable BrimDeck notifications and turn on **Alerts** in the city row. Automatic location has its own switch. Turning a row off silences its notifications while keeping warnings visible in weather details. To receive alerts while the deck is collapsed, enable weather in a supported compact style.
-3. When the weather details refresh, a city in settings refreshes, or the compact weather display updates, BrimDeck sends valid warnings to the notification center. Notifications identify the city. The notification center deduplicates matching warnings for the same city, while changes in severity or content can trigger another notification.
+While the weather page is not open, BrimDeck updates in the background only what is in use: the current conditions when the collapsed island shows the weather, warnings when weather warnings are on, and minute precipitation when rain alerts are on. With none of these, and the weather page not updated in the background, nothing is fetched and the location is not looked up. How often depends on Settings › General › Resource use:
 
-Delivery follows weather refreshes. There is no independent alert polling when the weather details are closed and no weather is shown while collapsed. Presentation and quiet behavior follow your [notification settings](notices.md). In the weather details, the summary card shows the highest active severity, and tapping it reveals each warning’s title, severity and text; alerts disappear automatically once they have expired.
+| Resource use | Background updates | Location |
+|---|---|---|
+| Smooth | Every 10 minutes (QWeather) or 15 (the other sources); with the weather page on, the hourly and daily forecasts, air quality and the rest are kept up to date too, so the page opens on current data | Every hour |
+| Balanced | Every 15 minutes; the rest of the weather page is updated when the page opens | Every hour |
+| Saver | Every 30 minutes; the rest of the weather page is updated when the page opens | Every 2 hours |
 
-## Sources and usage
+When the weather page opens, it shows the last data at once and updates meanwhile, replacing it in place when the update is done; the update button in the footer turns while it runs. Data more than an hour old is dimmed until an update succeeds.
 
-QWeather conditions normally update every 10 minutes and the Open-Meteo collapsed badge every 15 minutes. QWeather settings show API usage and allow daily and monthly limits. Enter 0 for an unlimited budget. Available fields depend on regional coverage, API access and remaining quota. Details may show the last successful weather snapshot if a refresh fails.
+## Settings
 
-### QWeather
+- **Location**: "Use current location", with the place found and how it was found below it; the saved cities, which can be dragged into order and removed (up to 10); "Add city" opens a search window: type a city, district, town or subdistrict, in part if you like. The first result is chosen at once; press Enter or click to add it, or move the choice with the arrow keys. A city lists its districts below it, and a district its towns and subdistricts.
 
-- API host and key are required. To get started, register an account on the [QWeather console](https://console.qweather.com), complete the individual-developer verification, create an application and obtain an API key, then fill it in under Settings, where a connectivity test is available (it counts against quota). The free subscription plan covers BrimDeck’s daily usage; a premium plan with bound API access is only needed for an upgraded host (for example a more available API host).
-- Supports all weather domains: current, hourly, daily, air quality, history, minute precipitation, warnings and lifestyle indices.
-- The daily forecast axis is filled by China Weather when inside the mainland and by Open-Meteo abroad, so the calendar stays continuous even when some days have no data.
-- Air quality shows AQI (standard chosen for the region), PM2.5, PM10 and the dominant pollutant, plus an hourly AQI trend.
+**Services the search and the location use**: words in Chinese are looked up in Xiaomi Weather's place search (cities and districts, and places abroad) and China Weather's (towns and subdistricts); words in Latin letters in Open-Meteo's place names, or Xiaomi Weather's when Open-Meteo cannot be reached. To name the current location, its position is sent to BigDataCloud (in mainland China too); in mainland China the position is also sent to Xiaomi Weather to find the district, whose full name may then be looked up by its name in Xiaomi Weather's place search. Without the Windows position, the network address is looked up at China Weather first, and at ipwho.is when it is outside mainland China or that fails; the position ipwho.is gives is named as above. These services receive only the words searched, the position or the network address, never an account or other personal details. Where the weather data comes from is described under [Data sources](#data-sources).
+- **Display**: the temperature unit (Celsius or Fahrenheit; with Fahrenheit, pressure is in inHg and distances in miles) and the wind speed unit (Beaufort scale, km/h, m/s or mph).
+- **When collapsed** and **Alerts**: see above.
+- **Data source**: "Automatic" picks a suitable weather service for the region of each place (see [Data sources](#data-sources)); "QWeather" gets the weather from QWeather and needs your API Host and API Key.
+
+## Data sources
+
+With "Automatic", the source is decided by each place's own position, not by the PC's network address or the current location: when the panel switches to another city, the source switches with it. Xiaomi Weather gives places in mainland China a number starting with `weathercn:`; such places use Xiaomi Weather, the others Open-Meteo. Cities in China added by search carry the number; for a place without it (such as a city saved earlier, or the current location), BrimDeck sends its position to Xiaomi Weather once and remembers the answer; when that fails, the place uses Open-Meteo and is looked up again later. When Xiaomi Weather cannot be reached or answers with an error, the place uses Open-Meteo for a while and then tries Xiaomi Weather again. The footer names the service the data actually came from.
+
+Places in the US also get their warnings from the US National Weather Service, whichever source is chosen. A place's country code decides; for a place without one (such as a city abroad added by a Chinese search, or the current location), the service is asked once, and the answer remembered, only when the position lies within the rough area of the US (the mainland, Alaska, Hawaii); places outside it are not asked.
+
+What each service receives: Xiaomi Weather the place's position and its Xiaomi Weather number (for a place without the number, the position is sent to Xiaomi Weather once to find it); China Weather the position; Open-Meteo the position; the US National Weather Service the position of a place in the US; QWeather, when chosen, the position and your own API key. Positions carry at most 4 decimals (about 10 m), 2 for QWeather. None of these needs an account or carries other personal details.
+
+### Xiaomi Weather
+
+Used by default for places in mainland China; free, with no setup. It gives the current conditions, hourly data (the next 23 hours, with the chance of precipitation), a 14-day forecast, yesterday's high and low, sunrise and sunset, air quality (China's standard), two hours of minute precipitation, warnings and a one-sentence summary; it has no issuer of warnings, no visibility and no indices. The temperature, humidity, wind and weather under "now" come from China Weather's conditions at the position, which are closer to the place than the district's; when they cannot be had, Xiaomi Weather's own are shown. With the grid's temperature, the feels-like is Xiaomi Weather's moved by the difference between the two temperatures, so it keeps Xiaomi Weather's own gap to the temperature. The requests carry the place's position and its Xiaomi Weather number.
+
+These services of Xiaomi Weather and China Weather are not published for public use and may change or stop at any time; when that happens, Open-Meteo is used instead.
 
 ### Open-Meteo
 
-- Free, with no registration or configuration; also usable for automatic location.
-- Supports current, hourly, daily, air quality, history and minute precipitation, but not warnings or lifestyle indices.
-- Uses the same display for daily and hourly as QWeather; missing items are simply left empty.
+Used by default outside mainland China; free, with no sign-up or setup. It gives the current conditions, hourly data (from midnight yesterday to 72 hours ahead), daily forecasts, air quality (US AQI) and minute precipitation (only in central Europe, around France and in North America), but no warnings or indices.
 
-### Automatic location
+### QWeather
 
-Automatic location is resolved in a tiered way and never pretends to be more precise than it is:
+Optional; when chosen, it is used for every place. Needs your own API host and API key: sign up in the [QWeather console](https://console.qweather.com), create a project and a credential, then click "Set up" under Settings › Weather › Data source › QWeather, where you can test the connection (it counts toward your usage). The key is stored encrypted on this PC. The free plan is enough for everyday use.
 
-1. Windows system location is used (GPS, Wi-Fi positioning, from ten meters to a few hundred). With QWeather configured, coordinates are reverse-geocoded down to the district, showing the full “district · city · province” name.
-2. When the system only offers IP-level accuracy (error over 2 kilometers), reverse geocoding keeps only the city and province, dropping the district.
-3. IP location (city level) is used only when system location is unavailable.
+QWeather gives the current conditions, hourly and daily forecasts, air quality, minute precipitation (in China), warnings and indices; missing days of its daily forecast are filled from China Weather in China and from Open-Meteo elsewhere.
 
-The automatic-location city shows the name of its last successful fix; if locating fails it keeps “Current location” and continues fetching for the last successfully located city.
+### Location
+
+1. Windows location first (GPS or Wi-Fi, tens to hundreds of metres); the position is named down to the subdistrict or town in mainland China, and to the city elsewhere.
+2. When Windows gives only a rough position, the place shows to the city only.
+3. Without Windows location, the city is estimated from the network address.
+
+### Updates and cache
+
+While the weather page is open it updates every 15 minutes; after a failed update it tries again in 5 minutes, and at once when the network is back. Each kind of data is cached on its own and used while it is current, which saves requests; after a failed update the last data is still shown. The cache is kept on this PC, and entries unused for 14 days are removed.

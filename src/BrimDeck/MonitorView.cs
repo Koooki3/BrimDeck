@@ -87,7 +87,7 @@ internal sealed partial class MonitorView : Grid
     // plan's order. temperatures: the gauges carry the processor's and the graphics adapter's temperatures after their figures, and
     // the drives' entries theirs (the layout's StorageLines and StorageColumns are the places kept for the volumes under memory and
     // network); smallTemperature: the gauge shown small may have a temperature, so its line is widened for one.
-    public MonitorView(ExpandedPlan plan, MonitorColors colors, MonitorMain main, ProcessSort sort, MonitorProcessView processView,
+    public MonitorView(ExpandedPlan plan, MonitorColors colors, MonitorMain main, ProcessSort sort,
         Action<MonitorMain> mainChanged, Action<ProcessSort> sortChanged, Action<bool> hold, Action<GpuSample> gpuChanged, bool temperatures, bool smallTemperature,
         PowerOptions power, FrameworkElement? message = null, CoreDisplay coreDisplay = CoreDisplay.Auto, bool free = false, int matrixColumns = 0)
     {
@@ -309,13 +309,13 @@ internal sealed partial class MonitorView : Grid
         if (plan.List == ExpandedList.Full)
         {
             // The list alone: it fills the page.
-            _list = new ProcessListView(layout, sort, processView, sortChanged, hold, Open);
+            _list = new ProcessListView(layout, sort, sortChanged, hold, Open);
             Children.Add(_list);
         }
         else if (layout.List == ListPlacement.None) { if (bands.Count > 0) Children.Add(readings); }
         else
         {
-            _list = new ProcessListView(layout, sort, processView, sortChanged, hold, Open);
+            _list = new ProcessListView(layout, sort, sortChanged, hold, Open);
             if (layout.List == ListPlacement.Side)
             {
                 // The list keeps its share of the width within its bounds; the readings keep at least 260 DIP.
@@ -434,7 +434,7 @@ internal sealed partial class MonitorView : Grid
             string frequency = cpu.FrequencyMhz.TryGet(out var mhz) ? MonitorFormat.Gigahertz(mhz) + " GHz" : "";
             // The zone is the firmware's, which may be the board near the processor rather than the processor itself.
             double? heat = _temperatures ? cpu.Temperature : null;
-            string temperature = heat is { } celsius ? Temperatures.Format(celsius) + " °C" : "";
+            string temperature = heat is { } celsius ? Temperatures.Format(celsius) + "°C" : "";
             _cpuGauge.Set(cpu.Usage, MonitorFormat.Percent(cpu.Usage), "%", temperature,
                 "CPU " + MonitorFormat.Percent(cpu.Usage) + "%" + (frequency.Length > 0 ? " · " + frequency : "") + Loc.T($" · {cpu.Cores.Count} 个逻辑处理器", $" · {cpu.Cores.Count} logical processors")
                 + (temperature.Length > 0 ? "\n" + TemperatureLine(cpu, temperature) : ""),
@@ -453,7 +453,7 @@ internal sealed partial class MonitorView : Grid
             bool several = snapshot.Gpus.Count > 1;
             _nextGpu = several && (!cpuMain || _gridMode) ? GpuChoice.Next(snapshot.Gpus, gpu) : null;
             double? heat = _temperatures ? gpu.Temperature : null;
-            string temperature = heat is { } celsius ? Temperatures.Format(celsius) + " °C" : "";
+            string temperature = heat is { } celsius ? Temperatures.Format(celsius) + "°C" : "";
             // An adapter without engine readings at the moment (NoReadings) shows a dash and says so; it can still be switched from.
             bool idle = gpu.NoReadings;
             // The usage says where it was read when its driver gave it; the engines' columns are always Windows' own.
@@ -515,8 +515,8 @@ internal sealed partial class MonitorView : Grid
         // An open card follows its app's readings; it closes when the app has left the list.
         if (_card is not null)
         {
-            var sample = _processes?.Top.Concat(_processes.ByMemory).FirstOrDefault(s => s.Id == _card.Id);
-            if (sample is null) CloseCard(animate: true); else _card.Show(sample, _cores, _layout.Body, _layout.Caption);
+            var sample = _processes?.For(_card.Id, _list?.Sort ?? ProcessSort.Cpu);
+            if (sample is null) CloseCard(animate: true); else _card.Show(sample, _cores, _layout.Body, _layout.Caption, _processes!.GpuReadable);
         }
     }
 
@@ -528,8 +528,8 @@ internal sealed partial class MonitorView : Grid
     private static string TemperatureLine(CpuSample cpu, string temperature)
     {
         string cores = cpu.CoreTemperatures.Count == 0 ? ""
-            : cpu.CoreTemperaturesAreCcds ? " · CCD " + string.Join(" / ", cpu.CoreTemperatures.Select(Temperatures.Format)) + " °C"
-            : Loc.T(" · 各核心 ", " · cores ") + Temperatures.Format(cpu.CoreTemperatures.Min()) + "–" + Temperatures.Format(cpu.CoreTemperatures.Max()) + " °C";
+            : cpu.CoreTemperaturesAreCcds ? " · CCD " + string.Join(" / ", cpu.CoreTemperatures.Select(Temperatures.Format)) + "°C"
+            : Loc.T(" · 各核心 ", " · cores ") + Temperatures.Format(cpu.CoreTemperatures.Min()) + "–" + Temperatures.Format(cpu.CoreTemperatures.Max()) + "°C";
         return cpu.TemperatureSource switch
         {
             CpuTemperatureSource.Processor => Loc.T($"温度 {temperature}（处理器传感器）", $"Temperature {temperature} (processor sensors)") + cores,
@@ -546,7 +546,7 @@ internal sealed partial class MonitorView : Grid
         if (_card?.Id == sample.Id) { CloseCard(animate: true); return; }
         CloseCard(animate: true);
         var card = new ProcessCard(_layout.Body, _layout.Caption, Look);
-        card.Show(sample, _cores, _layout.Body, _layout.Caption);
+        card.Show(sample, _cores, _layout.Body, _layout.Caption, _processes?.GpuReadable ?? true);
         card.MouseLeftButtonUp += (_, e) => { e.Handled = true; CloseCard(animate: true); };
         card.Switched += () => CloseCard(animate: true);
         card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));

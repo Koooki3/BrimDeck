@@ -11,6 +11,7 @@ internal static class KugouTests
         Profile(check, "NetEase", NeteasePatch.Profile, 21631);
         RestartDue(check);
         await LyricsLookup(check);
+        await OfflineLookup(check);
         check("KuGou's session is shown under its name and found by its process",
             MediaAppTarget.DisplayName("kugou", _ => null) == "酷狗音乐" && new MediaTrack { Source = "酷狗音乐" }.IsKugou && new MediaTrack { SongId = "kugou:" + new string('a', 32) }.IsKugou
             && MediaAppTarget.Plays(new MediaAppOwner(null, MediaAppTarget.ProcessName("kugou"), "kugou"), new MediaAppProcess(1, "KuGou", null, "kugou")));
@@ -146,6 +147,25 @@ internal static class KugouTests
                 && requested.Where(u => u.Host == "krcs.kugou.com").All(u => u.Query.Contains("hash=" + Hash))
                 && lyrics.At(2).Current == "我们之间的回忆" && requested.All(u => u.Host.EndsWith(".kugou.com", StringComparison.Ordinal)));
         }
+    }
+
+    // A lookup in which no lyrics site answers says so (Lyrics.Offline), so the page says the PC is offline; sites that answer
+    // without lyrics leave the song without lyrics, and one site answering is enough.
+    private static async Task OfflineLookup(Action<string, bool> check)
+    {
+        var song = new MediaTrack { Title = "Offline song", Artist = "Nobody", Source = "Spotify", End = TimeSpan.FromMinutes(3) };
+        async Task<Lyrics> Find(Func<Uri, HttpResponseMessage> reply)
+        {
+            using var http = new HttpClient(new Handler(reply));
+            using var service = new LyricsService(http);
+            return await service.FindAsync(song, true, default);
+        }
+        var unreachable = await Find(_ => throw new HttpRequestException("No such host is known.", null, null));
+        var missing = await Find(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        var partly = await Find(uri => uri.Host == "lrclib.net" ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]") }
+            : throw new HttpRequestException("No such host is known.", null, null));
+        check("Lyrics: a lookup no site answers is offline; one that sites answer without lyrics, or that one site answers, is not",
+            unreachable is { Offline: true, Lines.Count: 0 } && missing is { Offline: false, Lines.Count: 0 } && partly is { Offline: false, Lines.Count: 0 });
     }
 
     private sealed class Handler(Func<Uri, HttpResponseMessage> reply) : HttpMessageHandler

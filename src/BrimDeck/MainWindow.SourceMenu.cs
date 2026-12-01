@@ -23,6 +23,14 @@ public partial class MainWindow
 
     private void ResizeSourceMenu(Button anchor, ContextMenu menu)
     {
+        // The weather page's city menu lays out its own rows (WeatherView.Menu.cs): it opens below the place, from its left edge.
+        if (menu.Tag is "weather")
+        {
+            double below = anchor.TranslatePoint(new Point(0, anchor.ActualHeight), ExpandedContent).Y;
+            menu.MaxHeight = Math.Max(60, ContentCanvas.Height - below - menu.VerticalOffset - 8);
+            menu.HorizontalOffset = 0;
+            return;
+        }
         var compact = MusicSizes.For(PanelSize.Compact);
         var standard = MusicSizes.For(PanelSize.Standard);
         var spacious = MusicSizes.For(PanelSize.Spacious);

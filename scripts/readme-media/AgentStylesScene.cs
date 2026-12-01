@@ -29,13 +29,13 @@ internal sealed partial class Renderer
         var quiet = new AgentStyle
         {
             Id = "quiet", Name = Loc.T("安静", "Quiet"),
-            Approval = new() { Show = AgentShow.Stay, Own = true, Look = new() { Color = "#F0A35E", Sound = NoticeSounds.None }, StaySeconds = 300 }
+            Approval = new() { Show = AgentShow.Stay, Own = true, Look = new() { Color = "#EDA067", Sound = NoticeSounds.None }, StaySeconds = 300 }
         };
         var claude = new AgentStyle
         {
             Id = "claude", Name = Loc.T("Claude 专用", "For Claude"),
             Start = new() { Show = AgentShow.Flash, Own = true, Look = new() { Liquid = true, Light = false, Color = NoticeStyle.AppColor, Sound = "knock", Seconds = 1 } },
-            Done = new() { Show = AgentShow.Flash, Own = true, Look = new() { Liquid = true, Light = true, Color = "#5DC98C", Sound = "chord", Seconds = 5 } }
+            Done = new() { Show = AgentShow.Flash, Own = true, Look = new() { Liquid = true, Light = true, Color = "#6CC892", Sound = "chord", Seconds = 5 } }
         };
 
         foreach (var theme in new[] { SettingsTheme.Light, SettingsTheme.Dark })

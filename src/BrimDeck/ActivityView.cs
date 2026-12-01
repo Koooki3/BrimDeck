@@ -892,7 +892,7 @@ internal sealed class ActivityView : Grid
             Filter = csv ? "CSV (*.csv)|*.csv" : "JSON (*.json)|*.json",
             FileName = $"brimdeck-activity-{_snapshot.Query.Metric}-{_snapshot.Query.StartDate:yyyyMMdd}-{_snapshot.Query.EndDate:yyyyMMdd}.{(csv ? "csv" : "json")}"
         };
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         try
         {
             bool redact = _view.PrivacyRedactExports;

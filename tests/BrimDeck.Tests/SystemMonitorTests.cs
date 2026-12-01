@@ -101,21 +101,51 @@ static class SystemMonitorTests
 
     private static void Folding(Action<string, bool> check)
     {
+        // Engine 0 is the 3D engine: Chrome's three processes are on it at 4 + 12 + 0, and two of them also on other engines.
+        var gpu = new GpuProcessUsage([(1, 0, 4), (2, 0, 12), (2, 1, 3), (3, 0, 40), (4, 0, 1), (5, 2, 2)]);
         ProcessSample[] list =
         [
-            new(1, "Chrome", 10, 300, "chrome.exe"), new(2, "Chrome", 30, 100, "CHROME.EXE"), new(3, "Code", 25, 900, "code.exe"),
-            new(4, "System", 1, 50), new(5, "Chrome", 5, 200, "chrome.exe")
+            new(1, "Chrome", 10, 300, "chrome.exe") { GpuPercent = gpu.Of(1) }, new(2, "Chrome", 30, 100, "CHROME.EXE") { GpuPercent = gpu.Of(2) },
+            new(3, "Code", 25, 900, "code.exe") { GpuPercent = gpu.Of(3) }, new(4, "System", 1, 50) { GpuPercent = gpu.Of(4) },
+            new(5, "Chrome", 5, 200, "chrome.exe") { GpuPercent = gpu.Of(5) }
         ];
-        var byCpu = ProcessSample.Folded(list, ProcessSort.Cpu);
-        check("Monitor folding sums an app's processes", byCpu[0] is { Pid: 2, CpuPercent: 45, MemoryBytes: 600, Members.Count: 3 });
+        var byCpu = ProcessSample.Folded(list, ProcessSort.Cpu, gpu);
+        // GPU 16 is the 3D engine with Chrome's shares summed; adding each process's busiest engine would give 18.
+        check("Monitor folding sums an app's processes", byCpu[0] is { Pid: 2, CpuPercent: 45, MemoryBytes: 600, GpuPercent: 16, Members.Count: 3 });
+        check("Monitor folding leaves an app's GPU unknown without the engines", ProcessSample.Folded(list, ProcessSort.Cpu)[0].GpuPercent is null
+            && ProcessSample.Folded(list, ProcessSort.Cpu)[1].GpuPercent == 40);
         check("Monitor folding ranks by CPU", byCpu.Select(p => p.Pid).SequenceEqual([2, 3, 4]));
         check("Monitor folded members are heaviest first", byCpu[0].Members.Select(m => m.CpuPercent).SequenceEqual([30d, 10, 5]));
         check("Monitor a lone process keeps no members", byCpu[1].Members.Count == 0 && byCpu[2].Id == "pid 4");
-        var byMemory = ProcessSample.Folded(list, ProcessSort.Memory);
+        var byMemory = ProcessSample.Folded(list, ProcessSort.Memory, gpu);
         check("Monitor folding ranks by memory", byMemory.Select(p => p.Pid).SequenceEqual([3, 1, 4]) && byMemory[1].MemoryBytes == 600);
+        var byGpu = ProcessSample.Folded(list, ProcessSort.Gpu, gpu);
+        check("Monitor folding ranks by GPU", byGpu.Select(p => p.Pid).SequenceEqual([3, 2, 4]) && byGpu[1].GpuPercent == 16);
         check("Monitor folding an empty list", ProcessSample.Folded([], ProcessSort.Cpu).Count == 0);
-        var lists = new ProcessList(byCpu, byMemory);
-        check("Monitor process list picks the ranking", lists.Ranked(ProcessSort.Memory) == byMemory && lists.Ranked(ProcessSort.Cpu) == byCpu);
+        var lists = new ProcessList(byCpu, byMemory, byGpu);
+        check("Monitor process list picks the ranking", lists.Ranked(ProcessSort.Memory) == byMemory && lists.Ranked(ProcessSort.Cpu) == byCpu
+            && lists.Ranked(ProcessSort.Gpu) == byGpu);
+        check("Monitor process list shows the chosen sort", lists.GpuReadable && lists.Shown(ProcessSort.Gpu) == ProcessSort.Gpu);
+        var unreadable = lists with { GpuReadable = false };
+        check("Monitor process list shows a GPU sort it cannot read as CPU", unreadable.Shown(ProcessSort.Gpu) == ProcessSort.Cpu
+            && unreadable.Shown(ProcessSort.Memory) == ProcessSort.Memory);
+        ProcessSample[] crowded =
+        [
+            new(1, "a", 60, 1, "app.exe") { GpuPercent = 1 }, new(2, "b", 50, 1, "app.exe") { GpuPercent = 2 },
+            new(3, "c", 40, 1, "app.exe") { GpuPercent = 3 }, new(4, "d", 30, 1, "app.exe") { GpuPercent = 4 },
+            new(5, "e", 20, 1, "app.exe") { GpuPercent = 5 }, new(6, "f", 10, 1, "app.exe") { GpuPercent = 90 }
+        ];
+        var cpuCrowd = ProcessSample.Folded(crowded, ProcessSort.Cpu);
+        var gpuCrowd = ProcessSample.Folded(crowded, ProcessSort.Gpu);
+        var memCrowd = ProcessSample.Folded(crowded, ProcessSort.Memory);
+        var crowdedList = new ProcessList(cpuCrowd, memCrowd, gpuCrowd);
+        check("Monitor a card prefers the current sort's members",
+            crowdedList.For("app.exe", ProcessSort.Gpu)!.Members.Take(5).Any(m => m.GpuPercent == 90)
+            && !crowdedList.For("app.exe", ProcessSort.Cpu)!.Members.Take(5).Any(m => m.GpuPercent == 90)
+            && ReferenceEquals(crowdedList.For("app.exe", ProcessSort.Gpu), gpuCrowd[0]));
+        var onlyGpu = new ProcessList([], [], [new ProcessSample(9, "Rare", 1, 1, "rare.exe") { GpuPercent = 50 }]);
+        check("Monitor a card falls back to another ranking", onlyGpu.For("rare.exe", ProcessSort.Cpu) is { GpuPercent: 50 });
+        check("Monitor a card is gone when it leaves every ranking", onlyGpu.For("missing", ProcessSort.Gpu) is null);
     }
 
     private static void Ranking(Action<string, bool> check)
@@ -171,6 +201,8 @@ static class SystemMonitorTests
         check("Monitor percent", MonitorFormat.Percent(.374) == "37" && MonitorFormat.Percent(1.4) == "100" && MonitorFormat.Percent(double.NaN) == "0");
         check("Monitor process share", MonitorFormat.ProcessShare(250, 10) == "25" && MonitorFormat.ProcessShare(12, 8) == "1.5"
             && MonitorFormat.ProcessShare(5000, 8) == "100" && MonitorFormat.ProcessShare(5, 0) == "5.0");
+        check("Monitor process GPU", MonitorFormat.ProcessGpu(4.3) == "4.3%" && MonitorFormat.ProcessGpu(12) == "12%"
+            && MonitorFormat.ProcessGpu(150) == "100%" && MonitorFormat.ProcessGpu(double.NaN) == "0.0%" && MonitorFormat.ProcessGpu(null) == "—");
         check("Monitor rates", MonitorFormat.Rate(84_200) == new MonitorFormat.Quantity("84", "KB/s") && MonitorFormat.Rate(1_240_000) == new MonitorFormat.Quantity("1.2", "MB/s")
             && MonitorFormat.Rate(2_500_000_000) == new MonitorFormat.Quantity("2.5", "GB/s") && MonitorFormat.Rate(999_600).Unit == "MB/s" && MonitorFormat.Rate(-5).Number == "0");
         check("Monitor gigabytes", MonitorFormat.Gigabytes(13_314_398_618) == "12.4" && MonitorFormat.GigabytesCompact(34_359_738_368) == "32"

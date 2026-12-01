@@ -33,7 +33,7 @@ internal sealed partial class Renderer
         await CheckPage("general-off" + tail, 19, 2100, SettingsTheme.Light);
         _settings.NoticeIsland = true; _settings.NoticeStripAgents = true; _settings.NoticeStyles.Flash.Color = "";
 
-        _settings.NoticeRule("windows:QQ")!.Styles = new() { Flash = new() { Color = "#6E9CF0", Seconds = 8 }, Call = new() { Color = "#5DC98C", Liquid = true } };
+        _settings.NoticeRule("windows:QQ")!.Styles = new() { Flash = new() { Color = "#6FA0F2", Seconds = 8 }, Call = new() { Color = "#6CC892", Liquid = true } };
         _settings.NoticeRule("windows:Outlook")!.Styles = new() { Flash = new() { Color = NoticeStyle.AppColor } };
         await CheckPage("apps-own" + tail, 20, 2400, SettingsTheme.Light, window =>
         {

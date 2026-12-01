@@ -62,7 +62,7 @@ internal static class AgentShowTests
 
     private static void Levels(Action<string, bool> check)
     {
-        var own = new NoticeStyle { Seconds = 7, Liquid = true, Light = false, Color = "#5DC98C", Sound = "" };
+        var own = new NoticeStyle { Seconds = 7, Liquid = true, Light = false, Color = "#6CC892", Sound = "" };
         // Every Show × Own for an approval, whose hook asked for level 3.
         foreach (var show in new[] { AgentShow.None, AgentShow.Flash, AgentShow.Stay, AgentShow.Text })
             foreach (var mine in new[] { false, true })
@@ -74,7 +74,7 @@ internal static class AgentShowTests
                 // Words alone have no look of their own: the settings' clean-up takes Own away.
                 bool ownLook = mine && show != AgentShow.Text;
                 bool styled = ownLook
-                    ? shown.Style.Seconds == 7 && shown.Style.Liquid && !shown.Style.Light && shown.Style.Color == "#5DC98C" && shown.Style.Sound == ""
+                    ? shown.Style.Seconds == 7 && shown.Style.Liquid && !shown.Style.Light && shown.Style.Color == "#6CC892" && shown.Style.Sound == ""
                     : ReferenceEquals(shown.Style, settings.NoticeStyles.For(level));
                 var stay = TimeSpan.FromSeconds(ownLook ? 300 : 45);
                 var island = show switch { AgentShow.None => TimeSpan.Zero, AgentShow.Flash or AgentShow.Text => TimeSpan.FromSeconds(shown.Style.Seconds), _ => stay };
@@ -113,9 +113,9 @@ internal static class AgentShowTests
         var general = settings.NoticeStyles.Flash;
         foreach (var (notice, color, sound) in new[]
         {
-            (Done(), "", "finish"), (Done("unknown-tool"), "", "finish"),
-            (Ask(), "#F0A35E", "request"), (Ask(awaited: false), "#F0A35E", "request"), (Ask("unknown-tool"), "#F0A35E", "request"),
-            (Ask(questions: true), "#6E9CF0", "query"), (Ask(category: NoticeCategory.Info, awaited: false), "#6E9CF0", "query")
+            (Done(), "#6CC892", "finish"), (Done("unknown-tool"), "#6CC892", "finish"),
+            (Ask(), "#EDA067", "request"), (Ask(awaited: false), "#EDA067", "request"), (Ask("unknown-tool"), "#EDA067", "request"),
+            (Ask(questions: true), "#6FA0F2", "query"), (Ask(category: NoticeCategory.Info, awaited: false), "#6FA0F2", "query")
         })
         {
             var now = Show(notice, settings);
@@ -130,8 +130,16 @@ internal static class AgentShowTests
         check("AgentShows: an approval and a question glow and sound unlike each other and unlike the general look",
             Show(Ask(), settings).Style.Color != Show(Ask(questions: true), settings).Style.Color && general.Color == ""
             && general.Sound is null && NoticeSounds.Of(general.Sound, NoticeLevel.Glow) == NoticeSounds.DefaultShort);
+        var saved = new DeckSettings();
+        saved.AgentStyles[0].Approval.Look.Color = "#F0A35E"; saved.AgentStyles[0].Question.Look.Color = "#6e9cf0";
+        saved.NoticeStyles.Stay.Color = "#EF6A6A"; saved.NoticeStyles.Flash.Color = "#123456"; saved.AgentStyles[0].Done.Look.Color = "#98DBB0";
+        saved.Normalize();
+        check("NoticeStyle: a look saved with a swatch offered before takes the soft one of the same hue; any other color stays",
+            saved.AgentStyles[0].Approval.Look.Color == "#EDA067" && saved.AgentStyles[0].Question.Look.Color == "#6FA0F2"
+            && saved.NoticeStyles.Stay.Color == "#EC7B7B" && saved.NoticeStyles.Flash.Color == "#123456" && saved.AgentStyles[0].Done.Look.Color == "#6CC892"
+            && new[] { "#EDA067", "#6FA0F2" }.All(NoticeStyle.Swatches.Contains));
         check("AgentMomentLook.Fresh: a moment given a look of its own starts from the default style's look for it while that shows the same way",
-            AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Flash) is { Color: "#F0A35E", Sound: "request" }
+            AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Flash) is { Color: "#EDA067", Sound: "request" }
             && AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Stay) is { Liquid: true, Color: "", Sound: null }
             && AgentMomentLook.Fresh(AgentMoment.Start, AgentShow.Flash) is { Liquid: false, Color: "", Sound: null });
         check("AgentShows: a style made in code shows a session's start as words alone too",

@@ -286,9 +286,14 @@ internal static class CompactReadingTests
     // The order of the collapsed parts: one per style, each part once, kept by copies and by saving.
     private static void PartOrder(Action<string, bool> check)
     {
-        CompactPart[] standard = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Weather, CompactPart.Notices, CompactPart.Agenda, CompactPart.Equalizer, CompactPart.Clock];
-        check("Compact order: by default the equalizer and the clock come last, the clock at the very end", new DeckSettings().NotchOrder.SequenceEqual(standard)
-            && new DeckSettings().CapsuleOrder.SequenceEqual(standard) && CompactParts.Default.SequenceEqual(standard) && standard[^2] == CompactPart.Equalizer && standard[^1] == CompactPart.Clock);
+        CompactPart[] standard = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
+        check("Compact order: by default the weather follows the planner, and the equalizer and the clock come last, the clock at the very end", new DeckSettings().NotchOrder.SequenceEqual(standard)
+            && new DeckSettings().CapsuleOrder.SequenceEqual(standard) && CompactParts.Default.SequenceEqual(standard) && standard[^3] == CompactPart.Weather && standard[^2] == CompactPart.Equalizer && standard[^1] == CompactPart.Clock);
+        var fresh = new DeckSettings();
+        check("Compact parts: by default the notch and the capsule show the rings, the music, the weather, the equalizer and the clock, and nothing else",
+            new[] { CompactStyle.Notch, CompactStyle.Capsule }.All(style => (fresh.NotchSummary, fresh.CapsuleSummary, fresh.NotchMusic, fresh.CapsuleMusic) == (true, true, true, true)
+                && fresh.ShowsWeather(style) && fresh.ShowsEqualizer(style) && fresh.ShowsClock(style) && !fresh.ShowsMonitor(style) && !fresh.ShowsDevices(style)
+                && (style == CompactStyle.Notch ? (fresh.NotchTransfer, fresh.NotchNotices, fresh.NotchAgenda) : (fresh.CapsuleTransfer, fresh.CapsuleNotices, fresh.CapsuleAgenda)) == (false, false, false)));
         var odd = Read("""{"AppVersion":"0.1.0","NotchOrder":[2,99,2,0]}""");
         check("Compact order: unknown and repeated parts are dropped and missing ones added", odd.NotchOrder.SequenceEqual([CompactPart.Monitor, CompactPart.Rings, CompactPart.Music, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather])
             && odd.CapsuleOrder.SequenceEqual(standard));

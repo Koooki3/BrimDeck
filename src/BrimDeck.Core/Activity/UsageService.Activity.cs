@@ -150,6 +150,7 @@ public sealed partial class UsageService
             else if (id == ProviderId.Kimi) new KimiSessions().Read(snapshot, _locations.KimiHome, start, now);
             else if (id == ProviderId.OpenCode) lock (LocalLock(id)) OpenCodeUsage.Read(snapshot, desktop, _locations.OpenCodeDatabase, start, now);
             else if (id == ProviderId.MiMo) lock (LocalLock(id)) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now);
+            else if (id == ProviderId.Hermes) lock (LocalLock(id)) HermesUsage.Read(snapshot, desktop, _locations.HermesRoot, start, now);
             else if (id is ProviderId.Qoder or ProviderId.QoderCn)
             {
                 switchOn = (QoderSwitch ?? QoderUsage.UserSwitch)(QoderUsage.For(id));
@@ -174,6 +175,7 @@ public sealed partial class UsageService
             else if (id == ProviderId.Kimi) _kimi.Read(snapshot, _locations.KimiHome, start, now);
             else if (id == ProviderId.OpenCode) OpenCodeUsage.Read(snapshot, desktop, _locations.OpenCodeDatabase, start, now);
             else if (id == ProviderId.MiMo) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now);
+            else if (id == ProviderId.Hermes) HermesUsage.Read(snapshot, desktop, _locations.HermesRoot, start, now);
             else if (id is ProviderId.Qoder or ProviderId.QoderCn)
             {
                 switchOn = (QoderSwitch ?? QoderUsage.UserSwitch)(QoderUsage.For(id));

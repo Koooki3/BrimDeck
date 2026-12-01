@@ -10,7 +10,7 @@ Every reading is read and shown only on this PC, never saved or sent. Unless sta
 | --- | --- | --- | --- |
 | CPU, memory, download, upload | Shown | When expanded › What the page shows | The CPU also shows the usage of each core |
 | GPU | Shown | When expanded › What the page shows | With more than one graphics card, choose which one shows |
-| Busiest apps | Shown | When expanded › What the page shows › Process list | Sorted by CPU or memory; click an app for its details |
+| Busiest apps | Shown | When expanded › What the page shows › Process list | Sorted by CPU, memory or GPU; click an app for its details |
 | Drives | Shown | When expanded › What the page shows › Drives | Internal drives only |
 | System power and this PC's battery | Shown | When expanded › What the page shows › Power and battery | PCs without a battery show no battery |
 | Temperatures | Hidden | When expanded › What the page shows › Temperatures | CPU, GPU and solid-state drives |
@@ -41,6 +41,10 @@ Each mode keeps its own settings, and the grid is saved in the profile. A discon
 - CPU usage is worked out from the time the processor is busy (including WSL2 and virtual machines when Hyper-V is on), as Task Manager does from Windows 11 24H2.
 - With more than one graphics card, the discrete one shows by default. Click the large GPU reading on the page to show the next card, or choose one under General › GPU.
 - GPU usage comes from the graphics driver by default (NVIDIA, AMD, Intel), which matches nvidia-smi and HWiNFO; where the driver gives no reading, it is worked out as Task Manager does. If the driver's reading is wrong, choose Windows under Sources › GPU usage.
+- In the process list, each process's GPU is the same as in the GPU column of Task Manager's Processes tab: its busiest engine across all graphics cards.
+- For an app with several processes, their use of each engine is added up first, and the busiest engine is taken then. Task Manager's group row takes only its highest process, so when several processes use the same engine at once, the figure here is higher than Task Manager's. The list here also puts every process of one program in one row, while Task Manager groups a program only with the processes it started.
+- A process's GPU reading always comes from Windows, whatever the GPU usage source, so it may not match the GPU usage on the page.
+- A wide process list shows CPU, memory and GPU in each row, each column under its sort button; a narrow one shows only the figure it is sorted by. When the list opens, GPU shows "—" until a following update brings the figure. PCs that cannot read a process's GPU show neither the GPU column nor the GPU sort.
 
 ## Core display: columns and dot matrix
 
@@ -101,11 +105,11 @@ If the PC freezes while a temperature or a power figure is being read, BrimDeck 
 
 The page shows the whole machine's power draw in watts with the last minute as a curve; the tooltip lists what the figure is made of and where it was read. The figure is taken in this order:
 
-1. **The PC's own power meter**: the whole machine's draw, measured. Only a few tablets and servers have one.
+1. **The PC's own power meter**: a measured reading of the machine's draw, where Windows exposes one. Some desktops report a figure that misses the discrete GPU's rail; a reading below the processor plus the discrete GPU board power is treated as incomplete and replaced by the component sum.
 2. **The battery's discharge**: while a laptop runs on battery, what the battery supplies is what the machine draws.
 3. **The sum of the components**: the processor's power plus the board power of discrete graphics cards (NVIDIA, AMD, Intel). This is an estimate that leaves out the display, drives, fans and power-supply loss, and the tooltip says so.
 
-Power is read only while the system monitor page is open or the notch or capsule shows it. An NVIDIA card's power is read through nvidia-smi, which ships with its driver, and only while the card is working, so a sleeping discrete card is never woken.
+Power is read only while the system monitor page is open or the notch or capsule shows it. An NVIDIA card's board power is read through nvidia-smi, which ships with its driver, and only while the card is working, so a sleeping discrete card is never woken.
 
 PCs whose CPU power cannot be read (some AMD PCs, for example) can turn on [enhanced sensors](enhanced-sensors.md) for that too.
 

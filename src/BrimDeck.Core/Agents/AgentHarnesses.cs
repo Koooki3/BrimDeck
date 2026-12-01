@@ -50,8 +50,9 @@ public sealed record AgentPlugin(string Marker, Func<string, string> Text)
 }
 
 // One hook BrimDeck adds: the event, its matcher (null: every one), and whether the tool waits for it (an approval, a question)
-// or runs it in the background (a state report). Timeout/Async override the default 10 s async handler when a tool caps them.
-public sealed record HookEntry(string Event, string? Matcher, bool Waits, int? Timeout = null, bool Async = true);
+// or runs it in the background (a state report). Inline: a report the tool runs in place even when "async" asks for the
+// background, so none is written. Timeout: the seconds a report may take, within what the tool allows for the event.
+public sealed record HookEntry(string Event, string? Matcher, bool Waits, bool Inline = false, int Timeout = 10);
 
 // Where a tool's approval, or its question, is answered, as the settings page's table says it.
 public enum AgentAnswer
@@ -158,12 +159,13 @@ public static class AgentHarnesses
     ];
 
     // Codex ends a session with SessionEnd (and each run of "codex exec" with it), a turn the user stopped with Interrupt in
-    // place of Stop, and shows its question (request_user_input, in plan mode) once the hook before it returned. Codex caps
-    // SessionEnd and Interrupt timeouts at 3 s and runs SessionEnd synchronously.
+    // place of Stop, and shows its question (request_user_input, in plan mode) once the hook before it returned. It gives
+    // SessionEnd and Interrupt at most 3 seconds and runs SessionEnd in place, warning of a hook that asks otherwise
+    // (codex-rs/hooks/src/engine/discovery.rs).
     private static readonly HookEntry[] CodexHooks =
     [
         new("SessionStart", null, false), new("UserPromptSubmit", null, false), new("PostToolUse", null, false), new("Stop", null, false),
-        new("SessionEnd", null, false, Timeout: 3, Async: false), new("Interrupt", null, false, Timeout: 3),
+        new("SessionEnd", null, false, Inline: true, Timeout: 3), new("Interrupt", null, false, Timeout: 3),
         new("PreToolUse", "request_user_input", false), new("PermissionRequest", null, true)
     ];
 
@@ -516,7 +518,7 @@ public static class AgentHarnesses
             handler["type"] = "process";
             handler["command"] = brim;
             handler["args"] = new JsonArray([.. Arguments(harness).Select(a => (JsonNode)JValue.Create(a)!)]);
-            handler["timeoutMs"] = (entry.Waits ? WaitingTimeoutSeconds : 10) * 1000;
+            handler["timeoutMs"] = (entry.Waits ? WaitingTimeoutSeconds : entry.Timeout) * 1000;
             return handler;
         }
         if (harness.Style == HookCommandStyle.Exec)
@@ -525,10 +527,9 @@ public static class AgentHarnesses
             handler["args"] = new JsonArray([.. Arguments(harness).Select(a => (JsonNode)JValue.Create(a)!)]);
         }
         else handler["command"] = CommandLine(harness, brim);
-        int timeout = entry.Timeout ?? (entry.Waits ? WaitingTimeoutSeconds : 10);
-        if (entry.Waits) handler["timeout"] = timeout;
-        else if (harness.Shape == HookFileShape.Nested && harness.Async && entry.Async) { handler["async"] = true; handler["timeout"] = timeout; }
-        else handler["timeout"] = timeout;
+        if (entry.Waits) handler["timeout"] = WaitingTimeoutSeconds;
+        else if (harness.Shape == HookFileShape.Nested && harness.Async && !entry.Inline) { handler["async"] = true; handler["timeout"] = entry.Timeout; }
+        else handler["timeout"] = entry.Timeout;
         if (entry.Matcher is not null && harness.Shape == HookFileShape.Flat) handler["matcher"] = entry.Matcher;
         return handler;
     }
@@ -657,7 +658,7 @@ internal static class TomlHooks
     private static List<string[]> Tables(AgentHarness harness, string brim) => [.. harness.Hooks.Select(entry => (string[])
     [
         "[[hooks]]", "event = " + Basic(entry.Event), .. entry.Matcher is { } matcher ? new[] { "matcher = " + Basic(matcher) } : [],
-        "command = " + Basic(AgentHarnesses.CommandLine(harness, brim)), "timeout = " + (entry.Waits ? Math.Min(600, AgentHarnesses.WaitingTimeoutSeconds) : 10)
+        "command = " + Basic(AgentHarnesses.CommandLine(harness, brim)), "timeout = " + (entry.Waits ? Math.Min(600, AgentHarnesses.WaitingTimeoutSeconds) : entry.Timeout)
     ])];
 
     // The [[hooks]] tables whose command is BrimDeck's, as ranges of lines: the header and the keys that follow it.

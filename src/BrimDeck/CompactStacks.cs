@@ -56,7 +56,7 @@ internal static class CompactStacks
             {
                 brush.Stretch = Stretch.Uniform; brush.Viewbox = box;
                 // A dark mark (a logo drawn for a light taskbar) on a light plate, a light one on the panel's fill.
-                var mark = new Grid { Width = inner, Height = inner };
+                var mark = new Grid { Width = inner, Height = inner, UseLayoutRounding = false };
                 mark.Children.Add(new Ellipse { Fill = dark ? UI.Brush("#ECECF0") : UI.Brush(look.FillSelected) });
                 double side = Math.Round(inner * .64);
                 mark.Children.Add(new Rectangle { Width = side, Height = side, Fill = brush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
@@ -85,7 +85,7 @@ internal static class CompactStacks
     {
         if (!ringing) return Plate(size, s, look, NoticeBadges.Glyph(Core.Notices.NoticeGlyph.Call, Math.Round(size * .5), look.ColorOf("danger")));
         var green = look.ColorOf("success");
-        var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false };
+        var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false, UseLayoutRounding = false };
         var wave = new Ellipse { Stroke = new SolidColorBrush(Color.FromArgb(150, green.R, green.G, green.B)), StrokeThickness = Math.Max(1, s), Opacity = 0 };
         var spread = new ScaleTransform(1, 1, size / 2, size / 2);
         wave.RenderTransform = spread;
@@ -109,9 +109,11 @@ internal static class CompactStacks
         return grid;
     }
 
+    // The circles inside one another are placed at their exact middles: an outline of 1.5 leaves 1.5 on each side, which layout rounding
+    // took as 2 on the left and the top, one rounding per circle, so the icon stood about a DIP right of and below its ring.
     private static Grid Round(double size, PanelLook look)
     {
-        var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false };
+        var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false, UseLayoutRounding = false };
         grid.Children.Add(new Ellipse { Fill = UI.Brush(look.Hex("surface")) });
         return grid;
     }
@@ -213,15 +215,15 @@ internal static class CompactStacks
     public static FrameworkElement State(FrameworkElement icon, AgentState state, double s, PanelLook look, bool animate)
     {
         double size = Diameter(s), pad = RingPad(s), whole = size + 2 * pad, stroke = Math.Max(1, Math.Round(1.25 * s * 2) / 2);
-        var grid = new Grid { Width = whole, Height = whole, IsHitTestVisible = false };
+        var grid = new Grid { Width = whole, Height = whole, IsHitTestVisible = false, UseLayoutRounding = false };
         bool waits = state is AgentState.Approval or AgentState.Question;
-        var color = look.ColorOf(waits ? "caution" : state == AgentState.Working ? "accent" : "success");
+        var color = look.ColorOf(waits ? "caution" : state == AgentState.Working ? "working" : "success");
         var brush = new SolidColorBrush(color);
         var ring = new Ellipse { Width = whole, Height = whole, StrokeThickness = stroke };
         Storyboarded? motion = null;
         if (state == AgentState.Working)
         {
-            // A quarter and a little more of the ring in the accent, over the whole ring faint, turning once a second.
+            // A quarter and a little more of the ring in the working color, over the whole ring faint, turning once a second.
             ring.Stroke = new SolidColorBrush(Color.FromArgb(56, color.R, color.G, color.B));
             grid.Children.Add(ring);
             double r = (whole - stroke) / 2, c = whole / 2;
@@ -279,7 +281,7 @@ internal static class CompactStacks
     private static FrameworkElement Badge(AgentState state, double s, PanelLook look, Color color)
     {
         double size = CompactMusicLayout.Whole(9.5 * s), edge = Math.Max(1, Math.Round(s * 2) / 2), inner = size - 2 * edge;
-        var badge = new Grid { Width = size, Height = size, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -edge, -edge, 0) };
+        var badge = new Grid { Width = size, Height = size, UseLayoutRounding = false, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -edge, -edge, 0) };
         badge.Children.Add(new Ellipse { Fill = UI.Brush(look.Hex("surface")) });
         badge.Children.Add(new Ellipse { Width = inner, Height = inner, Fill = new SolidColorBrush(color) });
         var ink = new SolidColorBrush(Color.FromRgb(0x10, 0x10, 0x12));

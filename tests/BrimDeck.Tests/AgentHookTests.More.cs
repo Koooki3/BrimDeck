@@ -73,7 +73,7 @@ internal static partial class AgentHookTests
         var actions = plan.Ask!.Actions!;
         check("Offers: each suggestion is a button of its own with what it allows and where it is kept; a rule that denies is not offered",
             actions.Select(a => a.Key).SequenceEqual([AgentHook.Allow, AgentHook.Deny, AgentHook.AlwaysAllow, AgentHook.AlwaysAllow + ":1", AgentHook.AlwaysAllow + ":2"])
-            && actions[2].Label == "总是允许 echo OK *（本项目）" && actions[3].Label == "允许访问 D:\\t（本会话）" && actions[4].Label == "切换到 acceptEdits 模式（本会话）");
+            && actions[2].Label == "总是允许 echo OK *（本项目）" && actions[3].Label == "允许访问 D:\\t（本会话）" && actions[4].Label == "允许并切换到自动接受编辑模式（本会话）");
         JsonElement Updated(string key) => JsonDocument.Parse(plan.Reply(Chosen(key))!).RootElement.GetProperty("hookSpecificOutput").GetProperty("decision");
         check("Offers: the button picked gives back its own suggestion alone, as the tool gave it",
             Updated(AgentHook.AlwaysAllow + ":1") is var folder && folder.GetProperty("behavior").GetString() == "allow" && folder.GetProperty("updatedPermissions").GetArrayLength() == 1
@@ -83,6 +83,36 @@ internal static partial class AgentHookTests
         string longRule = suggested.Replace("echo OK *", new string('x', 60));
         check("Offers: a long rule is cut, and its scope still shows",
             Tool("qoder", longRule).Ask!.Actions![2].Label is { } cut && cut.EndsWith("…（本项目）", StringComparison.Ordinal) && cut.Length <= 4 + 40 + 5);
+        // Claude Code's "Yes, and switch to auto mode" comes with no suggestion (5.25, 5.26).
+        string Moded(string mode) => suggested.Replace("\"session_id\":\"s\",", "\"session_id\":\"s\",\"permission_mode\":\"" + mode + "\",");
+        var claude = Claude(Moded("default"));
+        var auto = claude.Ask!.Actions!.Single(a => a.Label == "允许并切换到自动模式（本会话）");
+        var switched = JsonDocument.Parse(claude.Reply(Chosen(auto.Key))!).RootElement.GetProperty("hookSpecificOutput").GetProperty("decision");
+        check("Offers: Claude Code asking before commands offers to allow and switch to auto mode for the session, after the tool's own suggestions",
+            auto.Key == AgentHook.AlwaysAllow + ":3" && claude.Ask.Actions![^1] == auto
+            && switched.GetProperty("behavior").GetString() == "allow" && switched.GetProperty("updatedPermissions").GetArrayLength() == 1
+            && switched.GetProperty("updatedPermissions")[0] is var mode && mode.GetProperty("type").GetString() == "setMode"
+            && mode.GetProperty("mode").GetString() == "auto" && mode.GetProperty("destination").GetString() == "session");
+        static bool NoAuto(AgentHookPlan p) => !p.Ask!.Actions!.Any(a => a.Label.Contains("自动模式", StringComparison.Ordinal));
+        check("Offers: not in plan mode, nor without a mode, nor for the tools built on Claude Code's hooks",
+            NoAuto(Claude(Moded("plan"))) && NoAuto(Claude(suggested)) && NoAuto(Tool("qoder", Moded("default"))) && NoAuto(Tool("zcode", Moded("default")))
+            && Claude(Moded("acceptEdits")).Ask!.Actions!.Any(a => a.Label == "允许并切换到自动模式（本会话）"));
+        check("Offers: a suggestion of auto mode from the tool is not offered twice",
+            Claude(Moded("default").Replace("\"mode\":\"acceptEdits\"", "\"mode\":\"auto\"")).Ask!.Actions!.Count(a => a.Label == "允许并切换到自动模式（本会话）") == 1);
+        // ZCode gives no suggestion; its hook reply takes an addRules entry without a destination, kept for the project.
+        const string zcodeAsks = """{"hookEventName":"PermissionRequest","sessionId":"s","mode":"build","permission_mode":"build","toolName":"Bash","tool_name":"Bash","toolInput":{"command":"echo OK > D:/t/a.txt"},"tool_input":{"command":"echo OK > D:/t/a.txt"}}""";
+        var zcode = Tool("zcode", zcodeAsks);
+        var kept = zcode.Ask!.Actions!.Single(a => a.Key == AgentHook.AlwaysAllow);
+        var rule = JsonDocument.Parse(zcode.Reply(Chosen(AgentHook.AlwaysAllow))!).RootElement.GetProperty("hookSpecificOutput").GetProperty("decision");
+        check("Offers: ZCode's always allow is the command kept for the project, given back as its addRules without a destination",
+            kept.Label == "总是允许 echo OK > D:/t/a.txt（本项目）" && rule.GetProperty("behavior").GetString() == "allow"
+            && rule.GetProperty("updatedPermissions") is { } updates && updates.GetArrayLength() == 1 && updates[0] is var entry
+            && entry.EnumerateObject().Select(p => p.Name).SequenceEqual(["type", "behavior", "rules"]) && entry.GetProperty("type").GetString() == "addRules"
+            && entry.GetProperty("behavior").GetString() == "allow" && entry.GetProperty("rules").GetArrayLength() == 1
+            && entry.GetProperty("rules")[0].GetProperty("toolName").GetString() == "Bash" && entry.GetProperty("rules")[0].GetProperty("ruleContent").GetString() == "echo OK > D:/t/a.txt"
+            && !Tool("zcode", zcodeAsks.Replace("\"build\"", "\"guarded\"")).Ask!.Actions!.Any(a => a.Key == AgentHook.AlwaysAllow)
+            && !Tool("zcode", zcodeAsks.Replace("command", "other")).Ask!.Actions!.Any(a => a.Key == AgentHook.AlwaysAllow)
+            && !Tool("codeagent", zcodeAsks).Ask!.Actions!.Any(a => a.Key == AgentHook.AlwaysAllow));
         var open = AgentHook.Plan(AgentHookFormats.OpenCode, "mimo", "MiMo Code", Input("""{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"bash","tool_input":{"command":"echo hi"},"permission_suggestions":["echo *"]}"""), true);
         check("Offers: OpenCode's always names the patterns it adds",
             open.Ask!.Actions!.Single(a => a.Key == AgentHook.AlwaysAllow).Label == "总是允许 echo *" && open.Reply(Chosen(AgentHook.AlwaysAllow)) == """{"reply":"always"}""");

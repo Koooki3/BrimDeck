@@ -178,7 +178,7 @@ static class StorageTests
                 bool strip = (CompactFigures.Heat(CompactMonitorItems.Cpu, snapshot) is null) == (cpu is null) && (CompactFigures.Heat(CompactMonitorItems.Gpu, snapshot) is null) == (gpu is null);
                 check($"Missing temperatures ({name}, {count} drive(s)): nothing left behind", lines && details && strip);
             }
-        check("Missing temperatures: an empty detail for no reading", Temperatures.Detail(null) == "" && Temperatures.Detail(47.4) == "47 °C");
+        check("Missing temperatures: an empty detail for no reading", Temperatures.Detail(null) == "" && Temperatures.Detail(47.4) == "47°C");
     }
 
     private static void Strip(Action<string, bool> check)

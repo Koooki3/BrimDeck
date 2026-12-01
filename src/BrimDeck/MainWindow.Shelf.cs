@@ -65,7 +65,7 @@ public partial class MainWindow
         Action tab = () => { _shelfStale = true; if (IsShelfPage && _expanded && !_preview) Dispatcher.BeginInvoke(() => RenderShelf(lazy: true)); };
         _app.Shelf.TabChanged += tab;
         ShelfFiles.Changed += figures;
-        Closed += (_, _) => { _app.Shelf.Changed -= changed; _app.Shelf.TabChanged -= tab; ShelfFiles.Changed -= figures; _movingTimer?.Stop(); };
+        Closed += (_, _) => { _app.Shelf.Changed -= changed; _app.Shelf.TabChanged -= tab; ShelfFiles.Changed -= figures; _movingTimer?.Stop(); _shelfPrebuild?.Stop(); };
         HoverZone.AllowDrop = true;
         HoverZone.PreviewDragEnter += ShelfDragEnter;
         HoverZone.PreviewDragOver += ShelfDragOver;
@@ -96,10 +96,30 @@ public partial class MainWindow
     private bool _shelfStale;
     private void ShelfChanged()
     {
-        if (IsShelfPage && _expanded && !_preview) RenderShelf(); else _shelfStale = true;
+        if (IsShelfPage && _expanded && !_preview) RenderShelf(); else { _shelfStale = true; QueueShelfPrebuild(); }
         int count = Settings.ShowsTransfer(EffectiveStyle) ? ShelfData.Files.Count : 0;
         if (count != _transferShown && !_expanded) RenderCompact();
     }
+    // The smooth memory mode builds the page a while after a copy or a file arrived while the panel is closed on it, as the notices
+    // page is built while closed (PrebuildNotices): built as the panel opened, the page held the opening's first frame for about
+    // 80 ms more than the page kept (ReadmeMedia page-switch-perf, 2026-11-30). After the last of a burst of copies, at idle.
+    private System.Windows.Threading.DispatcherTimer? _shelfPrebuild;
+    private static readonly TimeSpan ShelfPrebuildAfter = TimeSpan.FromSeconds(1.5);
+    private void QueueShelfPrebuild()
+    {
+        if (_expanded || _preview || !IsShelfPage || !_app.MemoryPlan.WarmAtStart) return;
+        if (_shelfPrebuild is null)
+        {
+            _shelfPrebuild = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = ShelfPrebuildAfter };
+            _shelfPrebuild.Tick += (_, _) =>
+            {
+                _shelfPrebuild!.Stop();
+                if (!_expanded && !_preview && IsShelfPage && _shelfStale && !_dropping && DeckPages.Shown(Settings, DeckPage.Clipboard)) RenderShelf();
+            };
+        }
+        _shelfPrebuild.Stop(); _shelfPrebuild.Start();
+    }
+
     // A folder's item count or total size has arrived (ShelfFiles). Each folder is counted the first time its row is built, as it
     // scrolls into view, and the header's total asks for every folder. Building the page again for each figure replaced both lists
     // while the user scrolled: the new list drew a frame at its top before going back to the scroll position, so the list flashed.
@@ -138,7 +158,9 @@ public partial class MainWindow
     // What the page's rows were last built for, besides the entries and what the page itself has chosen (the categories, the
     // search, the details), each change of which builds it again (ShelfChanged, and the page's own actions). The minute is part of
     // it, as the rows show how long ago each copy was made.
-    private sealed record ShelfBuild(double Width, double Height, object Settings, int Theme, string Language, long Minute, double Dpi, double Scale);
+    // The day is part of it, and the minute while the details show (they say when an entry was added); the rows' times change in
+    // place (ShelfRowsCurrent).
+    private sealed record ShelfBuild(double Width, double Height, object Settings, int Theme, string Language, DateTime Day, long DetailMinute, double Dpi, double Scale);
     private ShelfBuild? _shelfBuilt;
 
     // lazy: asked for with the data or the settings (RenderUsage) rather than by a change of the page itself. The usage is read every
@@ -160,8 +182,9 @@ public partial class MainWindow
         ShelfContent.Margin = layout.Stacked && !showingDetail
             ? new Thickness(layout.CardSide, (height < 150 ? 4 : 0) + layout.CardTop, layout.CardSide, layout.CardBottom)
             : new Thickness(layout.Side, height < 150 ? 4 : 0, layout.Side, layout.Tier == ShelfTier.Compact ? 8 : 12);
-        var build = new ShelfBuild(width, height, Settings, Look.Generation, Loc.Language, DateTime.Now.Ticks / TimeSpan.TicksPerMinute, VisualTreeHelper.GetDpi(this).DpiScaleY, _scale);
-        bool keep = lazy && !_shelfStale && build == _shelfBuilt && ShelfContent.Children.Count > 0;
+        var build = new ShelfBuild(width, height, Settings, Look.Generation, Loc.Language, DateTime.Today, showingDetail ? DateTime.Now.Ticks / TimeSpan.TicksPerMinute : 0,
+            VisualTreeHelper.GetDpi(this).DpiScaleY, _scale);
+        bool keep = lazy && !_shelfStale && build == _shelfBuilt && ShelfContent.Children.Count > 0 && (showingDetail || ShelfRowsCurrent(files: _expanded || _preview));
         if (lazy && !keep && !_expanded && !_preview) { _shelfStale = true; return; }
         if (!keep)
         {
@@ -169,7 +192,7 @@ public partial class MainWindow
             _shelfStale = false; _shelfBuilt = build;
             // The pointer may have left a row that is about to be replaced; its scroll positions are kept.
             RememberShelfScroll();
-            ShelfContent.Children.Clear(); _shelfRows.Clear(); _rowRules.Clear(); _shelfTabs.Clear(); _fileFrame = null; _fileTotal = null;
+            ShelfContent.Children.Clear(); _shelfRows.Clear(); _rowRules.Clear(); _shelfTimes.Clear(); _shelfFacts.Clear(); _shelfTabs.Clear(); _fileFrame = null; _fileTotal = null;
         }
         // The header's own parts are set again either way: another page shown meanwhile has hidden them.
         RenderShelfToolbar(width);
@@ -470,6 +493,24 @@ public partial class MainWindow
     // "已不存在" and other cautions on the page: the amber of the dark themes, darkened where the theme's surface is light.
     private string WarnColor => Look.Readable("#E5C890");
     private double TabWidth(string text, ShelfLayout layout, bool dot) => Math.Min(140, TextWidth(text, layout.Body, FontWeights.Normal)) + 12 + (dot ? 11 : 0);
+    // A filter's height. Its text stays in the middle and the underline sits at its bottom, so the height sets the space between
+    // them: 28 leaves about 5 DIP under the text; the compact page's header (26) allows only its own height.
+    private static double TabHeight(ShelfLayout layout) => Math.Min(28, layout.Header);
+    // The line under the filter shown, from left to right DIP inside its edges.
+    private Border Underline(double left, double right) => new()
+    {
+        Height = 2, CornerRadius = new CornerRadius(1), Background = UI.Brush(Look.Accent), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(left, 0, right, 0)
+    };
+    // A category's dot with the space after it. It is moved from the middle of the line box to the middle of the strokes
+    // (Fonts.InkRise), which lie lower in the panel's font.
+    // DotReach: how far the underline of a filter with a dot runs past the end of its name.
+    private const double DotWidth = 11, DotReach = 2;
+    private Ellipse CategoryDot(string color, ShelfLayout layout)
+    {
+        var line = new FormattedText("0", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Fonts.Face(UiFontRole.Panel), layout.Body, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        double shift = line.Baseline - Fonts.InkRise * layout.Body - line.Height / 2;
+        return new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, DotWidth - 6, 0), VerticalAlignment = VerticalAlignment.Center, RenderTransform = new TranslateTransform(0, shift) };
+    }
     // The user's categories when they do not all fit: "分类 ⌄", or the one shown, underlined, with "⌄". A click lists them.
     // all: the list starts with "全部" (the header of a narrow strip, which has no room for it beside the name).
     private Border FilterPicker(ShelfSide side, ShelfCategory? shown, ShelfLayout layout, double labelRoom, bool all = false)
@@ -478,7 +519,7 @@ public partial class MainWindow
         var content = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
         if (shown is not null)
         {
-            var dot = new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(shown.Color), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+            var dot = CategoryDot(shown.Color, layout);
             DockPanel.SetDock(dot, System.Windows.Controls.Dock.Left); content.Children.Add(dot);
         }
         // Without the settings' 1 DIP drop: beside the panel's filters that put the arrow below their middle (measured on screen).
@@ -497,25 +538,32 @@ public partial class MainWindow
         }
         var face = new Grid();
         face.Children.Add(content);
-        if (shown is not null) face.Children.Add(new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = UI.Brush(Look.Accent), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(6, 0, 6, 0) });
-        var picker = new Border { Height = 22, CornerRadius = new CornerRadius(Look.Corner(6)), Child = face, Background = Brushes.Transparent, Cursor = Cursors.Hand,
+        // From the dot to "⌄", which balances the dot at the right.
+        if (shown is not null) face.Children.Add(Underline(6, 6));
+        var picker = new Border { Height = TabHeight(layout), CornerRadius = new CornerRadius(Look.Corner(6)), Child = face, Background = Brushes.Transparent, Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetName(picker, Loc.T("分类：", "Categories: ") + text);
+        // Where the name has no room at all, only the dot and "⌄" are left, and the tip always says which category is shown.
         if (shown is not null)
         {
-            picker.ToolTip = shown.Name;
-            picker.ToolTipOpening += (_, e) =>
-            {
-                if (label.Parent is not null && label.IsVisible && label.ActualWidth >= .5
-                    && TextWidth(shown.Name, layout.Body, FontWeights.Normal) <= label.ActualWidth + .5)
-                    e.Handled = true;
-            };
+            if (label.Parent is null) picker.ToolTip = shown.Name;
+            else CutTip(picker, label, shown.Name, layout);
         }
         picker.MouseEnter += (_, _) => { label.Foreground = UI.Brush(Look.Primary); chevron.Foreground = UI.Brush(Look.Primary); };
         picker.MouseLeave += (_, _) => { label.Foreground = UI.Brush(shown is null ? Look.Tertiary : Look.Primary); chevron.Foreground = UI.Brush(Look.Secondary); };
         picker.MouseLeftButtonUp += (_, e) => { e.Handled = true; OpenMenu(CategoryListMenu(side, all), picker); };
         picker.MouseRightButtonUp += (_, e) => e.Handled = true;
         return picker;
+    }
+    // The full name as the owner's tip, only while its label is cut short or hidden. The tip is set and taken away as the label's
+    // width changes; refusing it in ToolTipOpening instead still let it open over names shown whole.
+    private void CutTip(FrameworkElement owner, TextBlock label, string text, ShelfLayout layout)
+    {
+        double whole = TextWidth(text, layout.Body, FontWeights.Normal);
+        void Set() => owner.ToolTip = !label.IsVisible || label.ActualWidth + .5 < whole ? text : null;
+        label.SizeChanged += (_, _) => Set();
+        label.IsVisibleChanged += (_, _) => Set();
+        Set();
     }
     // An icon button's note: shown as soon as the pointer is on the button and gone as soon as it leaves. WPF's own note waits a
     // moment, and stays open while the pointer moves toward it, over the button beside.
@@ -566,26 +614,23 @@ public partial class MainWindow
     private Border Tab(ShelfSide side, Guid? id, string text, ShelfLayout layout, bool selected, string? color = null)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
-        if (color is not null) content.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
+        if (color is not null) content.Children.Add(CategoryDot(color, layout));
         var label = new TextBlock { Text = text, FontFamily = UI.PanelFont, FontSize = layout.Body, Foreground = UI.Brush(selected ? Look.Primary : Look.Tertiary),
             VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 140 };
         content.Children.Add(label);
         var face = new Grid();
         face.Children.Add(content);
-        // The underline is in the panel theme's accent, so it follows the theme.
-        if (selected) face.Children.Add(new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = UI.Brush(Look.Accent), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(6, 0, 6, 0) });
+        // The underline is in the panel theme's accent, so it follows the theme. With a dot it reaches DotReach past the name: the
+        // dot lies a little apart at the left, so a line from the dot to the name's end looked left of the filter's weight, while one
+        // starting under the dot's middle looked too far right.
+        if (selected) face.Children.Add(Underline(6, color is null ? 6 : 6 - DotReach));
         var tab = new Border
         {
-            Height = 22, CornerRadius = new CornerRadius(Look.Corner(6)), Child = face, Background = Brushes.Transparent,
+            Height = TabHeight(layout), CornerRadius = new CornerRadius(Look.Corner(6)), Child = face, Background = Brushes.Transparent,
             VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, AllowDrop = true
         };
         AutomationProperties.SetName(tab, text);
-        tab.ToolTip = text;
-        tab.ToolTipOpening += (_, e) =>
-        {
-            if (!label.IsVisible || TextWidth(text, layout.Body, FontWeights.Normal) <= label.ActualWidth + .5)
-                e.Handled = true;
-        };
+        CutTip(tab, label, text, layout);
         if (selected) AutomationProperties.SetItemStatus(tab, Loc.T("已选中", "Selected"));
         _shelfTabs.Add((tab, id, side));
         tab.MouseEnter += (_, _) => label.Foreground = UI.Brush(Look.Primary);
@@ -684,7 +729,7 @@ public partial class MainWindow
         }
         var aux = AuxSlot(clip.Manual ? Loc.T("常用语", "Phrase") : Shelf.When(clip.Copied, DateTimeOffset.Now), layout, () => OpenDetail(ShelfSide.Clipboard, clip.Id),
             extras: ClipDeeds(clip));
-        if (aux.Tag is RowEnd end) end.Mark = mark;
+        if (aux.Tag is RowEnd end) { end.Mark = mark; TrackTime(clip, exact: false, end.Label, end.Label); }
         Grid.SetColumn(aux, 2); grid.Children.Add(aux);
         frame.Child = grid;
         AutomationProperties.SetName(frame, clip.Kind == ClipKind.Image ? Loc.T("图片", "Picture") : Shelf.FirstLine(clip.Text).First);
@@ -835,6 +880,7 @@ public partial class MainWindow
         frame.Child = grid;
         AutomationProperties.SetName(frame, file.Name);
         _shelfRows[file.Id] = (frame, aux);
+        KeepFacts(file);
         AttachFile(frame, aux, file, exists);
         return frame;
     }
