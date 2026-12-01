@@ -52,7 +52,8 @@ public partial class MainWindow
             () => Settings,
             EditActivityProfileSettings,
             TriggerActivitySync,
-            () => _app.OpenSettingsPage(SettingsWindow.ActivitySettingsPage));
+            () => _app.OpenSettingsPage(SettingsWindow.ActivitySettingsPage),
+            () => Animates && !_preview);
         _activityView.PopupClosed += () => PointerChanged(_pointerInside);
         ActivityContent.Children.Clear();
         ActivityContent.Children.Add(_activityView);

@@ -615,6 +615,22 @@ internal static class ActivityCoreTests
         var loadedImp = impStore.Load(impId, Guid.Empty);
         check("M4: Imported historical archive survives cache save without retention pruning",
             loadedImp is not null && loadedImp.NativeBuckets.Count == 1 && loadedImp.NativeBuckets[0].NativeDate == oldDate);
+
+        // Customizable view visibility & order (TabOrder / Show*Tab).
+        var customView = new ActivityViewSettings
+        {
+            Metric = ActivityMetric.LocalGitCommits,
+            TabOrder = [ActivityMode.GitHub, ActivityMode.Tokens],
+            ShowLocalGitTab = false
+        };
+        customView.Normalize();
+        var copiedView = customView.Copy();
+        copiedView.TabOrder.Reverse();
+        check("ActivityViewSettings.Normalize completes TabOrder, hides disabled tabs, and falls back Metric to first visible tab",
+            customView.TabOrder.SequenceEqual([ActivityMode.GitHub, ActivityMode.Tokens, ActivityMode.LocalGit])
+            && customView.VisibleTabs().SequenceEqual([ActivityMode.GitHub, ActivityMode.Tokens])
+            && customView.Metric == ActivityMetric.GitHubContributions
+            && customView.TabOrder[0] == ActivityMode.GitHub);
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
