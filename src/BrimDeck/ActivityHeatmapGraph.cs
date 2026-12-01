@@ -17,7 +17,7 @@ namespace BrimDeck;
 // horizontal overflow scrolling anchored to latest dates, O(1) hit-testing, full keyboard navigation, and UIA IValueProvider.
 internal sealed class ActivityHeatmapGraph : FrameworkElement
 {
-    private const double TopLabelHeight = 13;
+    private const double TopLabelHeight = 16;
     private const double GutterGap = 6;
     private const double CellGapCompact = 1.5;
     private const double CellGapStandard = 2.0;
@@ -102,6 +102,25 @@ internal sealed class ActivityHeatmapGraph : FrameworkElement
     public bool CanScrollHorizontal => _maxScrollX > 0.5;
     public double ScrollOffset => _scrollX;
     public double MaxScrollOffset => _maxScrollX;
+
+    // Estimates the total horizontal width the grid will occupy at a given height so ActivityView can choose
+    // between full-width layout and wide-short 2-column layout (eliminates empty right desert on short wide panels).
+    public double PreferredGridWidth(double availHeight)
+    {
+        if (_grid is null || availHeight <= 10) return 0;
+        int cols = Math.Max(1, _grid.Columns);
+        bool showMonth = availHeight >= 66;
+        double topOffset = showMonth ? TopLabelHeight : 2;
+        double availH = Math.Max(20, availHeight - topOffset - 2);
+        var (gap, minCell, maxCap) = _density == ActivityDensity.Compact
+            ? (CellGapCompact, MinCellCompact, 13.0)
+            : (CellGapStandard, MinCellStandard, 16.0);
+        double maxCellByHeight = (availH - 6 * gap) / 7.0;
+        double cell = Math.Clamp(maxCellByHeight, Math.Min(minCell, Math.Max(4.0, maxCellByHeight)), Math.Max(minCell, Math.Min(maxCap, maxCellByHeight)));
+        cell = Math.Floor(cell * 2.0) / 2.0;
+        double gutter = (Loc.IsEnglish ? 26 : 20) + GutterGap;
+        return gutter + cols * (cell + gap) - gap + 4;
+    }
 
     public void Update(
         ActivitySnapshot? snapshot,
@@ -297,7 +316,7 @@ internal sealed class ActivityHeatmapGraph : FrameworkElement
         int cols = Math.Max(1, _grid.Columns);
         _showWeekdayLabels = size.Width >= 260;
         _showMonthLabels = size.Height >= 66;
-        _gutterWidth = _showWeekdayLabels ? (Loc.IsEnglish ? 24 : 18) : 0;
+        _gutterWidth = _showWeekdayLabels ? (Loc.IsEnglish ? 26 : 20) : 0;
 
         double topOffset = _showMonthLabels ? TopLabelHeight : 2;
         double availW = Math.Max(20, size.Width - _gutterWidth - (_showWeekdayLabels ? GutterGap : 0) - 2);
@@ -340,7 +359,7 @@ internal sealed class ActivityHeatmapGraph : FrameworkElement
         var typeface = new Typeface(UI.PanelFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         double labelFontSize = Math.Clamp(_cellSize * 0.85, 9.0, 10.5);
 
-        // 1. Weekday gutter labels (rows 0, 2, 4).
+        // 1. Weekday gutter labels (rows 0, 2, 4) with 1 DIP left inset so CJK glyphs never clip on the left border.
         if (_showWeekdayLabels)
         {
             foreach (int r in new[] { 0, 2, 4 })
@@ -348,14 +367,14 @@ internal sealed class ActivityHeatmapGraph : FrameworkElement
                 string label = ActivityCalendar.WeekdayShort(ActivityCalendar.RowWeekday(_grid.WeekStart, r));
                 var ft = new FormattedText(label, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, labelFontSize, _labelBrush, dpi);
                 double y = Snap(_originY + r * _step + (_cellSize - ft.Height) / 2.0, dpi);
-                dc.DrawText(ft, new Point(0, y));
+                dc.DrawText(ft, new Point(Snap(1, dpi), y));
             }
         }
 
         double clipW = Math.Max(0, RenderSize.Width - _originX);
         dc.PushClip(new RectangleGeometry(new Rect(_originX - 1, 0, clipW + 2, RenderSize.Height)));
 
-        // 2. Collision-free Month labels.
+        // 2. Collision-free Month labels with clean vertical clearance above row 0.
         if (_showMonthLabels)
         {
             double lastRight = double.NegativeInfinity;
@@ -364,8 +383,9 @@ internal sealed class ActivityHeatmapGraph : FrameworkElement
                 double x = _originX + ml.Column * _step - _scrollX;
                 if (x + 40 < _originX || x > RenderSize.Width) continue;
                 var ft = new FormattedText(ml.Text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, labelFontSize, _labelBrush, dpi);
-                if (x < lastRight + 4) continue;
-                dc.DrawText(ft, new Point(Snap(x, dpi), Snap(Math.Max(0, _originY - TopLabelHeight), dpi)));
+                if (x < lastRight + 4 || x + ft.Width > RenderSize.Width + 0.5) continue;
+                double labelY = Snap(Math.Max(1, _originY - ft.Height - 2.5), dpi);
+                dc.DrawText(ft, new Point(Snap(x, dpi), labelY));
                 lastRight = x + ft.Width;
             }
         }

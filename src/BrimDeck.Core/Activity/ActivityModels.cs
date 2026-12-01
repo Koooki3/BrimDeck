@@ -159,9 +159,19 @@ public sealed class ActivitySourceConfig
     }
 }
 
+// Top-level Activity views that users can individually show/hide and reorder in Settings (matches BrimDeck's PageOrder model).
+public enum ActivityMode
+{
+    Tokens = 0,
+    GitHub = 1,
+    LocalGit = 2
+}
+
 // Per-profile display & filter preferences (kept separate from global ActivitySources & retention per H1).
 public sealed class ActivityViewSettings
 {
+    public static readonly ActivityMode[] DefaultTabOrder = [ActivityMode.Tokens, ActivityMode.GitHub, ActivityMode.LocalGit];
+
     public ActivityMetric Metric { get; set; } = ActivityMetric.TotalTokens;
     public ActivityVisualStyle VisualStyle { get; set; } = ActivityVisualStyle.Heatmap;
     public ActivityDensity Density { get; set; } = ActivityDensity.Standard;
@@ -178,15 +188,75 @@ public sealed class ActivityViewSettings
     public string FilterProject { get; set; } = "";
     public string CustomAccent { get; set; } = "";
     public bool PrivacyRedactExports { get; set; } = true;
+    // Customizable view visibility and order (user feedback: allow hiding e.g. Local Git and reordering views).
+    public List<ActivityMode> TabOrder { get; set; } = [.. DefaultTabOrder];
+    public bool ShowTokensTab { get; set; } = true;
+    public bool ShowGitHubTab { get; set; } = true;
+    public bool ShowLocalGitTab { get; set; } = true;
     // Fixed thresholds per metric (4 strictly increasing positive thresholds for levels 1..4).
     public Dictionary<string, decimal[]> FixedThresholds { get; set; } = [];
 
     public DayOfWeek EffectiveWeekStart() => WeekStart ?? (Loc.IsEnglish ? DayOfWeek.Sunday : DayOfWeek.Monday);
 
+    public bool IsTabShown(ActivityMode mode) => mode switch
+    {
+        ActivityMode.Tokens => ShowTokensTab,
+        ActivityMode.GitHub => ShowGitHubTab,
+        ActivityMode.LocalGit => ShowLocalGitTab,
+        _ => false
+    };
+
+    public void SetTabShown(ActivityMode mode, bool shown)
+    {
+        switch (mode)
+        {
+            case ActivityMode.Tokens: ShowTokensTab = shown; break;
+            case ActivityMode.GitHub: ShowGitHubTab = shown; break;
+            case ActivityMode.LocalGit: ShowLocalGitTab = shown; break;
+        }
+    }
+
+    public IReadOnlyList<ActivityMode> VisibleTabs()
+    {
+        var order = TabOrder is { Count: > 0 } ? TabOrder : [.. DefaultTabOrder];
+        return order.Where(IsTabShown).ToList();
+    }
+
+    public static ActivityMode ModeOf(ActivityMetric metric) => metric switch
+    {
+        ActivityMetric.GitHubContributions => ActivityMode.GitHub,
+        ActivityMetric.LocalGitCommits => ActivityMode.LocalGit,
+        _ => ActivityMode.Tokens
+    };
+
+    public static ActivityMetric DefaultMetricFor(ActivityMode mode) => mode switch
+    {
+        ActivityMode.GitHub => ActivityMetric.GitHubContributions,
+        ActivityMode.LocalGit => ActivityMetric.LocalGitCommits,
+        _ => ActivityMetric.TotalTokens
+    };
+
+    public static string ModeLabel(ActivityMode mode) => mode switch
+    {
+        ActivityMode.Tokens => Loc.T("Tokens 用量", "Tokens"),
+        ActivityMode.GitHub => Loc.T("GitHub 贡献", "GitHub"),
+        ActivityMode.LocalGit => Loc.T("本地 Git", "Local Git"),
+        _ => mode.ToString()
+    };
+
+    public static string ModeShortLabel(ActivityMode mode) => mode switch
+    {
+        ActivityMode.Tokens => "Tokens",
+        ActivityMode.GitHub => "GitHub",
+        ActivityMode.LocalGit => "Git",
+        _ => mode.ToString()
+    };
+
     public ActivityViewSettings Copy()
     {
         var copy = (ActivityViewSettings)MemberwiseClone();
         copy.SelectedSourceIds = [.. SelectedSourceIds ?? []];
+        copy.TabOrder = TabOrder is { Count: > 0 } ? [.. TabOrder] : [.. DefaultTabOrder];
         copy.FixedThresholds = (FixedThresholds ?? []).ToDictionary(p => p.Key, p => p.Value is null ? Array.Empty<decimal>() : p.Value.ToArray(), StringComparer.Ordinal);
         return copy;
     }
@@ -213,6 +283,18 @@ public sealed class ActivityViewSettings
         FilterProject = (FilterProject ?? "").Trim();
         CustomAccent = AppPresets.NormalizeColor(CustomAccent);
         FixedThresholds = FixedThresholds is null ? [] : new Dictionary<string, decimal[]>(FixedThresholds, StringComparer.Ordinal);
+
+        var cleanedOrder = (TabOrder ?? []).Where(Enum.IsDefined).Distinct().ToList();
+        foreach (var m in DefaultTabOrder)
+            if (!cleanedOrder.Contains(m)) cleanedOrder.Add(m);
+        TabOrder = cleanedOrder;
+
+        // If the current metric's tab is hidden, automatically fall back to the first visible tab so the page never opens onto a disabled view.
+        var visible = VisibleTabs();
+        if (visible.Count > 0 && !IsTabShown(ModeOf(Metric)))
+        {
+            Metric = DefaultMetricFor(visible[0]);
+        }
     }
 }
 

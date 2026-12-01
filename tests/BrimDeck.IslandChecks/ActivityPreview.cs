@@ -56,15 +56,16 @@ internal static class ActivityPreview
         var snapGitHub = BuildSampleSnapshot(ActivityMetric.GitHubContributions, DateAxisKind.UtcCalendar, days: 365, includeUnknownHead: false);
         var snapGit = BuildSampleSnapshot(ActivityMetric.LocalGitCommits, DateAxisKind.LocalCalendar, days: 90, includeUnknownHead: false);
 
-        var cases = new (string Name, string ThemeId, ActivityVisualStyle Style, ActivitySnapshot Snap, double W, double H)[]
+        var cases = new (string Name, string ThemeId, ActivityVisualStyle Style, ActivitySnapshot Snap, double W, double H, bool HideGit)[]
         {
-            ("activity-dark-heatmap", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapTokens, 800, 240),
-            ("activity-light-heatmap", PanelThemes.Light, ActivityVisualStyle.Heatmap, snapTokens, 800, 240),
-            ("activity-glass-dots", PanelThemes.GlassDark, ActivityVisualStyle.DotMatrix, snapTokens, 800, 240),
-            ("activity-endfield-github", PanelThemes.Endfield, ActivityVisualStyle.Heatmap, snapGitHub, 800, 240),
-            ("activity-pixel-git90", PanelThemes.PixelBlocks, ActivityVisualStyle.Heatmap, snapGit, 680, 240),
-            ("activity-cyberpunk-dots", PanelThemes.Demo, ActivityVisualStyle.DotMatrix, snapTokens, 800, 240),
-            ("activity-dark-compact170", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapTokens, 760, 170)
+            ("activity-dark-heatmap", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapTokens, 800, 240, false),
+            ("activity-light-heatmap", PanelThemes.Light, ActivityVisualStyle.Heatmap, snapTokens, 800, 240, true),
+            ("activity-glass-dots", PanelThemes.GlassDark, ActivityVisualStyle.DotMatrix, snapTokens, 800, 240, false),
+            ("activity-endfield-github", PanelThemes.Endfield, ActivityVisualStyle.Heatmap, snapGitHub, 800, 240, false),
+            ("activity-pixel-git90", PanelThemes.PixelBlocks, ActivityVisualStyle.Heatmap, snapGit, 680, 240, false),
+            ("activity-cyberpunk-dots", PanelThemes.Demo, ActivityVisualStyle.DotMatrix, snapTokens, 800, 240, false),
+            ("activity-wide-short-840x168", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapGitHub, 840, 168, true),
+            ("activity-narrow-440x220", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapTokens, 440, 220, true)
         };
 
         foreach (var c in cases)
@@ -74,6 +75,10 @@ internal static class ActivityPreview
             baseSettings.ActivityHeight = c.H;
             baseSettings.ActivityView.Metric = c.Snap.Query.Metric;
             baseSettings.ActivityView.VisualStyle = c.Style;
+            baseSettings.ActivityView.ShowLocalGitTab = !c.HideGit;
+            baseSettings.ActivityView.TabOrder = c.HideGit
+                ? [ActivityMode.GitHub, ActivityMode.Tokens, ActivityMode.LocalGit]
+                : [ActivityMode.Tokens, ActivityMode.GitHub, ActivityMode.LocalGit];
             baseSettings.ActivityView.RangePreset = c.Snap.Days.Count <= 95 ? ActivityRangePreset.Days90 : ActivityRangePreset.Days365;
 
             PanelTheme.Show(PanelThemes.Resolve(PanelThemes.BuiltIn(c.ThemeId)!));
