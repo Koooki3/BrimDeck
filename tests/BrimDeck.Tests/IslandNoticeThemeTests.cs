@@ -68,18 +68,17 @@ internal static class IslandNoticeThemeTests
             if (!ok) { ranges = false; broken += $" {id}/{look}"; }
         }
         check("Notice arrival: every built-in theme has a fury, separation, pace and glow in range:" + broken, ranges);
-        var endfield = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Endfield)!, DaylightLook.Night);
         var cyber = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Demo)!);
         var pixel = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.PixelBlocks)!);
         var glass = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.GlassDark)!);
         var flat = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Dark)!);
         var jelly = NoticeArrivals.Theme(ThemeMotion.Default with { Spring = SpringTier.Jelly }, false, false, false, true);
         check("Notice arrival: a firm theme's liquid swells less than a plain one's, a jelly one's more",
-            endfield.Motion.Spring == SpringTier.Firm && cyber.Motion.Spring == SpringTier.Firm && ThemeOf(endfield).FuryScale < ThemeOf(flat).FuryScale && ThemeOf(cyber).FuryScale < ThemeOf(flat).FuryScale
-            && jelly.FuryScale > 1 && jelly.FuryScale > ThemeOf(flat).FuryScale && NoticeArrivals.Combine(NoticeWeight.Standard, ThemeOf(endfield)).Fury < 5 && NoticeArrivals.Combine(NoticeWeight.Standard, jelly).Fury > 5
+            cyber.Motion.Spring == SpringTier.Firm && ThemeOf(cyber).FuryScale < ThemeOf(flat).FuryScale
+            && jelly.FuryScale > 1 && jelly.FuryScale > ThemeOf(flat).FuryScale && NoticeArrivals.Combine(NoticeWeight.Standard, ThemeOf(cyber)).Fury < 5 && NoticeArrivals.Combine(NoticeWeight.Standard, jelly).Fury > 5
             && ThemeOf(glass).Liquid);
         check("Notice arrival: a theme whose surface glows flashes its backlight once, and so does a pixel theme; a plain one twice",
-            NoticeArrivals.Glows(cyber.Effects) && ThemeOf(cyber).Flashes == 1 && ThemeOf(pixel).Flashes == 1 && ThemeOf(flat).Flashes == 2 && ThemeOf(endfield).Flashes == 2);
+            NoticeArrivals.Glows(cyber.Effects) && ThemeOf(cyber).Flashes == 1 && ThemeOf(pixel).Flashes == 1 && ThemeOf(flat).Flashes == 2);
         check("Notice arrival: a pixel theme keeps its outline still (the backlight and the words alone); every other built-in theme's island moves",
             !ThemeOf(pixel).Liquid && Looks().Where(l => l.Palette.Effects.Pixel <= 0).All(l => ThemeOf(l.Palette).Liquid));
         check("Notice arrival: a theme that moves slowly slows the liquid by at most a tenth, and none speeds it past the prototype's by more than a twentieth",

@@ -11,7 +11,7 @@ The Notch, Capsule and Indicator, the quota notice, the expanded panel and its p
 | Kind | Themes |
 | --- | --- |
 | Basics | System, Dark (the original black look and the default), Light, Liquid Glass |
-| More themes | One Dark Pro, GitHub Dark, GitHub Light, Dracula Official, Night Owl, Island Holiday, Island Holiday 2, Pixel Blocks, Cyberpunk: Edgerunners (the demo), Arknights: Endfield |
+| More themes | One Dark Pro, GitHub Dark, GitHub Light, Dracula Official, Night Owl, Island Holiday, Island Holiday 2, Pixel Blocks, Cyberpunk: Edgerunners (the demo) |
 | Custom | The theme files in the themes folder, which can be created, edited and deleted in settings |
 
 Each theme remembers the theme, warning and critical colors of the app columns and the clock's style and color you change while using it: they are saved when you switch to another theme and come back when you return. A theme chosen for the first time uses its own colors and suggested clock. Restoring defaults in "Quotas and usage" or "Collapsed view" restores the current theme's defaults.
@@ -228,33 +228,6 @@ An unofficial fan palette. It uses colors only, no artwork, logos or fonts from 
 **Check.** Primary text is above 15:1 on every gradient stop and tertiary text above 5.5:1; the pale clock is about 14:1 and the yellow warning about 13.8:1; the magenta progress is about 3:1 on the yellow Indicator. Every rule passes the first time, with no adjustment.
 
 The full file is [`cyberpunk-edgerunners.json`](../../src/BrimDeck.Core/Themes/cyberpunk-edgerunners.json). To start your own theme from it, choose it in settings and press "New from current theme".
-
-## Demo: Arknights: Endfield
-
-An unofficial fan look inspired by the industrial interface of *Arknights: Endfield*. It is made of colors and shapes only, with no artwork, logos, fonts or text from the game. The full design record lives in a design document outside the repository; this lists what the theme file shows.
-
-**Style.** The game's interface is a device panel issued by an industrial company to its operator: paper and ink, neutral colors over nine tenths of every look, and one signal yellow that points at what is current. Its site and studio screens are white paper, its in-game operation screens charcoal, so the theme has two looks that **follow Windows' app mode** (`daylight.mode = system`; the settings can still move it to the clock): a display mode of a device, not a time of day.
-
-| Source | Color | Panel role |
-| --- | --- | --- |
-| Paper and ink | light `#FAFAFA` / `#141414`, dark `#121212` / `#F5F5F5` | The surface and the text; the dark look is a deep charcoal whose layers come from hairlines and faint steps of brightness, never from lightening; all three text levels reach 7:1 in both looks |
-| Signal | light `#FFFA00`, dark `#C6CA4C` (the yellow-green of the game's HUD) | In the dark look a line and text: the accent, the Indicator, playback progress, the equalizer, a clock preset. In the light look a fill only: the selected page and segment, the Indicator, a chosen date's yellow text on an ink block; no yellow text or hairline on white, and the focus color is ink |
-| Notice orange | `#FC6C00` (dark) / `#B84A00` (light) | Quota warnings |
-| Danger red | `#FF5A52` / `#C61218` | Over quota, errors, liked songs |
-| Rarity ladder | blue, teal, green, violet (a set for each look) | Identity of the application columns; cursor and the like are grays, as identity never takes a semantic color |
-| Cut nameplate | `effects.cut = 10` | The island's outline: bottom corners cut at 45 degrees, a notch's shoulders straight slants, the collapsed capsule stays a pill (a readout is a pill); controls keep corners of at most 2 DIP |
-| Printed marks | `decor.tab` (hazard yellow), `decor.hatch` (black-and-yellow warning stripes on graphite), `decor.frame` (a hairline frame) | Two marks on the open panel's bottom edge, a hazard-yellow bar at the left and a strip of stripes at the right; a hairline 4 DIP inside its sides and bottom that follows the cuts; on a notice, the yellow bar runs down its left edge. This theme does not use `decor.diamond` and `decor.cross`: nothing real stands behind them (design document §15) |
-| Notices | the unread marker on the bell's tab is a small orange diamond; in the liquid motion of an arriving notice the droplets are octagons and the necks straight, the notch's bulges run along the cut outline and its edge light is the Indicator's hazard yellow | Cut-corner themes only (`Cut` in `NoticeLiquid`) |
-| Industrial icons | every icon (the toolbar, the devices, the notices, the monitor page's arrows, thermometer and drive) has its curves turned into a few straight edges (a circle becomes a polygon), heavier lines, sharp corners and square ends | Cut-corner themes only (`IconStyle`), one transform for all icons |
-| Components | the usage bars and their tracks are parallelograms cut at 45 degrees; a device card has its top-left and bottom-right corners cut; the track of a quota ring or a dial is a ring of ticks (dashes) | Cut-corner themes only |
-| Plates and the figure hierarchy | a dark round well under the quota rings and the monitor page's dials, a small square in a ring's middle, a small plate for a process without an icon; every figure with a unit (the collapsed row, the monitor page, the usage page, the process list) is large with a small, dimmer unit (% W ° B/s) | Cut-corner themes (`effects.cut > 0`) only; other themes are unchanged |
-| Wide clock | the `wide` style (Unbounded) | Stands in for the game's wide numerals |
-
-**Motion.** Mechanical, never springy: a hovered control gets the line highlight and a bar at its left (`caret`), a press shades the plate (`shade`), keyboard focus is four corner brackets (`brackets`), the springs are `firm`; no ambient light, particles, breathing or steps, so nothing runs while the island is idle.
-
-**Check.** Every color of both looks passes as written, with no adjustment: primary text at least 7:1, the rest 4.5:1, the scroll bar's thumb 2:1, ink on the selected item 16:1. In high contrast the system colors replace everything and the cuts, hatching and signal bar are not drawn.
-
-The file is [`endfield-industrial.json`](../../src/BrimDeck.Core/Themes/endfield-industrial.json). The alpha badge on the theme's card comes from the file's `stage`; the name itself carries no alpha.
 
 ## Interface font
 

@@ -20,7 +20,7 @@ internal static class ThemeCards
         {
             var row = new WrapPanel { Width = 3 * 232 + 24, Background = new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x20) : Color.FromRgb(0xF3, 0xF3, 0xF3)) };
             foreach (var theme in themes)
-            foreach (var look in new[] { DaylightLook.Day, DaylightLook.Night }.Where(look => look == DaylightLook.Day || theme.File.Night is not null && theme.Id == PanelThemes.Endfield))
+            foreach (var look in new[] { DaylightLook.Day, DaylightLook.Night }.Where(look => look == DaylightLook.Day || theme.File.Night is not null))
             {
                 var palette = PanelThemes.Resolve(theme, look);
                 PanelTheme.Show(palette);

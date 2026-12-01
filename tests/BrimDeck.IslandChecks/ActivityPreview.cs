@@ -61,7 +61,7 @@ internal static class ActivityPreview
             ("activity-dark-heatmap", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapTokens, 800, 240, false),
             ("activity-light-heatmap", PanelThemes.Light, ActivityVisualStyle.Heatmap, snapTokens, 800, 240, true),
             ("activity-glass-dots", PanelThemes.GlassDark, ActivityVisualStyle.DotMatrix, snapTokens, 800, 240, false),
-            ("activity-endfield-github", PanelThemes.Endfield, ActivityVisualStyle.Heatmap, snapGitHub, 800, 240, false),
+            ("activity-dracula-github", "dracula", ActivityVisualStyle.Heatmap, snapGitHub, 800, 240, false),
             ("activity-pixel-git90", PanelThemes.PixelBlocks, ActivityVisualStyle.Heatmap, snapGit, 680, 240, false),
             ("activity-cyberpunk-dots", PanelThemes.Demo, ActivityVisualStyle.DotMatrix, snapTokens, 800, 240, false),
             ("activity-wide-short-840x168", PanelThemes.Dark, ActivityVisualStyle.Heatmap, snapGitHub, 840, 168, true),

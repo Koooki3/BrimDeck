@@ -12,7 +12,7 @@ using BrimDeck.Core.Activity;
 namespace BrimDeck;
 
 // Lightweight native WPF heatmap / dot-matrix calendar canvas drawn directly via DrawingContext (zero per-cell child elements).
-// Supports Heatmap & DotMatrix styles, all 14+ BrimDeck themes (Dark, Light, Liquid Glass, Pixel, Cut/Endfield, Cyberpunk, High Contrast),
+// Supports Heatmap & DotMatrix styles, all BrimDeck themes (Dark, Light, Liquid Glass, Pixel, Cyberpunk, High Contrast),
 // non-color state differentiation (Zero vs Unknown hollow dashed vs Partial corner hatch vs Today ring vs NotApplicable empty),
 // horizontal overflow scrolling anchored to latest dates, O(1) hit-testing, full keyboard navigation, and UIA IValueProvider.
 internal sealed class ActivityHeatmapGraph : FrameworkElement

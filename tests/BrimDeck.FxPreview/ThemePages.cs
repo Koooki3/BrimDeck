@@ -46,8 +46,8 @@ internal static partial class PageSheets
 
     // What drawing each theme costs, per page: the stage of the real panel drawn into a bitmap `rounds` times, as the island's own
     // layer is drawn on every frame it changes, in CPU milliseconds (the process's processor time) per draw, and the managed
-    // memory a theme's pass leaves. A relative picture of the material (gradient, pattern, outline, motifs): the live idle and
-    // playing numbers are measured on the real app (pr-plan/themes-endfield/live).
+    // memory a theme's pass leaves. A relative picture of the material (gradient, pattern, outline, motifs); live idle and
+    // playing numbers are measured on the real app.
     //   dotnet run -c Release --no-build --project tests/BrimDeck.FxPreview -- --theme-cost [--scale 150] [--rounds 120] [--themes id,id,...]
     public static int RunCost(double scale, HashSet<string>? only, int rounds)
     {

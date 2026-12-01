@@ -34,7 +34,7 @@ public static partial class PanelThemes
 {
     public const string GlassAuto = "liquid-glass";
     public const string SystemId = "system", Dark = "dark", Light = "light", GlassLight = "liquid-glass-light", GlassDark = "liquid-glass-dark", Demo = "cyberpunk-edgerunners", PixelBlocks = "pixel-blocks";
-    public const string IslandHoliday = "island-holiday", IslandHoliday2 = "island-holiday-2", Endfield = "endfield-industrial";
+    public const string IslandHoliday = "island-holiday", IslandHoliday2 = "island-holiday-2";
     public const double TextContrast = 4.5, StrongTextContrast = 7, GraphicContrast = 3, IndicatorContrast = 2, ThumbContrast = 2;
     // The warning and critical colors, the theme's and those chosen for an application or the collapsed readings: they color a
     // quota's number and a reading's value as well as bars and rings, so they are held to the body-text minimum everywhere,
@@ -138,8 +138,8 @@ public static partial class PanelThemes
     // Built-in themes are read on demand: startup reads only the chosen theme and its base themes. The id of each is its resource
     // name, which a test keeps equal to the id inside the file.
     private const string ThemeResources = ".Themes.";
-    // Dark and light first, then the ported editor themes, then BrimDeck's own extensions with the custom demo and Endfield last.
-    private static readonly string[] BuiltInOrder = [Dark, Light, GlassLight, GlassDark, "one-dark-pro", "github-dark", "github-light", "dracula", "night-owl", IslandHoliday, IslandHoliday2, PixelBlocks, Demo, Endfield];
+    // Dark and light first, then the ported editor themes, then BrimDeck's own extensions with the custom demo last.
+    private static readonly string[] BuiltInOrder = [Dark, Light, GlassLight, GlassDark, "one-dark-pro", "github-dark", "github-light", "dracula", "night-owl", IslandHoliday, IslandHoliday2, PixelBlocks, Demo];
     private static (string Id, string Resource)[]? _builtInIndex;
     private static (string Id, string Resource)[] BuiltInIndex => _builtInIndex ??= [.. typeof(PanelThemes).Assembly.GetManifestResourceNames()
         .Where(name => name.Contains(ThemeResources, StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal))

@@ -77,7 +77,7 @@ internal sealed class WeatherDotPalette
         }
         else
         {
-            // Deepened version of the theme's own dark surface (preserves Dracula purple, Night Owl navy, Endfield carbon).
+            // Deepened version of the theme's own dark surface (preserves Dracula purple, Night Owl navy).
             Color well = Mix(surfaceColor, Color.FromRgb(4, 6, 10), 0.42);
             WellBg = Freeze(well);
             WellBorder = IsCut ? UI.Brush(look.Hex("rim"))

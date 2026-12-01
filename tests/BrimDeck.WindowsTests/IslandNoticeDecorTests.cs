@@ -49,11 +49,48 @@ internal static class IslandNoticeDecorTests
         return hits;
     }
 
+    private static PanelThemeInfo CutDecorTheme() => new(
+        "cut-decor-test",
+        PanelThemeKind.Custom,
+        new PanelThemeFile
+        {
+            Id = "cut-decor-test",
+            Name = "Cut Decor Test",
+            Base = PanelThemes.Light,
+            Effects = new PanelThemeEffects
+            {
+                Cut = 10,
+                Decor = new PanelThemeDecor
+                {
+                    Tab = new PanelThemeMotif { Color = "#FFFA00" },
+                    Hatch = new PanelThemeMotif { Color = "#22000000" },
+                    Frame = new PanelThemeMotif { Color = "#18000000" }
+                }
+            },
+            Night = new PanelThemeFile
+            {
+                Colors = new Dictionary<string, string> { ["surface"] = "#121212", ["textPrimary"] = "#F5F5F5" },
+                Effects = new PanelThemeEffects
+                {
+                    Cut = 10,
+                    Decor = new PanelThemeDecor
+                    {
+                        Tab = new PanelThemeMotif { Color = "#C6CA4C" },
+                        Hatch = new PanelThemeMotif { Color = "#33FFFFFF" },
+                        Frame = new PanelThemeMotif { Color = "#22FFFFFF" }
+                    }
+                }
+            }
+        },
+        null,
+        null);
+
     private static void Marks(Action<string, bool> check)
     {
+        var cutTheme = CutDecorTheme();
         foreach (var look in new[] { DaylightLook.Day, DaylightLook.Night })
         {
-            var palette = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Endfield)!, look);
+            var palette = PanelThemes.Resolve(cutTheme, look);
             var decor = IslandDecor.For(palette)!;
             bool onIsland = true, clear = true, bar = true, oldNone = true;
             foreach (var (form, scale) in new[] { 1d, 1.5, 2 }.SelectMany(scale => new[] { ("notch", scale), ("capsule", scale) }))
@@ -77,7 +114,7 @@ internal static class IslandNoticeDecorTests
 
         // A taller island (a larger text scale) gives the marks their whole band; one with no room under the words gets none.
         var tall = Notch(1, height: 48);
-        var palette2 = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Endfield)!, DaylightLook.Day);
+        var palette2 = PanelThemes.Resolve(cutTheme, DaylightLook.Day);
         var decor2 = IslandDecor.For(palette2)!;
         var tallDrawn = Draw(decor2, tall, palette2.Effects.Cut, notice: true);
         check("Island notice marks: with room under the words they take the full band (5 DIP), and still leave the words alone",

@@ -94,7 +94,7 @@ internal static class ExpandBounceTests
         string[] opening = ["Open", "Expand", "Bounce", "Give", "Overshoot", "Duration", "Surface"];
         check("Expand bounce: no theme motion key is about how the panel opens", !names.Any(name => opening.Any(word => name.Contains(word, StringComparison.OrdinalIgnoreCase))));
         var palettes = PanelThemes.BuiltIns.SelectMany(theme => theme.File.Night is null ? [PanelThemes.Resolve(theme)] : new[] { PanelThemes.Resolve(theme), PanelThemes.Resolve(theme, true) }).ToList();
-        check("Expand bounce: all fourteen built-in themes are covered by the one spring", PanelThemes.BuiltIns.Count == 14 && palettes.Count >= 14
+        check("Expand bounce: all thirteen built-in themes are covered by the one spring", PanelThemes.BuiltIns.Count == 13 && palettes.Count >= 13
             && PanelThemes.BuiltIns.Any(theme => theme.Id is PanelThemes.GlassLight) && PanelThemes.BuiltIns.Any(theme => theme.Id is PanelThemes.GlassDark));
     }
 }

@@ -158,7 +158,7 @@ internal static class WeatherDotSkyTests
             && ds.WeatherDotWidth == 1200 && ds.WeatherDotHeight == 140);
 
         // 9. Every built-in theme resolves valid colors, motion pace, and surface luminance (day & night)
-        bool allThemesValid = PanelThemes.BuiltIns.Count >= 14;
+        bool allThemesValid = PanelThemes.BuiltIns.Count >= 13;
         foreach (var entry in PanelThemes.BuiltIns)
         {
             foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
