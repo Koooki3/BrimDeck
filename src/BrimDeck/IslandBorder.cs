@@ -125,8 +125,10 @@ public sealed class IslandBorder : Border
         double material = Math.Clamp(MaterialOpacity, 0, 1);
         double surface = CompositionBackdrop ? 0 : Math.Clamp(SurfaceOpacity, 0, 1);
         double rim = material * Math.Clamp(RimOpacity, 0, 1);
-        // The input shape stays live when the backdrop and rim are hidden.
-        drawingContext.DrawGeometry(InputCatch, null, outline);
+        // The input shape stays live when the backdrop is fully transparent (e.g. liquid glass or 0% surface); skip when a visible background fills the outline so semi-transparent surfaces keep exact alpha.
+        double fillAlpha = Background is null ? 0 : surface * Math.Clamp(Background.Opacity, 0, 1) * (Background is SolidColorBrush sb ? sb.Color.A / 255d : 1d);
+        if (fillAlpha < 1d / 255)
+            drawingContext.DrawGeometry(InputCatch, null, outline);
         if (surface > 0)
         {
             if (surface < 1) drawingContext.PushOpacity(surface);
