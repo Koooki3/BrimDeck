@@ -31,12 +31,12 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
     private static string[] _pages => [Loc.T("常规", "General"), Loc.T("收起外观", "Collapsed view"), Loc.T("展开外观", "Expanded view"),
 
         Loc.T("配额与统计", "Quotas and usage"), Loc.T("模型价格", "Model prices"), Loc.T("样式", "Style"), Loc.T("播放器", "Players"), Loc.T("关于 BrimDeck", "About BrimDeck"), Loc.T("面板主题", "Panel theme"), Loc.T("显示与读数", "Display and readings"), Loc.T("增强传感器", "Enhanced sensors"), Loc.T("快捷键", "Shortcuts"), Loc.T("显示与设备", "Display and devices"),
-        Loc.T("剪贴板", "Clipboard"), Loc.T("文件中转", "File transfer"), Loc.T("快捷操作", "Quick actions"), Loc.T("显示器与配置", "Displays and profiles"), Loc.T("页面布局", "Page layout"), Loc.T("剪贴板同步", "Clipboard sync"), Loc.T("通用", "General"), Loc.T("应用", "Apps"), Loc.T("Agent", "Agents"), Loc.T("邮箱", "Mailboxes"), Loc.T("日程与待办", "Events and to-dos"), Loc.T("天气", "Weather")];
+        Loc.T("剪贴板", "Clipboard"), Loc.T("文件中转", "File transfer"), Loc.T("快捷操作", "Quick actions"), Loc.T("显示器与配置", "Displays and profiles"), Loc.T("页面布局", "Page layout"), Loc.T("剪贴板同步", "Clipboard sync"), Loc.T("通用", "General"), Loc.T("应用", "Apps"), Loc.T("Agent", "Agents"), Loc.T("邮箱", "Mailboxes"), Loc.T("日程与待办", "Events and to-dos"), Loc.T("天气", "Weather"), Loc.T("活动统计", "Activity")];
     // The order of the pages in the navigation; the theme page (ThemePage) and the shortcuts (HotkeysPage) are listed with the
     // basic pages, and the system monitor's page (MonitorSettingsPage) has its own group after music, then the clipboard's
     // pages (the layout first), the devices' page and the notices pages (NoticesSettingsPage, NoticeAppsSettingsPage, the coding agents and the mailboxes) and the planner's page (AgendaSettingsPage), before About. The profiles page
     // (ProfilesPage) closes the basic pages.
-    private static readonly int[] PageOrder = [0, 1, 2, ThemePage, HotkeysPage, ProfilesPage, 3, 4, 5, 6, MusicGesturesPage, MonitorSettingsPage, SensorsPage, ShelfLayoutSettingsPage, ClipboardSettingsPage, TransferSettingsPage, ClipboardSyncSettingsPage, DevicesSettingsPage, NoticesSettingsPage, NoticeAppsSettingsPage, AgentsSettingsPage, MailSettingsPage, AgendaSettingsPage, WeatherSettingsPage, 7];
+    private static readonly int[] PageOrder = [0, 1, 2, ThemePage, HotkeysPage, ProfilesPage, 3, 4, 5, 6, MusicGesturesPage, MonitorSettingsPage, SensorsPage, ShelfLayoutSettingsPage, ClipboardSettingsPage, TransferSettingsPage, ClipboardSyncSettingsPage, DevicesSettingsPage, NoticesSettingsPage, NoticeAppsSettingsPage, AgentsSettingsPage, MailSettingsPage, AgendaSettingsPage, WeatherSettingsPage, ActivitySettingsPage, 7];
     private int _page;
     private bool _preview;
     private StackPanel? _appRows;
@@ -124,7 +124,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         _app.Updates.Changed += UpdatesChanged;
         Native.SensorGuard.Changed += SensorStopsChanged;
         SizeChanged += (_, _) => { if (_priceTable is not null) _priceTable.Height = Math.Max(220, ActualHeight - PriceTableReserve); };
-        Closed += (_, _) => { WatchThemeFolder(false); EndAppDrag(false, false); _updateOpenGeneration++; _app.Updates.Changed -= UpdatesChanged; Native.SensorGuard.Changed -= SensorStopsChanged; SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _app.Prices.Changed -= PricesChanged; _exceptionsReservedHeight = 0; _exceptionsOpen = false; _exceptionsHost = null; _scroll.ScrollChanged -= ExceptionsScrollChanged; if (!_app.Exiting) { _app.PreviewDeck.Preview(false); _app.FlushSettings(); } };
+        Closed += (_, _) => { _activityTestCts?.Cancel(); _activityTestCts?.Dispose(); _activityTestCts = null; WatchThemeFolder(false); EndAppDrag(false, false); _updateOpenGeneration++; _app.Updates.Changed -= UpdatesChanged; Native.SensorGuard.Changed -= SensorStopsChanged; SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _app.Prices.Changed -= PricesChanged; _exceptionsReservedHeight = 0; _exceptionsOpen = false; _exceptionsHost = null; _scroll.ScrollChanged -= ExceptionsScrollChanged; if (!_app.Exiting) { _app.PreviewDeck.Preview(false); _app.FlushSettings(); } };
         StateChanged += (_, _) =>
         {
             UpdateCaption();
@@ -357,13 +357,13 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         }
         // The About page is titled by the wordmark itself, so the name does not appear twice.
         var head = new DockPanel { Margin = new Thickness(0,0,0,page == 7 ? 10 : 20) };
-        if (page is < 4 or 5 or 6 or ThemePage or MonitorSettingsPage or HotkeysPage or DevicesSettingsPage or ClipboardSettingsPage or ShelfLayoutSettingsPage or MusicGesturesPage or NoticesSettingsPage or NoticeAppsSettingsPage or AgendaSettingsPage)
+        if (page is < 4 or 5 or 6 or ThemePage or MonitorSettingsPage or HotkeysPage or DevicesSettingsPage or ClipboardSettingsPage or ShelfLayoutSettingsPage or MusicGesturesPage or NoticesSettingsPage or NoticeAppsSettingsPage or AgendaSettingsPage or ActivitySettingsPage)
         {
             // Resets every setting on the page, so it asks first (SW-09, S-03); it keeps the look of the other "restore defaults" links.
             var reset=ActionButton(Loc.T("恢复默认", "Restore defaults"),()=>{ if(Confirm(Loc.T("恢复默认", "Restore defaults"),ResetConfirmText(page),Loc.T("恢复默认", "Restore defaults")))ResetPage(); }); reset.FontSize=TextSize.Caption; DockPanel.SetDock(reset,Dock.Right); head.Children.Add(reset);
         }
         head.Children.Add(page == 7 ? Wordmark(28) : TextLine(_pages[page],24,TextPrimary,FontWeights.SemiBold)); _content.Children.Add(head);
-        switch(page) { case 0: General(); break; case 1: Compact(); break; case 2: Expanded(); break; case 3: Pages(); break; case 4: ModelPrices(); break; case 5: MusicStyle(); break; case 6: Players(); break; case 7: About(); break; case ThemePage: ThemesPage(); break; case MonitorSettingsPage: MonitorSettings(); break; case SensorsPage: SensorsSettings(); break; case HotkeysPage: HotkeysSettings(); break; case DevicesSettingsPage: DevicesSettings(); break; case ClipboardSettingsPage: ClipboardSettings(); break; case TransferSettingsPage: TransferSettings(); break; case ClipboardSyncSettingsPage: ClipboardSyncSettings(); break; case ShelfLayoutSettingsPage: ShelfLayoutSettings(); break; case MusicGesturesPage: MusicGesturesSettings(); break; case ProfilesPage: ProfilesSettings(); break; case NoticesSettingsPage: NoticesPage(); break; case NoticeAppsSettingsPage: NoticeAppsPage(); break; case AgentsSettingsPage: AgentsSettings(); break; case MailSettingsPage: MailSettings(); break; case AgendaSettingsPage: AgendaSettings(); break; case WeatherSettingsPage: WeatherSettings(); break; }
+        switch(page) { case 0: General(); break; case 1: Compact(); break; case 2: Expanded(); break; case 3: Pages(); break; case 4: ModelPrices(); break; case 5: MusicStyle(); break; case 6: Players(); break; case 7: About(); break; case ThemePage: ThemesPage(); break; case MonitorSettingsPage: MonitorSettings(); break; case SensorsPage: SensorsSettings(); break; case HotkeysPage: HotkeysSettings(); break; case DevicesSettingsPage: DevicesSettings(); break; case ClipboardSettingsPage: ClipboardSettings(); break; case TransferSettingsPage: TransferSettings(); break; case ClipboardSyncSettingsPage: ClipboardSyncSettings(); break; case ShelfLayoutSettingsPage: ShelfLayoutSettings(); break; case MusicGesturesPage: MusicGesturesSettings(); break; case ProfilesPage: ProfilesSettings(); break; case NoticesSettingsPage: NoticesPage(); break; case NoticeAppsSettingsPage: NoticeAppsPage(); break; case AgentsSettingsPage: AgentsSettings(); break; case MailSettingsPage: MailSettings(); break; case AgendaSettingsPage: AgendaSettings(); break; case WeatherSettingsPage: WeatherSettings(); break; case ActivitySettingsPage: ActivitySettings(); break; }
         if (_content.Children[^1] is Border lastGroup) lastGroup.Margin = new Thickness(lastGroup.Margin.Left, lastGroup.Margin.Top, lastGroup.Margin.Right, 0);
         // Apply the offset before the frame is drawn, so the rebuilt page never shows its top for a frame.
         if (keep > 0) { _scroll.UpdateLayout(); _scroll.ScrollToVerticalOffset(keep); _scroll.UpdateLayout(); }
@@ -403,6 +403,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         // A calendar page with a tick: the panel's planner button (MainWindow.xaml, AgendaPageButton) at two thirds of its 24 DIP box.
         AgendaSettingsPage => "M 5.3,1.7 V 4 M 10.7,1.7 V 4 M 3.3,3 H 12.7 A 1.3,1.3 0 0 1 14,4.3 V 13 A 1.3,1.3 0 0 1 12.7,14.3 H 3.3 A 1.3,1.3 0 0 1 2,13 V 4.3 A 1.3,1.3 0 0 1 3.3,3 Z M 2,6.7 H 14 M 6,10.3 L 7.3,11.7 L 10,9",
         WeatherSettingsPage => "M 11.7,12.7 H 6 A 4.7,4.7 0 1 1 10.5,6.7 H 11.7 A 3,3 0 1 1 11.7,12.7 Z",
+        ActivitySettingsPage => "M 2,2 H 4.8 V 4.8 H 2 Z M 6.6,2 H 9.4 V 4.8 H 6.6 Z M 11.2,2 H 14 V 4.8 H 11.2 Z M 2,6.6 H 4.8 V 9.4 H 2 Z M 6.6,6.6 H 9.4 V 9.4 H 6.6 Z M 11.2,6.6 H 14 V 9.4 H 11.2 Z M 2,11.2 H 4.8 V 14 H 2 Z M 6.6,11.2 H 9.4 V 14 H 6.6 Z M 11.2,11.2 H 14 V 14 H 11.2 Z",
         5 => "M 6,12.5 V 3 L 14,1.5 V 11 M 6,12.5 A 2,2 0 1 1 2,12.5 A 2,2 0 1 1 6,12.5 M 14,11 A 2,2 0 1 1 10,11 A 2,2 0 1 1 14,11",
         _ => "M 8,1 A 7,7 0 1 1 7.99,1 M 8,7 V 12 M 8,4 V 4.2"
     },16,16,color);
@@ -541,6 +542,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                     DeckPage.Devices => (DefaultDeckPage.Devices, Loc.T("设备电量", "Device batteries")),
                     DeckPage.Notices => (DefaultDeckPage.Notices, Loc.T("通知", "Notices")),
                     DeckPage.Agenda => (DefaultDeckPage.Agenda, Loc.T("计划", "Planner")),
+                    DeckPage.Activity => (DefaultDeckPage.Activity, Loc.T("活动统计", "Activity")),
                     _ => (DefaultDeckPage.Usage, Loc.T("AI 用量", "AI usage"))
                 });
             filling = true;
@@ -567,6 +569,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                 DeckPage.Devices => SizeRow(Loc.T("显示设备电量", "Show device batteries"), Loc.T("设备电量", "device batteries"), page, S.DevicesPage, value => { Change(s => s.DevicesPage = value); FillStarts(); }, Collect(DeviceSizeControls), pages, FillStarts),
                 DeckPage.Notices => SizeRow(Loc.T("显示通知", "Show notices"), Loc.T("通知", "notices"), page, S.NoticesPage, value => { Change(s => s.NoticesPage = value); FillStarts(); }, Collect(NoticeSizeControls), pages, FillStarts),
                 DeckPage.Agenda => SizeRow(Loc.T("显示计划", "Show planner"), Loc.T("计划", "planner"), page, S.AgendaPage, value => { Change(s => s.AgendaPage = value); FillStarts(); }, Collect(AgendaSizeControls), pages, FillStarts),
+                DeckPage.Activity => SizeRow(Loc.T("显示活动统计", "Show Activity"), Loc.T("活动统计", "Activity"), page, S.ActivityPage, value => { Change(s => s.ActivityPage = value); FillStarts(); }, Collect(ActivitySizeControls), pages, FillStarts),
                 _ => SizeRow(Loc.T("显示 AI 用量", "Show AI usage"), Loc.T("AI 用量", "AI usage"), page, S.UsagePage, value => { Change(s => s.UsagePage = value); FillStarts(); }, Collect(UsageSizes), pages, FillStarts)
             });
         }
@@ -696,6 +699,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                     s.ClipboardPage=defaults.ClipboardPage;s.ClipboardWidth=defaults.ClipboardWidth;s.ClipboardHeight=defaults.ClipboardHeight;
                     s.DevicesPage=defaults.DevicesPage;s.DevicesWidth=defaults.DevicesWidth;s.DevicesHeight=defaults.DevicesHeight;
                     s.AgendaPage=defaults.AgendaPage;s.AgendaWidth=defaults.AgendaWidth;s.AgendaHeight=defaults.AgendaHeight;
+                    s.ActivityPage=defaults.ActivityPage;s.ActivityWidth=defaults.ActivityWidth;s.ActivityHeight=defaults.ActivityHeight;
                     s.NoticesPage=defaults.NoticesPage;s.NoticesWidth=defaults.NoticesWidth;s.NoticesHeight=defaults.NoticesHeight;break;
                 case MonitorSettingsPage:s.MonitorPalette=defaults.MonitorPalette;s.MonitorCustomColors=defaults.MonitorCustomColors;s.CompactWarningColor=null;s.CompactCriticalColor=null;s.CompactSmoothing=defaults.CompactSmoothing;s.CoreDisplay=defaults.CoreDisplay;s.CoreMatrixColumns=defaults.CoreMatrixColumns;s.ExpandedCustomCards=defaults.ExpandedCustomCards;s.ExpandedCardOrder=[];s.MonitorInterval=defaults.MonitorInterval;s.MonitorProcesses=defaults.MonitorProcesses;s.MonitorSort=defaults.MonitorSort;s.MonitorMain=defaults.MonitorMain;s.MonitorProcessView=defaults.MonitorProcessView;
                     s.ExpandedGridTiles=null;
@@ -729,6 +733,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                     s.AgendaStripEventForm=defaults.AgendaStripEventForm;s.AgendaStripTodoForm=defaults.AgendaStripTodoForm;s.AgendaWeekStart=defaults.AgendaWeekStart;s.AgendaEventMinutes=defaults.AgendaEventMinutes;
                     s.AgendaRemindTimed=defaults.AgendaRemindTimed;s.AgendaRemindAllDay=defaults.AgendaRemindAllDay;s.AgendaSnoozeMinutes=defaults.AgendaSnoozeMinutes;s.AgendaLeftTodos=defaults.AgendaLeftTodos;
                     s.AgendaDoneTodos=defaults.AgendaDoneTodos;s.AgendaFromNotices=defaults.AgendaFromNotices;break;
+                case ActivitySettingsPage:s.ActivityView=new();s.ActivityRetentionDays=defaults.ActivityRetentionDays;s.ActivityRefreshSeconds=defaults.ActivityRefreshSeconds;s.ActivityBackgroundRefresh=defaults.ActivityBackgroundRefresh;break;
             }
         });
         if(_page==0)RebuildTheme();else ShowPage(_page);

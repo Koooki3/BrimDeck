@@ -51,6 +51,9 @@ public partial class MainWindow
                     held |= _agenda is not null;
                     ReleaseAgenda();
                     break;
+                case DeckPage.Activity:
+                    held |= ReleaseActivityView();
+                    break;
                 case DeckPage.Notices:
                     held |= _pageRows.Count > 0 || _pageEmpty is not null;
                     _noticeBatches?.Cancel(); _noticeBatches = null; _wordBatches?.Cancel(); _wordBatches = null;

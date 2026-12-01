@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using BrimDeck.Core.Activity;
 using BrimDeck.Core.Agenda;
 using BrimDeck.Core.Notices;
 
@@ -72,9 +73,9 @@ public sealed record IgnoredMediaApp(string AppId = "", string Name = "", string
 public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42 }
 public enum SettingsTheme { System, Light, Dark }
 // Pages are saved as numbers, so new members go at the end; their order in the page switch is DeckSettings.PageOrder.
-public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda, Weather }
+public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda, Weather, Activity }
 // Hover: the page of the collapsed part under the pointer (MainWindow.Hover.cs); over a part that names none, the last page.
-public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda, Weather }
+public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda, Weather, Activity }
 // What the mouse wheel does over the expanded panel. Saved as numbers, so new members go at the end.
 public enum MouseWheelAction { None, Pages, Volume }
 // What a double click on an end of the collapsed notch or capsule does: turn its auto width on or off, or start moving it
@@ -998,6 +999,20 @@ public sealed class DeckSettings
     public bool AgendaPage { get; set; } = true;
     public double AgendaWidth { get; set; } = 760;
     public double AgendaHeight { get; set; } = 330;
+    // The Activity page ("活动统计"): multi-source Tokens / GitHub Contributions / Local Git calendar heatmap.
+    // Off by default so existing and new users keep their current page bar until explicitly opted in.
+    public bool ActivityPage { get; set; }
+    public double ActivityWidth { get; set; } = 800;
+    public double ActivityHeight { get; set; } = 240;
+    // Global activity data sources (shared across profiles); tokens/PATs live exclusively in DPAPI secrets.dat by source Id.
+    public List<ActivitySourceConfig> ActivitySources { get; set; } = [];
+    // Set once local default sources are seeded on first enable so user deletions are respected.
+    public bool ActivitySourcesSeeded { get; set; }
+    public int ActivityRetentionDays { get; set; } = 400;
+    public int ActivityRefreshSeconds { get; set; } = 60;
+    public bool ActivityBackgroundRefresh { get; set; }
+    // Per-profile Activity view preferences (metric, date range, visual style, scale, source/model/project filters).
+    public ActivityViewSettings ActivityView { get; set; } = new();
     public AgendaView AgendaView { get; set; }
     public bool AgendaBlocks { get; set; }
     // The notch and the capsule each show the planner's part (CompactPart.Agenda): today's event, to-dos and note, as chosen
@@ -1336,6 +1351,8 @@ public sealed class DeckSettings
         copy.DeviceChoices = [.. (DeviceChoices ?? []).Select(device => device.Copy())];
         copy.WeatherCities = [.. (WeatherCities ?? []).Select(city => city with { })];
         copy.Weather = (Weather ?? new()).Copy();
+        copy.ActivitySources = [.. (ActivitySources ?? []).Select(source => source.Copy())];
+        copy.ActivityView = (ActivityView ?? new()).Copy();
         copy.Profiles = [.. (Profiles ?? []).Select(profile => profile.Copy())];
         copy.ProfileRules = [.. (ProfileRules ?? []).Select(rule => rule.Copy())];
         return copy;
@@ -1387,6 +1404,31 @@ public sealed class DeckSettings
         DevicesHeight = double.IsFinite(DevicesHeight) ? Math.Clamp(DevicesHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 200;
         AgendaWidth = double.IsFinite(AgendaWidth) ? Math.Clamp(AgendaWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 760;
         AgendaHeight = double.IsFinite(AgendaHeight) ? Math.Clamp(AgendaHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 330;
+        ActivityWidth = double.IsFinite(ActivityWidth) ? Math.Clamp(ActivityWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 800;
+        ActivityHeight = double.IsFinite(ActivityHeight) ? Math.Clamp(ActivityHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 240;
+        ActivityRetentionDays = Math.Clamp(ActivityRetentionDays, 30, 730);
+        ActivityRefreshSeconds = Math.Clamp(ActivityRefreshSeconds, 30, 3600);
+        ActivityView ??= new();
+        ActivityView.Normalize();
+        var seenActivity = new HashSet<Guid>();
+        ActivitySources = (ActivitySources ?? []).Where(s => s is not null).Take(64).ToList();
+        foreach (var src in ActivitySources)
+        {
+            if (src.Id == Guid.Empty || !seenActivity.Add(src.Id))
+            {
+                do { src.Id = Guid.NewGuid(); } while (!seenActivity.Add(src.Id));
+            }
+            src.Normalize();
+        }
+        if (ActivityPage && !ActivitySourcesSeeded && ActivitySources.Count == 0)
+        {
+            foreach (var seeded in DefaultActivitySources())
+            {
+                while (!seenActivity.Add(seeded.Id)) seeded.Id = Guid.NewGuid();
+                ActivitySources.Add(seeded);
+            }
+            ActivitySourcesSeeded = true;
+        }
         if (!Enum.IsDefined(AgendaView)) AgendaView = AgendaView.Events;
         if (!Enum.IsDefined(AgendaStripMode)) AgendaStripMode = AgendaStripMode.Auto;
         if (!Enum.IsDefined(AgendaStripEventForm)) AgendaStripEventForm = AgendaStripEventForm.Title;
@@ -1617,6 +1659,28 @@ public sealed class DeckSettings
         new() { Key = "flash:dingtalk", Name = Loc.T("钉钉", "DingTalk") },
         new() { Key = "flash:feishu", Name = Loc.T("飞书", "Feishu") }
     ];
+
+    // Seeds local token log sources from currently configured local providers (never auto-connecting remote accounts or Cursor online).
+    public IReadOnlyList<ActivitySourceConfig> DefaultActivitySources()
+    {
+        var list = new List<ActivitySourceConfig>();
+        var added = new HashSet<ProviderId>();
+        var candidates = Apps.Where(app => app.Enabled).Select(app => app.UsageSource)
+            .Concat([ProviderId.Claude, ProviderId.Codex]);
+        foreach (var provider in candidates)
+        {
+            if (!UsageService.SupportsLocalActivityHistory(provider) || !added.Add(provider)) continue;
+            list.Add(new ActivitySourceConfig
+            {
+                Id = Guid.NewGuid(),
+                Kind = ActivitySourceKind.LocalProvider,
+                DisplayName = ProviderCatalog.Name(provider),
+                Enabled = true,
+                Provider = provider
+            });
+        }
+        return list;
+    }
 }
 
 // appVersion is the running application's version; it defaults to the entry assembly's version.

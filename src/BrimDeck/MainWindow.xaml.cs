@@ -168,7 +168,7 @@ public partial class MainWindow : Window
         InitializeComposition();
         CompactRings.IsVisibleChanged += (_, _) => UpdateWeatherDemand();
         Toolbar.SizeChanged += (_, _) => FitWeatherCityButton();
-        Closed += (_, _) => { _liveWeather?.Release(CompactWeatherChanged); _liveWeather = null; ReleaseWeatherView(); };
+        Closed += (_, _) => { _liveWeather?.Release(CompactWeatherChanged); _liveWeather = null; ReleaseWeatherView(); ReleaseActivityView(); };
         MenuDismissal.Attach(this);
         // Out of sight until the boot (or, without animations, until it has its place): the window shows before it is placed.
         HoverZone.Opacity = 0;
@@ -213,7 +213,7 @@ public partial class MainWindow : Window
         _host.ContextChanged += context =>
         {
             _context = context;
-            bool close = !_preview && _detailPopup is null && _popupReturnArea is null && MediaSourceButton.ContextMenu?.IsOpen != true && !ToolbarMenuOpen && !ShelfHolds;
+            bool close = !_preview && _detailPopup is null && _popupReturnArea is null && MediaSourceButton.ContextMenu?.IsOpen != true && !ToolbarMenuOpen && !ShelfHolds && !ActivityHolds;
             ApplySettings(true);
             if (close && _expanded) SetExpanded(false);
         };
@@ -235,7 +235,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => ReleaseKeyboard(giveBack: false);
         Closed += (_, _) => WatchOutsidePress(false);
         // Esc also leaves move mode (MainWindow.Move.cs).
-        SourceInitialized += (_, _) => { WindowsHost.ConfigureOverlay(this, Settings.WindowCapture); _escapeDismissal = new EscapeDismissal(this, () => { if (_moveArmed) CancelMove(); else if (!ShelfEscape() && !AgendaEscape() && !NoticeSearchEscape()) SetExpanded(false, keyboard: true); }); };
+        SourceInitialized += (_, _) => { WindowsHost.ConfigureOverlay(this, Settings.WindowCapture); _escapeDismissal = new EscapeDismissal(this, () => { if (_moveArmed) CancelMove(); else if (!ShelfEscape() && !AgendaEscape() && !NoticeSearchEscape() && !ActivityEscape()) SetExpanded(false, keyboard: true); }); };
         // The user went to another window while a hotkey had given the panel the keyboard (MainWindow.Hotkeys.cs).
         Deactivated += (_, _) => ReleaseKeyboard(giveBack: false);
         Loaded += async (_, _) =>
@@ -260,7 +260,7 @@ public partial class MainWindow : Window
         MouseWheel += PanelWheel;
         AttachMusicGestures();
         MouseRightButtonUp += (_, e) => { if (_moveArmed) { CancelMove(); e.Handled = true; return; } if (!_expanded || !Settings.RightClickSettings) return; _app.OpenSettings(); e.Handled = true; };
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { SetExpanded(false, keyboard: true); e.Handled = true; } };
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { if (!ActivityEscape() && !ShelfEscape() && !AgendaEscape() && !NoticeSearchEscape()) SetExpanded(false, keyboard: true); e.Handled = true; } };
         // A scale change moves the window to a rectangle Windows suggests; the island is centred again.
         // DpiChanged is a bubbling event: every Image raises it when its own DPI changes. Once the window has moved to a
         // monitor with another scale, each image the panel rebuilds while it is laid out reports a change, and laying out
@@ -342,7 +342,7 @@ public partial class MainWindow : Window
     // The vertical wheel is only noted: a swipe that also scrolls is a scroll (HorizontalSwipe). The horizontal wheel (a touchpad's
     // two-finger sideways swipe) runs the music page's or the file shelf's swipe; true when one took it.
     private void VerticalWheel() { _swipe.Vertical(DateTimeOffset.UtcNow); _shelfSwipe.Vertical(DateTimeOffset.UtcNow); }
-    private bool HorizontalWheel(int delta) => MusicWheelSwipe(delta) || ShelfSideWheel(delta);
+    private bool HorizontalWheel(int delta) => MusicWheelSwipe(delta) || ShelfSideWheel(delta) || ActivitySideWheel(delta);
 
     // A press, a release or a wheel turn over the taskbar mirror, at a place on screen in physical pixels. It is raised as WPF's
     // own mouse events on the element at that place (or on the element that holds the mouse, as during a drag), so the island
@@ -771,6 +771,8 @@ public partial class MainWindow : Window
         if (sameTheme) { Island.Pattern = Look.Texture(dpiScale: dpi) ?? Look.Scanlines(dpiScale: dpi); FitShadowCache(dpi); return; }
         Foreground = UI.Brush(Look.Primary);
         _weatherView?.ApplyWeatherTheme(Look);
+        CloseActivityPopups();
+        _activityView?.ApplyTheme(Look);
         Look.Dress(Island, dpiScale: dpi);
         if (IslandShadow.Effect is System.Windows.Media.Effects.DropShadowEffect shadow) Look.Dress(shadow);
         // Pixel art draws the island's text unsmoothed, as on a pixel screen, and casts a stepped shadow.
@@ -836,6 +838,7 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(MusicPageButton, Loc.T("音乐", "Music"));
         System.Windows.Automation.AutomationProperties.SetName(NoticesPageButton, Loc.T("通知", "Notices"));
         System.Windows.Automation.AutomationProperties.SetName(AgendaPageButton, Loc.T("计划", "Planner"));
+        System.Windows.Automation.AutomationProperties.SetName(ActivityPageButton, Loc.T("活动统计", "Activity"));
         System.Windows.Automation.AutomationProperties.SetName(SettingsButton, Loc.T("设置", "Settings"));
     }
     // Ending a preview that is not on does nothing. The settings window ends it as it closes, when the window behind may
@@ -1008,6 +1011,7 @@ public partial class MainWindow : Window
         ResetShelf();
         AgendaPanelClosed();
         NoticesPanelClosed();
+        ActivityPanelClosed();
         HotkeyPanelCollapsed();
         ReplayCompactTitle();
         // 展开期间到达的天气变更此前被跳过：收起时补画一次，紧凑徽标不会停在旧温度。
@@ -1057,7 +1061,7 @@ public partial class MainWindow : Window
         // The smooth memory mode holds off full collections while a panel is open (App.UpdateCollectionLatency).
         if (expanded && !wasExpanded) _app.UpdateCollectionLatency();
         _escapeDismissal?.SetEnabled(HoldsEscape);
-        if (!expanded) { CloseSourceMenu(); _popupReturnArea = null; _leave.Stop(); _pageSwitchHold.Stop(); _detailPopup?.Close(); }
+        if (!expanded) { CloseSourceMenu(); CloseActivityPopups(); _popupReturnArea = null; _leave.Stop(); _pageSwitchHold.Stop(); _detailPopup?.Close(); }
         if (wasExpanded && !expanded) { PanelClosed(); if (!_retiring) Dispatcher.BeginInvoke(DispatcherPriority.Background, () => _app.CheckSurface()); }
         Collapsed = CollapsedNow();
         var shape = Collapsed;
@@ -1146,6 +1150,7 @@ public partial class MainWindow : Window
         if (expanded)
         {
             if (IsWeatherPage && _weatherView is null) RenderWeather();
+            if (IsActivityPage && _activityView is null) RenderActivity();
             ExpandedContent.Visibility = Visibility.Visible;
         }
         // The indicator has no content: it fades out with the other tracks and is hidden once gone.
@@ -1450,7 +1455,7 @@ public partial class MainWindow : Window
             _hover.Stop();
             if (IslandFromLine && !_expanded) { StartPeekLeave(); return; }
             if (_expanded && !_preview) WatchOutsidePress(true);
-            if (!_expanded || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || ToolbarMenuOpen || ShelfHolds) return;
+            if (!_expanded || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || ToolbarMenuOpen || ShelfHolds || ActivityHolds) return;
             // A press outside closes the panel at once (MainWindow.OutsidePress.cs).
             int delay = _pressedOutside ? 1 : Math.Max(_popupReturnArea is null ? 1 : 50, Settings.CloseDelay);
             _leftAt = Environment.TickCount64;
@@ -1462,7 +1467,7 @@ public partial class MainWindow : Window
     internal void CheckPointerExit(Point screenPoint)
     {
         if (IsHotkeyPinned || Resizing) { _leave.Stop(); return; }
-        if (_pointerInside || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || MediaSourceButton.ContextMenu?.IsOpen == true || ToolbarMenuOpen || ShelfHolds) { _leave.Stop(); return; }
+        if (_pointerInside || _preview || _pageSwitchHold.IsEnabled || _detailPopup is not null || MediaSourceButton.ContextMenu?.IsOpen == true || ToolbarMenuOpen || ShelfHolds || ActivityHolds) { _leave.Stop(); return; }
         // The pointer has been away from the capsule of the line: it turns back into the line.
         if (IslandFromLine && !_expanded) { _leave.Stop(); EndPeek(); return; }
         // Closing a calendar with either button must leave a path back to the results.
@@ -1491,6 +1496,8 @@ public partial class MainWindow : Window
     }
     internal void PricesChanged()
     {
+        if (_expanded && IsActivityPage && _activityView is not null && !ActivityHolds)
+            ProjectAndBindActivity();
         if (Snapshots.Count == 0 || !_firstReadEnded) return;
         _usageBuilt = null; RenderUsage();
     }

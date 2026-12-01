@@ -156,7 +156,7 @@ public partial class MainWindow
         _glassReach.Add(System.Diagnostics.Stopwatch.GetTimestamp(), Island.ActualHeight);
         var key = new GlassLayoutKey(Island.RenderSize, default, default, VisualTreeHelper.GetDpi(Island).PixelsPerDip,
             IsVisible && Island.IsVisible && HoverZone.IsVisible, HoverZone.Opacity * Island.MaterialOpacity, _expanded, WindowState, Island.CornerRadius);
-        if (Island.IsVisible && Island.RenderSize is { Width: > 0, Height: > 0 } size && Island.TransformToAncestor(this) is { } toWindow)
+        if (Island.IsVisible && Island.RenderSize is { Width: > 0, Height: > 0 } size && IsAncestorOf(Island) && Island.TransformToAncestor(this) is { } toWindow)
             key = key with { Origin = toWindow.Transform(new Point()), Far = toWindow.Transform(new Point(size.Width, size.Height)) };
         if (_glassActive && key == _glassLayoutKey) return;
         // The island's size, shape or place in the window moved: its ring is not read until it is still.

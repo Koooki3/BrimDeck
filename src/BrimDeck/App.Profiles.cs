@@ -59,6 +59,15 @@ public partial class App
     // The settings of every panel on screen; each profile once.
     internal IEnumerable<DeckSettings> ShownSettings => Decks.Select(deck => deck.PanelSettings).Distinct();
     internal bool QuotaWantedAnywhere => ShownSettings.Any(settings => settings.QuotaWanted);
+    internal bool ActivityWantedAnywhere => ShownSettings.Any(settings => settings.ActivityPage);
+
+    internal void SyncActivitySettings()
+    {
+        if (Activity is null) return;
+        bool wanted = ActivityWantedAnywhere;
+        Activity.ApplySettings(Settings.ActivitySources, Settings.ActivityRetentionDays, Settings.ActivityRefreshSeconds, Settings.IncludeWsl, purgeRemovedCaches: true, hydrate: wanted);
+        if (!wanted) Activity.ReleaseAllInMemory();
+    }
     // The settings the usage is read with: the applications are shared, and they are read when any panel shows quotas.
     internal DeckSettings DataSettings()
     {
@@ -223,6 +232,7 @@ public partial class App
         ApplyToDecks(styles);
         StartMedia(); UpdateMonitorExtras();
         Shelf.Apply(ShelfSettings());
+        SyncActivitySettings();
         if (data) { _dataKey = DataKey(); _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true); }
     }
     private string _dataKey = "";

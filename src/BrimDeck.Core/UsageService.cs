@@ -65,6 +65,10 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     private readonly Func<DateTimeOffset> _clock = clock ?? (() => DateTimeOffset.Now);
     // One reader per source: the sources' local scans run side by side, and a reader's caches are not meant for two reads at once.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ProviderId, LogReader> _logs = new();
+    // Per-provider synchronous locks held ONLY during local file/DB reads so quota-free Activity local history reads never block
+    // on online _gate and never race with FetchCoreAsync on mutable reader caches (C1).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ProviderId, object> _localLocks = new();
+    private object LocalLock(ProviderId id) => _localLocks.GetOrAdd(id, static _ => new object());
     // A provider that takes longer than this to read is named in the trace output (Trace, so a Release build has it too).
     public TimeSpan SlowProviderLog { get; init; } = TimeSpan.FromSeconds(2);
     // A round that has not ended by then ends with what was read (a stalled source shows a timeout, with the statistics it had).
@@ -383,27 +387,32 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     {
         var now = _clock();
         var start = new DateTimeOffset(usageStart?.Date ?? now.LocalDateTime.Date.AddDays(-29));
-        // Each source has a reader of its own (the reads of one source never overlap, _gate), used before the first asynchronous request.
-        var snapshot = id is ProviderId.Claude or ProviderId.Codex or ProviderId.Pi or ProviderId.CodeAgent or ProviderId.CommandCode or ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.Qoder or ProviderId.QoderCn
-            ? _logs.GetOrAdd(id, _ => new()).Read(id, id switch { ProviderId.Pi => _locations.PiSessions, ProviderId.Codex => _locations.CodexHome, ProviderId.CodeAgent => _locations.CodeAgentHome,
-                ProviderId.CommandCode => _locations.CommandCodeHome, ProviderId.WorkBuddy => _locations.WorkBuddyHome, ProviderId.WorkBuddyAi => _locations.WorkBuddyAiHome,
-                ProviderId.Qoder => _locations.QoderHome, ProviderId.QoderCn => _locations.QoderCnHome, _ => _locations.ClaudeHome },
-                now, start.LocalDateTime) : new ProviderSnapshot(id) { UsageStart = start.LocalDateTime.Date };
-        var claudeAccount = id == ProviderId.Claude ? ReadClaudeProfile(snapshot) : ("", "");
+        // Each source has a reader of its own; _localLocks prevents races with quota-free Activity local history reads (C1).
+        ProviderSnapshot snapshot;
+        (string, string) claudeAccount;
+        lock (LocalLock(id))
+        {
+            snapshot = id is ProviderId.Claude or ProviderId.Codex or ProviderId.Pi or ProviderId.CodeAgent or ProviderId.CommandCode or ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.Qoder or ProviderId.QoderCn
+                ? _logs.GetOrAdd(id, _ => new()).Read(id, id switch { ProviderId.Pi => _locations.PiSessions, ProviderId.Codex => _locations.CodexHome, ProviderId.CodeAgent => _locations.CodeAgentHome,
+                    ProviderId.CommandCode => _locations.CommandCodeHome, ProviderId.WorkBuddy => _locations.WorkBuddyHome, ProviderId.WorkBuddyAi => _locations.WorkBuddyAiHome,
+                    ProviderId.Qoder => _locations.QoderHome, ProviderId.QoderCn => _locations.QoderCnHome, _ => _locations.ClaudeHome },
+                    now, start.LocalDateTime) : new ProviderSnapshot(id) { UsageStart = start.LocalDateTime.Date };
+            claudeAccount = id == ProviderId.Claude ? ReadClaudeProfile(snapshot) : ("", "");
+            if (id == ProviderId.ZCode) ZCodeUsage.Read(snapshot, desktop, _locations.ZCodeHome, start, now);
+            if (id == ProviderId.Antigravity) _antigravity.Read(snapshot, desktop, _locations.AntigravityConversations, start, now);
+            if (id == ProviderId.Dsh) _dsh.Read(snapshot, _locations.DshHome, start, now);
+            if (id == ProviderId.Kimi) _kimi.Read(snapshot, _locations.KimiHome, start, now);
+            if (id == ProviderId.OpenCode) OpenCodeUsage.Read(snapshot, desktop, _locations.OpenCodeDatabase, start, now);
+            if (id == ProviderId.MiMo) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now);
+            if (id is ProviderId.Qoder or ProviderId.QoderCn)
+                QoderUsage.ReadTokens(snapshot, desktop, _locations.Roaming, id == ProviderId.QoderCn ? _locations.QoderCnHome : _locations.QoderHome, QoderUsage.For(id), start, now,
+                    (QoderSwitch ?? QoderUsage.UserSwitch)(QoderUsage.For(id)));
+            if (id is ProviderId.QwenWorkCn or ProviderId.QwenWork)
+                QwenWorkUsage.ReadTokens(snapshot, desktop, id == ProviderId.QwenWork ? _locations.QwenWorkHome : _locations.QwenWorkCnHome, _locations.Roaming, QwenWorkUsage.For(id), start, now);
+            if (id is ProviderId.Trae or ProviderId.TraeCn)
+                TraeUsage.ReadTokens(snapshot, desktop, _locations.Roaming, TraeUsage.For(id), start, now);
+        }
         var wslRead = _includeWsl && id is ProviderId.Claude or ProviderId.Codex ? StartWsl(snapshot, now, start.LocalDateTime) : null;
-        if (id == ProviderId.ZCode) ZCodeUsage.Read(snapshot, desktop, _locations.ZCodeHome, start, now);
-        if (id == ProviderId.Antigravity) _antigravity.Read(snapshot, desktop, _locations.AntigravityConversations, start, now);
-        if (id == ProviderId.Dsh) _dsh.Read(snapshot, _locations.DshHome, start, now);
-        if (id == ProviderId.Kimi) _kimi.Read(snapshot, _locations.KimiHome, start, now);
-        if (id == ProviderId.OpenCode) OpenCodeUsage.Read(snapshot, desktop, _locations.OpenCodeDatabase, start, now);
-        if (id == ProviderId.MiMo) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now);
-        if (id is ProviderId.Qoder or ProviderId.QoderCn)
-            QoderUsage.ReadTokens(snapshot, desktop, _locations.Roaming, id == ProviderId.QoderCn ? _locations.QoderCnHome : _locations.QoderHome, QoderUsage.For(id), start, now,
-                (QoderSwitch ?? QoderUsage.UserSwitch)(QoderUsage.For(id)));
-        if (id is ProviderId.QwenWorkCn or ProviderId.QwenWork)
-            QwenWorkUsage.ReadTokens(snapshot, desktop, id == ProviderId.QwenWork ? _locations.QwenWorkHome : _locations.QwenWorkCnHome, _locations.Roaming, QwenWorkUsage.For(id), start, now);
-        if (id is ProviderId.Trae or ProviderId.TraeCn)
-            TraeUsage.ReadTokens(snapshot, desktop, _locations.Roaming, TraeUsage.For(id), start, now);
         // Whether reading the quota failed, and whether trying again later can mend it (unlike a refused sign-in).
         bool failed = false, retrying = true;
         try

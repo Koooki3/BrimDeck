@@ -121,6 +121,7 @@ public partial class MainWindow
         DeckPage.Weather => Loc.T("天气", "Weather"),
         DeckPage.Notices => Loc.T("通知", "Notices"),
         DeckPage.Agenda => Loc.T("计划", "Planner"),
+        DeckPage.Activity => Loc.T("活动统计", "Activity"),
         _ => Loc.T("AI 用量", "AI usage")
     };
 

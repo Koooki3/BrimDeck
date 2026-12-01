@@ -36,6 +36,7 @@ try
     ClipboardSyncTests.Run(Check);
     await WeatherCacheTests.Run(Check);
     WeatherDotSkyTests.Run(Check);
+    await ActivityCoreTests.Run(root, Check);
     await PiUsageTests.Run(root, Check);
     await CodeAgentUsageTests.Run(root, Check);
     await CommandCodeUsageTests.Run(root, Check);

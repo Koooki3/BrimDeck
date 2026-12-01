@@ -62,6 +62,7 @@ public partial class App
         _trimmedAt = DateTime.UtcNow;
         WeatherData.ReleaseCachedSnapshots();
         WeatherCache.ReleaseMemory();
+        Activity?.TrimMemory();
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         // Aggressive also returns the memory the heap no longer uses to the system.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
@@ -138,6 +139,7 @@ public partial class App
         }
         if (_restingMedia is { } media) { _restingMedia = null; media.Dispose(); released = true; }
         if (!Settings.ClipboardPage) released |= Shelf.Rest();
+        if (!ActivityWantedAnywhere && Activity is not null) { Activity.ReleaseAllInMemory(); released = true; }
         if (later) { _release!.Interval = TimeSpan.FromSeconds(15); _release.Start(); }
         // What was let go leaves the figure with the next clean-up, which is owed now in every mode.
         if (released) { _trimmedAt = null; ScheduleTrim(); }

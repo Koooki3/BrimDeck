@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BrimDeck.Core;
+using BrimDeck.Core.Activity;
 using BrimDeck.Native;
 
 namespace BrimDeck;
@@ -37,6 +38,8 @@ public partial class App : Application
     internal MailCenter Mail { get; private set; } = null!;
     // The planner's events, to-dos and notes (agenda.json), shared by every panel.
     internal AgendaCenter Agenda { get; private set; } = null!;
+    // Multi-source Tokens / GitHub Contributions / Local Git activity heatmap coordinator (null in offscreen mode).
+    internal ActivityCoordinator? Activity { get; private set; }
     // The main panel. It owns the tray icon, reads the usage data and takes the settings preview; every other chosen
     // monitor gets a panel that shows the same data.
     public MainWindow Deck { get; private set; } = null!;
@@ -161,6 +164,7 @@ public partial class App : Application
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
         Usage = new UsageService(new DesktopSources(MiMo, DoubaoQuota), secrets: Secrets, quotaCache: Path.Combine(folder, ClaudeQuotaCache.FileName),
             kimiQuotaCache: Path.Combine(folder, KimiQuotaCache.FileName), cursorPriceCache: Path.Combine(folder, CursorPrices.FileName));
+        Activity = new ActivityCoordinator(Usage, Secrets, new ActivityCacheStore(folder));
         Notices = new NoticeCenter(this);
         Agents = new AgentCenter(Notices);
         Mail = new MailCenter(this);
@@ -188,6 +192,7 @@ public partial class App : Application
         // The planner's reminders are notices: given once the notices take them in.
         Step(() => Agenda.Notices = Notices);
         Step(Mail.ApplySettings);
+        Step(SyncActivitySettings);
         Step(InitializeHotkeys);
         Step(() => _dataKey = DataKey());
         Step(ApplyProfileRules);
@@ -268,6 +273,7 @@ public partial class App : Application
         // A folder of its own for what the notices keep next to the settings (their banner ledger): never the user's.
         string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BrimDeck-offscreen-" + Environment.ProcessId);
         Store = new SettingsStore(folder);
+        Shelf = new ShelfService(folder, Dispatcher);
         // The panel's music part subscribes to the lyrics service when it is made.
         Lyrics = new LyricsService(appleLyricsFile: System.IO.Path.Combine(folder, "apple-music-lyrics.json"));
         Settings = settings;
@@ -356,6 +362,16 @@ public partial class App : Application
             try { Secrets.Delete(removed.Id); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { NoticeCenter.Log(ex); }
         }
+        // An Activity source removed or switched to another kind takes its DPAPI token with it (C3).
+        foreach (var previous in Settings.ActivitySources)
+        {
+            var next = settings.ActivitySources.FirstOrDefault(s => s.Id == previous.Id);
+            if (previous.SecretRevision != Guid.Empty && (next is null || next.Kind != previous.Kind))
+            {
+                try { Secrets.Delete(previous.Id); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { NoticeCenter.Log(ex); }
+            }
+        }
         bool syncEnabled = settings.UsageAutoSync && !Settings.UsageAutoSync;
         // A panel whose collapsed style changes morphs its surface into the new form (MainWindow.MorphShape).
         var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
@@ -401,6 +417,7 @@ public partial class App : Application
         Mail.ApplySettings();
         // The planner's to-dos left on earlier days move to today once the setting says so (AgendaCenter.ApplySettings).
         Agenda.ApplySettings();
+        SyncActivitySettings();
         var dataKey = DataKey(); bool dataChanged = dataKey != _dataKey; _dataKey = dataKey;
         QueueSave();
         CollapsedChanged();
@@ -484,7 +501,7 @@ public partial class App : Application
             var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
             Displays = Native.Displays.Current(); AssignDisplays();
             ApplyToDecks(styles);
-            StartMedia(); UpdateMonitorExtras(); Shelf.Apply(ShelfSettings());
+            StartMedia(); UpdateMonitorExtras(); Shelf.Apply(ShelfSettings()); SyncActivitySettings();
             _settingsWindow?.DisplaysChanged();
         });
     }
@@ -800,7 +817,7 @@ public partial class App : Application
     {
         // The notices save their last state before the settings are written for the last time.
         // A settings change still waiting for its timer (made during the exit animation) is written before the last wait (life-L13).
-        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); if (_save.IsEnabled) FlushSettings(); _save.Stop(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates(); DisplayPower.Uninstall(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; InteractionFx.Uninstall(); UnwatchSurface(); _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _exitListener?.Unregister(null); _exitEvent?.Dispose();
+        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); Activity?.Dispose(); if (_save.IsEnabled) FlushSettings(); _save.Stop(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates(); DisplayPower.Uninstall(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; InteractionFx.Uninstall(); UnwatchSurface(); _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _exitListener?.Unregister(null); _exitEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
