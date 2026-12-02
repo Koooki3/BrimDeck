@@ -82,10 +82,25 @@ internal static class Checks
             var choice = LogicalTreeHelper.GetChildren(row).OfType<ComboBox>().Single();
             choice.SelectedIndex = Array.IndexOf(MotionStyles.Names("hover")!, "lift");
             var edited = PanelTheme.PaletteOf(theme).Motion;
-            if (PanelTheme.DraftOf(theme.Id)?.MotionEdits["hover"] != "lift" || edited.Hover != HoverFx.Lift
+            if (PanelTheme.DraftOf(theme.Id) is not { } draft || draft.MotionEdits["hover"] != "lift" || edited.Hover != HoverFx.Lift
                 || PanelThemes.Resolve(theme).Motion.Hover == HoverFx.Lift)
                 return Fail("editing the hover selector did not affect only the draft");
             Console.WriteLine("PASS: theme motion selector changes the draft without applying it to the panel");
+            var folder = Path.Combine(app.Store.DirectoryPath, "theme-motion-" + Guid.NewGuid().ToString("N"));
+            var path = PanelThemes.SaveDraftAsNew(folder, theme, draft);
+            try
+            {
+                var reloaded = PanelThemes.LoadFolder(folder).Single(entry => entry.Usable);
+                PanelTheme.Show(PanelThemes.Resolve(reloaded));
+                if (PanelTheme.Current.Motion.Hover != HoverFx.Lift)
+                    return Fail("the reloaded theme did not apply the saved motion to the panel palette");
+                Console.WriteLine("PASS: saving and reloading the isolated theme applies its hover motion to the panel palette");
+            }
+            finally
+            {
+                System.IO.File.Delete(path);
+                System.IO.Directory.Delete(folder);
+            }
             return 0;
         }
         finally { PanelTheme.Discard(theme.Id); window.Close(); }
