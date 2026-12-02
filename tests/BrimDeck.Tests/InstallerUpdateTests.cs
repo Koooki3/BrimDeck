@@ -162,6 +162,11 @@ internal static class InstallerUpdateTests
         (error, _) = await Download();
         server.Installer = installer;
         check("a resumed download with a wrong byte after the break is still rejected", error is InvalidDataException && NoLeftovers());
+
+        server.CutAfter.Enqueue(installer.Length);
+        (error, saved) = await Download();
+        check("a connection reset right after the last byte verifies without sending a Range past EOF",
+            error is null && saved && server.Ranges.Count == 1);
         if (Directory.Exists(directory)) Directory.Delete(directory, true);
     }
 
@@ -220,6 +225,7 @@ internal static class InstallerUpdateTests
             Ranges.Add(from);
             if (Statuses.TryDequeue(out var status)) return new HttpResponseMessage(status) { Content = new StringContent("") };
             long start = IgnoreRange ? 0 : from ?? 0;
+            if (start >= Installer.Length) return new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable);
             int? limit = CutAfter.TryDequeue(out var cut) ? cut : null;
             Served += Math.Min(Installer.Length - start, limit ?? int.MaxValue);
             var content = new StreamContent(new BreakingStream(Installer, start, limit));

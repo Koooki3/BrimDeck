@@ -242,6 +242,11 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
                     if (total < package.Size) throw new IOException("The package ended early.");
                     break;
                 }
+                catch (Exception ex) when (total == package.Size && !cancellation.IsCancellationRequested && Resumable(ex))
+                {
+                    // Every byte is already written; verify checksum instead of sending an unsatisfiable Range past EOF.
+                    break;
+                }
                 catch (Exception ex) when (resumes < MaxResumes && !cancellation.IsCancellationRequested && Resumable(ex))
                 {
                     await Task.Delay(ResumeWait * (resumes + 1), cancellation).ConfigureAwait(false);
