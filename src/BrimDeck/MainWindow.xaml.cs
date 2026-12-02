@@ -822,6 +822,7 @@ public partial class MainWindow : Window
             }
         }
         IslandShadow.Visibility = clear ? Visibility.Hidden : Visibility.Visible;
+        if (_musicWash is not null || MusicWashWanted) SyncMusicWash();
     }
     // The toolbar's fixed buttons are declared in XAML; their names follow the interface language.
     private void ApplyLanguage()

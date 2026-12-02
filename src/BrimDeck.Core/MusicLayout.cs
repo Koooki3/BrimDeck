@@ -289,3 +289,15 @@ public static class MusicPlaybackModes
     public static string Label(MusicPlaybackMode mode) => mode switch
     { MusicPlaybackMode.List => Loc.T("列表循环", "Repeat all"), MusicPlaybackMode.Track => Loc.T("单曲循环", "Repeat one"), MusicPlaybackMode.Shuffle => Loc.T("随机播放", "Shuffle"), _ => Loc.T("顺序播放", "In order") };
 }
+
+// Music backdrop visibility and opacity rules shared by MainWindow.MusicWash and unit tests.
+public static class MusicBackdropRules
+{
+    public static MusicBackdrop ActiveMode(bool preview, bool highContrast, bool expanded, bool isMusicPage, CompactStyle style, MusicBackdrop pageBackdrop, MusicBackdrop compactBackdrop)
+        => preview || highContrast ? MusicBackdrop.None
+            : expanded ? (isMusicPage ? pageBackdrop : MusicBackdrop.None)
+            : style == CompactStyle.Line ? MusicBackdrop.None : compactBackdrop;
+
+    public static double TargetOpacity(MusicBackdrop mode, int surfaceTransparency)
+        => mode == MusicBackdrop.None ? 0 : Math.Clamp(1 - surfaceTransparency / 100d, 0, 1);
+}
