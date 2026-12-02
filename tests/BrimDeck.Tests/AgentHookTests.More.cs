@@ -143,6 +143,17 @@ internal static partial class AgentHookTests
             && Codex("""{"hook_event_name":"UserPromptSubmit","session_id":"e","cwd":"D:\\p","transcript_path":null,"prompt":"Reply OK"}""").Report?.State == "working"
             && Codex("""{"hook_event_name":"SessionStart","session_id":"m","cwd":"D:\\p","source":"startup"}""").Report?.State == "started");
         check("Codex: a stopped turn is idle", Codex("""{"hook_event_name":"Interrupt","session_id":"m","turn_id":"t"}""").Report?.State == "idle");
+        var pending = Codex("""{"hook_event_name":"PermissionRequest","session_id":"m","turn_id":"t","tool_name":"Bash","tool_input":{"command":"git status","description":"Read repository status"}}""").Report!;
+        const string completed = """{"hook_event_name":"PostToolUse","session_id":"m","turn_id":"t","tool_name":"Bash","tool_use_id":"c1","tool_input":{"command":"git status"}}""";
+        var shell = new AgentSessions();
+        var now = DateTimeOffset.UtcNow;
+        shell.Apply(pending, now);
+        check("Codex: another command or turn does not clear a shell approval",
+            !shell.Apply(Codex(completed.Replace("git status", "git log")).Report!, now)
+            && !shell.Apply(Codex(completed.Replace("\"turn_id\":\"t\"", "\"turn_id\":\"previous\"")).Report!, now)
+            && shell.Find("codex", "m")?.State == AgentState.Approval);
+        check("Codex: Bash completion closes the approval when the approval alone carried a description",
+            shell.Apply(Codex(completed).Report!, now) && shell.Find("codex", "m")?.State == AgentState.Working);
         const string codexAsks = """{"hook_event_name":"PreToolUse","session_id":"m","tool_name":"request_user_input","tool_use_id":"c1","tool_input":{"questions":[{"header":"颜色","id":"color","question":"Red 还是 Blue？","options":[{"label":"Red"},{"label":"Blue"}]}]}}""";
         var codexQuestion = Codex(codexAsks);
         check("Codex: its plan-mode question is told without waiting, and its result closes it",
