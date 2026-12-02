@@ -20,7 +20,8 @@ public partial class MainWindow
     private BitmapSource? _musicWashCover;
     private Color? _musicWashColor;
     private Color? _musicWashScrimColor;
-    private bool _musicWashCompact;
+    private bool _musicWashCompact, _musicWashDark;
+    private int _musicWashGeneration;
     // The song the staged cover and glow came from. A cover reloaded for the same song keeps them meanwhile; another song
     // without a cover drops them.
     private MediaTrack? _musicWashTrack;
@@ -99,7 +100,9 @@ public partial class MainWindow
     {
         if (_musicWashScrim is null) return;
         var surface = Look.ColorOf("surface");
-        surface.A = (byte)(Look.Current.IsDark ? 150 : 170);
+        surface.A = _glassActive
+            ? (byte)(Look.Current.IsDark ? 68 : 88)
+            : (byte)(Look.Current.IsDark ? 150 : 170);
         if (_musicWashScrimColor == surface) return;
         _musicWashScrimColor = surface;
         var brush = new SolidColorBrush(surface); brush.Freeze();
@@ -112,16 +115,29 @@ public partial class MainWindow
     private bool MarqueeInkFade(bool compact) => Look.InkFade
         || !Look.HighContrast && (compact ? Settings.MusicCompactBackdrop : Settings.MusicBackdrop) != MusicBackdrop.None;
     private Color? MarqueeBackdrop(bool compact) => MarqueeInkFade(compact) ? null : Look.MarqueeBackdrop;
-    // Expanded music page uses MusicBackdrop; collapsed notch/capsule uses MusicCompactBackdrop.
+    // Expanded music page uses MusicBackdrop; collapsed notch/capsule uses MusicCompactBackdrop (never the 4px indicator line).
     private MusicBackdrop MusicWashMode => _preview || Look.HighContrast ? MusicBackdrop.None
         : _expanded ? (IsMusicPage ? Settings.MusicBackdrop : MusicBackdrop.None)
-        : Settings.MusicCompactBackdrop;
+        : EffectiveStyle == CompactStyle.Line ? MusicBackdrop.None : Settings.MusicCompactBackdrop;
+    private double MusicWashTargetOpacity(MusicBackdrop mode)
+    {
+        if (mode == MusicBackdrop.None) return 0;
+        double surface = Math.Clamp(SurfaceOpacityFor(_expanded, _glassActive), 0, 1);
+        if (surface <= 0) return 0;
+        if (_glassActive)
+        {
+            double clarity = Math.Clamp(Settings.GlassTransparency, 0, 100) / 100d;
+            double glassScale = mode == MusicBackdrop.Cover ? Math.Clamp(.28 + (1 - clarity) * .44, .25, .72) : Math.Clamp(.55 + (1 - clarity) * .45, .55, 1);
+            return surface * glassScale;
+        }
+        return surface;
+    }
     private bool MusicWashWanted
     {
         get
         {
             var mode = MusicWashMode;
-            if (mode == MusicBackdrop.None) return false;
+            if (mode == MusicBackdrop.None || MusicWashTargetOpacity(mode) <= 0) return false;
             if (_mediaTrack is not { State: not MediaState.Stopped }) return false;
             return mode == MusicBackdrop.Cover
                 ? _mediaCover is not null || _musicWashCover is not null
@@ -136,17 +152,19 @@ public partial class MainWindow
         FitMusicWash();
         if (_mediaCover is { } cover && !ReferenceEquals(_musicWashCover, cover))
             ShowMusicWashCover(cover, crossfadeCover);
-        bool compact = !_expanded;
-        if (_coverGlow is { } glow && (_musicWashColor != glow || _musicWashCompact != compact))
+        bool compact = !_expanded, dark = Look.Current.IsDark;
+        if (_coverGlow is { } glow && (_musicWashColor != glow || _musicWashCompact != compact || _musicWashDark != dark))
         {
-            _musicWashGlow!.Fill = MusicVisuals.CoverGlow(glow, Look.Current.IsDark, compact);
+            _musicWashGlow!.Fill = MusicVisuals.CoverGlow(glow, dark, compact);
             _musicWashColor = glow;
             _musicWashCompact = compact;
+            _musicWashDark = dark;
         }
         DressMusicWashScrim();
         var mode = MusicWashMode;
-        bool showCover = mode == MusicBackdrop.Cover && _musicWashCover is not null;
-        bool showGlow = mode == MusicBackdrop.Glow && _musicWashColor is not null;
+        bool show = MusicWashTargetOpacity(mode) > 0;
+        bool showCover = show && mode == MusicBackdrop.Cover && _musicWashCover is not null;
+        bool showGlow = show && mode == MusicBackdrop.Glow && _musicWashColor is not null;
         var coverVis = showCover ? Visibility.Visible : Visibility.Collapsed;
         _musicWashA.Layer.Visibility = coverVis;
         _musicWashB.Layer.Visibility = coverVis;
@@ -175,9 +193,11 @@ public partial class MainWindow
     {
         EnsureMusicWash();
         DropStaleMusicWash();
+        int gen = ++_musicWashGeneration;
         var mode = MusicWashMode;
+        double target = MusicWashTargetOpacity(mode);
         bool pendingCover = mode == MusicBackdrop.Cover && _mediaCover is { } cover && !ReferenceEquals(_musicWashCover, cover);
-        bool pendingGlow = mode == MusicBackdrop.Glow && _coverGlow is { } glow && _musicWashColor != glow;
+        bool pendingGlow = mode == MusicBackdrop.Glow && _coverGlow is { } glow && (_musicWashColor != glow || _musicWashDark != Look.Current.IsDark);
         if (!MusicWashWanted)
         {
             WarmMusicWash();
@@ -187,7 +207,7 @@ public partial class MainWindow
         if (pendingCover)
         {
             WarmMusicWash(crossfadeCover: _musicWash!.Opacity > .05);
-            Soft.Glide(_musicWash!, UIElement.OpacityProperty, 1, Animates, Soft.Short, .02);
+            Soft.Glide(_musicWash!, UIElement.OpacityProperty, target, Animates, Soft.Short, .02);
             return;
         }
         if (pendingGlow && _musicWash!.Opacity > .05 && Animates)
@@ -196,14 +216,15 @@ public partial class MainWindow
             fadeOut.FillBehavior = FillBehavior.Stop;
             fadeOut.Completed += (_, _) =>
             {
+                if (gen != _musicWashGeneration || !MusicWashWanted) return;
                 Soft.Glide(_musicWash, UIElement.OpacityProperty, 0, false);
                 WarmMusicWash();
-                Soft.Glide(_musicWash, UIElement.OpacityProperty, 1, Animates, Soft.Short, .02);
+                Soft.Glide(_musicWash, UIElement.OpacityProperty, MusicWashTargetOpacity(MusicWashMode), Animates, Soft.Short, .02);
             };
             _musicWash.BeginAnimation(UIElement.OpacityProperty, fadeOut);
             return;
         }
         WarmMusicWash();
-        Soft.Glide(_musicWash!, UIElement.OpacityProperty, 1, Animates, Soft.Short, .02);
+        Soft.Glide(_musicWash!, UIElement.OpacityProperty, target, Animates, Soft.Short, .02);
     }
 }

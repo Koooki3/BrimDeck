@@ -37,6 +37,7 @@ internal static class Checks
         if (args is ["codex-approval-audio"]) return CodexApprovalAudio();
         if (args is ["codex-approval-windows", var dotnet, var fixture]) return WindowsApprovalCheck.Run(dotnet, fixture, new NoUpdates());
         if (args is ["theme-motion-editor"]) return ThemeMotionEditor();
+        if (args is ["music-backdrop"]) return MusicBackdropChecks();
         try
         {
             int at = Array.IndexOf(args, "--rows");
@@ -64,6 +65,88 @@ internal static class Checks
             return FontChecks.Run(app, deck);
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static int MusicBackdropChecks()
+    {
+        AppInstance.ForTest();
+        var app = new App();
+        app.InitializeComponent();
+        var settings = new DeckSettings
+        {
+            Language = Loc.English,
+            Style = CompactStyle.Capsule,
+            Animations = false,
+            MusicCompactBackdrop = MusicBackdrop.Glow,
+            MusicBackdrop = MusicBackdrop.Cover,
+        };
+        settings.Normalize();
+        var deck = app.UseOffscreen(settings, new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1);
+        app.Updates = new AppUpdates(new NoUpdates(), Path.Combine(Path.GetTempPath(), "BrimDeck.MusicBackdrop." + Environment.ProcessId));
+        using var notices = app.Notices!;
+        var track = new MediaTrack { Id = "test:1", Title = "Song", Artist = "Artist", State = BrimDeck.Core.MediaState.Playing, PositionKnown = true, End = TimeSpan.FromMinutes(3) };
+        typeof(MainWindow).GetField("_mediaTrack", NP)!.SetValue(deck, track);
+        typeof(MainWindow).GetField("_coverGlow", NP)!.SetValue(deck, Colors.Coral);
+        var sync = typeof(MainWindow).GetMethod("SyncMusicWash", NP)!;
+        var glowField = typeof(MainWindow).GetField("_musicWashGlow", NP)!;
+        var washField = typeof(MainWindow).GetField("_musicWash", NP)!;
+        var marqueeInk = typeof(MainWindow).GetMethod("MarqueeInkFade", NP)!;
+
+        // 1. Light <-> Dark theme tone switch refreshes cover glow brush and reuses when unchanged.
+        Brush BrushFor(string theme)
+        {
+            deck.Look.Show(PanelThemes.Resolve(PanelThemes.BuiltIn(theme)!));
+            sync.Invoke(deck, null);
+            return ((System.Windows.Shapes.Rectangle)glowField.GetValue(deck)!).Fill;
+        }
+        var darkBrush = BrushFor(PanelThemes.Dark);
+        var lightBrush = BrushFor(PanelThemes.Light);
+        sync.Invoke(deck, null);
+        var sameLight = ((System.Windows.Shapes.Rectangle)glowField.GetValue(deck)!).Fill;
+        if (ReferenceEquals(darkBrush, lightBrush) || !ReferenceEquals(lightBrush, sameLight))
+            return Fail("music glow did not refresh on light/dark theme change");
+        Console.WriteLine("PASS: music glow refreshes across light/dark themes and reuses brush while unchanged");
+
+        // 2. Compact indicator (Line) suppresses MusicWash.
+        settings.Style = CompactStyle.Line;
+        deck.ApplySettings();
+        sync.Invoke(deck, null);
+        var wash = (Grid)washField.GetValue(deck)!;
+        var glowRect = (System.Windows.Shapes.Rectangle)glowField.GetValue(deck)!;
+        if (glowRect.Visibility != Visibility.Collapsed || wash.Opacity > 0.01)
+            return Fail($"Line indicator did not suppress music wash (vis={glowRect.Visibility}, opacity={wash.Opacity})");
+        Console.WriteLine("PASS: CompactStyle.Line suppresses music backdrop cleanly");
+
+        // 3. 100% transparent surface endpoint suppresses MusicWash (no opaque slab over transparent panel).
+        settings.Style = CompactStyle.Capsule;
+        settings.CollapsedBackgroundTransparency = 100;
+        deck.ApplySettings();
+        sync.Invoke(deck, null);
+        if (glowRect.Visibility != Visibility.Collapsed || wash.Opacity > 0.01)
+            return Fail($"100% transparent surface did not suppress music wash (vis={glowRect.Visibility}, opacity={wash.Opacity})");
+        Console.WriteLine("PASS: 100% transparent background suppresses music backdrop");
+
+        // 4. Translucent surface scales MusicWash opacity; Liquid Glass keeps Cover/Glow translucent.
+        settings.CollapsedBackgroundTransparency = 40;
+        deck.ApplySettings();
+        sync.Invoke(deck, null);
+        if (Math.Abs(wash.Opacity - 0.6) > 0.05)
+            return Fail($"40% translucent surface expected wash opacity ~0.6, got {wash.Opacity:F2}");
+        typeof(MainWindow).GetField("_glassActive", NP)!.SetValue(deck, true);
+        settings.GlassTransparency = 100;
+        sync.Invoke(deck, null);
+        if (wash.Opacity >= 0.95 || wash.Opacity <= 0.2)
+            return Fail($"Liquid Glass expected translucent glow wash opacity, got {wash.Opacity:F2}");
+        typeof(MainWindow).GetField("_glassActive", NP)!.SetValue(deck, false);
+        settings.CollapsedBackgroundTransparency = 0;
+        deck.ApplySettings();
+        Console.WriteLine("PASS: translucent surface and Liquid Glass modulate music backdrop opacity");
+
+        // 5. Compact marquee uses InkFade when MusicCompactBackdrop != None.
+        if (!(bool)marqueeInk.Invoke(deck, [true])!)
+            return Fail("compact marquee did not enable InkFade when MusicCompactBackdrop is active");
+        Console.WriteLine("PASS: compact marquee uses InkFade over music backdrop");
+        return 0;
     }
 
     private static int MonitorGridMatrix()

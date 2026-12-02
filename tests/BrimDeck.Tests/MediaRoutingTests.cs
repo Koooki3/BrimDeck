@@ -94,6 +94,43 @@ internal static class MediaRoutingTests
             (measured!.Latest - measured.Earliest) <= TimeSpan.FromSeconds(0.28) && Math.Abs((estimate.Position(at124.AddSeconds(7)) - TimeSpan.FromSeconds(131)).TotalSeconds) < 0.15);
         check("A report outside the span is a seek and starts a new one",
             MediaRouting.FromWholeSeconds(measured, Report(known, 10, day.AddSeconds(39))).Start is { } seek && seek.Latest - seek.Earliest == TimeSpan.FromSeconds(1));
+        // Small SMTC scheduling jitter (<= WholeSecondJitter) around a narrowed window widens gently instead of jumping ~0.5 s.
+        var tight = new MediaRouting.WholeSecondStart(known, day.AddSeconds(32.490), day.AddSeconds(32.510));
+        var (earlyJitterTrack, earlyJitterSpan) = MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(162.450)));
+        var (lateJitterTrack, lateJitterSpan) = MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(163.550)));
+        check("Small whole-second timestamp jitter does not reset the narrowed window or jump by half a second",
+            earlyJitterSpan is not null && earlyJitterSpan.Latest - earlyJitterSpan.Earliest <= TimeSpan.FromMilliseconds(100)
+            && Math.Abs((earlyJitterTrack.Position(day.AddSeconds(162.500)) - TimeSpan.FromSeconds(130.020)).TotalMilliseconds) < 20
+            && lateJitterSpan is not null && lateJitterSpan.Latest - lateJitterSpan.Earliest <= TimeSpan.FromMilliseconds(100)
+            && Math.Abs((lateJitterTrack.Position(day.AddSeconds(163.550)) - TimeSpan.FromSeconds(131.030)).TotalMilliseconds) < 20);
+        // Audio capture session selection prefers active matching process (e.g. AMPLibraryAgent over AppleMusic UI).
+        MediaRouting.AudioSessionCandidate[] appleSessions = [
+            new(100, "AppleMusic", true),
+            new(200, "AMPLibraryAgent", true),
+        ];
+        MediaRouting.AudioSessionCandidate[] mixedSessions = [
+            new(100, "AppleMusic", false),
+            new(200, "AMPLibraryAgent", false),
+            new(300, "AudioChild", true),
+        ];
+        check("Audio capture prefers the active matching audio process over sibling UI sessions",
+            MediaRouting.PickAudioSession(appleSessions, "AMPLibraryAgent") == 200
+            && MediaRouting.PickAudioSession(mixedSessions, "AMPLibraryAgent") == 300
+            && MediaRouting.PickAudioSession([new(100, "AppleMusic", false), new(200, "AMPLibraryAgent", false)], "AMPLibraryAgent") == 200
+            && MediaRouting.PickAudioSession([], "AMPLibraryAgent") is null);
+        check("Silent loopback capture recovers onto newly active sibling PID or WASAPI peak fallback without flapping when silent",
+            MediaRouting.EvaluateSilentCapture(1.0, true, 0.5f) == MediaRouting.AudioCaptureAction.Keep
+            && MediaRouting.EvaluateSilentCapture(2.0, true, 0.5f) == MediaRouting.AudioCaptureAction.Reenumerate
+            && MediaRouting.EvaluateSilentCapture(2.0, false, 0.2f) == MediaRouting.AudioCaptureAction.FallbackToPeak
+            && MediaRouting.EvaluateSilentCapture(2.0, false, 0.0f) == MediaRouting.AudioCaptureAction.Keep);
+        check("Live stream detection flags explicit live sources while preserving ordinary music and pending timelines",
+            MediaRouting.IsLiveStream("Chrome", "Google Chrome", "某主播的房间 - 哔哩哔哩直播", "Bilibili", "", false, false)
+            && MediaRouting.IsLiveStream("MSEdge", "Microsoft Edge", "Valorant Finals", "Twitch", "", true, false)
+            && MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7 (LIVE)", "Channel", "", false, false)
+            && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "Ordinary Video", "Channel", "", false, false)
+            && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7 (LIVE)", "Channel", "", false, true)
+            && !MediaRouting.IsLiveStream("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "Apple Music", "Song (Live)", "Artist", "Album", false, false)
+            && !MediaRouting.IsLiveStream("cloudmusic.exe", "网易云音乐", "春雪 (Live)", "周深", "", false, false));
         check("A paused, different, untimed or fractional report is taken as reported",
             MediaRouting.FromWholeSeconds(measured, known with { State = MediaState.Paused }) is ({ } stopped, null) && stopped == known with { State = MediaState.Paused }
             && MediaRouting.FromWholeSeconds(measured, Report(known with { Title = "Other" }, 130, day.AddSeconds(39))).Start!.Latest - day.AddSeconds(39 - 130) == TimeSpan.Zero

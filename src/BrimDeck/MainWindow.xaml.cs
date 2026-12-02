@@ -778,7 +778,7 @@ public partial class MainWindow : Window
         MusicIndicator.Background = UI.Brush(Look.Hex("indicatorProgress"));
         SetImmediate(_surface, SolidColorBrush.ColorProperty, Look.ColorOf(!_expanded && Collapsed.Style == CompactStyle.Line ? "indicator" : "surface"));
         _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, out _coverGlow, Look);
-        WarmMusicWash();
+        if (_musicWash is not null || MusicWashWanted) SyncMusicWash();
         _musicRenderKey = ""; _compactRendered = null;
         if (_detailPopup is { } popup) Dispatcher.BeginInvoke(() => { if (ReferenceEquals(_detailPopup, popup)) popup.Close(); });
         if (ToolbarMenuOpen) Dispatcher.BeginInvoke(CloseSourceMenu);
@@ -805,6 +805,7 @@ public partial class MainWindow : Window
             SetImmediate(Island, IslandBorder.RimOpacityProperty, target.Rim);
         }
         UpdateSurfaceInk();
+        if (_musicWash is not null || MusicWashWanted) SyncMusicWash();
     }
 
     private void UpdateSurfaceInk()

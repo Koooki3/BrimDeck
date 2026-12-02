@@ -24,6 +24,7 @@ public sealed record MediaTrack
     public bool PreviousRestricted { get; init; }
     public bool PositionKnown { get; init; } = true;
     public bool TimelinePending { get; init; }
+    public bool IsLive { get; init; }
     public bool HasTimeline => PositionKnown && Duration > TimeSpan.Zero;
     public bool CanToggle { get; init; }
     public bool CanPrevious { get; init; }
