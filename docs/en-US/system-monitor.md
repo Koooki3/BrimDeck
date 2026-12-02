@@ -80,6 +80,7 @@ Free memory matches Task Manager's "Available" and includes the system file cach
 ## Drives
 
 - Shows the space in use for each drive letter (or the space free, see the section above); when the page has no room for them all, the remaining letters share one line.
+- Active time is the percentage of the last sampling interval that the physical disk was busy. It appears separately from capacity, with a reading in the tooltip when a row is too narrow. Letters on the same physical disk share the reading. A dash means unavailable.
 - Only internal drives are listed, not USB sticks, SD cards, external, network or optical drives.
 
 ## Temperatures
