@@ -247,7 +247,7 @@ static class StorageTests
             && Drives(""","Figures":["Temperature"]""") is { Gauge: DriveGauge.Space, Figures: null } && Drives("") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true });
         check("Drive boxes: a converted choice is kept", Drives(""","Figures":["Usage"]""", ""","Gauge":1""") is { Gauge: DriveGauge.Activity, Figures: [CompactFigures.Usage], ShowValue: false });
         var profile = SettingsMigrations.Read("""{"AppVersion":"1.4.0","Profiles":[{"Name":"A","Values":{"CompactReadings":[{"Item":128,"Figures":["Activity"]}]}}]}""");
-        check("Drive boxes: profiles are converted too", profile.Profiles.Single().Values["CompactReadings"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>()
+        check("Drive boxes: profiles are converted too", profile.Profiles.Single().Values?["CompactReadings"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>()
             .Single() is { } converted && converted["Gauge"]?.GetValue<int>() == (int)DriveGauge.Space && !converted.ContainsKey("Figures"));
     }
 

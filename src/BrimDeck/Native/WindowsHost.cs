@@ -463,7 +463,7 @@ public sealed class WindowsHost : IDisposable
     // Whether the window under a point, in screen physical pixels, belongs to this app.
     // The drop helper's window (DropHelper), laid over a panel during a drag while BrimDeck runs as administrator: it belongs to
     // another process but stands for the panel, so it neither covers the panel nor counts as another app's window.
-    internal static IntPtr RelayWindow;
+    internal static IntPtr RelayWindow = IntPtr.Zero;
     public static bool OwnWindowAt(Point point)
     {
         var hit = WindowFromPoint(new POINT { X = (int)point.X, Y = (int)point.Y });
