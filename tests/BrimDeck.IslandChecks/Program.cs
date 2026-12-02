@@ -77,33 +77,93 @@ internal static class Checks
         var theme = PanelTheme.ShownTheme;
         try
         {
-            var row = (FrameworkElement)typeof(SettingsWindow).GetMethod("MotionStyleRow", NP)!
-                .Invoke(window, [theme, null, "hover", "Hover", PanelThemes.Resolve(theme).Motion.Hover.ToString()])!;
-            var choice = LogicalTreeHelper.GetChildren(row).OfType<ComboBox>().Single();
-            choice.SelectedIndex = Array.IndexOf(MotionStyles.Names("hover")!, "lift");
-            var edited = PanelTheme.PaletteOf(theme).Motion;
-            if (PanelTheme.DraftOf(theme.Id) is not { } draft || draft.MotionEdits["hover"] != "lift" || edited.Hover != HoverFx.Lift
-                || PanelThemes.Resolve(theme).Motion.Hover == HoverFx.Lift)
-                return Fail("editing the hover selector did not affect only the draft");
-            Console.WriteLine("PASS: theme motion selector changes the draft without applying it to the panel");
+            var original = PanelThemes.Resolve(theme).Motion;
+            void Select(string key, string style, string prior)
+            {
+                var row = (FrameworkElement)typeof(SettingsWindow).GetMethod("MotionStyleRow", NP)!
+                    .Invoke(window, [theme, PanelTheme.DraftOf(theme.Id), key, key, prior])!;
+                var choice = LogicalTreeHelper.GetChildren(row).OfType<ComboBox>().Single();
+                choice.SelectedIndex = Array.IndexOf(MotionStyles.Names(key)!, style);
+            }
+            Select("hover", "lift", original.Hover.ToString());
+            Select("press", "shade", original.Press.ToString());
+            Select("focus", "ring", original.Focus.ToString());
+            static bool Matches(ThemeMotion motion) => motion is { Hover: HoverFx.Lift, Press: PressFx.Shade, Focus: FocusFx.Ring };
+            if (PanelTheme.DraftOf(theme.Id) is not { Count: 3 } draft || !Matches(PanelTheme.PaletteOf(theme).Motion)
+                || PanelTheme.Current.Motion != original)
+                return Fail("editing the three motion selectors did not affect only the draft");
+            Console.WriteLine("PASS: all three motion selectors change the draft while the current palette stays unchanged");
             var folder = Path.Combine(app.Store.DirectoryPath, "theme-motion-" + Guid.NewGuid().ToString("N"));
             var path = PanelThemes.SaveDraftAsNew(folder, theme, draft);
             try
             {
                 var reloaded = PanelThemes.LoadFolder(folder).Single(entry => entry.Usable);
                 PanelTheme.Show(PanelThemes.Resolve(reloaded));
-                if (PanelTheme.Current.Motion.Hover != HoverFx.Lift)
-                    return Fail("the reloaded theme did not apply the saved motion to the panel palette");
-                Console.WriteLine("PASS: saving and reloading the isolated theme applies its hover motion to the panel palette");
+                if (!Matches(PanelTheme.Current.Motion)) return Fail("the reloaded panel palette lost a saved motion style");
+                return DrawSavedMotion();
             }
             finally
             {
                 System.IO.File.Delete(path);
                 System.IO.Directory.Delete(folder);
             }
-            return 0;
         }
         finally { PanelTheme.Discard(theme.Id); window.Close(); }
+    }
+
+    private static int DrawSavedMotion()
+    {
+        var target = new Border { Width = 84, Height = 30, Background = Brushes.DimGray, CornerRadius = new CornerRadius(5) };
+        var layout = new Grid { Width = 200, Height = 120 };
+        layout.Children.Add(target);
+        double now = 10;
+        bool animations = true, highContrast = false;
+        var surface = new FxSurface(layout, layout, () => true)
+        {
+            Preview = new()
+            {
+                Clock = () => now, SystemTheme = false,
+                Conditions = () => new MotionConditions(animations, true, highContrast, true, false, false, false, false, true)
+            }
+        };
+        layout.Children.Add(surface);
+        using var source = new HwndSource(new HwndSourceParameters("Saved theme motion check")
+            { Width = 200, Height = 120, WindowStyle = unchecked((int)0x80000000) }) { RootVisual = layout, SizeToContent = SizeToContent.Manual };
+        layout.Measure(new Size(200, 120));
+        layout.Arrange(new Rect(0, 0, 200, 120));
+        layout.UpdateLayout();
+        try
+        {
+            surface.Check();
+            foreach (var (name, draw) in new (string, Action)[]
+            {
+                ("hover", () => surface.HoverOn(target)),
+                ("press", () => surface.PressOn(target)),
+                ("focus", () => surface.FocusOn(target)),
+            })
+            {
+                draw();
+                now += .05;
+                surface.Frame(now);
+                if (surface.DrawnBounds.IsEmpty) return Fail($"the reloaded theme drew no {name} feedback");
+                Console.WriteLine($"PASS: the reloaded theme draws {name} feedback on the real interaction layer");
+                surface.Reset();
+                now += 1;
+            }
+
+            surface.PressOn(target);
+            animations = false;
+            surface.Frame(now += .05);
+            if (!surface.DrawnBounds.IsEmpty || surface.Hooked) return Fail("disabling animations did not clear effect and frame callback");
+            animations = true;
+            highContrast = true;
+            surface.FocusOn(target);
+            surface.Frame(now += .05);
+            if (!surface.DrawnBounds.IsEmpty || surface.Hooked) return Fail("high contrast did not suppress theme effects");
+            Console.WriteLine("PASS: disabled animation and high contrast suppress motion and release the frame callback");
+            return 0;
+        }
+        finally { surface.Detach(); }
     }
 
     private static NoticeInput N(int i) => new()
