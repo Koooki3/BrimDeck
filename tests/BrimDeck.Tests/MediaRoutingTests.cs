@@ -121,6 +121,8 @@ internal static class MediaRoutingTests
         check("Silent loopback capture recovers onto newly active sibling PID or WASAPI peak fallback without flapping when silent",
             MediaRouting.EvaluateSilentCapture(1.0, true, 0.5f) == MediaRouting.AudioCaptureAction.Keep
             && MediaRouting.EvaluateSilentCapture(2.0, true, 0.5f) == MediaRouting.AudioCaptureAction.Reenumerate
+            && MediaRouting.EvaluateSilentCapture(2.0, true, 0.0f) == MediaRouting.AudioCaptureAction.Keep
+            && MediaRouting.EvaluateSilentCapture(2.0, true, float.NaN) == MediaRouting.AudioCaptureAction.Keep
             && MediaRouting.EvaluateSilentCapture(2.0, false, 0.2f) == MediaRouting.AudioCaptureAction.FallbackToPeak
             && MediaRouting.EvaluateSilentCapture(2.0, false, 0.0f) == MediaRouting.AudioCaptureAction.Keep);
         check("Live stream detection flags explicit live sources while preserving ordinary music and pending timelines",

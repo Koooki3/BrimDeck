@@ -144,12 +144,8 @@ internal sealed class AudioLevelMeter : IDisposable
                             uint prevPid = capture.ProcessId;
                             Look();
                             capture = _capture;
-                            if (capture is not null && capture.ProcessId == prevPid)
-                            {
-                                if (maxPeak > MediaRouting.ActiveSessionPeak)
-                                { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
-                                else nextSilenceCheck = now + 10;
-                            }
+                            if (capture is null) nextCaptureRetry = now + 30;
+                            else if (capture.ProcessId == prevPid) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
                         }
                         else if (action == MediaRouting.AudioCaptureAction.FallbackToPeak) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
                     }
@@ -157,6 +153,7 @@ internal sealed class AudioLevelMeter : IDisposable
                 else if (capture is null && target is not null && target != Everything && !standsIn && _sessions.Count > 0 && now >= nextCaptureRetry)
                 {
                     Look(); capture = _capture;
+                    if (capture is null) nextCaptureRetry = now + 30;
                 }
                 // Captured audio drives the bars whenever a capture runs, so session peaks are only read without one.
                 if (capture is null && now >= nextPeak)

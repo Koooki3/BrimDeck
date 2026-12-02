@@ -180,15 +180,13 @@ public static class MediaRouting
         return best.ProcessId;
     }
 
-    // Decides how to recover when ProcessLoopbackCapture delivers only silence: if another matched PID became active,
-    // re-enumerate onto it; if a matched session's WASAPI meter is moving (e.g. protected/DRM audio where process loopback
-    // returns zeros), fall back to reading session peak meters; if everything is genuinely silent, stay put without flapping.
+    // Decides how to recover when ProcessLoopbackCapture delivers only silence: if all matched sessions are genuinely silent
+    // (peak at or below ActiveSessionPeak), stay put without flapping; otherwise re-enumerate when another matched PID is
+    // active, or fall back to reading session peak meters (e.g. protected/DRM audio where process loopback returns zeros).
     public static AudioCaptureAction EvaluateSilentCapture(double silentSeconds, bool hasActiveOtherPid, float maxSessionPeak)
     {
-        if (silentSeconds < 1.5) return AudioCaptureAction.Keep;
-        if (hasActiveOtherPid) return AudioCaptureAction.Reenumerate;
-        if (maxSessionPeak > ActiveSessionPeak) return AudioCaptureAction.FallbackToPeak;
-        return AudioCaptureAction.Keep;
+        if (silentSeconds < 1.5 || float.IsNaN(maxSessionPeak) || maxSessionPeak <= ActiveSessionPeak) return AudioCaptureAction.Keep;
+        return hasActiveOtherPid ? AudioCaptureAction.Reenumerate : AudioCaptureAction.FallbackToPeak;
     }
 
     private static readonly string[] DedicatedMusicSources = ["QQ 音乐", "网易云音乐", "酷狗音乐", "Apple Music", "Spotify", "QueMusic"];
