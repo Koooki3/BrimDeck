@@ -35,6 +35,7 @@ internal static class Checks
         if (args is ["monitor-grid-matrix"]) return MonitorGridMatrix();
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         if (args is ["codex-approval-audio"]) return CodexApprovalAudio();
+        if (args is ["theme-motion-editor"]) return ThemeMotionEditor();
         try
         {
             int at = Array.IndexOf(args, "--rows");
@@ -128,6 +129,33 @@ internal static class Checks
             return Fail("completed approval left a card, a loop, or a waiting session");
         Console.WriteLine("PASS: matched Codex completion withdraws the pending notice and clears the loop request");
         return 0;
+    }
+
+    private static int ThemeMotionEditor()
+    {
+        var app = new App();
+        app.InitializeComponent();
+        var settings = new DeckSettings { Language = Loc.English, Animations = false };
+        settings.Normalize();
+        app.UseOffscreen(settings, new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1);
+        using var notices = app.Notices!;
+        typeof(App).GetProperty(nameof(App.Prices))!.SetValue(app, new Pricing(app.Store.DirectoryPath));
+        var window = new SettingsWindow(app);
+        var theme = PanelTheme.ShownTheme;
+        try
+        {
+            var row = (FrameworkElement)typeof(SettingsWindow).GetMethod("MotionStyleRow", NP)!
+                .Invoke(window, [theme, null, "hover", "Hover", PanelThemes.Resolve(theme).Motion.Hover.ToString()])!;
+            var choice = LogicalTreeHelper.GetChildren(row).OfType<ComboBox>().Single();
+            choice.SelectedIndex = Array.IndexOf(MotionStyles.Names("hover")!, "lift");
+            var edited = PanelTheme.PaletteOf(theme).Motion;
+            if (PanelTheme.DraftOf(theme.Id)?.MotionEdits["hover"] != "lift" || edited.Hover != HoverFx.Lift
+                || PanelThemes.Resolve(theme).Motion.Hover == HoverFx.Lift)
+                return Fail("editing the hover selector did not affect only the draft");
+            Console.WriteLine("PASS: theme motion selector changes the draft without applying it to the panel");
+            return 0;
+        }
+        finally { PanelTheme.Discard(theme.Id); window.Close(); }
     }
 
     private static NoticeInput N(int i) => new()

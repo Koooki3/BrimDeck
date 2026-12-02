@@ -34,6 +34,34 @@ internal static class PanelThemeEditorTests
         var casedApplied = PanelThemes.ApplyDraft(cased, casedDraft);
         check("A key the file writes in another case is replaced, not kept beside", casedApplied.Colors!.Count == 1 && casedApplied.Colors["surface"] == "#303030");
 
+        const string motionText = """
+            { "id": "motion-edit",
+              "motion": { "Hover": "lift", "pace": 0.8, "futureOption": true }, // Keep this comment.
+              "night": { "motion": { "hover": "glow" } } }
+            """;
+        var motionFile = PanelThemes.Parse(motionText);
+        var motion = new PanelThemeDraft("motion-edit");
+        motion.SetMotionStyle(motionFile, "hover", "reveal");
+        motion.SetMotionStyle(motionFile, "press", "sink");
+        motion.SetMotionStyle(motionFile, "focus", "ring");
+        string motionWritten = PanelThemes.WriteDraft(motionText, motion);
+        var editedMotion = PanelThemes.ApplyDraft(motionFile, motion);
+        check("Theme editor: interaction styles round-trip, preserving other motion fields, comments and the night look",
+            motion.Count == 3 && motionFile.Motion?.Hover == "lift" && editedMotion.Motion is { Hover: "reveal", Press: "sink", Focus: "ring", Pace: .8 }
+            && PanelThemes.Parse(motionWritten).Motion is { Hover: "reveal", Press: "sink", Focus: "ring", Pace: .8 }
+            && PanelThemes.Parse(motionWritten).Night?.Motion?.Hover == "glow"
+            && motionWritten.Contains("\"futureOption\": true") && motionWritten.Contains("// Keep this comment."));
+        motion.SetMotionStyle(motionFile, "hover", "LIFT");
+        motion.SetMotionStyle(motionFile, "press", null);
+        motion.SetMotionStyle(motionFile, "focus", null);
+        motion.SetMotionStyle(motionFile, "focus", "unknown");
+        check("Theme editor: undo and the file's original style leave no motion changes", motion.IsEmpty);
+        var firstMotion = new PanelThemeDraft(dark.Id);
+        firstMotion.SetMotionStyle(dark.File, "focus", "ring");
+        var savedMotion = PanelThemes.SaveDraftAsNew(Folder("theme-motion"), dark, firstMotion);
+        check("Theme editor: a new theme carries a motion edit from a built-in theme",
+            PanelThemes.Parse(File.ReadAllText(savedMotion)).Motion?.Focus == "ring" && dark.File.Motion?.Focus != "ring");
+
         // Writing a draft into a file's text.
         var template = PanelThemes.FillTemplate("edited", PanelThemes.Resolve(dark));
         var edits = new PanelThemeDraft("edited");

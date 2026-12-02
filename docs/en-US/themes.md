@@ -115,6 +115,8 @@ The twelve colors under the color picker in settings. Without this list the pick
 
 ### Motion (motion)
 
+In the current theme's Advanced settings, use Interaction effects to choose the day look's hover, press, and keyboard focus styles. Each draft change can be undone. Save the theme to try it on the panel. Ambient motion, effect strength, and night looks are edited in the theme file.
+
 How the theme moves on BrimDeck's own windows: slow ambient light on the island, and how the pointer and the keyboard are answered. Like the effects, the section is merged key by key along the base chain, so a theme only writes what it changes. Every value is held to the range below (a value outside it is moved to its nearest end), so no theme file can make anything flash: brightness never changes more than three times a second. Nothing moves while animations are off in BrimDeck's settings or in Windows, or in high contrast; the ambient light also stops while the island is hidden or powering off, the session is locked, battery saver is on, or a maximized or full-screen window is in front on the island's monitor (as a live wallpaper pauses); the particles a press left go at once when the panel closes. The settings window keeps its own hover and focus styles.
 
 `ambient`: periods are seconds, and 0 turns an effect off.
