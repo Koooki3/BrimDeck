@@ -260,6 +260,12 @@ public static class MusicTitleFit
         if (scale <= 0 || double.IsNaN(textWidth) || double.IsNaN(room)) return 0;
         return Math.Max(0, Math.Ceiling((textWidth - room) * scale - .01) / scale);
     }
+    // The share of the line's color the words still to come are drawn in outside high contrast.
+    public const double KaraokeFadedShare = .35;
+    // The color the words still to come are drawn in: the line's color at KaraokeFadedShare, or under high contrast the
+    // system's gray text (textTertiary) at full strength, which PanelThemes.HighContrast keeps legible on its window color.
+    public static ThemeColor KaraokeFaded(ThemeColor ink, bool highContrast, ThemeColor tertiary) =>
+        highContrast ? tertiary : new((byte)(255 * KaraokeFadedShare), ink.R, ink.G, ink.B);
 }
 
 public enum MusicPlaybackMode { List, Track, Shuffle, Order }
