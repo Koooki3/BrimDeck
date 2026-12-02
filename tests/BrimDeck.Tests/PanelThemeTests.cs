@@ -384,6 +384,16 @@ internal static class PanelThemeTests
             && Enum.GetValues<ClockStyle>().All(style => !ClockColors.Glows(style, true))
             && ClockColors.Glows(ClockStyle.Neon, false) && ClockColors.Glows(ClockStyle.Segment, false) && !ClockColors.Glows(ClockStyle.Minimal, false)
             && hcBlack.ClockPreset(ClockColors.Shown(ClockColor.Custom, true)) == S("#FFFFFF") && hcWhite.ClockPreset(ClockColors.Shown(ClockColor.Gradient, true)) == S("#000000"));
+        // Word-by-word lyrics under high contrast: words still to come take the system's gray text at full strength instead of
+        // fading the line's color to 35 % opacity, which would lose contrast on the high-contrast surface.
+        var normalFaded = MusicTitleFit.KaraokeFaded(S("#FFFFFF"), highContrast: false, hcBlack["textTertiary"]);
+        check("High contrast draws karaoke words still to come in full-strength textTertiary",
+            normalFaded == new ThemeColor((byte)(255 * MusicTitleFit.KaraokeFadedShare), 255, 255, 255)
+            && MusicTitleFit.KaraokeFaded(hcBlack["textPrimary"], highContrast: true, hcBlack["textTertiary"]) == hcBlack["textTertiary"]
+            && MusicTitleFit.KaraokeFaded(hcWhite["textPrimary"], highContrast: true, hcWhite["textTertiary"]) == hcWhite["textTertiary"]
+            && new[] { hcBlack, hcWhite, faint }.All(palette =>
+                MusicTitleFit.KaraokeFaded(palette["textPrimary"], highContrast: true, palette["textTertiary"]) is { A: 255 } word
+                && word.MinimumContrast([palette.Surface]) >= PanelThemes.TextContrast - .001));
 
         // Warning and critical colors, the theme's and those chosen by the user, color a quota's number, so they read as text.
         var faintLevels = new[] { "#7A4A00", "#8A2020", "#FFE9A0", "#FFB0B0", "#606060" }.Select(S).ToList();

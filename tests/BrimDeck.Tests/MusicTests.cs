@@ -582,5 +582,23 @@ internal static class MusicTests
         }
         check("Ring, cover, equalizer, clock and type sizes depend on the height alone, for every width and style", fixedSizes);
         check("A short row cuts the ring region instead of shrinking the rings", regionsMove);
+
+        // Music backdrop rules: suppressed in preview, high contrast, non-music open pages, and the slim Line indicator,
+        // and scaled down by surface transparency so a translucent panel stays transparent on music too.
+        check("Music backdrop suppresses preview, high contrast, non-music pages, and collapsed Line style",
+            MusicBackdropRules.ActiveMode(preview: true, highContrast: false, expanded: true, isMusicPage: true, CompactStyle.Notch, MusicBackdrop.Cover, MusicBackdrop.Glow) == MusicBackdrop.None
+            && MusicBackdropRules.ActiveMode(preview: false, highContrast: true, expanded: true, isMusicPage: true, CompactStyle.Notch, MusicBackdrop.Cover, MusicBackdrop.Glow) == MusicBackdrop.None
+            && MusicBackdropRules.ActiveMode(preview: false, highContrast: false, expanded: true, isMusicPage: false, CompactStyle.Notch, MusicBackdrop.Cover, MusicBackdrop.Glow) == MusicBackdrop.None
+            && MusicBackdropRules.ActiveMode(preview: false, highContrast: false, expanded: true, isMusicPage: true, CompactStyle.Line, MusicBackdrop.Cover, MusicBackdrop.Glow) == MusicBackdrop.Cover
+            && MusicBackdropRules.ActiveMode(preview: false, highContrast: false, expanded: false, isMusicPage: true, CompactStyle.Line, MusicBackdrop.Cover, MusicBackdrop.Glow) == MusicBackdrop.None
+            && MusicBackdropRules.ActiveMode(preview: false, highContrast: false, expanded: false, isMusicPage: false, CompactStyle.Notch, MusicBackdrop.Cover, MusicBackdrop.Glow) == MusicBackdrop.Glow
+            && MusicBackdropRules.ActiveMode(preview: false, highContrast: false, expanded: false, isMusicPage: false, CompactStyle.Capsule, MusicBackdrop.None, MusicBackdrop.Cover) == MusicBackdrop.Cover);
+        check("Music backdrop opacity tracks surface transparency and clamps to [0, 1]",
+            MusicBackdropRules.TargetOpacity(MusicBackdrop.None, 0) == 0
+            && Math.Abs(MusicBackdropRules.TargetOpacity(MusicBackdrop.Cover, 0) - 1) < 1e-9
+            && Math.Abs(MusicBackdropRules.TargetOpacity(MusicBackdrop.Glow, 40) - 0.6) < 1e-9
+            && MusicBackdropRules.TargetOpacity(MusicBackdrop.Cover, 100) == 0
+            && MusicBackdropRules.TargetOpacity(MusicBackdrop.Glow, 150) == 0
+            && Math.Abs(MusicBackdropRules.TargetOpacity(MusicBackdrop.Glow, -20) - 1) < 1e-9);
     }
 }

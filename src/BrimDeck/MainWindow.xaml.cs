@@ -727,7 +727,7 @@ public partial class MainWindow : Window
         MusicIndicator.Background = UI.Brush(Look.Hex("indicatorProgress"));
         SetImmediate(_surface, SolidColorBrush.ColorProperty, Look.ColorOf(!_expanded && Collapsed.Style == CompactStyle.Line ? "indicator" : "surface"));
         _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, out _coverGlow, Look);
-        WarmMusicWash();
+        if (_musicWash is not null || MusicWashWanted) SyncMusicWash();
         _musicRenderKey = ""; _compactRendered = null;
         if (_detailPopup is { } popup) Dispatcher.BeginInvoke(() => { if (ReferenceEquals(_detailPopup, popup)) popup.Close(); });
         if (ToolbarMenuOpen) Dispatcher.BeginInvoke(CloseSourceMenu);
@@ -746,6 +746,7 @@ public partial class MainWindow : Window
             else Island.ClearValue(TextOptions.TextRenderingModeProperty);
         }
         IslandShadow.Visibility = clear ? Visibility.Hidden : Visibility.Visible;
+        if (_musicWash is not null || MusicWashWanted) SyncMusicWash();
     }
     // The toolbar's fixed buttons are declared in XAML; their names follow the interface language.
     private void ApplyLanguage()

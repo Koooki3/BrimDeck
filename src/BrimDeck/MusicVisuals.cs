@@ -489,8 +489,6 @@ internal sealed class MusicMarquee : FrameworkElement
     private const double SoftEdge = .35;
     // The left edge of each character of Text as the line is laid out, and the line's end (Edges).
     private double[]? _edges;
-    // The share of the line's color the words still to come are drawn in.
-    private const double FadedShare = .35;
     // The sweep's edge (SweepBrush): a gradient from the line's color to the faded color, one SoftEdge wide, that pads both ways,
     // so it lights everything behind it and fades everything ahead. It is drawn on the characters from the first one the edge
     // touches to the line's end, and moved along the line by _sweepShift. Moving a brush the drawing already holds is passed
@@ -498,7 +496,7 @@ internal sealed class MusicMarquee : FrameworkElement
     // changes, and only over a fading surface (InkFade), whose lit part keeps the ink brush with its fading ends.
     private LinearGradientBrush? _sweepBrush;
     private readonly TranslateTransform _sweepShift = new();
-    private Color? _sweepColor;
+    private Color? _sweepColor, _sweepFaded;
     private double _sweepSoft = double.NaN;
     // Where the line starts in the drawing and the first character drawn with the sweep's brush, as the last draw left them.
     private double _drawnOrigin, _drawnScale = 1;
@@ -639,25 +637,25 @@ internal sealed class MusicMarquee : FrameworkElement
     // foreground's otherwise.
     private Color InkColor => (_ink as SolidColorBrush)?.Color ?? (Foreground as SolidColorBrush)?.Color ?? Colors.White;
     // The sweep's edge, one SoftEdge wide from where _sweepShift puts it: the line's color before it, the faded color after it.
-    // It is left unfrozen, so moving it reaches the drawing that holds it; made again for another color or font size.
+    // It is left unfrozen, so moving it reaches the drawing that holds it; made again for another color, faded color or font size.
     private Brush SweepBrush
     {
         get
         {
-            Color color = InkColor;
+            Color color = InkColor, faded = FadedColor(color);
             double soft = SweepSoft;
-            if (_sweepBrush is not null && _sweepColor == color && _sweepSoft == soft) return _sweepBrush;
-            _sweepBrush = new LinearGradientBrush(new GradientStopCollection { new(color, 0), new(Color.FromArgb((byte)(255 * FadedShare), color.R, color.G, color.B), 1) },
+            if (_sweepBrush is not null && _sweepColor == color && _sweepFaded == faded && _sweepSoft == soft) return _sweepBrush;
+            _sweepBrush = new LinearGradientBrush(new GradientStopCollection { new(color, 0), new(faded, 1) },
                 new Point(0, 0), new Point(soft, 0)) { MappingMode = BrushMappingMode.Absolute, Transform = _sweepShift };
-            _sweepColor = color; _sweepSoft = soft;
+            _sweepColor = color; _sweepFaded = faded; _sweepSoft = soft;
             return _sweepBrush;
         }
     }
     // The wrapped line's sweep (ApplyKaraoke with Wrap): an edge over the character being sung, and the faded color after it.
     private Brush SweepEdge(double from, double to)
     {
-        var color = InkColor;
-        var brush = new LinearGradientBrush(new GradientStopCollection { new(color, 0), new(Color.FromArgb((byte)(255 * FadedShare), color.R, color.G, color.B), 1) },
+        Color color = InkColor, faded = FadedColor(color);
+        var brush = new LinearGradientBrush(new GradientStopCollection { new(color, 0), new(faded, 1) },
             new Point(from, 0), new Point(to, 0)) { MappingMode = BrushMappingMode.Absolute };
         brush.Freeze();
         return brush;
@@ -668,12 +666,19 @@ internal sealed class MusicMarquee : FrameworkElement
     {
         get
         {
-            Color color = InkColor;
+            Color color = FadedColor(InkColor);
             if (_karaokeColor == color && _karaokeFaded is not null) return _karaokeFaded;
-            var faded = new SolidColorBrush(Color.FromArgb((byte)(255 * FadedShare), color.R, color.G, color.B)); faded.Freeze();
+            var faded = new SolidColorBrush(color); faded.Freeze();
             _karaokeFaded = faded; _karaokeColor = color;
             return faded;
         }
+    }
+    // The color the words still to come are drawn in: the line's color at KaraokeFadedShare, or under high contrast the
+    // system's gray text (Look.Tertiary) at full strength, which the system keeps legible on its window color.
+    private Color FadedColor(Color color)
+    {
+        var faded = MusicTitleFit.KaraokeFaded(new ThemeColor(color.A, color.R, color.G, color.B), Look.HighContrast, Look.Current["textTertiary"]);
+        return Color.FromArgb(faded.A, faded.R, faded.G, faded.B);
     }
     private FormattedText Formatted
     {
