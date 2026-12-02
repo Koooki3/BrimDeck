@@ -34,6 +34,7 @@ internal static class Checks
         if (args is ["rings", ..]) return RoundMarkChecks.Run(args.Length > 1 ? args[1] : null);
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         if (args is ["codex-approval-audio"]) return CodexApprovalAudio();
+        if (args is ["codex-approval-windows", var dotnet, var fixture]) return WindowsApprovalCheck.Run(dotnet, fixture, new NoUpdates());
         try
         {
             int at = Array.IndexOf(args, "--rows");
