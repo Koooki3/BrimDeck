@@ -88,6 +88,27 @@ internal static class Checks
             Console.WriteLine($"{(ok ? "PASS" : "FAIL")}: Monitor grid matrix pixels at {scale:P0} ({narrow} -> {wide})");
             if (!ok) failed++;
         }
+        var process = new ExpandedGridTile(ExpandedItem.Processes, null, 0, 0, ExpandedGrid.ColumnCount, 4);
+        var memory = new ExpandedGridTile(ExpandedItem.Memory, null, 0, 4, 2, 1);
+        var layout = ExpandedGrid.Place([process, memory], process with { Rows = 14 });
+        var folder = Path.Combine(Path.GetTempPath(), "BrimDeck-grid-" + Guid.NewGuid().ToString("N"));
+        var store = new SettingsStore(folder);
+        try
+        {
+            store.Save(new DeckSettings { ExpandedGridTiles = layout });
+            var reopened = new SettingsStore(folder).Load().ExpandedGridTiles;
+            bool ok = reopened is not null && reopened.SequenceEqual(layout)
+                && reopened.Single(tile => tile.Item == ExpandedItem.Processes).Rows == 14
+                && reopened.Single(tile => tile.Item == ExpandedItem.Memory).Row >= 14;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}: taller process tile and displaced neighbor survive a settings reload");
+            if (!ok) failed++;
+        }
+        finally
+        {
+            System.IO.File.Delete(store.FilePath);
+            System.IO.File.Delete(store.FilePath + ".tmp");
+            if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder);
+        }
         return failed == 0 ? 0 : 1;
     }
 

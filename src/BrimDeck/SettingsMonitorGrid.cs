@@ -42,9 +42,10 @@ public sealed partial class SettingsWindow
         var title = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(reset, Dock.Right);
         title.Children.Add(reset);
+        var (minimumProcessRows, maximumProcessRows) = ExpandedGrid.RowRange(ExpandedItem.Processes);
         title.Children.Add(SettingLabel(Loc.T("页面排布", "Page layout"), () => Loc.T(
-            "拖动方块移动位置，拖动方块边缘的把手调整大小，点方块右上角的叉号移出网格。放到已有方块上时，原来的方块让到旁边或下方的空位。CPU 和 GPU 占一行时显示总占用，占两行以上时显示各核心或各引擎。内存可以占两行，其他读数只占一行。",
-            "Drag a tile to move it, drag the handles on its edges to resize it, and click the cross at its top right to remove it. A tile dropped on another moves that one to the next free space beside or below. A CPU or GPU tile one row high shows total usage; two rows or more show each core or engine. Memory can take two rows; the other readings take one.")));
+            $"拖动方块移动位置，拖动方块边缘的把手调整大小，点方块右上角的叉号移出网格。放到已有方块上时，原来的方块让到旁边或下方的空位。CPU 和 GPU 占一行时显示总占用，占两行以上时显示各核心或各引擎。内存最多占两行，进程列表可占 {minimumProcessRows} 至 {maximumProcessRows} 行，其他读数只占一行。",
+            $"Drag a tile to move it, drag the handles on its edges to resize it, and click the cross at its top right to remove it. A tile dropped on another moves that one to the next free space beside or below. A CPU or GPU tile one row high shows total usage; two rows or more show each core or engine. Memory can take up to two rows, the process list can take {minimumProcessRows} to {maximumProcessRows} rows, and the other readings take one.")));
         panel.Children.Add(title);
 
         var paletteLabel = TextLine(Loc.T("可添加项目", "Readings to add"), 12, TextSecondary);
