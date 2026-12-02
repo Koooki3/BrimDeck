@@ -1543,7 +1543,8 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
     private JsonObject? _newerFile;
     // Settings this build does not know, from a file saved by the same version (another build of it, such as one with a feature
     // not merged yet). They are written back as they were, so running this build never deletes them. An older version's file
-    // goes through SettingsMigrations instead, and its unknown keys are the ones the migrations retire.
+    // goes through SettingsMigrations instead, and its unknown keys are the ones the migrations retire. They are taken after the
+    // migrations ran: a key a migration removed is not written back, so a migration that runs on every read converts a file once.
     private JsonObject _unknown = [];
     public string DirectoryPath { get; } = directory;
     public string FilePath => Path.Combine(DirectoryPath, "settings.json");
@@ -1602,12 +1603,13 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
             // Keep what an older version saved so that returning to it restores its settings. Files saved before
             // versioning cannot be told apart and are not kept.
             if (saved < running && saved > new Version(0, 0, 0)) _snapshots[saved.ToString(3)] = root.DeepClone();
+            var settings = SettingsMigrations.Read(root, running, out _);
             if (saved == running)
             {
                 var known = JsonSerializer.SerializeToNode(new DeckSettings())!.AsObject();
                 _unknown = new JsonObject(root.Where(pair => !known.ContainsKey(pair.Key)).Select(pair => KeyValuePair.Create(pair.Key, pair.Value?.DeepClone())));
             }
-            return SettingsMigrations.Read(root, running, out _);
+            return settings;
         }
         // Any exception, since a faulty migration step can throw anything. Defaults replace the file at the next save,
         // so the file is copied aside first and can still be restored by hand.

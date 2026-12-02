@@ -73,7 +73,18 @@ internal sealed class WeatherLive
     internal TimeSpan Interval => WeatherPlan.Interval(Mode, _selection.Source);
     private static TimeSpan LocateEvery => WeatherPlan.LocateEvery(Mode);
     // The collapsed part shows nothing after two hours without a reading.
-    internal bool Stale => Latest is not { } r || DateTimeOffset.UtcNow - r.At >= TimeSpan.FromHours(2);
+    internal bool Stale => Latest is not { } reading || IsStale(reading);
+    private static bool IsStale(Reading reading) => DateTimeOffset.UtcNow - reading.At >= TimeSpan.FromHours(2);
+
+    private static Reading? CachedReading(Selection selection) =>
+        _recent is { } cached && cached.City == (selection.City ?? _lastLocation?.City) && cached.Source == selection.Source
+            ? cached.Value : null;
+
+    internal static Reading? ForPreview(Selection selection)
+    {
+        Restore();
+        return CachedReading(selection) is { } reading && !IsStale(reading) ? reading : null;
+    }
     internal Selection Key => _selection;
 
     private WeatherLive(Selection selection, Func<WeatherSettings> settings)
@@ -86,10 +97,10 @@ internal sealed class WeatherLive
             _located = location.City;
             _locatedAt = location.At;
         }
-        if (_recent is { } cached && cached.City == (selection.City ?? _located) && cached.Source == selection.Source)
+        if (CachedReading(selection) is { } cached)
         {
-            Latest = cached.Value;
-            _next = cached.Value.At + Interval;
+            Latest = cached;
+            _next = cached.At + Interval;
             if (selection.City is null && DateTimeOffset.UtcNow - _locatedAt >= LocateEvery) _next = default;
         }
         _timer.Tick += Tick;

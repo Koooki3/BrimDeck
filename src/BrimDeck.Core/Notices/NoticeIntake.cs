@@ -1,3 +1,4 @@
+using BrimDeck.Core.Agents;
 using BrimDeck.Protocol;
 
 namespace BrimDeck.Core.Notices;
@@ -101,6 +102,10 @@ public static class NoticeIntake
 
     // Buttons a command-line sender may give at most.
     public const int MaxButtons = 4;
+    // Coding-agent approvals carry Allow, Deny, up to 3 tool-offered rules/modes (AgentHook.MaxOffers) and an optional
+    // "handle in tool" button; keep all of them so the notices page's "More" menu never drops the third offer or hand-back.
+    public const int MaxAgentButtons = 6;
+    public static int ButtonLimit(string? replaceKey) => AgentKeys.Ask(replaceKey) is not null ? MaxAgentButtons : MaxButtons;
 
     // A desktop notification's actions, offered while the agent can pass the choice back. Labels show as buttons: cleaned as a
     // title is (C-L11).
@@ -115,9 +120,10 @@ public static class NoticeIntake
         var buttons = new List<NoticeAction>();
         if (message.Actions is not { } actions) return buttons;
         bool waits = Waits(message), main = false;
+        int limit = ButtonLimit(Blank(message.ReplaceId));
         foreach (var action in actions)
         {
-            if (buttons.Count >= MaxButtons) break;
+            if (buttons.Count >= limit) break;
             if (action is null || Blank(action.Key) is not { } key) continue;
             string label = Name(action.Label, key);
             bool primary = !main && string.Equals(action.Style, NoticeActionTypes.Primary, StringComparison.OrdinalIgnoreCase);

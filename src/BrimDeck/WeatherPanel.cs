@@ -26,25 +26,25 @@ public partial class MainWindow
     // or, in the smooth memory mode, the weather page kept up to date. With none of them nothing is read or located.
     private void UpdateWeatherDemand()
     {
-        WeatherLive.Selection? key = null;
         var settings = _app.Settings;
         bool badge = !_expanded && CompactRings.IsVisible && !IsSuppressed && Settings.ShowsWeather(EffectiveStyle);
         bool alerts = settings.NoticesEnabled && (settings.Weather.Warnings || settings.Weather.RainAlerts);
         bool page = settings.MemoryMode == MemoryMode.Smooth && settings.WeatherPage;
-        if (!_app.Exiting && !_preview && IsLoaded && !WeatherData.Offline && (badge || alerts || page))
-        {
-            var city = settings.WeatherCities.ElementAtOrDefault(settings.WeatherSelected);
-            // No city chosen means the current location, which is read only while it is in use.
-            if (city is not null || settings.Weather.UseLocation)
-            {
-                var source = settings.Weather.SourceFor(city);
-                key = new(city, source, source == "hefeng" ? settings.Weather.HeFengHost : "", source == "hefeng" ? HeFengMonitor.Generation : 0);
-            }
-        }
+        var key = !_app.Exiting && !_preview && IsLoaded && !WeatherData.Offline && (badge || alerts || page)
+            ? WeatherSelection(settings) : null;
         if (_liveWeather?.Key == key) return;
         _liveWeather?.Release(CompactWeatherChanged);
         var app = _app;
         _liveWeather = key is null ? null : WeatherLive.Acquire(key, () => app.Settings.Weather, CompactWeatherChanged);
+    }
+
+    private static WeatherLive.Selection? WeatherSelection(DeckSettings settings)
+    {
+        var city = settings.WeatherCities.ElementAtOrDefault(settings.WeatherSelected);
+        // No city chosen means the current location.
+        if (city is null && !settings.Weather.UseLocation) return null;
+        var source = settings.Weather.SourceFor(city);
+        return new(city, source, source == "hefeng" ? settings.Weather.HeFengHost : "", source == "hefeng" ? HeFengMonitor.Generation : 0);
     }
 
     private void WeatherVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -101,7 +101,11 @@ public partial class MainWindow
     private FrameworkElement? CompactWeather(double scale)
     {
         if (!Settings.ShowsWeather(EffectiveStyle)) return null;
-        if ((ReadingShown ?? (_liveWeather is { Latest: { } latest, Stale: false } ? latest : null)) is not { } reading) return null;
+        var reading = ReadingShown ?? (_liveWeather is { Latest: { } latest, Stale: false } ? latest : null);
+        // The settings preview releases the live reader but can still show its last valid reading.
+        if (reading is null && _preview && WeatherSelection(_app.Settings) is { } key)
+            reading = WeatherLive.ForPreview(key);
+        if (reading is null) return null;
         var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, new WeatherInks(Look),
             System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX);
         badge.ToolTip = $"{reading.Name} · {reading.At.ToLocalTime():HH:mm}";

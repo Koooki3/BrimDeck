@@ -279,7 +279,7 @@ internal sealed class ProcessListView : FrameworkElement
         {
             bool chosen = (int)Shown == i;
             var text = MonitorDraw.Text(names[i], _layout.Caption, chosen ? Look.Primary : Look.Secondary, ppd, strong: chosen);
-            MonitorDraw.Baseline(drawing, text, _sortRects[i].X + (_sortRects[i].Width - text.WidthIncludingTrailingWhitespace) / 2, baseline);
+            MonitorDraw.BaselineKept(drawing, text, _sortRects[i].X + (_sortRects[i].Width - text.WidthIncludingTrailingWhitespace) / 2, baseline);
         }
     }
 

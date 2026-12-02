@@ -15,6 +15,7 @@ internal static class NoticeCoreTests
         Coordinator(check);
         History(root, check);
         Switches(check);
+        SwitchesRestart(root, check);
         AgentSources(check);
         Intake(check);
         Pages(check);
@@ -519,6 +520,66 @@ internal static class NoticeCoreTests
             && Profiles.For(never, b) is { NoticeIsland: false, NoticesPage: false } && Profiles.For(never, c) is { NoticeIsland: false, NoticesPage: false });
         var later = Read("""{"AppVersion":"1.3.3","NoticeIsland":false,"NoticesPage":true}""");
         check("Migration: a file written without the shared switch is left as it is", later.NoticesPage && !later.NoticeIsland && later.NoticesEnabled);
+    }
+
+    // The migrations that run on every read, through the store across restarts: a file of the same version keeps the keys this build
+    // does not know, but not those a migration has removed, so each migration converts a file once and the user's later changes stay.
+    private static void SwitchesRestart(string root, Action<string, bool> check)
+    {
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid();
+        var folder = Path.Combine(root, "notice-switches-restart");
+        Directory.CreateDirectory(folder);
+        SettingsStore Store() => new(folder, "1.3.3");
+        void Write(bool received) => File.WriteAllText(Path.Combine(folder, "settings.json"), $$$"""
+            {"AppVersion":"1.3.3","NoticesEnabled":{{{(received ? "true" : "false")}}},"NoticeIsland":true,"NoticeScreen":2,"NoticesPage":true,"NoticeAlign":1,
+             "CurrentProfile":"{{{a}}}","Profiles":[{"Id":"{{{a}}}","Name":"A","Values":{"NoticesPage":true}},{"Id":"{{{b}}}","Name":"B","Values":{"NoticesPage":true}}]}
+            """);
+        JsonObject Saved() => JsonNode.Parse(System.IO.File.ReadAllText(Path.Combine(folder, "settings.json")))!.AsObject();
+        static void SetOther(DeckSettings settings, Guid id, string key, bool value) => settings.Profiles.Single(profile => profile.Id == id).Values![key] = value;
+
+        Write(received: false);
+        var store = Store();
+        var off = store.Load();
+        check("Restart: a file with notices off reads with every switch off", !off.NoticeIsland && !off.NoticesPage && Profiles.For(off, b) is { NoticeIsland: false, NoticesPage: false });
+        off.NoticeIsland = true; off.NoticesPage = true; SetOther(off, b, "NoticeIsland", true); SetOther(off, b, "NoticesPage", true);
+        store.Save(off);
+        var file = Saved();
+        check("Restart: the keys the migration removed are not written back", !file.ContainsKey("NoticesEnabled") && !file.ContainsKey("NoticeScreen"));
+        var reopened = Store().Load();
+        check("Restart: notices switched on after an old file with notices off stay on", reopened.NoticeIsland && reopened.NoticesPage
+            && Profiles.For(reopened, b) is { NoticeIsland: true, NoticesPage: true });
+
+        Write(received: true);
+        store = Store();
+        var on = store.Load();
+        var migrated = SettingsMigrations.Read(System.IO.File.ReadAllText(Path.Combine(folder, "settings.json")), new Version(1, 3, 3), out _);
+        check("Restart: a file with notices on reads as the migration converts it", on.NoticeIsland && on.NoticesPage && migrated.NoticeIsland && migrated.NoticesPage
+            && Profiles.For(on, b) is { NoticeIsland: true, NoticesPage: true } && Profiles.For(migrated, b) is { NoticeIsland: true, NoticesPage: true });
+        store.Save(on);
+        var unchanged = Store().Load();
+        check("Restart: saved without changes, it reads the same again", unchanged.NoticeIsland && unchanged.NoticesPage && Profiles.For(unchanged, b) is { NoticeIsland: true, NoticesPage: true });
+        var again = Store();
+        var before = again.Load();
+        SetOther(before, b, "NoticeIsland", false);
+        again.Save(before);
+        var other = Store().Load();
+        check("Restart: a profile not in use keeps its own island switch off", Profiles.For(other, b) is { NoticeIsland: false, NoticesPage: true } && other.NoticeIsland);
+        file = Saved();
+        check("Restart: a key no migration reads is still written back for another build of the version", (int?)file["NoticeAlign"] == 1);
+
+        // The two-line clock and the agents' rules: converted once, and the user's choice afterwards is kept.
+        System.IO.File.WriteAllText(Path.Combine(folder, "settings.json"), """
+            {"AppVersion":"1.3.3","ClockStyle":1,"NoticeApps":[{"Key":"cli:Codex","Name":"Codex","Enabled":false},{"Key":"cli:deploy","Name":"deploy","Enabled":false}]}
+            """);
+        store = Store();
+        var clock = store.Load();
+        check("Restart: the two-line clock reads as the minimal one with the date", clock.ClockStyle == ClockStyle.Minimal && clock.ClockDate);
+        clock.ClockDate = false;
+        store.Save(clock);
+        var clockAgain = Store().Load();
+        var rules = clockAgain.NoticeApps.Select(rule => rule.Key).ToList();
+        check("Restart: the date switched off after that stays off, and the agents' old rule stays gone",
+            clockAgain.ClockStyle == ClockStyle.Minimal && !clockAgain.ClockDate && !rules.Contains("cli:Codex") && rules.Contains("cli:deploy"));
     }
 
     // The command line's sources a coding agent's hook sends under (NoticeKnownApp.Agent), which the "应用" page leaves to the
