@@ -164,9 +164,14 @@ internal sealed class ScriptSession(HttpClient http, AppEntry entry, string secr
                 _statuses.Enqueue((int)response.StatusCode);
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
+                    // A date is the site's own time, so it is measured against the Date the site sent with it: a local clock that
+                    // differs from the site's does not make the wait longer or shorter. As in RateLimitBackoff, a wait longer than
+                    // MaxPlausibleRetryAfter is taken for a mistake (a date far in the future) and the usual minute is waited instead.
                     var readAt = clock?.Invoke() ?? now;
                     var retry = response.Headers.RetryAfter;
-                    RetryAt = (readAt, retry?.Date ?? readAt.Add(retry?.Delta ?? TimeSpan.FromSeconds(60)));
+                    var wait = retry?.Delta ?? (retry?.Date is { } until ? until - (response.Headers.Date ?? readAt) : null);
+                    if (wait is not { } told || told > RateLimitBackoff.MaxPlausibleRetryAfter) wait = TimeSpan.FromSeconds(60);
+                    RetryAt = (readAt, readAt + (wait < TimeSpan.Zero ? TimeSpan.Zero : wait.Value));
                 }
                 if ((int)response.StatusCode is >= 300 and < 400)
                     return Error(response.Headers.Location is { IsAbsoluteUri: true } moved

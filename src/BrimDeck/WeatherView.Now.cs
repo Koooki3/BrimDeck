@@ -191,13 +191,16 @@ internal sealed partial class WeatherView
         if (warnings.Length > 0 && raining) lines = 1;
         // Whole sentences only: as many as fit in the lines there are, never one cut short; a first sentence longer than them
         // takes the lines it needs.
-        if (!firstUse && !Unreachable(s)) sentence = Fit(WeatherSummary.Sentences(s, now, Unit), width, lines);
-        if (sentence.Length > 0)
+        TextBlock? Summary(int most)
         {
-            var summary = Words(sentence, 13, 20, Look.Primary, wrap: true);
-            summary.Margin = new Thickness(0, stack.Children.Count > 0 ? 9 : 0, 0, 0);
-            stack.Children.Add(summary);
+            string words = !firstUse && !Unreachable(s) ? Fit(WeatherSummary.Sentences(s, now, Unit), width, most) : sentence;
+            if (words.Length == 0) return null;
+            var summary = Words(words, 13, 20, Look.Primary, wrap: true);
+            summary.Margin = new Thickness(0, warnings.Length > 0 ? 9 : 0, 0, 0);
+            return summary;
         }
+        if (!compact && raining && !firstUse) return RainHints(s, rain!, width, stack, Summary, lines);
+        if (Summary(lines) is { } shown) stack.Children.Add(shown);
         if (firstUse)
         {
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
@@ -207,8 +210,70 @@ internal sealed partial class WeatherView
             buttons.Children.Add(choose);
             stack.Children.Add(buttons);
         }
-        else if (!compact && raining) stack.Children.Add(RainBars(rain!, width));
         return stack;
+    }
+
+    // The hints with the next two hours' bars, laid out in the height the column leaves them (they stretch in its row). What gives
+    // way, in turn: the summary's second line, then the grades (their bands, lines and names), then the hours under the bars, then
+    // the bars. The first of these that fits:
+    //   1. the summary in its lines; the bars with their grades and hours, from the least their bands need (RainBars) to 22 a band;
+    //   2. the same with the summary in one line;
+    //   3. the summary in its lines; the bars bare (no grades) with the hours under them, as tall as the rest allows from 8;
+    //   4. the same with the summary in one line;
+    //   5. the summary in its lines; the bars alone, from 8 to 26;
+    //   6. the same with the summary in one line;
+    //   7. no bars, the summary in one line where its lines do not fit.
+    private FrameworkElement RainHints(WeatherSnapshot s, RainOutlook rain, double width, StackPanel stack, Func<int, TextBlock?> summary, int lines)
+    {
+        // 9 above the canvas; the hours' line under it (3 and 14). The bars alone: 8 above.
+        const double above = 9, hours = 3 + 14, aloneAbove = 8, bareLeast = 8, aloneMost = 26;
+        var (_, low, _, top, graded) = Grading(s, rain);
+        int shown = top - low + 1;
+        double foot = graded && low > 0 ? Foot : 0;
+        double least = graded ? Math.Max(26, shown * Band + foot) : 26, most = graded ? shown * 22 + foot : 48;
+        var first = stack.Children.Cast<UIElement>().ToList();
+        var host = new Border { ClipToBounds = false };
+        (int Lines, double Canvas, bool Bare, bool Hours)? laid = null;
+        double Height(UIElement? element)
+        {
+            if (element is null) return 0;
+            element.Measure(new Size(width, double.PositiveInfinity));
+            return element.DesiredSize.Height;
+        }
+        void Lay(double room)
+        {
+            (int Lines, double Canvas, bool Bare, bool Hours) choice = (lines, least, false, true);
+            if (!double.IsInfinity(room))
+            {
+                double head = first.Sum(element => Height(element));
+                double Left(int count) => room - head - Height(summary(count));
+                int[] ways = lines > 1 ? [lines, 1] : [1];
+                (int, double, bool, bool)? Try(double around, double from, double to, bool bare, bool withHours)
+                {
+                    foreach (int count in ways)
+                        if (Left(count) - around >= from) return (count, Math.Min(Left(count) - around, to), bare, withHours);
+                    return null;
+                }
+                choice = Try(above + hours, least, most, false, true)
+                    ?? Try(above + hours, bareLeast, least, true, true)
+                    ?? Try(aloneAbove, bareLeast, aloneMost, true, false)
+                    ?? (Left(lines) >= 0 ? lines : 1, 0.0, true, false);
+            }
+            choice.Canvas = Math.Floor(choice.Canvas);
+            if (laid == choice) return;
+            laid = choice;
+            // The warning row moves from the panel it was in to the new one.
+            stack.Children.Clear();
+            if (host.Child is StackPanel before) before.Children.Clear();
+            var panel = new StackPanel { ClipToBounds = false };
+            foreach (var element in first) panel.Children.Add(element);
+            if (summary(choice.Lines) is { } words) panel.Children.Add(words);
+            if (choice.Canvas > 0) panel.Children.Add(RainBars(s, rain, width, choice.Canvas, choice.Bare, choice.Hours));
+            host.Child = panel;
+        }
+        Lay(double.PositiveInfinity);
+        host.SizeChanged += (_, e) => Lay(e.NewSize.Height);
+        return host;
     }
 
     // The sentences that fit in the lines, from the first.
@@ -290,33 +355,115 @@ internal sealed partial class WeatherView
         return button;
     }
 
-    // The next two hours' precipitation: a bar a span of the minutes (24 of five, 8 of fifteen) in the accent, on a line, with
-    // "现在", "1 小时", "2 小时" under it.
-    private FrameworkElement RainBars(RainOutlook rain, double width)
+    // The grades of the place (in China or not) for the bars' span; those of the lightest and the heaviest bar, and the highest
+    // shown: the grade above the heaviest, so a bar shows how far it is from it. Not graded for snow, or without a wet bar.
+    private static (RainLevels.Level[] Levels, int Low, int High, int Top, bool Graded) Grading(WeatherSnapshot s, RainOutlook rain)
     {
-        var stack = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };
-        const double height = 26, gap = 2;
-        var canvas = new Canvas { Width = width, Height = height };
-        // A bar for each span of the source's minutes: 24 of five minutes, 8 of fifteen.
+        var levels = RainLevels.For(Geo.IsChina(new City(s.Name, 0, 0)), rain.BarMinutes);
+        var wet = rain.Bars.Where(value => value > 0).ToArray();
+        if (rain.Snow || wet.Length == 0) return (levels, 0, 0, 0, false);
+        int low = RainLevels.Of(levels, wet.Min()), high = RainLevels.Of(levels, wet.Max()), top = Math.Min(high + 1, levels.Length - 1);
+        // Four bands at most: past them the grade above the heaviest goes first, then the lightest grades join the foot.
+        if (top - low + 1 > MostBands) top = high;
+        if (top - low + 1 > MostBands) low = top - MostBands + 1;
+        return (levels, low, high, top, true);
+    }
+
+    // A band of a grade (a name's room) and the foot under the lightest when it is not "小雨"; four bands at most.
+    private const double Band = 12, Foot = 4;
+    private const int MostBands = 4;
+
+    // The next two hours' precipitation: a bar a span of the minutes (24 of five, 8 of fifteen) in the accent, each as tall as the
+    // millimetres that fall in its span, on the base line (no rain), with "现在", "1 小时", "2 小时" under it. Rain is drawn over its
+    // grades (RainLevels): a band for each, from the grade of the lightest bar to the one above the heaviest, its name on the left in
+    // its middle, lines between them. Light rain alone has "小雨" from the base line to a line, and "中雨" above it; rain that is all
+    // heavy has no "小雨" or "中雨", only a foot of 4 under "大雨" where every bar starts. The bands share the height given equally
+    // (RainHints gives at least 12 a band, a name's room), four at most (Grading), and a bar rises through a band in proportion to
+    // its amount.
+    // Bare: the bars on the base line, as tall as their bands make them in the height given, without the grades' lines and names;
+    // without the hours, nothing under them either.
+    private FrameworkElement RainBars(WeatherSnapshot s, RainOutlook rain, double width, double height, bool bare, bool hours)
+    {
+        var stack = new StackPanel { Margin = new Thickness(0, hours ? 9 : 8, 0, 0) };
+        const double gap = 2, labelLine = 14, grade = Band, foot = Foot;
         int count = rain.Bars.Length;
-        double bar = (width - gap * (count - 1)) / count;
+        var wet = rain.Bars.Where(value => value > 0).ToArray();
+        var (levels, low, _, top, graded) = Grading(s, rain);
+        // The ranges of amount from the base line up, each with its height.
+        var bands = new List<(double From, double To, double Height)>();
+        double footHeight = graded && low > 0 ? foot : 0;
+        if (footHeight > 0) bands.Add((0, levels[low].From, foot));
+        int shown = top - low + 1;
+        double each = Math.Max(1, height - footHeight) / shown;
+        for (int level = low; level <= top; level++)
+        {
+            double from = level == 0 ? 0 : levels[level].From;
+            double to = level + 1 < levels.Length ? levels[level + 1].From : Math.Max(wet.DefaultIfEmpty(0).Max(), from * 1.5);
+            bands.Add((from, to, each));
+        }
+        double Rise(double value)
+        {
+            // Snow, without grades: millimetres an hour on a square root, 8 and more filling the height.
+            if (!graded) return height * Math.Min(1, Math.Sqrt(value * 60 / rain.BarMinutes / 8));
+            double below = 0;
+            for (int k = 0; k < bands.Count; k++)
+            {
+                var (from, to, tall) = bands[k];
+                if (value <= to || k == bands.Count - 1) return below + Math.Clamp((value - from) / (to - from), 0, 1) * tall;
+                below += tall;
+            }
+            return height;
+        }
+        // The lines where the grades on screen start, above the base line; each grade's name in the middle of its band, the
+        // heaviest first, one too near the one above it left out.
+        var starts = new List<double>();
+        var names = new List<(TextBlock Words, double Y)>();
+        if (graded && !bare)
+        {
+            double lastY = double.NegativeInfinity, below = footHeight;
+            var middles = new List<(int Level, double Y)>();
+            for (int level = low; level <= top; level++)
+            {
+                if (below > 0) starts.Add(height - below);
+                middles.Add((level, height - below - each / 2));
+                below += each;
+            }
+            foreach (var (level, y) in Enumerable.Reverse(middles))
+            {
+                if (y - lastY < grade - 1) continue;
+                var name = Words(levels[level].Name, 10.5, labelLine, Look.Tertiary);
+                name.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                names.Add((name, y)); lastY = y;
+            }
+        }
+        double left = names.Count > 0 ? Math.Ceiling(names.Max(item => item.Words.DesiredSize.Width)) + 6 : 0, room = width - left;
+        var canvas = new Canvas { Width = width, Height = height };
+        var track = UI.Brush(Look.Track);
+        foreach (var (words, y) in names) { Canvas.SetLeft(words, 0); Canvas.SetTop(words, y - labelLine / 2); canvas.Children.Add(words); }
+        // The lines where the grades above the base line start, under the bars; the base line, on them.
+        foreach (double y in starts.Where(y => y < height - .5))
+        {
+            var mark = new Border { Width = room, Height = 1, Background = track };
+            Canvas.SetLeft(mark, left); Canvas.SetTop(mark, y - .5); canvas.Children.Add(mark);
+        }
+        double bar = (room - gap * (count - 1)) / count;
         var fill = UI.Brush(Look.Accent);
         for (int i = 0; i < count; i++)
         {
             // Dry, or not covered by the source's minutes: no bar.
             double value = rain.Bars[i];
             if (!(value > 0)) continue;
-            // Millimetres an hour on a square root: light rain shows, heavy rain (8 mm/h and more) fills the height.
-            double h = Math.Max(3, Math.Round(height * Math.Min(1, Math.Sqrt(value / 8))));
+            double h = Math.Max(3, Math.Round(Rise(value)));
             var rect = new Border { Width = bar, Height = h, Background = fill, CornerRadius = new CornerRadius(1.5, 1.5, 0, 0) };
-            Canvas.SetLeft(rect, i * (bar + gap)); Canvas.SetTop(rect, height - h);
+            Canvas.SetLeft(rect, left + i * (bar + gap)); Canvas.SetTop(rect, height - h);
             canvas.Children.Add(rect);
         }
-        var line = new Border { Width = width, Height = 1, Background = UI.Brush(Look.Track) };
-        Canvas.SetTop(line, height - .5); canvas.Children.Add(line);
-        AutomationProperties(canvas, Loc.T("未来两小时降水强度", "Precipitation in the next two hours"));
+        var line = new Border { Width = room, Height = 1, Background = track };
+        Canvas.SetLeft(line, left); Canvas.SetTop(line, height - .5); canvas.Children.Add(line);
+        AutomationProperties(canvas, Loc.T("未来两小时降水量", "Precipitation in the next two hours"));
         stack.Children.Add(canvas);
-        var labels = new Grid { Margin = new Thickness(0, 3, 0, 0) };
+        if (!hours) return stack;
+        var labels = new Grid { Margin = new Thickness(left, 3, 0, 0) };
         foreach (var (text, align) in new[] { (Loc.T("现在", "Now"), HorizontalAlignment.Left), (Loc.T("1 小时", "1 hr"), HorizontalAlignment.Center), (Loc.T("2 小时", "2 hr"), HorizontalAlignment.Right) })
         {
             var label = Words(text, 10.5, 14, Look.Tertiary);

@@ -60,10 +60,12 @@ public static class MonitorFormat
     public static Quantity CompactTotal(double bytes) => Total(bytes) is var total ? new(total.Number, total.Unit[..1]) : default;
 
     // A rate in three significant digits and one letter, for the collapsed row: "5.12" K, "84.2" K, "512" K, "1.24" M, "120" M.
-    // Every figure is about as wide as the widest ("99.9M"), so a small rate leaves no wide gap after it.
+    // Every figure is about as wide as the widest ("99.9M"), so a small rate leaves no wide gap after it. Under half a kilobyte,
+    // "0" K: an idle drive or network reads 0K rather than "0.00K".
     public static Quantity CompactRate(double bytesPerSecond)
     {
         double value = double.IsFinite(bytesPerSecond) ? Math.Max(0, bytesPerSecond) : 0;
+        if (value < 500) return new("0", "K");
         static string Short(double v) => v < 9.995 ? v.ToString("0.00", CultureInfo.InvariantCulture)
             : v < 99.95 ? Decimal(v) : ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
         if (value >= 999_500_000) return new(Short(value / 1_000_000_000), "G");

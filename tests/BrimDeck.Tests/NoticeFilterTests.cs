@@ -118,23 +118,23 @@ internal static class NoticeFilterTests
         var agentOld = At("agent-old", today.AddDays(-2).AddHours(9), "Codex", "release 构建", "agent-done:codex:s2");
         Notice[] notices = [appToday, agentToday, agentOld];
         var none = new HashSet<string>();
-        List<string> Ids(NoticeListFilter filter) => notices.Where(n => NoticePageFocus.Listed(n, filter, today, none)).Select(n => n.Id).ToList();
+        List<string> Ids(NoticeListFilter filter) => notices.Where(n => NoticePageFocus.Listed(n, filter, none)).Select(n => n.Id).ToList();
 
-        check("list: a family lists only its notices of today", Ids(new(false, false, NoticeFamily.Agents)).SequenceEqual(["agent"]));
-        check("list: the family with the earlier notices", Ids(new(true, false, NoticeFamily.Agents)).SequenceEqual(["agent", "agent-old"]));
-        check("list: a search looks through the earlier notices too", Ids(new(false, false, Query: "release")).SequenceEqual(["agent-old"]));
-        check("list: a search keeps to the family", Ids(new(false, false, NoticeFamily.Apps, "release")).Count == 0);
-        check("list: a search keeps to the unread ones", Ids(new(false, true, Query: "已完成")).Count == 0
-            && notices.Where(n => NoticePageFocus.Listed(n, new(false, true, Query: "已完成"), today, new HashSet<string> { "agent" })).Select(n => n.Id).SequenceEqual(["agent"]));
-        check("list: the unread filter and the family combine", notices.Count(n => NoticePageFocus.Listed(n, new(false, true, NoticeFamily.Apps), today, new HashSet<string> { "agent" })) == 0);
+        check("list: a family lists its notices of every day", Ids(new(false, NoticeFamily.Agents)).SequenceEqual(["agent", "agent-old"]));
+        check("list: a search looks through the earlier notices too", Ids(new(false, Query: "release")).SequenceEqual(["agent-old"]));
+        check("list: a search keeps to the family", Ids(new(false, NoticeFamily.Apps, "release")).Count == 0);
+        check("list: a search keeps to the unread ones", Ids(new(true, Query: "已完成")).Count == 0
+            && notices.Where(n => NoticePageFocus.Listed(n, new(true, Query: "已完成"), new HashSet<string> { "agent" })).Select(n => n.Id).SequenceEqual(["agent"]));
+        check("list: the unread filter and the family combine", notices.Count(n => NoticePageFocus.Listed(n, new(true, NoticeFamily.Apps), new HashSet<string> { "agent" })) == 0);
 
         // The notice the panel opens for: the filters that would hide it give way.
-        var opened = NoticePageFocus.Settle(notices, "app", "app", new(false, false, NoticeFamily.Agents, "release"), today, none);
+        int Row(Notice notice) => Array.IndexOf(notices, notice);
+        var opened = NoticePageFocus.Settle(notices, "app", "app", new(false, NoticeFamily.Agents, "release"), none, Row);
         check("give way: the family goes back to all and the search closes for the notice opened for",
             opened.Picked == "app" && opened.Filter.Family == NoticeFamily.All && opened.Filter.Query == "");
-        var kept = NoticePageFocus.Settle(notices, "agent", "agent", new(false, false, NoticeFamily.Agents, "已完成"), today, none);
+        var kept = NoticePageFocus.Settle(notices, "agent", "agent", new(false, NoticeFamily.Agents, "已完成"), none, Row);
         check("give way: filters that show the notice opened for stay", kept.Filter.Family == NoticeFamily.Agents && kept.Filter.Query == "已完成");
-        var hidden = NoticePageFocus.Settle(notices, "app", null, new(false, false, NoticeFamily.Agents), today, none);
+        var hidden = NoticePageFocus.Settle(notices, "app", null, new(false, NoticeFamily.Agents), none, Row);
         check("give way: a picked notice the family hides gives way to the newest, the family stays", hidden.Picked is null && hidden.Filter.Family == NoticeFamily.Agents);
     }
 

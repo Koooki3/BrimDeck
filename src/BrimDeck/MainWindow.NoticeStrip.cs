@@ -20,7 +20,7 @@ namespace BrimDeck;
 public partial class MainWindow
 {
     // At most this many applications' icons; the number counts every unread notice.
-    private const int NoticeStripApps = 3;
+    private const int NoticeStripApps = 5;
     private FrameworkElement? _compactNotices;
     // What the count was last built from (NoticeStripKey): a change of it builds the collapsed row again.
     private string _noticeStripShown = "";
@@ -72,9 +72,7 @@ public partial class MainWindow
         // Oldest of those shown at the left, the newest at the right, on top.
         else foreach (var notice in (single ? apps.Take(1) : apps).Reverse()) marks.Add(NoticeStripIcon(notice, s));
         var stack = CompactStacks.Stack([.. marks.Select(mark => (mark, 0.0))], s);
-        // Tabular figures, as the file transfer's count: the number keeps its width while it counts within the same digits.
         var number = CompactStacks.Words(count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture), s, Look.Primary);
-        Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
         var badge = CompactStacks.Row(stack, number, s, dpi);
         string tip = Loc.T($"{count} 条未读通知", Loc.Count(count, "unread notice", "unread notices")) + (apps.Count > 0 ? Loc.T("：", ": ") + string.Join(Loc.T("、", ", "), apps.Select(notice => notice.AppName)) : "");
         badge.ToolTip = tip; AutomationProperties.SetName(badge, tip);

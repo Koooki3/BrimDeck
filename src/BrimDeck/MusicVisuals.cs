@@ -331,9 +331,10 @@ internal sealed class MusicMarquee : FrameworkElement
     // text changes or Replay is called; Rested starts it there. Without (the open page's lyric), it scrolls for as long as it may.
     public bool Laps { get; init; }
     public bool Rested { get => _rested; init => _rested = value; }
-    // Where the text's baseline lies below the element's top, on a whole device pixel: the collapsed row's title stands on the
-    // row's baseline (CompactLine), level with the figures beside it. Without one the line box is centred in the height.
-    public double? Baseline { get; init; }
+    // Where the middle of the text lies below the element's top: the collapsed row's title is centred on the row's midline
+    // (CompactLine), each piece by its own ink (CompactText), as the figures beside it are. Without one the line box is centred in
+    // the height.
+    public double? Middle { get; init; }
     // Raised once the laps are done, so the window can keep the text resting when the row is built again.
     public event Action? Finished;
     // Raised when the glide's clock starts and when it lets go: while it runs, WPF draws a frame every refresh anyway.
@@ -612,6 +613,18 @@ internal sealed class MusicMarquee : FrameworkElement
         _drawnOrigin = origin; _drawnFirst = first; _drawnScale = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         PlaceSweep(from);
     }
+    // The colors ApplyKaraoke gave the line, for the collapsed row, which lays the line out in pieces of its own (CompactText):
+    // the characters before the first the sweep's edge touches in the line's own color, the rest in the sweep's brush. None
+    // without words.
+    private List<(int Start, int Length, Brush Brush)>? KaraokeRuns()
+    {
+        if (!_faded || _drawnFirst < 0) return null;
+        int total = Text.Length;
+        var runs = new List<(int, int, Brush)>(2);
+        if (_drawnFirst > 0) runs.Add((0, Math.Min(_drawnFirst, total), _ink ?? Foreground));
+        if (_drawnFirst < total) runs.Add((_drawnFirst, total - _drawnFirst, SweepBrush));
+        return runs;
+    }
     // The left edge of each character of Text in the laid-out line (and the line's end last), from the start of the line. A
     // surrogate pair's halves split its width, as the sweep counts them as two characters. Kept until the text is laid out again.
     private double[] Edges(FormattedText text)
@@ -673,11 +686,10 @@ internal sealed class MusicMarquee : FrameworkElement
             return faded;
         }
     }
-    // The color the words still to come are drawn in: the line's color at KaraokeFadedShare, or under high contrast the
-    // system's gray text (Look.Tertiary) at full strength, which the system keeps legible on its window color.
+    // The color the words still to come are drawn in (KaraokeColors.Faded).
     private Color FadedColor(Color color)
     {
-        var faded = MusicTitleFit.KaraokeFaded(new ThemeColor(color.A, color.R, color.G, color.B), Look.HighContrast, Look.Current["textTertiary"]);
+        var faded = KaraokeColors.Faded(new ThemeColor(color.A, color.R, color.G, color.B), Look.HighContrast, Look.Current["textTertiary"]);
         return Color.FromArgb(faded.A, faded.R, faded.G, faded.B);
     }
     private FormattedText Formatted
@@ -894,10 +906,13 @@ internal sealed class MusicMarquee : FrameworkElement
         ApplyKaraoke(text, x);
         // Wrapped lyrics are as tall as their rows (MeasureWrapHeight), so the next line sits tight underneath; a single row is
         // shorter than the line it stands in and is centred in it, as the lines around it are, so it keeps the same gap above
-        // and below. Other marquees stay vertically centred, or on the row's baseline when one is given.
-        double y = Wrap ? Snap(Math.Max(0, (size.Height - text.Height) / 2))
-            : (Baseline ?? Snap((size.Height - text.Height) / 2 + text.Baseline)) - text.Baseline;
-        dc.DrawText(text, new Point(x, y));
+        // and below. Other marquees stay vertically centred, or on the row's midline when one is given.
+        if (Middle is { } middle && !Wrap && Tail.Length == 0) CompactText.Draw(dc, this, Text, _typeface, FontSize, _ink ?? Foreground, x, middle, scale, KaraokeRuns());
+        else
+        {
+            double y = Wrap ? Snap(Math.Max(0, (size.Height - text.Height) / 2)) : Snap((size.Height - text.Height) / 2 + text.Baseline) - text.Baseline;
+            dc.DrawText(text, new Point(x, y));
+        }
         dc.Pop();
         if (_glyphs is null) dc.Pop(); else if (_fade is not null) dc.DrawRectangle(_fade, null, new Rect(size));
         UpdateAnimation();

@@ -5,8 +5,9 @@ using System.Text.Json;
 
 namespace BrimDeck.Core;
 
-// What a place found by a search is. Abroad: a place outside China, whose kind is shown as its country.
-public enum PlaceKind { City, County, Street, Town, Village, Abroad }
+// What a place found by a search is. Abroad: a place outside China, whose kind is shown as its country. Province: a province or
+// autonomous region, not added itself; its cities are listed under it.
+public enum PlaceKind { City, County, Street, Town, Village, Abroad, Province }
 
 // A place found by the city search, in the language its source gives: its full name ("东莞市", "余杭区", "五常街道", "London"), the
 // levels above it (in China from the largest, "浙江省", "杭州市", "余杭区"; abroad the state or province), its country, what it
@@ -58,6 +59,8 @@ public static class PlaceSearch
     public static string XiaomiSearch(string name, bool english) => "https://weatherapi.market.xiaomi.com/wtr-v3/location/city/search?name=" + Uri.EscapeDataString(name) + "&locale=" + (english ? "en_us" : "zh_cn");
     public static string XiaomiReverse(double latitude, double longitude) => FormattableString.Invariant($"https://weatherapi.market.xiaomi.com/wtr-v3/location/city/geo?latitude={latitude:0.####}&longitude={longitude:0.####}&locale=zh_cn");
     public static string WeatherCnSearch(string name) => "https://toy1.weather.com.cn/search?cityname=" + Uri.EscapeDataString(name);
+    // China Weather's list of the mainland's places by province, city and county, the one its own pages load.
+    public const string WeatherCnRegions = "https://j.i8tq.com/weather2020/search/city.js";
     public static string OpenMeteoSearch(string name) => "https://geocoding-api.open-meteo.com/v1/search?count=10&format=json&language=en&name=" + Uri.EscapeDataString(name);
     public static string BigDataCloudReverse(double latitude, double longitude, bool english) => FormattableString.Invariant($"https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={latitude:0.####}&longitude={longitude:0.####}&localityLanguage={(english ? "en" : "zh")}");
     public const string WeatherCnIp = "https://wgeo.weather.com.cn/ip/";
@@ -89,7 +92,60 @@ public static class PlaceSearch
         };
     }
 
+    // The provinces and autonomous regions whose cities are listed when one is typed. Not the municipalities, Hong Kong and Macau:
+    // each is a city of its own, found by Xiaomi with its districts. Not Taiwan: Xiaomi's search finds none of its cities.
+    private static readonly string[] Provinces = ["河北", "山西", "辽宁", "吉林", "黑龙江", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南",
+        "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海", "内蒙古", "广西", "西藏", "宁夏", "新疆"];
+
+    // The province the words name, by its short name ("黑龙江", as China Weather's list names it) or in full ("黑龙江省",
+    // "广西壮族自治区"); null for any other words.
+    public static string? ProvinceOf(string typed)
+    {
+        typed = typed.Trim();
+        return Provinces.FirstOrDefault(province => typed == province || typed == Province(province));
+    }
+
     // ---- The services' answers ----
+
+    // China Weather's list, as a script: var city_data = {"黑龙江": {"七台河": {"新兴": {"AREAID": "101051001", "NAMECN": "新兴"},
+    // "七台河": {"AREAID": "101051002", …}}, …}, …}; the names have no endings. The cities of each province in its order, each with
+    // the number of its own entry, the one of the city's name (七台河's is 101051002, not 新兴's), else of its first.
+    public static Dictionary<string, List<(string Name, string Code)>> ParseRegions(string? body)
+    {
+        var regions = new Dictionary<string, List<(string, string)>>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(body)) return regions;
+        int from = body.IndexOf('{'), to = body.LastIndexOf('}');
+        if (from < 0 || to <= from) return regions;
+        try
+        {
+            using var doc = JsonDocument.Parse(body[from..(to + 1)]);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return regions;
+            foreach (var province in doc.RootElement.EnumerateObject())
+            {
+                if (province.Value.ValueKind != JsonValueKind.Object) continue;
+                var cities = new List<(string, string)>();
+                foreach (var city in province.Value.EnumerateObject())
+                {
+                    if (city.Value.ValueKind != JsonValueKind.Object) continue;
+                    var entry = city.Value.TryGetProperty(city.Name, out var own) ? own : city.Value.EnumerateObject().Select(county => county.Value).FirstOrDefault();
+                    string code = entry.ValueKind == JsonValueKind.Object ? Json.Text(entry, "AREAID") ?? "" : "";
+                    if (city.Name.Trim().Length > 0 && code.Length == 9 && code.All(char.IsAsciiDigit)) cities.Add((city.Name.Trim(), code));
+                }
+                if (cities.Count > 0) regions[province.Name.Trim()] = cities;
+            }
+        }
+        catch (JsonException) { }
+        return regions;
+    }
+
+    // What a search for a province shows: the province up top, then the places that answer the words otherwise ("吉林" is also
+    // 吉林市); under the line the province's cities, by China Weather's names ("哈尔滨", "大兴安岭"), each looked up when added.
+    public static PlaceResults ProvinceResults(string province, IReadOnlyList<(string Name, string Code)> cities, PlaceResults found)
+    {
+        string full = Province(province);
+        var below = cities.Select(city => new Place(city.Name, [full], "中国", PlaceKind.City, null, null, city.Code)).ToList();
+        return new([new Place(full, [], "中国", PlaceKind.Province, null, null), .. found.Places], below);
+    }
 
     // Xiaomi's search and reverse lookup: [{name "余杭区", affiliation "杭州市, 浙江, 中国", latitude "30.274", longitude, locationKey
     // "weathercn:101210106" or "accu:328328"}]. Its names are in the language typed ("伦敦｜伦敦, 英国", "London｜London, United Kingdom").
@@ -276,14 +332,16 @@ public static class PlaceSearch
         return [.. names.Distinct()];
     }
 
-    // The city of China Weather's number for the network address ("101281601", "东莞") among Xiaomi's places: the city of the same
-    // prefecture (the number's first seven digits), else the city of the name, else the place of the number.
+    // The city of China Weather's number ("101281601", "东莞") among Xiaomi's places: the city of the same prefecture (the number's
+    // first seven digits), else the city of the name, else the place of the number, else the first place of the prefecture
+    // (Xiaomi has no city for some: "果洛" finds only its counties).
     public static Place? CityOf(string code, string name, IEnumerable<Place> places)
     {
         var found = places.Where(place => place.InChina && place.Latitude is not null && place.Code.Length == 9).ToList();
         return found.FirstOrDefault(place => place.Kind == PlaceKind.City && place.Code[..7] == code[..7])
             ?? found.FirstOrDefault(place => place.Kind == PlaceKind.City && place.Name.StartsWith(name, StringComparison.Ordinal))
-            ?? found.FirstOrDefault(place => place.Code == code);
+            ?? found.FirstOrDefault(place => place.Code == code)
+            ?? found.FirstOrDefault(place => place.Code[..7] == code[..7]);
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -418,21 +476,24 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
     }
 
     // Words with Chinese characters: Xiaomi for cities, counties and the places abroad that have Chinese names, China Weather for
-    // the mainland's towns and streets. Xiaomi not answering makes the search unavailable; China Weather not answering leaves
-    // out only the towns.
+    // the mainland's towns and streets, and for a province China Weather's list of its cities. Xiaomi not answering makes the
+    // search unavailable; China Weather not answering leaves out only the towns, or the province.
     private async Task<(PlaceAnswer Answer, bool Whole)> ChineseAsync(string typed, CancellationToken token)
     {
         var xiaomi = XiaomiAsync(typed, false, token);
         // Xiaomi paused by the gate answers at once: the search is unavailable, and China Weather is not asked for towns that would
         // not be shown.
         if (xiaomi.IsCompleted && xiaomi.Result is null) return (PlaceAnswer.Failed, false);
+        string? province = PlaceSearch.ProvinceOf(typed);
+        var regions = province is null ? Task.FromResult<Dictionary<string, List<(string, string)>>?>(null) : RegionsAsync(token);
         var weatherCn = TownsAsync(typed, token);
-        await Task.WhenAll(xiaomi, weatherCn);
+        await Task.WhenAll(xiaomi, weatherCn, regions);
         if (xiaomi.Result is not { } places) return (PlaceAnswer.Failed, false);
         var (towns, answered) = weatherCn.Result;
         bool whole = towns is not null;
         towns ??= [];
-        if (whole && PlaceSearch.WantsTowns(typed, towns, answered))
+        // A province's twenty answers are its counties: no town of its name is looked for.
+        if (whole && province is null && PlaceSearch.WantsTowns(typed, towns, answered))
             foreach (var ending in new[] { "街道", "镇" })
             {
                 var (more, _) = await TownsAsync(typed + ending, token);
@@ -440,7 +501,25 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
                 towns = [.. towns, .. more];
                 if (more.Any(town => town.Name.Contains(typed, StringComparison.Ordinal))) break;
             }
-        return (new(PlaceSearch.Merge(typed, places, towns), false), whole);
+        var results = PlaceSearch.Merge(typed, places, towns);
+        if (province is not null)
+        {
+            if (regions.Result?.GetValueOrDefault(province) is { Count: > 0 } cities) results = PlaceSearch.ProvinceResults(province, cities, results);
+            else whole = false;
+        }
+        return (new(results, false), whole);
+    }
+
+    // China Weather's list of provinces and cities, asked for once and kept while the app runs (it rarely changes); null when it
+    // did not answer.
+    private Dictionary<string, List<(string, string)>>? _regions;
+    private async Task<Dictionary<string, List<(string, string)>>?> RegionsAsync(CancellationToken token)
+    {
+        if (_regions is { } kept) return kept;
+        var result = await fetch(PlaceSearch.WeatherCnSource, PlaceSearch.WeatherCnRegions, PlaceSearch.WeatherCnHeaders, token);
+        var regions = result.Status is >= 200 and < 300 ? PlaceSearch.ParseRegions(result.Body) : [];
+        if (regions.Count == 0) return null;
+        return _regions = regions;
     }
 
     // Latin words: Open-Meteo's English place names. When it answers with places in the mainland (a name in pinyin, "hangzhou"),
@@ -484,11 +563,13 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
         return result.Status is >= 200 and < 300 ? (PlaceSearch.ParseWeatherCn(result.Body), PlaceSearch.WeatherCnCount(result.Body)) : (null, 0);
     }
 
-    // A place made ready to add: a town whose county was not among the search's places is given the county's position and city,
-    // from Xiaomi's search for the county by its name, matched by the county's number. Null when that cannot be found.
+    // A place made ready to add: a city of a province's list is Xiaomi's city of its number; a town whose county was not among the
+    // search's places is given the county's position and city, from Xiaomi's search for the county by its name, matched by the
+    // county's number. Null when that cannot be found.
     public async Task<Place?> ResolveAsync(Place place, CancellationToken token)
     {
         if (place.Latitude is not null && place.Longitude is not null) return place;
+        if (place.Kind == PlaceKind.City) return place.Code.Length == 9 ? await CityAsync(place.Code, place.Name, token) : null;
         if (place.CountyCode.Length != 9 || place.CountyName.Length == 0) return null;
         var county = await CountyAsync(place.CountyCode, place.CountyName, token);
         return county is null ? null : place with { Above = [.. county.Above, county.Name], Latitude = county.Latitude, Longitude = county.Longitude };
@@ -505,7 +586,8 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
         return county;
     }
 
-    // The city of China Weather's place for the network address ("101281601", "东莞"), from Xiaomi's search for the city's name.
+    // The city of China Weather's number ("101281601", "东莞": the place for the network address, a city of a province's list),
+    // from Xiaomi's search for the city's name.
     public async Task<Place?> CityAsync(string code, string name, CancellationToken token)
     {
         if (TryKept<Place>("city|" + code, out var kept)) return kept;

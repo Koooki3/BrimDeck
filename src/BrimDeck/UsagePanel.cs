@@ -37,17 +37,17 @@ public partial class MainWindow
 
     // Every size is a whole DIP so text stays crisp; the panel steps between tiers instead of scaling continuously.
     private sealed record Layout(Tier Tier, double Name, double Number, double Label, double Reset, double Foot, double Plan, double Segment,
-        double Head, double LabelRow, double QuotaGap, double RowGap, double Track, double ColumnPad, double Toolbar, double FootTop, double FootBottom, double Bottom, bool Footer, bool UsedWord)
+        double Head, double LabelRow, double QuotaGap, double RowGap, double Track, double ColumnPad, double FootTop, double FootBottom, double Bottom, bool Footer, bool UsedWord)
     {
         // Small panels prioritize quotas; the bottom inset keeps the final row off the edge.
         public static Layout For(Tier tier) => tier switch
         {
-            Tier.Grand => new(tier, 20, 40, 15, 13, 14.5, 12.5, 12, 32, 20, 26, 8, 8, 24, 40, 10, 8, 20, true, true),
-            Tier.Roomy => new(tier, 18, 30, 14, 12.5, 14, 12, 12, 28, 18, 16, 6, 6, 20, 40, 8, 7, 18, true, true),
-            Tier.Default => new(tier, 15, 20, 12, 11, 12, 10.5, 10.5, 24, 16, 10, 4, 4, 14, 36, 8, 7, 16, true, true),
-            Tier.Dense => new(tier, 14, 18, 11.5, 10.5, 11, 10.5, 10.5, 22, 15, 8, 3, 4, 10, 36, 6, 5, 14, true, true),
-            Tier.Compact => new(tier, 13, 16, 11, 10, 11, 9.5, 9.5, 20, 13, 4, 2, 3, 10, 32, 0, 0, 12, false, true),
-            _ => new(tier, 12, 15, 10.5, 10, 10, 9.5, 9.5, 18, 13, 4, 2, 3, 8, 28, 0, 0, 10, false, false)
+            Tier.Grand => new(tier, 20, 40, 15, 13, 14.5, 12.5, 12, 32, 20, 26, 8, 8, 24, 10, 8, 20, true, true),
+            Tier.Roomy => new(tier, 18, 30, 14, 12.5, 14, 12, 12, 28, 18, 16, 6, 6, 20, 8, 7, 18, true, true),
+            Tier.Default => new(tier, 17, 20, 12, 11, 12, 11, 10.5, 28, 16, 10, 4, 4, 14, 8, 7, 16, true, true),
+            Tier.Dense => new(tier, 16, 18, 11.5, 10.5, 11, 10.5, 10.5, 26, 15, 8, 3, 4, 10, 6, 5, 14, true, true),
+            Tier.Compact => new(tier, 16, 16, 11, 10, 11, 10, 9.5, 24, 13, 4, 2, 3, 10, 0, 0, 12, false, true),
+            _ => new(tier, 14, 15, 10.5, 10, 10, 9.5, 9.5, 20, 13, 4, 2, 3, 8, 0, 0, 10, false, false)
         };
         // Totals row: a fixed caption column keeps the token figures of both rows on one vertical line.
         // Wide enough for "今日" and "七日", or for "Today" and "Week".
@@ -67,22 +67,31 @@ public partial class MainWindow
 
     // Until a layout is fitted (or without one: no apps, model details) the header uses the inset the content will most likely get.
     private PanelHeader UnfittedHeader(double panelHeight) =>
-        _details ? PanelHeader.ForPanel(panelHeight) : PanelHeader.For(PanelHeader.ToolbarFor(panelHeight), EdgeInset + Layout.For(panelHeight < 150 ? Tier.Tiny : Tier.Default).ColumnPad);
+        _details ? PanelHeader.ForPanel(panelHeight) : PanelHeader.For(ColumnsTop(panelHeight), EdgeInset + Layout.For(panelHeight < 150 ? Tier.Tiny : Tier.Default).ColumnPad);
+
+    // The columns start this far from the panel's top: a gap below the page switch's bottom edge, so the titles and the
+    // separators between columns keep clear of the toolbar at every size.
+    private double ColumnsTop(double panelHeight)
+    {
+        var shared = SharedHeader();
+        return shared.SwitchTop + shared.SwitchHeight + (panelHeight < 150 ? 4 : 6);
+    }
 
     // The layout is fitted to everything the panel can show, not to the page on screen, so switching application pages or
     // quota pages never changes column widths, sizes or spacing. Each page contains at most two quotas, regardless of the
     // panel's height.
-    private (Layout Layout, bool Inline, bool Wide, int Count, double ColumnWidth, List<QuotaView> Views) FitColumns(IReadOnlyList<DashboardColumn> columns, double width, double height)
+    private (Layout Layout, bool Inline, bool Wide, int Count, double ColumnWidth, List<QuotaView> Views, double Top) FitColumns(IReadOnlyList<DashboardColumn> columns, double width, double height)
     {
         int pageSize = Math.Max(1, (int)((width - 40) / AppPresets.MinimumColumnWidth));
         int count = Math.Min(columns.Count, pageSize);
         double columnWidth = (width - EdgeInset * 2) / count;
         var views = columns.Select(x => Quotas(x.Entry, x.Quota)).ToList();
-        var (layout, inline, wide) = Fit(count, views.Max(view => view.Slots), columnWidth, height);
-        return (layout, inline, wide, count, columnWidth, views);
+        double top = ColumnsTop(height);
+        var (layout, inline, wide) = Fit(count, views.Max(view => view.Slots), columnWidth, height, top);
+        return (layout, inline, wide, count, columnWidth, views, top);
     }
 
-    private static (Layout Layout, bool Inline, bool Wide) Fit(int count, int slots, double columnWidth, double panelHeight)
+    private static (Layout Layout, bool Inline, bool Wide) Fit(int count, int slots, double columnWidth, double panelHeight, double top)
     {
         bool wide = count == 1 && columnWidth >= 480 && slots <= 2;
         // Width limits the tier first; extra height only enlarges columns that are wide enough for it.
@@ -93,10 +102,12 @@ public partial class MainWindow
             var layout = Layout.For(tier); if (wide) layout = layout.Wide();
             // Totals sit side by side only when a column is wide enough for both groups at that tier's size.
             bool inline = columnWidth >= (tier == Tier.Grand ? 440 : tier == Tier.Roomy ? 400 : tier == Tier.Default ? 340 : 300) && count <= 2;
-            double available = panelHeight - layout.Toolbar - layout.Bottom - ColumnTopInset;
+            double available = panelHeight - top - layout.Bottom - ColumnTopInset;
             // Narrow columns pick a small tier for their width alone; they keep the totals whenever the height still has room.
             var candidates = panelHeight < 200 ? [layout with { Footer = false }]
-                : layout.Footer ? new[] { layout } : [layout with { Footer = true, FootTop = 4, FootBottom = 3 }, layout];
+                : layout.Footer ? new[] { layout } : [layout with { Footer = true, FootTop = 4, FootBottom = 3 },
+                    // Where only that is short, a smaller title keeps the totals.
+                    layout with { Footer = true, FootTop = 4, FootBottom = 3, Name = Math.Min(layout.Name, 14), Head = Math.Min(layout.Head, 22) }, layout];
             foreach (var candidate in candidates)
                 if (candidate.Required(wide ? 1 : slots, inline) <= available) return (candidate, inline, wide);
         }
@@ -149,7 +160,7 @@ public partial class MainWindow
         var columns = DashboardUsage.Columns(Settings, Snapshots);
         if (columns.Count == 0) return null;
         var fit = FitColumns(columns, ContentCanvas.Width, ContentCanvas.Height);
-        return new UsageBuild($"{fit.Layout.Tier}|{fit.Layout.Footer}|{fit.Inline}|{fit.Wide}|{fit.Count}", Snapshots, Settings, _applicationPage,
+        return new UsageBuild($"{fit.Layout.Tier}|{fit.Layout.Footer}|{fit.Layout.Name}|{fit.Inline}|{fit.Wide}|{fit.Count}", Snapshots, Settings, _applicationPage,
             string.Join(",", _quotaPages.OrderBy(page => page.Key).Select(page => $"{page.Key:N}:{page.Value}")), Look.Generation, Loc.Language,
             DateTime.Now.Ticks / TimeSpan.TicksPerMinute, VisualTreeHelper.GetDpi(this).DpiScaleY, _scale);
     }
@@ -327,11 +338,11 @@ public partial class MainWindow
             ApplicationPages.Children.Add(controls); ApplicationPages.Visibility = Visibility.Visible;
         }
         // See FitColumns. A short last page leaves its remaining columns empty.
-        var (layout, inline, wide, count, columnWidth, views) = FitColumns(columns, ContentCanvas.Width, ContentCanvas.Height);
-        _usageForm = $"{layout.Tier}|{layout.Footer}|{inline}|{wide}|{count}";
+        var (layout, inline, wide, count, columnWidth, views, top) = FitColumns(columns, ContentCanvas.Width, ContentCanvas.Height);
+        _usageForm = $"{layout.Tier}|{layout.Footer}|{layout.Name}|{inline}|{wide}|{count}";
         int first = _applicationPage * pageSize;
         columns = columns.Skip(first).Take(pageSize).ToList(); views = views.Skip(first).Take(pageSize).ToList();
-        ApplyPageHeader(PanelHeader.For(layout.Toolbar, EdgeInset + layout.ColumnPad));
+        ApplyPageHeader(PanelHeader.For(top, EdgeInset + layout.ColumnPad));
         UsageContent.Margin = new Thickness(EdgeInset, 0, EdgeInset, layout.Bottom);
         // Spare height is always split evenly above and below the quotas, so resizing moves them smoothly
         // instead of pinning them under the title until a threshold is crossed.
@@ -390,7 +401,10 @@ public partial class MainWindow
         {
             var marker = UI.Text(UsageLastSeen.Label(seenAt, DateTimeOffset.Now), Math.Max(10, layout.Reset), Look.Tertiary);
             marker.FontFamily = UI.PanelFont; marker.HorizontalAlignment = HorizontalAlignment.Right; marker.VerticalAlignment = VerticalAlignment.Top;
-            marker.Margin = new Thickness(8, nameTop, 0, 0); marker.TextTrimming = TextTrimming.CharacterEllipsis; marker.ToolTip = snapshot.Status;
+            // The smaller marker sits on the name's baseline, not at its top.
+            double screen = VisualTreeHelper.GetDpi(this).DpiScaleY * _scale;
+            double markerTop = Math.Round((nameTop + UI.Baseline(layout.Name) - UI.Baseline(marker.FontSize)) * screen) / screen;
+            marker.Margin = new Thickness(8, markerTop, 0, 0); marker.TextTrimming = TextTrimming.CharacterEllipsis; marker.ToolTip = snapshot.Status;
             Grid.SetColumn(marker, 2); head.Children.Add(marker);
             marker.Measure(new Size(double.PositiveInfinity, layout.Head)); occupied += marker.DesiredSize.Width + 8;
         }

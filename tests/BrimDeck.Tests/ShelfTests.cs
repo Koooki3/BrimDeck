@@ -6,6 +6,35 @@ internal static class ShelfTests
 {
     internal static void Run(Action<string, bool> check)
     {
+        var failures = new List<string>();
+        foreach (var theme in PanelThemes.BuiltIns)
+        foreach (var look in new[] { DaylightLook.Day, DaylightLook.Dusk, DaylightLook.Night })
+        {
+            if (look == DaylightLook.Dusk && theme.File.Dusk is null || look == DaylightLook.Night && theme.File.Night is null)
+                continue;
+            var palette = PanelThemes.Resolve(theme, look);
+            // Sidebar text sits directly on the theme surface (and its gradient stops composited over surface) at rest,
+            // and over translucent hover / pressed fills when interactive.
+            var surfaces = new List<ThemeColor> { palette.Surface };
+            foreach (var stop in palette.Effects.SurfaceGradient) surfaces.Add(stop.Over(palette.Surface));
+            foreach (var surface in surfaces)
+            {
+                var hover = palette["hover"].Over(surface);
+                var pressed = palette["pressed"].Over(surface);
+                var ratio = new[]
+                {
+                    ThemeColor.Contrast(palette["textSecondary"], surface),
+                    ThemeColor.Contrast(palette["textTertiary"], surface),
+                    ThemeColor.Contrast(palette["textPrimary"], hover),
+                    ThemeColor.Contrast(palette["textSecondary"], hover),
+                    ThemeColor.Contrast(palette["textPrimary"], pressed),
+                    ThemeColor.Contrast(palette["textSecondary"], pressed)
+                }.Min();
+                if (ratio < PanelThemes.TextContrast - .001) failures.Add($"{theme.Id}/{look} {ratio:F2}");
+            }
+        }
+        check("Shelf stacked sidebar text meets theme text contrast at rest and over hover/pressed fills: " + string.Join(", ", failures), failures.Count == 0);
+
         check("Shelf kinds: a single web address is a link, other text is not",
             Shelf.Classify("https://github.com/MoFeng2223/BrimDeck/pull/175") == ClipKind.Link && Shelf.Classify("see https://example.com") == ClipKind.Text
             && Shelf.Classify("ftp://example.com/file") != ClipKind.Link);
@@ -196,12 +225,12 @@ internal static class ShelfTests
             && ShelfLayout.For(560, 220, 80).ClipColumn == 180 && ShelfLayout.For(440, 140, 10).FileColumn == 170 && ShelfLayout.For(440, 140, 80).FileColumn == 440 - 28 - 24 - 180
             && ShelfLayout.ShareOf(300, 1000) == 30 && ShelfLayout.ShareOf(950, 1000) == 80 && ShelfLayout.ClampShare(double.NaN) == ShelfLayout.DefaultShare);
         var stacked = ShelfLayout.For(620, 220, 40, stacked: true);
-        check("Shelf layout: stacked, the cards reach out past the page's margins so that a column starts where it does side by side",
-            stacked.Stacked && stacked.FileColumn == stacked.ClipColumn && stacked.FileColumn == 620 - 2 * 20 - 50
-            && stacked is { Peek: 50, CardTop: 2, CardBottom: 8, CardPad: 9, CardSide: 10 } && stacked.CardSide + 1 + stacked.CardPad == stacked.Side
-            && ShelfLayout.For(440, 140, 40, stacked: true) is { FileColumn: 440 - 2 * 14 - 44, Peek: 44, CardTop: 2, CardBottom: 6, CardPad: 7, CardSide: 6 }
-            && ShelfLayout.For(860, 320, 40, stacked: true) is { FileColumn: 860 - 2 * 24 - 56, Peek: 56, CardTop: 2, CardBottom: 8, CardPad: 11, CardSide: 12 }
-            && ShelfLayout.For(620, 220) is { Stacked: false, Peek: 0, CardTop: 0, CardBottom: 0, CardPad: 0, CardSide: 0 });
+        check("Shelf layout: stacked reserves a sidebar protruding into the side margin plus hairline divider gaps",
+            stacked.Stacked && stacked.FileColumn == stacked.ClipColumn && stacked.FileColumn == 620 - 2 * 20 - 53
+            && stacked is { Peek: 53, Strip: 36, StripOutset: 8, StripGap: 12 }
+            && ShelfLayout.For(440, 140, 40, stacked: true) is { FileColumn: 440 - 2 * 14 - 47, Peek: 47, Strip: 32, StripOutset: 6, StripGap: 10 }
+            && ShelfLayout.For(860, 320, 40, stacked: true) is { FileColumn: 860 - 2 * 24 - 61, Peek: 61, Strip: 40, StripOutset: 8, StripGap: 14 }
+            && ShelfLayout.For(620, 220) is { Stacked: false, Peek: 0, Strip: 0, StripOutset: 0, StripGap: 0 });
         // One column only: it takes the whole room between the margins, and the page is never stacked.
         check("Shelf layout: one column alone fills the page and is never stacked",
             ShelfLayout.For(620, 220, 40, shown: ShelfShown.Clipboard) is { ClipColumn: 620 - 2 * 20, FileColumn: 0, Stacked: false }
@@ -268,10 +297,11 @@ internal static class ShelfTests
             new DeckSettings() is { ShelfClipView: ClipView.Single, ShelfFileView: FileView.Two } && oddViews is { ShelfClipView: ClipView.Single, ShelfFileView: FileView.Two }
             && chosenViews is { ShelfClipView: ClipView.Blocks, ShelfFileView: FileView.Row }
             && System.Text.Json.JsonSerializer.Deserialize<DeckSettings>("{}")! is { ShelfClipView: ClipView.Single, ShelfFileView: FileView.Two });
-        // Stacked, the card in front leaves the other's strip showing, and the other is that strip and what lies under the card in front.
-        check("Shelf deck: the card in front is the page less the strip, the other the strip and 12 more; the two trade widths",
-            ShelfDeck.Widths(ShelfSide.Clipboard, 580, 50) == (530, 62) && ShelfDeck.Widths(ShelfSide.Files, 580, 50) == (62, 530)
-            && ShelfDeck.Widths(ShelfSide.Files, 40, 50) == (0, 0));
+        // Stacked, the divider stands Strip - StripOutset + StripGap inside the content box from whichever side holds the sidebar.
+        check("Shelf deck: left and right divider positions mirror inside the content width",
+            ShelfDeck.Dividers(520, 36, 8, 12) == (40, 479)
+            && ShelfDeck.Dividers(412, 32, 6, 10) == (36, 375)
+            && ShelfDeck.Dividers(60, 36, 8, 12) == (40, 40));
         // A side strip shows what its height has room for under its name: the count goes first, then the icon.
         check("Shelf deck: a side strip too short for all its parts drops its count first, then its icon",
             ShelfDeck.StripParts(148, 19, 7, 16, 56, 15) == (true, true) && ShelfDeck.StripParts(84, 13, 5, 15, 50, 15) == (true, false)

@@ -254,7 +254,7 @@ public sealed class AgentSessions
                 _sessions[saved.Key] = live with
                 {
                     Turns = merged, StartedAt = saved.StartedAt < live.StartedAt ? saved.StartedAt : live.StartedAt, Title = live.Title ?? saved.Title,
-                    FirstPrompt = saved.FirstPrompt.Length > 0 ? saved.FirstPrompt : live.FirstPrompt
+                    FirstPrompt = !string.IsNullOrEmpty(saved.FirstPrompt) ? saved.FirstPrompt : live.FirstPrompt
                 };
                 changed = true;
                 continue;

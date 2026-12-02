@@ -22,7 +22,7 @@ public sealed record AgentStack(IReadOnlyList<AgentSession> Shown, AgentSession 
 
 public static class AgentStacks
 {
-    public const int MaxShown = 3;
+    public const int MaxShown = 5;
 
     // active: the sessions worth showing (AgentSessions.Active). Null when there are none.
     // The sessions are ordered by how much they need the user: waiting first (the one that has waited longest first), then

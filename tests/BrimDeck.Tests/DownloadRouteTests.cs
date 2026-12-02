@@ -63,6 +63,18 @@ internal static class DownloadRouteTests
         check("when every address fails, the checksum error is reported and nothing is kept",
             rejected && server.Downloads.Count == 5 && backend.PendingRelease is null && !File.Exists(Path.Combine(root, "download-routes-bad", manifest.File + ".partial")));
 
+        // An address that breaks off and then brings nothing hands over at once, and the next address goes on from the bytes received.
+        server.Reset(); server.Manifest = manifest.ToJson(); server.Cuts["github.test"] = new([20_000, 0]);
+        directory = Path.Combine(root, "download-routes-resume");
+        backend = new InstallerUpdateBackend(http, new Uri("https://github.test/latest/update.json"), (_, _) => Direct, "0.1.0", directory,
+            UpdateMode.Installer, _ => true, routes: routes) { ResumeWait = TimeSpan.Zero };
+        release = await backend.CheckAsync(CancellationToken.None);
+        server.Starts.Clear();
+        await backend.DownloadAsync(release!, _ => { }, CancellationToken.None);
+        check("an address that stops bringing data hands over at once, and the next address goes on from the bytes received",
+            server.Starts.SequenceEqual([("github.test", 0L), ("github.test", 20_000L), ("v4.gh-proxy.org", 20_000L)]) &&
+            File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
+
         server.Reset();
         using var cancel = new CancellationTokenSource();
         server.OnDownload = cancel.Cancel;
@@ -79,10 +91,17 @@ internal static class DownloadRouteTests
         public HashSet<string> Corrupt { get; } = [];
         public List<string> Hosts { get; } = [];
         public List<string> Downloads { get; } = [];
+        // Per host, the bytes each download sends before breaking off; recorded, the host and first byte of each download.
+        public Dictionary<string, Queue<int>> Cuts { get; } = [];
+        public List<(string Host, long From)> Starts { get; } = [];
         public string Manifest { get; set; } = "";
         public Action? OnDownload { get; set; }
 
-        public void Reset() { Delays.Clear(); Failing.Clear(); WrongSize.Clear(); Corrupt.Clear(); Downloads.Clear(); OnDownload = null; lock (Hosts) Hosts.Clear(); }
+        public void Reset()
+        {
+            Delays.Clear(); Failing.Clear(); WrongSize.Clear(); Corrupt.Clear(); Downloads.Clear(); Cuts.Clear(); Starts.Clear(); OnDownload = null;
+            lock (Hosts) Hosts.Clear();
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -95,17 +114,25 @@ internal static class DownloadRouteTests
             if (host != "github.test" && uri.PathAndQuery.TrimStart('/') != Direct.AbsoluteUri) return new HttpResponseMessage(HttpStatusCode.NotFound);
             var body = Corrupt.Contains(host) ? [.. file.Take(file.Length - 1), (byte)(file[^1] ^ 0xFF)] : file;
             var total = WrongSize.Contains(host) ? file.Length + 1 : file.Length;
-            if (request.Headers.Range?.Ranges.SingleOrDefault() is { } range)
+            var range = request.Headers.Range?.Ranges.SingleOrDefault();
+            // A probe asks for the first bytes; a download asks for the whole file, or the rest from where an earlier one stopped.
+            if (range?.To is { } last)
             {
-                var end = (int)Math.Min(range.To ?? total - 1, body.Length - 1);
+                var end = (int)Math.Min(last, body.Length - 1);
                 var content = new ByteArrayContent(body, 0, end + 1);
                 content.Headers.ContentRange = new ContentRangeHeaderValue(0, end, total);
                 return new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content };
             }
-            Downloads.Add(host);
+            long from = range?.From ?? 0;
+            Downloads.Add(host); Starts.Add((host, from));
             OnDownload?.Invoke();
             cancellationToken.ThrowIfCancellationRequested();
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
+            int? limit = Cuts.TryGetValue(host, out var cuts) && cuts.TryDequeue(out var cut) ? cut : null;
+            var download = new StreamContent(new InstallerUpdateTests.BreakingStream(body, from, limit));
+            download.Headers.ContentLength = body.Length - from;
+            if (from == 0) return new HttpResponseMessage(HttpStatusCode.OK) { Content = download };
+            download.Headers.ContentRange = new ContentRangeHeaderValue(from, body.Length - 1, total);
+            return new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = download };
         }
     }
 }

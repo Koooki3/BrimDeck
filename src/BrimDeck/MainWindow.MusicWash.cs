@@ -203,12 +203,13 @@ public partial class MainWindow
             fadeOut.FillBehavior = FillBehavior.Stop;
             fadeOut.Completed += (_, _) =>
             {
-                if (gen != _musicWashGeneration || !MusicWashWanted) return;
-                double nextTarget = MusicWashTargetOpacity(MusicWashMode);
-                if (nextTarget <= 0) return;
+                // A later sync has set the opacity already. The fade stops into the opacity it started from, so a backdrop
+                // no longer wanted is set to 0 here rather than left to come back with the old glow.
+                if (gen != _musicWashGeneration) return;
+                double nextTarget = MusicWashWanted ? MusicWashTargetOpacity(MusicWashMode) : 0;
                 Soft.Glide(_musicWash, UIElement.OpacityProperty, 0, false);
                 WarmMusicWash();
-                Soft.Glide(_musicWash, UIElement.OpacityProperty, nextTarget, Animates, Soft.Short, .02);
+                if (nextTarget > 0) Soft.Glide(_musicWash, UIElement.OpacityProperty, nextTarget, Animates, Soft.Short, .02);
             };
             _musicWash.BeginAnimation(UIElement.OpacityProperty, fadeOut);
             return;

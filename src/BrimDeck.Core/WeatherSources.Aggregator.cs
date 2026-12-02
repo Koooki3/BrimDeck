@@ -114,8 +114,10 @@ public static class WeatherAggregator
         if (requested == WeatherSettings.AutoSource && sourceId == XiaomiSource.Id && answered == false)
         {
             WeatherRoute.Pause(city);
-            (part, sources, _) = await ReadAsync(WeatherRoute.OpenMeteo);
+            sourceId = WeatherRoute.OpenMeteo;
+            (part, sources, _) = await ReadAsync(sourceId);
         }
+        if (need.Contains(WeatherDomain.Current)) RecordObserved(city, settings, sourceId, part);
         return (part, sources);
 
         // answered：交给小米的域有没有取到（没有交给小米时为 null）。
@@ -346,11 +348,19 @@ public static class WeatherAggregator
         }
         // 字典合并后顺序不保证有序（本地历史与预报源交错插入），先按整点键排好序再找锚点，窗口切片才可靠。
         var anchor = DateTimeOffset.UtcNow;
+        string nowKey = HourKey(anchor.ToOffset(ClockOffset(zone, city, anchor)));
+        // 当前小时：和风与小米的逐小时从下一整点开始，本机也没有记下这个小时的预报时，用同一来源一小时内的实况补上，
+        // 不改用其他来源。实况与逐小时来自不同来源时不补。
+        if ((!hours.TryGetValue(nowKey, out var thisHour) || !thisHour.HasData())
+            && owners.GetValueOrDefault(WeatherDomain.Current) is { } currentOwner && owners.GetValueOrDefault(WeatherDomain.Hourly) is { } hourlyOwner
+            && currentOwner.Info.Id == hourlyOwner.Info.Id && current.ObservedAt is { } observed && (anchor - observed).Duration() <= TimeSpan.FromHours(1)
+            && FromCurrent(nowKey, current) is { } observedHour && observedHour.HasData())
+            hours[nowKey] = observedHour;
         if (air is not null && air.HourAqi.Count > 0)
             foreach (var hour in hours.Values)
                 if (air.HourAqi.TryGetValue(hour.Time, out var aqi)) hour.Aqi = aqi;
         if (recordHours && used.ContainsKey(WeatherDomain.Hourly))
-            WeatherHourHistory.Record(historyKey, hours.Values);
+            WeatherHourHistory.Record(historyKey, hours.Values, nowKey);
         // 至少 24 条（当前 + 23 小时）；来源给到更远时延长到 72 条，末尾没有数据的小时不留。
         var hourList = Enumerable.Range(0, 72).Select(offset =>
         {
@@ -496,6 +506,39 @@ public static class WeatherAggregator
     private static TimeSpan ClockOffset(string? zone, City city, DateTimeOffset? instant = null)
         => zone is not null && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var info)
             ? info.GetUtcOffset(instant ?? DateTimeOffset.UtcNow) : TimeSpan.FromHours(Geo.UtcOffsetHours(city, instant));
+    // 天气页面不显示时，后台照常读取实况（岛上的温度、提醒），不取逐小时。和风与小米的逐小时不含当前小时，
+    // 所以把这次读到的实况（同一来源、一小时内）记成当前小时，本机历史已有这个小时的数据时不替换。之后打开天气页面，
+    // 收起期间的小时用的仍是这家来源的数据。整点按城市当地时钟算，不另发请求。
+    private static void RecordObserved(City city, WeatherSettings settings, string sourceId, WeatherPart? part)
+    {
+        if (sourceId is not (HeFengSource.Id or XiaomiSource.Id) || part?.Current is not { ObservedAt: { } observed } current) return;
+        if (WeatherSources.Owner(WeatherDomain.Current, city, settings, sourceId)?.Info.Id != sourceId
+            || WeatherSources.Owner(WeatherDomain.Hourly, city, settings, sourceId)?.Info.Id != sourceId) return;
+        var now = DateTimeOffset.UtcNow;
+        if ((now - observed).Duration() > TimeSpan.FromHours(1)) return;
+        string hour = HourKey(now.ToOffset(ClockOffset(city.TimeZoneId ?? part.TimeZone, city, now)));
+        try { WeatherHourHistory.Fill(WeatherHourHistory.Key(city, sourceId), FromCurrent(hour, current), hour); }
+        catch { }
+    }
+
+    // 实况换成当前小时的一项：只搬两边都有的字段。
+    private static HourPoint FromCurrent(string time, CurrentPart current) => new()
+    {
+        Time = time,
+        Temperature = current.Temperature,
+        FeelsLike = current.FeelsLike,
+        Humidity = current.Humidity,
+        Code = current.Code,
+        PrecipMm = current.PrecipMm,
+        WindKmh = current.WindKmh,
+        WindGustKmh = current.WindGustKmh,
+        WindDirDeg = current.WindDirDeg,
+        PressureHpa = current.PressureHpa,
+        Uv = current.Uv,
+        DewPointC = current.DewPointC,
+        CloudPercent = current.CloudPercent,
+        VisibilityKm = current.VisibilityKm,
+    };
     // 整点键：与 HourPoint.Time 同一格式（yyyy-MM-ddTHH:mm，当地时钟），可直接做字符串比较。
     private static string HourKey(DateTimeOffset at)
         => new DateTimeOffset(at.Year, at.Month, at.Day, at.Hour, 0, 0, at.Offset).ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);

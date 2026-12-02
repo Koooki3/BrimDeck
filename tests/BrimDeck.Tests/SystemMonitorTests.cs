@@ -71,9 +71,13 @@ static class SystemMonitorTests
         check("Monitor memory without a total reads zero shares", new MemorySample(0, 0, 0, 0) is { UsedFraction: 0, CommitFraction: 0, FreeFraction: 0, Free: 0 });
         check("Monitor memory free is what is not in use, shown when chosen", new MemorySample(100, 70, 0, 0) is { Free: 30 } free
             && Math.Abs(free.FreeFraction - .3) < 1e-9 && Math.Abs(free.Shown(true) - .3) < 1e-9 && free.Shown(false) == .7);
-        var row = new StorageRow("C:", 400, 300, null, MemoryLevel.Normal, [], false);
-        check("Monitor drive entry shows its space in use or free", row.Shown(false) == 300 && row.Shown(true) == 100
-            && row.ShownFraction(false) == .75 && row.ShownFraction(true) == .25 && new StorageRow("C:", 0, 0, null, MemoryLevel.Normal, [], false).ShownFraction(true) == 0);
+        StorageRow Filled(double usedGb, DiskActivity? activity = null) =>
+            new("C:", activity, [new StorageDrive(0, "", [new StorageVolume("C:", "", 100UL << 30, (ulong)((100 - usedGb) * (1UL << 30)))])], false);
+        check("Monitor drive entry takes its level from the space in use, not the busy share", Filled(85).Level == MemoryLevel.Elevated
+            && Filled(95).Level == MemoryLevel.Critical && Filled(10, new DiskActivity(.99, 0, 0)).Level == MemoryLevel.Normal
+            && new StorageRow("C:", null, [], false).Level == MemoryLevel.Normal);
+        check("Monitor drive entry shows the share in use or free", Math.Abs(Filled(30).ShownFraction(false) - .3) < 1e-9 && Math.Abs(Filled(30).ShownFraction(true) - .7) < 1e-9
+            && new StorageRow("C:", null, [], false).ShownFraction(true) == 0);
         var core = new CoreSample(0, 0, CoreTier.Performance, 1, .5, 2000d, 4000);
         check("Monitor frequency fraction", core.FrequencyFraction == .5 && (core with { FrequencyMhz = Reading<double>.Unavailable("x") }).FrequencyFraction is null
             && (core with { MaxFrequencyMhz = 0 }).FrequencyFraction is null && (core with { FrequencyMhz = 9000d }).FrequencyFraction == 1);
@@ -264,11 +268,13 @@ static class SystemMonitorTests
             && MonitorFormat.CompactRate(512_000) == new MonitorFormat.Quantity("512", "K") && MonitorFormat.CompactRate(1_240_000) == new MonitorFormat.Quantity("1.24", "M")
             && MonitorFormat.CompactRate(120_000_000) == new MonitorFormat.Quantity("120", "M") && MonitorFormat.CompactRate(2_500_000_000) == new MonitorFormat.Quantity("2.50", "G")
             && MonitorFormat.CompactRate(12_340_000) == new MonitorFormat.Quantity("12.3", "M") && MonitorFormat.CompactRate(9_996_000) == new MonitorFormat.Quantity("10.0", "M")
-            && MonitorFormat.CompactRate(99_960_000) == new MonitorFormat.Quantity("100", "M") && MonitorFormat.CompactRate(0) == new MonitorFormat.Quantity("0.00", "K")
+            && MonitorFormat.CompactRate(99_960_000) == new MonitorFormat.Quantity("100", "M") && MonitorFormat.CompactRate(0) == new MonitorFormat.Quantity("0", "K")
+            && MonitorFormat.CompactRate(499) == new MonitorFormat.Quantity("0", "K") && MonitorFormat.CompactRate(510) == new MonitorFormat.Quantity("0.51", "K")
             && MonitorFormat.CompactRate(999_600).Unit == "M");
-        // The strip reserves room for "99.9M": every rate below a terabyte a second has three digits, a point below 100, and a letter.
+        // The strip reserves room for "99.9M": every rate below a terabyte a second has three digits, a point below 100, and a letter;
+        // below half a kilobyte it is "0K".
         bool three = true;
-        for (double rate = 1; rate < 999_000_000_000; rate *= 1.003)
+        for (double rate = 500; rate < 999_000_000_000; rate *= 1.003)
         {
             var q = MonitorFormat.CompactRate(rate);
             three &= q.Number.Count(char.IsAsciiDigit) == 3 && q.Number.Length == (q.Number.Contains('.') ? 4 : 3) && q.Unit.Length == 1;

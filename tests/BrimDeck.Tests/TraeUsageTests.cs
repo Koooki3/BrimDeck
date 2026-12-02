@@ -178,6 +178,50 @@ internal static class TraeUsageTests
         var walPlain = TraeUsage.DecryptBytes(TraeUsage.EncryptBytes(walSqlite), null);
         check("TRAE SQLCipher 4 marks a decrypted WAL-mode image as a rollback-journal database so SQLite can open it in memory",
             walPlain is not null && walPlain[18] == 1 && walPlain[19] == 1 && walPlain.AsSpan(20).SequenceEqual(walSqlite.AsSpan(20)));
+        var cipherFile = Path.Combine(root, "trae-cipher", "database.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(cipherFile)!);
+        File.WriteAllBytes(cipherFile, cipherDb);
+        using (var opened = TraeUsage.Database.Open(cipherFile))
+        {
+            var whole = new byte[fakeSqlite.Length];
+            var across = new byte[200];
+            var past = new byte[64];
+            Array.Fill(past, (byte)0xff);
+            check("TRAE SQLCipher 4 reads a database file in pieces that cross pages and stops at its end",
+                opened is { Length: 4096 * 2 }
+                && opened.Read(across, 4000) && across.AsSpan().SequenceEqual(fakeSqlite.AsSpan(4000, 200))
+                && opened.Read(whole, 0) && whole.SequenceEqual(fakeSqlite)
+                && opened.Read(past, 4096 * 2 - 32) && past.AsSpan(0, 32).SequenceEqual(fakeSqlite.AsSpan(4096 * 2 - 32)) && past.AsSpan(32).IndexOfAnyExcept((byte)0) < 0
+                && opened.Unchanged());
+        }
+        byte[] version;
+        using (var first = TraeUsage.Database.Open(cipherFile)) version = first!.Version;
+        File.WriteAllBytes(cipherFile, TraeUsage.EncryptBytes(fakeSqlite));
+        File.SetLastWriteTimeUtc(cipherFile, DateTime.UtcNow.AddMinutes(1));
+        using (var reopened = TraeUsage.Database.Open(cipherFile))
+            check("TRAE database version changes when the file is written again",
+                reopened is not null && !reopened.Version.AsSpan().SequenceEqual(version));
+
+        // The WAL: committed frames replace the database's pages, a frame after the last commit does not count, and the WAL is
+        // read from its file a frame at a time.
+        var newer = (byte[])fakeSqlite.Clone();
+        Encoding.UTF8.GetBytes("newer-trae-page-2").CopyTo(newer, 4096 + 64);
+        var newerCipher = TraeUsage.EncryptBytes(newer);
+        var unfinished = TraeUsage.EncryptBytes(fakeSqlite);
+        var walFrames = TraeWal([(1, newerCipher.AsSpan(0, 4096).ToArray(), 0), (2, newerCipher.AsSpan(4096, 4096).ToArray(), 2),
+            (2, unfinished.AsSpan(4096, 4096).ToArray(), 0)]);
+        check("TRAE WAL frames up to the last commit replace the database's pages",
+            TraeUsage.DecryptBytes(cipherDb, walFrames) is { } merged && merged.SequenceEqual(newer));
+        File.WriteAllBytes(cipherFile, cipherDb);
+        File.WriteAllBytes(cipherFile + "-wal", walFrames);
+        using (var withWal = TraeUsage.Database.Open(cipherFile))
+        {
+            var whole = new byte[newer.Length];
+            bool read = withWal is not null && withWal.Read(whole, 0) && whole.SequenceEqual(newer) && withWal.Unchanged();
+            using (var appended = new FileStream(cipherFile + "-wal", FileMode.Append)) appended.Write(new byte[24 + 4096]);
+            check("TRAE reads the WAL from its file and notices frames written after it was opened", read && !withWal!.Unchanged());
+        }
+        File.Delete(cipherFile + "-wal");
         cipherDb[500] ^= 0x01;
         check("TRAE SQLCipher 4 rejects corrupted ciphertext page via HMAC",
             TraeUsage.DecryptBytes(cipherDb, null) is null);
@@ -283,6 +327,40 @@ internal static class TraeUsageTests
         var enterprise = (await service.RefreshAsync(cnSettings)).Single(s => s.Id == ProviderId.TraeCn);
         check("A SaaS team/enterprise TRAE account reports not supported without sending a personal quota request",
             enterprise.StatusLabel == Loc.T("暂不支持", "Not supported") && requests.Count == 0);
+    }
+
+    // A WAL as SQLite writes one (big-endian checksums), of frames holding encrypted pages; commit is the database's page count
+    // on a frame that ends a transaction, 0 on the others.
+    private static byte[] TraeWal((int Page, byte[] Data, int Commit)[] frames)
+    {
+        static void Put(byte[] bytes, int at, uint value) { bytes[at] = (byte)(value >> 24); bytes[at + 1] = (byte)(value >> 16); bytes[at + 2] = (byte)(value >> 8); bytes[at + 3] = (byte)value; }
+        static uint Get(byte[] bytes, int at) => (uint)(bytes[at] << 24 | bytes[at + 1] << 16 | bytes[at + 2] << 8 | bytes[at + 3]);
+        static void Sum(byte[] bytes, int at, int length, ref uint s0, ref uint s1)
+        {
+            for (int i = at; i < at + length; i += 8) { s0 = unchecked(s0 + Get(bytes, i) + s1); s1 = unchecked(s1 + Get(bytes, i + 4) + s0); }
+        }
+        var wal = new byte[32 + frames.Length * (24 + 4096)];
+        Put(wal, 0, 0x377f0683);
+        Put(wal, 4, 3007000);
+        Put(wal, 8, 4096);
+        Put(wal, 16, 0x11111111);
+        Put(wal, 20, 0x22222222);
+        uint s0 = 0, s1 = 0;
+        Sum(wal, 0, 24, ref s0, ref s1);
+        Put(wal, 24, s0); Put(wal, 28, s1);
+        for (int i = 0; i < frames.Length; i++)
+        {
+            int at = 32 + i * (24 + 4096);
+            Put(wal, at, (uint)frames[i].Page);
+            Put(wal, at + 4, (uint)frames[i].Commit);
+            Put(wal, at + 8, 0x11111111);
+            Put(wal, at + 12, 0x22222222);
+            frames[i].Data.CopyTo(wal, at + 24);
+            Sum(wal, at, 8, ref s0, ref s1);
+            Sum(wal, at + 24, 4096, ref s0, ref s1);
+            Put(wal, at + 16, s0); Put(wal, at + 20, s1);
+        }
+        return wal;
     }
 
     private sealed class Site(Func<HttpRequestMessage, (HttpStatusCode Status, string Body)> answer) : HttpMessageHandler

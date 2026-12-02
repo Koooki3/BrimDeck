@@ -121,6 +121,27 @@ internal static class ConfiguredProviderTests
         now = now.AddSeconds(121); await providers.TestAsync(entry);
         check("A clock set back during a 429 response keeps both date and delta Retry-After intact",
             heldMidDate && midDeltaCalls > midDateCalls && heldMidDelta && handler.Calls.Count > midDeltaCalls);
+        // A date is measured against the site's own Date: a site clock eight hours ahead of this one still holds for three minutes.
+        TimeSpan siteAhead = TimeSpan.FromHours(8), dateIn = TimeSpan.FromSeconds(180);
+        handler.Respond = _ => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("{}"),
+            Headers = { Date = now + siteAhead, RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(now + siteAhead + dateIn) }
+        };
+        now = now.AddSeconds(181); await providers.TestAsync(entry);
+        int aheadCalls = handler.Calls.Count;
+        now = now.AddSeconds(60); await providers.TestAsync(entry);
+        bool heldAhead = handler.Calls.Count == aheadCalls;
+        now = now.AddSeconds(121); await providers.TestAsync(entry);
+        check("A Retry-After date is counted from the site's own Date, not from this clock", heldAhead && handler.Calls.Count > aheadCalls);
+        // A date more than a week away is taken for a mistake: the usual minute is waited instead.
+        siteAhead = TimeSpan.Zero; dateIn = TimeSpan.FromDays(30);
+        now = now.AddSeconds(181); await providers.TestAsync(entry);
+        int farCalls = handler.Calls.Count;
+        now = now.AddSeconds(30); await providers.TestAsync(entry);
+        bool heldFar = handler.Calls.Count == farCalls;
+        now = now.AddSeconds(31); await providers.TestAsync(entry);
+        check("A Retry-After date more than a week away holds requests for a minute only", heldFar && handler.Calls.Count > farCalls);
         now = setBack;
         now = now.AddSeconds(121);
         handler.Respond = request => request.RequestUri!.AbsolutePath.EndsWith("/status")

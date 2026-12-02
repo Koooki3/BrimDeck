@@ -95,7 +95,16 @@ public sealed partial class SettingsWindow
             list.Children.Add(words);
             Fade();
         }
-        bool Saved(Place place) { string name = place.ToCity().Name; return state.Cities.Any(city => string.Equals(city.Name, name, StringComparison.OrdinalIgnoreCase)); }
+        // A city of a province's list has China Weather's name until it is added ("哈尔滨"): it is the saved city of its number
+        // and name ("哈尔滨市 · 黑龙江省 · 中国").
+        bool Saved(Place place)
+        {
+            string name = place.ToCity().Name;
+            return state.Cities.Any(city => string.Equals(city.Name, name, StringComparison.OrdinalIgnoreCase)
+                || place is { Kind: PlaceKind.City, Latitude: null, Code.Length: 9 } && city.LocationId == place.Code && city.Name.StartsWith(place.Name, StringComparison.Ordinal));
+        }
+        // A province is not added: its cities are.
+        bool Addable(Place place) => place.Kind != PlaceKind.Province && !Saved(place);
         bool full = state.Cities.Count >= DeckSettings.MaxWeatherCities;
         string fullNote = Loc.T($"最多保存 {DeckSettings.MaxWeatherCities} 个城市，请先删除一个。", $"At most {DeckSettings.MaxWeatherCities} cities can be saved. Remove one first.");
 
@@ -121,17 +130,17 @@ public sealed partial class SettingsWindow
                 list.Children.Add(grid);
             }
             // The first place that can be added is chosen from the start.
-            int first = choices.FindIndex(choice => !Saved(choice.Place));
+            int first = choices.FindIndex(choice => Addable(choice.Place));
             Choose(full ? -1 : first);
             results.ScrollToTop();
             Dispatcher.BeginInvoke(Fade, System.Windows.Threading.DispatcherPriority.Loaded);
         }
 
         // A place that answers the words: its name and the levels above it, and at the right what it is (abroad its country), or
-        // "已添加". The chosen one has "Enter" after that.
+        // "已添加". The chosen one has "Enter" after that. A province is shown but not chosen; its cities are under the line.
         FrameworkElement Row(Place place)
         {
-            bool saved = Saved(place);
+            bool saved = place.Kind != PlaceKind.Province && Saved(place);
             var grid = new Grid { Height = AddCityRow };
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -144,7 +153,7 @@ public sealed partial class SettingsWindow
             var enter = EnterKey();
             enter.Margin = new Thickness(10, 0, 0, 0); enter.Visibility = Visibility.Collapsed;
             Grid.SetColumn(enter, 2); grid.Children.Add(enter);
-            var face = Face(grid, place, saved, new Thickness(8, 0, 8, 0));
+            var face = Face(grid, place, new Thickness(8, 0, 8, 0));
             AutomationProperties.SetName(face, (saved ? Loc.T("已添加 ", "Added ") : "") + place.Name + (place.AboveLine.Length > 0 ? "，" + place.AboveLine : ""));
             choices.Add((place, on => enter.Visibility = on ? Visibility.Visible : Visibility.Collapsed, face));
             return face;
@@ -155,7 +164,7 @@ public sealed partial class SettingsWindow
         {
             bool saved = Saved(place);
             var words = TextLine(place.Name, 13, saved ? TextTertiary : TextPrimary); words.TextTrimming = TextTrimming.CharacterEllipsis;
-            var face = Face(new WeatherInkText(words) { Height = AddCityCell }, place, saved, new Thickness(8, 0, 8, 0));
+            var face = Face(new WeatherInkText(words) { Height = AddCityCell }, place, new Thickness(8, 0, 8, 0));
             AutomationProperties.SetName(face, (saved ? Loc.T("已添加 ", "Added ") : "") + place.Name);
             if (saved) face.ToolTip = Loc.T("已添加", "Added");
             choices.Add((place, _ => { }, face));
@@ -163,10 +172,10 @@ public sealed partial class SettingsWindow
         }
 
         // The rounded fill under the pointer and under the chosen place; a click adds it.
-        Border Face(FrameworkElement content, Place place, bool saved, Thickness padding)
+        Border Face(FrameworkElement content, Place place, Thickness padding)
         {
             var face = new Border { Child = content, Padding = padding, CornerRadius = new CornerRadius(6), Background = Brushes.Transparent };
-            if (saved) return face;
+            if (!Addable(place)) return face;
             if (full) { face.Opacity = .5; face.ToolTip = fullNote; return face; }
             face.Cursor = Cursors.Hand;
             face.MouseEnter += (_, _) => Paint(face, true);
@@ -192,11 +201,12 @@ public sealed partial class SettingsWindow
 
         async Task Add(Place place)
         {
-            if (Saved(place) || state.Cities.Count >= DeckSettings.MaxWeatherCities) return;
+            if (!Addable(place) || state.Cities.Count >= DeckSettings.MaxWeatherCities) return;
             Place? ready = place;
             if (place.Latitude is null)
             {
-                // A town whose county was not among the places found: its county's position and city come first.
+                // A city of a province, or a town whose county was not among the places found: its position (and a town's
+                // county and city) come first.
                 Searching(true);
                 try { ready = await PlaceFinder.Shared.ResolveAsync(place, stop); }
                 catch (OperationCanceledException) { return; }
@@ -230,7 +240,7 @@ public sealed partial class SettingsWindow
                 int step = Step(next, e.Key == Key.Down);
                 if (step == next || step < 0 || step >= choices.Count) return;
                 next = step;
-                if (!Saved(choices[next].Place)) break;
+                if (Addable(choices[next].Place)) break;
             }
             if (next != chosen) Choose(next);
         };
@@ -282,6 +292,7 @@ public sealed partial class SettingsWindow
         PlaceKind.Street => Loc.T("街道", "Subdistrict"),
         PlaceKind.Town => Loc.T("乡镇", "Town"),
         PlaceKind.Village => Loc.T("村", "Village"),
+        PlaceKind.Province => place.Name.EndsWith("自治区", StringComparison.Ordinal) ? Loc.T("自治区", "Region") : Loc.T("省", "Province"),
         _ => place.Country
     };
 

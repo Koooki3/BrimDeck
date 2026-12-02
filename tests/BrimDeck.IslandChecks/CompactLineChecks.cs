@@ -1,28 +1,35 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BrimDeck;
 using BrimDeck.Core;
+using BrimDeck.Core.Agenda;
 
-// The collapsed row's one line (CompactLine), measured on the row's own parts drawn offscreen at 100 to 300 % and at several
-// heights of the row: the system readings, the devices' batteries, a quota ring, the notices' icons with their number, the file
-// count, the title, the clock and the equalizer at rest. Each part is put in the row as the window puts it (CompactLine.Top) and
-// rendered alone; its ink is split into the marks and words it shows (runs of columns with ink), and each one's rows are read.
-//   - Every figure, whatever draws it (a drawn text, a text block, the marquee), ends on one row: the row's baseline.
-//   - The figures' middle and every ring's and mark's middle lie within half a device pixel of the row's midline.
+// The collapsed row's one line (CompactLine, CompactText), checked on the row's own parts drawn offscreen at 100 to 300 % and at
+// several heights of the row: the system readings, the devices' batteries, the quota rings, the notices and the agents with their
+// words, the file count, the title, the weather, the equalizer and every clock: each style, 24 and 12 hours, with and without
+// seconds, and each place and kind of date. Each part is put in the row as the window puts it (CompactLine.Top) and rendered.
+//   - Every piece of text is drawn through CompactText (or says what it drew, as the clock does): a text block in a part fails.
+//   - The text of each part is centred on the row's midline: the middle of its pieces' inks, from the top of the highest to the
+//     foot of the lowest, so that a piece alone stands on the midline and pieces stacked (the date over the time, a share over a
+//     temperature) stand about it together.
+//   - Every piece drawn as text, drawn again alone in its font, size and kind at the very place it was drawn, has the middle of its
+//     ink within a tenth of a device pixel of its line, as the screen draws it at that fraction of a pixel. A piece filled as its
+//     outline lies where its outline is put, which the first check sees; its pixels are not measured, as a thin stroke's faint edge
+//     row cannot say how much of the row the stroke covers to a tenth of a pixel.
+//   - A mark set in CompactMark has the middle of its box on the row's midline.
+//   - The pixel clock, whose blocks keep to whole device pixels, may stand half a pixel off: an odd number of rows cannot be
+//     centred on a line on a pixel's edge (Excepted).
 // Nothing is shown and no settings are read. With a folder given, each row is also saved enlarged with the midline drawn in.
 //   dotnet run -c Release --project tests/BrimDeck.IslandChecks -- line [folder]
 internal static class CompactLineChecks
 {
-    private sealed record Ink(string Name, double Top, double Bottom, bool Figure, bool Mark)
-    {
-        public double Centre => (Top + Bottom) / 2;
-    }
-    // How far a figure's or a mark's middle may lie from the midline, in device pixels: half a pixel where its ink is an odd
-    // number of pixels tall, and as much again for a first or last row that is half covered and may or may not count.
-    private const double Allowed = 1.01;
+    // How far a middle may lie from its line, in device pixels (CompactText.Tolerance), and how far a line from the midline.
+    private const double Allowed = CompactText.Tolerance, Placed = .01;
 
     public static int Run(string? folder)
     {
@@ -32,133 +39,266 @@ internal static class CompactLineChecks
         app.MainWindow = main;
         Motion.Enabled = false;
         if (folder is not null) Directory.CreateDirectory(folder);
-        int failures = 0;
-        double worstMark = 0, worstFigure = 0;
-        string worstMarkAt = "", worstFigureAt = "";
-        foreach (double dpi in new[] { 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3 })
-            foreach (double scale in new[] { 1, .875, 1.125, 1.25, 1.5 })
-            {
-                // The rings and the letters in them read the scale from the main window.
-                VisualTreeHelper.SetRootDpi(main, new DpiScale(dpi, dpi));
-                var layout = CompactMusicLayout.Calculate(2000, scale, true, 1, true, 0, 0, true, ring: QuotaRing.Single);
-                double row = layout.RowHeight, middle = CompactLine.Middle(row, dpi) * dpi;
-                var inks = new List<Ink>();
-                var pictures = new List<(byte[] Pixels, int Width, int Height)>();
-                foreach (var (name, part, figures, marks) in Parts(scale, dpi, layout))
+        var failures = new List<string>();
+        int pieces = 0, parts = 0;
+        double worst = 0, exceptedWorst = 0;
+        string worstAt = "", exceptedAt = "";
+        var drawn = new List<CompactText.Piece>();
+        CompactText.Drawn = drawn.Add;
+        try
+        {
+            // In Chinese and in English: the date's words, the drive's tags and the planner's words are the language's own.
+            foreach (string language in new[] { Loc.Chinese, Loc.English })
+            foreach (double dpi in new[] { 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3 })
+                foreach (double scale in new[] { 1, .875, 1.125, 1.25, 1.5 })
                 {
-                    var (pixels, width, height) = Render(part, row, dpi);
-                    pictures.Add((pixels, width, height));
-                    var runs = Runs(pixels, width, height, (int)Math.Floor(2.6 * dpi * scale));
-                    for (int i = 0; i < runs.Count; i++)
+                    Loc.Use(language);
+                    // The rings and the letters in them read the scale from the main window.
+                    VisualTreeHelper.SetRootDpi(main, new DpiScale(dpi, dpi));
+                    var layout = CompactMusicLayout.Calculate(2000, scale, true, 1, true, 0, 0, true, ring: QuotaRing.Single);
+                    double row = layout.RowHeight, midline = CompactLine.Middle(row, dpi);
+                    string at = $"{language} {dpi * 100:0}% x{scale} (row {row * dpi:0.##} px)";
+                    var pictures = new List<(byte[] Pixels, int Width, int Height)>();
+                    foreach (var (name, part) in Parts(scale, dpi, layout))
                     {
-                        bool figure = figures.Contains(i) || figures.Contains(i - runs.Count), mark = marks.Contains(i) || marks.Contains(i - runs.Count);
-                        inks.Add(new Ink($"{name}[{i}]", runs[i].Top, runs[i].Bottom, figure, mark));
+                        parts++;
+                        drawn.Clear();
+                        var (host, pixels, width, height) = Render(part, row, dpi);
+                        if (folder is not null && scale == 1 && language == Loc.Chinese) pictures.Add((pixels, width, height));
+                        void Fail(string what) => failures.Add($"{at} {name}: {what}");
+                        // Text drawn past CompactText.
+                        foreach (var element in Tree(part))
+                            if (element is TextBlock or TextBoxBase or AccessText or Glyphs or Label)
+                                Fail($"{element.GetType().Name} \"{Said(element)}\" is not drawn through CompactText");
+                        // The marks in CompactMark: the middle of the box on the midline.
+                        foreach (var mark in Tree(part).OfType<CompactMark>())
+                            if (mark.Child is FrameworkElement child)
+                            {
+                                double middle = child.TransformToAncestor(host).Transform(new Point(0, child.ActualHeight / 2)).Y;
+                                if (Math.Abs(middle - midline) * dpi > Placed) Fail($"a mark's middle lies {(middle - midline) * dpi:+0.00;-0.00} px off the midline");
+                            }
+                        var seen = drawn.Where(piece => piece.Text.Trim().Length > 0).Select(piece => (Piece: piece, Middle: Absolute(piece, host))).ToList();
+                        if (seen.Count == 0 && Texted(name)) Fail("drew no text through CompactText");
+                        pieces += seen.Count;
+                        // The lines: alone on the midline, or stacked about it together.
+                        foreach (var group in seen.GroupBy(item => item.Piece.Owner))
+                        {
+                            double top = group.Min(item => item.Middle - item.Piece.Ink / 2), bottom = group.Max(item => item.Middle + item.Piece.Ink / 2);
+                            double centre = (top + bottom) / 2;
+                            if (Math.Abs(centre - midline) * dpi > Placed)
+                                Fail($"\"{string.Join(" / ", group.Select(item => item.Piece.Text).Distinct())}\" stands {(centre - midline) * dpi:+0.00;-0.00} px off the midline");
+                        }
+                        // The ink of what is drawn as text: each piece drawn again alone, at the same place. The pixel clock's blocks by
+                        // their ink in the part.
+                        foreach (var (piece, middle) in seen)
+                        {
+                            double off = piece.Face is { } face && !piece.Outline ? Reference(face, piece.Size, piece.Kind, piece.Text, middle, dpi)
+                                : Excepted(name) && piece.Face is null ? Own(pixels, width, height, piece, host, middle, dpi) : double.NaN;
+                            if (double.IsNaN(off)) continue;
+                            if (Excepted(name))
+                            {
+                                if (Math.Abs(off) > exceptedWorst) { exceptedWorst = Math.Abs(off); exceptedAt = $"{at} {name} \"{piece.Text}\": {off:+0.00;-0.00} px"; }
+                                // Whole blocks of whole pixels: an odd number of rows stands half a pixel off a line on a pixel's edge, no more.
+                                if (Math.Abs(off) > .5 + Placed) Fail($"\"{piece.Text}\" (pixel blocks) has its ink's middle {off:+0.00;-0.00} px off its line, more than half a pixel");
+                                continue;
+                            }
+                            if (Math.Abs(off) > worst) { worst = Math.Abs(off); worstAt = $"{at} {name} \"{piece.Text}\": {off:+0.00;-0.00} px"; }
+                            if (Math.Abs(off) > Allowed) Fail($"\"{piece.Text}\" ({piece.Kind}) has its ink's middle {off:+0.00;-0.00} px off its line");
+                        }
                     }
-                    if (runs.Count == 0) { failures++; Console.WriteLine($"FAIL {dpi * 100:0}% x{scale}: {name} drew nothing"); }
+                    if (folder is not null && scale == 1 && language == Loc.Chinese) Save(pictures, (int)Math.Round(midline * dpi), Path.Combine(folder, $"line-{dpi * 100:0}.png"));
                 }
-                string at = $"{dpi * 100:0}% x{scale} (row {row * dpi:0.##} px, midline {middle:0})";
-                var figureInks = inks.Where(ink => ink.Figure).ToList();
-                var bottoms = figureInks.Select(ink => ink.Bottom).Distinct().ToList();
-                if (bottoms.Count > 1)
-                {
-                    failures++;
-                    Console.WriteLine($"FAIL {at}: the figures end on different rows: " + string.Join(", ", figureInks.Select(ink => $"{ink.Name} {ink.Bottom:0}")));
-                }
-                // The dial's circle and the device's ring, both sixteen DIPs at the row's scale, start on the same row.
-                // Where the circle is an odd number of pixels across, its first row is half covered and may or may not count.
-                double dialTop = inks.First(ink => ink.Name == "memory[0]").Top, ringTop = inks.First(ink => ink.Name == "device[0]").Top, across = CompactMusicLayout.Whole(16 * scale) * dpi;
-                bool whole = Math.Abs(across - Math.Round(across)) < 1e-6 && (int)Math.Round(across) % 2 == 0;
-                if (Math.Abs(dialTop - ringTop) > (whole ? 0 : 1))
-                {
-                    failures++;
-                    Console.WriteLine($"FAIL {at}: the dial starts on row {inks.First(ink => ink.Name == "memory[0]").Top:0}, the device's ring on row {inks.First(ink => ink.Name == "device[0]").Top:0}");
-                }
-                foreach (var ink in inks)
-                {
-                    double off = ink.Centre - middle;
-                    if (ink.Figure && Math.Abs(off) > worstFigure) { worstFigure = Math.Abs(off); worstFigureAt = $"{ink.Name} at {at}: {off:+0.0;-0.0}"; }
-                    if (ink.Mark && Math.Abs(off) > worstMark) { worstMark = Math.Abs(off); worstMarkAt = $"{ink.Name} at {at}: {off:+0.0;-0.0}"; }
-                    if ((ink.Figure || ink.Mark) && Math.Abs(off) > Allowed)
-                    {
-                        failures++;
-                        Console.WriteLine($"FAIL {at}: {ink.Name} rows {ink.Top:0}..{ink.Bottom - 1:0} lie {off:+0.0;-0.0} px off the midline");
-                    }
-                }
-                if (dpi is 1 or 1.5 && scale == 1 || folder is not null && scale == 1)
-                    Console.WriteLine($"{at}: " + string.Join("  ", inks.Where(ink => ink.Figure || ink.Mark).Select(ink => $"{ink.Name} {ink.Top:0}..{ink.Bottom - 1:0} ({ink.Centre - middle:+0.0;-0.0})")));
-                if (folder is not null) Save(pictures, (int)Math.Round(middle), Path.Combine(folder, $"line-{dpi * 100:0}-x{scale}.png"));
-            }
-        Console.WriteLine($"worst figure: {worstFigureAt}");
-        Console.WriteLine($"worst mark: {worstMarkAt}");
-        Console.WriteLine(failures == 0 ? "PASS: at 100 to 300 % and five heights, every figure of the collapsed row ends on one row, the dial starts level with the rings, and the figures, rings and marks lie within a device pixel of the row's midline"
-            : $"{failures} collapsed row line checks failed");
-        main.Close();
-        return failures == 0 ? 0 : 1;
+        }
+        finally { CompactText.Drawn = null; Loc.Use(Loc.Chinese); main.Close(); }
+        foreach (var failure in failures.Take(Environment.GetEnvironmentVariable("BRIMDECK_LINE_ALL") is null ? 60 : int.MaxValue)) Console.WriteLine("FAIL " + failure);
+        if (failures.Count > 60) Console.WriteLine($"... and {failures.Count - 60} more");
+        Console.WriteLine($"{parts} parts, {pieces} pieces of text measured; worst ink drawn as text: {worstAt}");
+        Console.WriteLine($"the pixel clock (half a pixel allowed): its blocks up to {exceptedWorst:0.00} px off the line, {exceptedAt}");
+        Console.WriteLine(failures.Count == 0
+            ? "PASS: at 100 to 300 % and five heights, every piece of the collapsed row's text is drawn through CompactText, stands on the midline (or two about it), and has its ink within a tenth of a pixel of its line"
+            : $"{failures.Count} collapsed row line checks failed");
+        return failures.Count == 0 ? 0 : 1;
     }
 
-    // The row's parts, each with which of its runs of ink are figures (digits ending on the baseline) and which are marks centred
-    // on the midline; an index below zero counts from the last run.
-    private static IEnumerable<(string Name, FrameworkElement Part, int[] Figures, int[] Marks)> Parts(double scale, double dpi, CompactMusicLayout layout)
+    // The pixel clock draws its blocks on whole device pixels, seven blocks tall: an odd number of pixels tall where its block is,
+    // so its middle lies half a pixel off a midline between two pixels; centred exactly, every block's edges would be blurred.
+    private static bool Excepted(string name) => name.StartsWith("clock Pixel", StringComparison.Ordinal);
+    // The parts that show words: all but the marks alone (the planner's last level shows its marks with a dot).
+    private static bool Texted(string name) => name is not ("Columns" or "quota" or "equalizer") && !name.EndsWith("as a dial alone", StringComparison.Ordinal)
+        && !name.EndsWith($"level {AgendaStripView.Levels - 1}", StringComparison.Ordinal);
+
+    private static IEnumerable<FrameworkElement> Tree(DependencyObject root)
+    {
+        if (root is FrameworkElement element) yield return element;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var child in Tree(VisualTreeHelper.GetChild(root, i))) yield return child;
+    }
+    private static string Said(FrameworkElement element) => element switch { TextBlock text => text.Text, TextBox box => box.Text, _ => "" };
+
+    // A piece's line in the host's coordinates.
+    private static double Absolute(CompactText.Piece piece, Visual host)
+        => piece.Owner is Visual owner && owner.FindCommonVisualAncestor(host) is not null ? owner.TransformToAncestor(host).Transform(new Point(piece.Left, piece.Middle)).Y : piece.Middle;
+
+    // The middle of the ink of the piece's sample, drawn by CompactText alone at the same height (and the same fraction of a
+    // device pixel), less its line, in device pixels.
+    private static double Reference(Typeface face, double size, InkKind kind, string text, double middle, double dpi)
+    {
+        string sample = kind switch { InkKind.Wide => text.Trim(), InkKind.Digits => "0123456789", _ => "HEXZ" };
+        var keep = CompactText.Drawn;
+        CompactText.Drawn = null;
+        try
+        {
+            var visual = new DrawingVisual();
+            // At 4 DIPs from the left, as CompactText measures its samples: the pixels a slanted stroke's edge lights in a row depend on
+            // where across the pixels it falls, which moves the measured middle of an italic by a little more than a tenth of a pixel.
+            using (var dc = visual.RenderOpen()) CompactText.Draw(dc, visual, sample, face, size, Brushes.White, 4, middle, dpi);
+            int width = (int)Math.Ceiling((CompactText.Width(sample, face, size, dpi) + 8) * dpi), height = (int)Math.Ceiling((middle + 2 * size) * dpi);
+            var bitmap = new RenderTargetBitmap(width, height, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            var pixels = new byte[width * height * 4];
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            return Centre(pixels, width, height, 0, width - 1, 0, height - 1) - middle * dpi;
+        }
+        finally { CompactText.Drawn = keep; }
+    }
+
+    // The middle of the ink the part drew in the piece's columns, within a line's height of its line, less the line.
+    private static double Own(byte[] pixels, int width, int height, CompactText.Piece piece, Visual host, double middle, double dpi)
+    {
+        if (piece.Owner is not Visual owner) return double.NaN;
+        double left = owner.TransformToAncestor(host).Transform(new Point(piece.Left, 0)).X;
+        int from = Math.Max(0, (int)Math.Floor(left * dpi)), to = Math.Min(width - 1, (int)Math.Ceiling((left + piece.Width) * dpi));
+        // Half a pixel past its ink each way, and no further: a line stacked over or under it (the time under the date) begins a
+        // pixel or more away.
+        int top = Math.Max(0, (int)Math.Floor((middle - piece.Ink / 2) * dpi - .5)), bottom = Math.Min(height - 1, (int)Math.Ceiling((middle + piece.Ink / 2) * dpi + .5) - 1);
+        return Centre(pixels, width, height, from, to, top, bottom) - middle * dpi;
+    }
+
+    // The ink's middle in device pixels, each edge row counted for as much of it as is covered (its most opaque pixel).
+    private static double Centre(byte[] pixels, int width, int height, int fromX, int toX, int fromY, int toY)
+    {
+        var rows = new double[height];
+        for (int y = fromY; y <= toY; y++)
+            for (int x = fromX; x <= toX; x++) rows[y] = Math.Max(rows[y], pixels[(y * width + x) * 4 + 3] / 255.0);
+        int first = Array.FindIndex(rows, v => v > .02), last = Array.FindLastIndex(rows, v => v > .02);
+        return first < 0 ? double.NaN : (first + 1 - rows[first] + last + rows[last]) / 2;
+    }
+
+    // The row's parts.
+    private static IEnumerable<(string Name, FrameworkElement Part)> Parts(double scale, double dpi, CompactMusicLayout layout)
     {
         var look = PanelTheme.Main;
         var settings = new DeckSettings();
         var colors = MonitorThemeColors.Strip(settings, look);
-        // The cores at full load, so the columns show their whole height.
+        // Every reading the strip shows, with figures in each: the cores at full load, so the columns show their whole height; a
+        // temperature for the processor, the graphics and the drive; the power, the battery, the frame rate and the traffic's totals.
         var core = new CoreSample(0, 0, CoreTier.Performance, 1, 1, 2000d, 4000);
-        var snapshot = new MonitorSnapshot(DateTimeOffset.Now, 2, new CpuSample([core, core with { Id = 1 }], 3000d), new MemorySample(100, 81, 10, 100),
-            new NetworkSample(118_000, 181_000), new GpuSample(.5, 0UL), Reading<ProcessList>.Unavailable("check"));
-        MonitorStrip Strip(CompactMonitorItems item)
+        var drive = new StorageDrive(0, "check", [new StorageVolume(CompactSources.Default[0], "", 1_000_000_000_000, 380_000_000_000)])
         {
-            var strip = new MonitorStrip([new CompactReading { Item = item }], colors, scale, false, new StripPresence(), dpi);
+            SolidState = true, Temperature = new DiskTemperature("check", 41), Activity = new DiskActivity(.23, 12_400_000, 3_100_000)
+        };
+        var snapshot = new MonitorSnapshot(DateTimeOffset.Now, 2, new CpuSample([core, core with { Id = 1 }], 3000d) { Temperature = 63 }, new MemorySample(100, 81, 10, 100),
+            new NetworkSample(118_000, 181_000) { DownTotalBytes = 3.4e9, UpTotalBytes = 2.1e8 }, new GpuSample(.5, 4_000_000_000UL) { Temperature = 58, DedicatedTotal = 8_000_000_000 },
+            Reading<ProcessList>.Unavailable("check"))
+        {
+            Storage = [drive],
+            Power = new PowerSample(42.5, PowerOrigin.Measured, PowerSource.Battery, []),
+            Battery = new BatterySample(.76, BatteryState.Charging, 1),
+            Frames = new FrameSample(144, "check")
+        };
+        MonitorStrip Strip(CompactReading reading)
+        {
+            var strip = new MonitorStrip([reading], colors, scale, false, new StripPresence(), dpi);
             strip.Update(snapshot, false, 30);
             strip.Width = strip.PreferredWidth;
             return strip;
         }
-        // A dial and its figure; an arrow and its figure; the core columns. The dial is open at the bottom, so its ink is not centred:
-        // its top is compared with the device's ring, a whole circle of the same size (Run).
-        yield return ("memory", Strip(CompactMonitorItems.Memory), [-1], []);
-        yield return ("download", Strip(CompactMonitorItems.Download), [-1], [0]);
-        yield return ("upload", Strip(CompactMonitorItems.Upload), [-1], [0]);
-        yield return ("columns", Strip(CompactMonitorItems.Columns), [], [0]);
-        // A device's ring and its figure.
+        foreach (var item in Enum.GetValues<CompactMonitorItems>())
+        {
+            if (item is CompactMonitorItems.None or CompactMonitorItems.All or CompactMonitorItems.Temperature or CompactMonitorItems.Battery) continue;
+            yield return ($"{item}", Strip(new CompactReading { Item = item }));
+            if (!CompactFigures.Has(item)) continue;
+            var every = CompactFigures.Offered(item).ToList();
+            yield return ($"{item} with every figure", Strip(new CompactReading { Item = item, Figures = every }));
+            yield return ($"{item} with every figure in line", Strip(new CompactReading { Item = item, Figures = every, FiguresInLine = true }));
+            if (item != CompactMonitorItems.Storage) yield return ($"{item} as a dial alone", Strip(new CompactReading { Item = item, ShowValue = false }));
+        }
         var devices = new DeviceStrip(new StripDevices([new StripDevice("Mouse", DeviceKind.Mouse, 81, false, MemoryLevel.Normal, "#FFFFFF", "#FFFFFF")], true), scale);
         devices.Width = devices.PreferredWidth;
-        yield return ("device", devices, [-1], [0]);
-        // A quota ring, without a letter.
-        var rings = new QuotaCarousel([(new double?[] { 60 }, "#E08A4A", "check", "", false)], layout.RingSize, layout.RingThickness, layout.RingScale, layout.RingGap, 1, 0, animate: false, rowHeight: layout.RowHeight);
-        yield return ("quota", rings, [], [0]);
-        // The notices' icon and their number; the file count.
+        yield return ("device", devices);
+        yield return ("quota", new QuotaCarousel([(new double?[] { 60 }, "#E08A4A", "check", "", false)], layout.RingSize, layout.RingThickness, layout.RingScale, layout.RingGap, 1, 0, animate: false, rowHeight: layout.RowHeight));
+        // The notices' icon and their number; an agent's words in Chinese; the file count.
         double s = CompactMusicLayout.SafeScale(scale);
-        var icon = CompactStacks.Icon(null, CompactStacks.Diameter(s), s, look, "Q", Colors.Orange);
-        var number = CompactStacks.Words("18", s, look.Primary);
-        yield return ("notices", CompactStacks.Row(CompactStacks.Stack([(icon, 0.0)], s), number, s, dpi), [-1], [0]);
-        yield return ("files", CompactStacks.Tray(18, scale, dpi, look), [-1], [0]);
-        // The title, set on the row's baseline as the window sets it.
-        var title = new MusicMarquee { Text = "18 81", Width = 60 * scale, Height = layout.TextHeight, FontSize = layout.TextFont, Baseline = CompactLine.Baseline(layout.TextHeight, layout.TextFont, dpi) };
-        yield return ("title", title, [0, 1], []);
-        // The quota notice's words, a text block with a line height of its own, placed by its baseline in the row.
-        var words = UI.Fixed("81", layout.TextFont, Math.Max(1, CompactMusicLayout.Whole(16 * scale)), look.Primary, FontWeights.SemiBold);
-        words.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var notice = new Canvas { Width = 40 * scale, Height = layout.RowHeight };
-        words.UseLayoutRounding = false; Canvas.SetTop(words, CompactLine.Baseline(layout.RowHeight, layout.TextFont, dpi) - words.BaselineOffset);
-        notice.Children.Add(words);
-        yield return ("notice", notice, [0], []);
-        // The clock and the equalizer at rest.
-        var clock = new ClockFace(ClockStyle.Minimal, true, false, [Colors.White], new DateTime(2026, 1, 1, 18, 11, 0), scale, look);
-        clock.Width = clock.ReservedWidth;
-        yield return ("clock", clock, [], [0, 1, 2]);
-        yield return ("equalizer", new MusicEqualizer { Bars = 4, Width = layout.EqualizerSize, Height = layout.EqualizerHeight, BarWidth = layout.EqualizerBar, OnRowLine = true }, [], [0]);
+        FrameworkElement Stack() => CompactStacks.Stack([(CompactStacks.Icon(null, CompactStacks.Diameter(s), s, look, "Q", Colors.Orange), 0.0)], s);
+        yield return ("notices", CompactStacks.Row(Stack(), CompactStacks.Words("18", s, look.Primary), s, dpi));
+        yield return ("agents", CompactStacks.Row(Stack(), CompactStacks.Words("3 个运行中", s, look.Secondary).Add("  18", CompactMusicLayout.Half(11.5 * s), look.Primary, FontWeights.SemiBold), s, dpi));
+        yield return ("files", CompactStacks.Tray(18, scale, dpi, look));
+        // The title, in Chinese, Latin letters and figures.
+        yield return ("title", new MusicMarquee { Text = "晴天 Jay 2003", Width = 120 * scale, Height = layout.TextHeight, FontSize = layout.TextFont, Middle = CompactLine.Middle(layout.TextHeight, dpi) });
+        // A lyric being sung (its sweep's brushes on its characters): fitting, and too long with fading ends, whose sung part
+        // takes the fading brush and the rest the sweep's.
+        LyricWord[] words = [new(0, 3), new(1, 4), new(2, 5)];
+        foreach (var (name, width, fade) in new[] { ("lyric", 160.0, false), ("lyric fading", 60.0, true) })
+        {
+            var lyric = new MusicMarquee { Text = "晴天 Jay 2003", Width = width * scale, Height = layout.TextHeight, FontSize = layout.TextFont, Middle = CompactLine.Middle(layout.TextHeight, dpi), InkFade = fade };
+            lyric.Karaoke(words, new LyricSweep(4.5, 4, 0));
+            yield return (name, lyric);
+        }
+        yield return ("equalizer", new MusicEqualizer { Bars = 4, Width = layout.EqualizerSize, Height = layout.EqualizerHeight, BarWidth = layout.EqualizerBar, OnRowLine = true });
+        // The planner: an event soon, the to-dos and a note, each form, at each level of shortening.
+        var now = new DateTime(2026, 11, 22, 16, 10, 0);
+        var parcel = new AgendaEvent { Id = "check", Title = "取快递 Parcel 2", Start = now.AddMinutes(20), End = now.AddMinutes(50) };
+        var content = new AgendaStripContent(new AgendaStripEvent(parcel, AgendaStripState.Soon, 0), new AgendaStripTodos(3, 0, "交房租 Rent", 0), "周报发给老陈 Report");
+        AgendaStripKind[] kinds = [AgendaStripKind.Event, AgendaStripKind.Todo, AgendaStripKind.Note];
+        foreach (var eventForm in Enum.GetValues<AgendaStripEventForm>())
+            foreach (var todoForm in Enum.GetValues<AgendaStripTodoForm>())
+                for (int level = 0; level < AgendaStripView.Levels; level++)
+                {
+                    var agenda = AgendaStripView.Row(content, kinds, now, eventForm, todoForm, level, 160 * scale, scale, dpi, look).Element;
+                    agenda.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    agenda.Width = Math.Ceiling(agenda.DesiredSize.Width);
+                    yield return ($"agenda {eventForm} {todoForm} level {level}", agenda);
+                }
+        // The weather: the temperature; with the place and the condition.
+        FrameworkElement Weather(WeatherSettings weather)
+        {
+            var badge = CompactWeatherBadge.Build("Southampton", 13, 12, 61, true, weather, scale, look.Primary, look.Secondary, new WeatherInks(look));
+            badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            badge.Width = Math.Ceiling(badge.DesiredSize.Width); badge.Height = badge.DesiredSize.Height;
+            return badge;
+        }
+        yield return ("weather", Weather(new WeatherSettings()));
+        yield return ("weather with place and condition", Weather(new WeatherSettings { CompactCity = true, CompactCondition = true }));
+        // Every clock style, 24 and 12 hours, with and without seconds; then each place of the date, in digits and in words.
+        var time = new DateTime(2026, 12, 2, 21, 44, 38);
+        ClockFace Clock(ClockStyle style, bool h24, bool seconds, ClockDate? date)
+        {
+            var clock = new ClockFace(style, h24, seconds, [Colors.White], time, scale, look, date) { Effect = null, Dpi = dpi };
+            clock.Width = clock.ReservedWidth;
+            return clock;
+        }
+        foreach (var style in Enum.GetValues<ClockStyle>())
+        {
+            foreach (bool h24 in new[] { true, false })
+                foreach (bool seconds in new[] { false, true })
+                    yield return ($"clock {style} {(h24 ? "24h" : "12h")}{(seconds ? " seconds" : "")}", Clock(style, h24, seconds, null));
+            foreach (var position in Enum.GetValues<ClockDatePosition>())
+                foreach (var format in Enum.GetValues<ClockDateFormat>())
+                    yield return ($"clock {style} date {position} {format}", Clock(style, true, false, new ClockDate(position, format, ClockWeekday.After)));
+        }
     }
 
     // The part in a row of its own, where the window puts it, as device pixels (BGRA).
-    private static (byte[] Pixels, int Width, int Height) Render(FrameworkElement part, double row, double dpi)
+    private static (Canvas Host, byte[] Pixels, int Width, int Height) Render(FrameworkElement part, double row, double dpi)
     {
-        double width = Math.Ceiling(double.IsFinite(part.Width) ? part.Width : 200) + 4;
+        part.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double partWidth = double.IsFinite(part.Width) ? part.Width : part.DesiredSize.Width, partHeight = double.IsFinite(part.Height) ? part.Height : part.DesiredSize.Height;
+        double width = Math.Ceiling(partWidth) + 4;
         // No layout rounding: outside a window an element rounds to the system's scale, not to the one rendered at. In the window
         // the parts' tops are whole device pixels (CompactLine.Top) and what stands inside them is kept off the rounding.
         var host = new Canvas { Width = width, Height = row, UseLayoutRounding = false };
         part.UseLayoutRounding = false;
-        Canvas.SetLeft(part, Math.Round(2 * dpi) / dpi); Canvas.SetTop(part, part is ClockFace ? CompactLine.TopOfCentred(row, part.Height, dpi) : CompactLine.Top(row, part.Height, dpi));
+        Canvas.SetLeft(part, Math.Round(2 * dpi) / dpi); Canvas.SetTop(part, CompactLine.Top(row, partHeight, dpi));
         host.Children.Add(part);
         VisualTreeHelper.SetRootDpi(host, new DpiScale(dpi, dpi));
         host.Measure(new Size(width, row)); host.Arrange(new Rect(0, 0, width, row)); host.UpdateLayout();
@@ -167,34 +307,10 @@ internal static class CompactLineChecks
         bitmap.Render(host);
         var pixels = new byte[w * h * 4];
         bitmap.CopyPixels(pixels, w * 4, 0);
-        return (pixels, w, h);
+        return (host, pixels, w, h);
     }
 
-    // The runs of columns with ink, columns no further apart than join joined into one, each with its first row and the row after
-    // its last. A row counts once a pixel in it is at least three eighths covered, so the faint edge of a curve does not.
-    private static List<(double Top, double Bottom)> Runs(byte[] pixels, int width, int height, int join)
-    {
-        const int Seen = 96;
-        var inked = new bool[width];
-        for (int x = 0; x < width; x++)
-            for (int y = 0; y < height; y++)
-                if (pixels[(y * width + x) * 4 + 3] >= Seen) { inked[x] = true; break; }
-        var runs = new List<(double, double)>();
-        for (int x = 0; x < width;)
-        {
-            if (!inked[x]) { x++; continue; }
-            int from = x, to = x, gap = 0;
-            for (; x < width && gap <= join; x++) { if (inked[x]) { to = x; gap = 0; } else gap++; }
-            int top = height, bottom = -1;
-            for (int y = 0; y < height; y++)
-                for (int column = from; column <= to; column++)
-                    if (pixels[(y * width + column) * 4 + 3] >= Seen) { top = Math.Min(top, y); bottom = Math.Max(bottom, y); break; }
-            runs.Add((top, bottom + 1));
-        }
-        return runs;
-    }
-
-    // The parts side by side on the surface's color, four times enlarged, with the midline in red.
+    // The parts side by side on a dark surface, four times enlarged, with the midline in red.
     private static void Save(List<(byte[] Pixels, int Width, int Height)> pictures, int middle, string path)
     {
         const int Zoom = 4;

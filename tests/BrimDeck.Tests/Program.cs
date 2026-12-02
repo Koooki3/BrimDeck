@@ -151,6 +151,7 @@ try
     DeviceProtocolTests.Run(Check);
     DeviceSafetyTests.Run(Check);
     DevicePollingTests.Run(Check);
+    CompactTextRuleTests.Run(Check);
     TextClarityTests.Run(Check);
     OwnerModalTests.Run(Check);
     DeviceReadTests.Run(Check);
@@ -274,6 +275,20 @@ try
         Check("Downloaded catalog survives restart", cached.ModelCount == 4 + builtIn && cached.UpdatedAt == pricing.UpdatedAt);
         await cached.RefreshAsync();
         Check("Restart with a fresh cache sends no request", handler.Calls == 1);
+    }
+    // After the clock was set back the saved catalog lies in the future: it is still used, marked as old, and asked for again at once.
+    var setBackDirectory = Path.Combine(root, "prices-set-back");
+    Directory.CreateDirectory(setBackDirectory);
+    File.Copy(Path.Combine(priceDirectory, "model-prices.json"), Path.Combine(setBackDirectory, "model-prices.json"));
+    using (var setBackHandler = new CatalogHandler(catalogJson) { Fail = true })
+    using (var setBackClient = new HttpClient(setBackHandler))
+    using (var setBack = new Pricing(setBackDirectory, setBackClient, () => priceTime.AddHours(-8)))
+    {
+        Check("A catalog saved before the clock was set back is still used after a restart, marked as old",
+            setBack.ModelCount == 4 + builtIn && setBack.LastError is null && setBack.IsStale);
+        await setBack.RefreshAsync();
+        Check("That catalog is asked for again at once and kept when the request fails",
+            setBackHandler.Calls == 1 && setBack.ModelCount == 4 + builtIn && setBack.LastError is not null);
     }
 
     // The editable layer is independent of downloaded prices and must survive refresh and restart.

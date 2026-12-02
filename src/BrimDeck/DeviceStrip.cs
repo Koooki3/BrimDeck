@@ -58,7 +58,7 @@ internal sealed class DeviceStrip : FrameworkElement
 
     protected override void OnRender(DrawingContext drawing)
     {
-        // Each line's midline and its figure's baseline are the collapsed row's (CompactLine), as the system readings' are.
+        // Each line's midline is the collapsed row's (CompactLine), and its figure is centred on it (CompactText), as the system readings' are.
         double ppd = MonitorDraw.PixelsPerDip(this), row = Row, center = CompactLine.Middle(row, ppd), ring = Ring, stroke = Math.Max(1, 1.5 * _scale), icon = Math.Round(9 * _scale);
         double x = Math.Max(0, Math.Round((ActualWidth - PreferredWidth) / 2));
         foreach (var device in _devices.Devices)
@@ -72,8 +72,8 @@ internal sealed class DeviceStrip : FrameworkElement
             if (device.Charging) DevicesView.Badge(drawing, middle, (ring - stroke) / 2, Math.Round(7.5 * _scale, MidpointRounding.AwayFromZero), device.Ring, look: Look);
             if (_devices.Figures)
             {
-                var figure = MonitorDraw.Text(Devices.Figure(device.Percent), _font, device.Percent is null ? Look.Tertiary : device.Figure, ppd);
-                MonitorDraw.Baseline(drawing, figure, x + ring + Math.Round(4 * _scale), CompactLine.Above(center, _font, ppd));
+                CompactText.Draw(drawing, this, Devices.Figure(device.Percent), Fonts.Face(UiFontRole.Panel), _font, UI.Brush(device.Percent is null ? Look.Tertiary : device.Figure),
+                    x + ring + Math.Round(4 * _scale), center, ppd);
             }
             if (device.Earlier) drawing.Pop();
             // The next line starts on a whole device pixel, so its midline is one as well.

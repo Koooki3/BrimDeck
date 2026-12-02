@@ -196,7 +196,7 @@ internal sealed partial class MonitorView : Grid
                     reading = _frames = new FramesBlock(colors[MonitorRole.Frames], layout.Body, layout.Caption, line);
                 else if (card.Letter is { } letter)
                 {
-                    var drive = new StorageBlock(colors, layout.Body, layout.Caption, line, 1, 1, temperatures, free, alignCardBaseline: true);
+                    var drive = new StorageBlock(colors, layout.Body, layout.Caption, line, 1, 1, free, alignCardBaseline: true, temperatures: _temperatures);
                     _driveCards.Add((letter, drive));
                     reading = drive;
                 }
@@ -272,7 +272,7 @@ internal sealed partial class MonitorView : Grid
         if (plan.Part(ExpandedItem.Storage) is not null && layout.StorageLines > 0)
         {
             // Its lines are tighter than the list's rows.
-            _storage = new StorageBlock(colors, layout.Body, layout.Caption, layout.StorageRow, layout.StorageLines, layout.StorageColumns, temperatures, free);
+            _storage = new StorageBlock(colors, layout.Body, layout.Caption, layout.StorageRow, layout.StorageLines, layout.StorageColumns, free, temperatures: _temperatures);
             bands.Add((ExpandedItem.Storage, _storage));
         }
         if (plan.Part(ExpandedItem.Power) is not null && layout.PowerLines > 0)

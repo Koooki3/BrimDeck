@@ -69,25 +69,28 @@ public partial class MainWindow
         var icons = items.Take(level >= 2 ? 1 : AgentStacks.MaxShown).Select(make => make()).Reverse().ToList();
         var stacked = CompactStacks.Stack(icons, s);
         // The words: a waiting session's (with level 0), then the total; else, with nothing unread, the agents' doing.
-        var words = new TextBlock { FontFamily = UI.PanelFont, FontSize = CompactMusicLayout.Half(11.5 * s), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center };
-        Typography.SetNumeralAlignment(words, FontNumeralAlignment.Tabular);
+        CompactWords? words = null;
+        void Say(string text, string color)
+        {
+            if (words is null) words = CompactStacks.Words(text, s, color);
+            else words.Add(text, CompactMusicLayout.Half(11.5 * s), color, FontWeights.SemiBold);
+        }
         string? reserve = null;
         bool waits = stack is { Label: AgentLabel.Approval or AgentLabel.Question or AgentLabel.Waiting };
-        if (waits && level == 0) words.Inlines.Add(new Run(AgentWords(stack!)) { Foreground = UI.Brush(Look.Hex("caution")) });
-        if (count > 0) words.Inlines.Add(new Run((words.Inlines.Count > 0 ? "  " : "") + (count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture))) { Foreground = UI.Brush(Look.Primary) });
+        if (waits && level == 0) Say(AgentWords(stack!), Look.Hex("caution"));
+        if (count > 0) Say((words is not null ? "  " : "") + (count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture)), Look.Primary);
         else if (!waits && stack is not null && level == 0)
         {
-            words.Inlines.Add(new Run(AgentWords(stack)) { Foreground = UI.Brush(Look.Secondary) });
+            Say(AgentWords(stack), Look.Secondary);
             if (stack.Label == AgentLabel.Elapsed)
             {
-                // The clock sets the block's text, which replaces the run: the color goes on the block as well.
-                words.Foreground = UI.Brush(Look.Secondary);
+                // The clock sets the words' text (CompactWords.Text), its only run.
                 _agentElapsed = words; _agentSince = stack.Front.Since;
                 reserve = _agentElapsedPattern = AgentStacks.ElapsedPattern(DateTimeOffset.UtcNow - _agentSince);
             }
         }
         if (_agentElapsed is null) StopAgentClock(); else StartAgentClock();
-        var badge = CompactStacks.Row(stacked, words.Inlines.Count > 0 ? words : null, s, dpi, reserve);
+        var badge = CompactStacks.Row(stacked, words, s, dpi, reserve);
         var lines = new List<string>();
         if (count > 0) lines.Add(Loc.T($"{count} 条未读通知", Loc.Count(count, "unread notice", "unread notices")) + (apps.Count > 0 ? Loc.T("：", ": ") + string.Join(Loc.T("、", ", "), apps.Select(notice => notice.AppName)) : ""));
         lines.AddRange(sessions.Select(session => session.Name + (session.Project.Length > 0 ? " · " + session.Project : "") + " · " + AgentStateName(session.State)));

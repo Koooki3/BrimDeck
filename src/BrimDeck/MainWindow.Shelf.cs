@@ -177,11 +177,9 @@ public partial class MainWindow
         var layout = _shelfLayout = ShelfLayoutFor(width, height);
         ApplyPageHeader(PanelHeader.For(PanelHeader.ToolbarFor(height), layout.Side));
         bool showingDetail = _shelfDetail is { } open && Find(open.Side, open.Id) is not null;
-        // In the lowest panels the toolbar leaves 2 DIP under the page switch (PanelHeader); the page keeps 4 more below it. Stacked,
-        // the cards reach out to CardSide from the panel's edges, so that the columns in them start where they do side by side.
-        ShelfContent.Margin = layout.Stacked && !showingDetail
-            ? new Thickness(layout.CardSide, (height < 150 ? 4 : 0) + layout.CardTop, layout.CardSide, layout.CardBottom)
-            : new Thickness(layout.Side, height < 150 ? 4 : 0, layout.Side, layout.Tier == ShelfTier.Compact ? 8 : 12);
+        // In the lowest panels the toolbar leaves 2 DIP under the page switch (PanelHeader); the page keeps 4 more below it.
+        // Stacked keeps the exact same page margins as side by side (only the collapsed sidebar protrudes StripOutset into the side margin).
+        ShelfContent.Margin = new Thickness(layout.Side, height < 150 ? 4 : 0, layout.Side, layout.Tier == ShelfTier.Compact ? 8 : 12);
         var build = new ShelfBuild(width, height, Settings, Look.Generation, Loc.Language, DateTime.Today, showingDetail ? DateTime.Now.Ticks / TimeSpan.TicksPerMinute : 0,
             VisualTreeHelper.GetDpi(this).DpiScaleY, _scale);
         bool keep = lazy && !_shelfStale && build == _shelfBuilt && ShelfContent.Children.Count > 0 && (showingDetail || ShelfRowsCurrent(files: _expanded || _preview));
@@ -282,8 +280,8 @@ public partial class MainWindow
         // The list stays visible. It stands clear of the rows: up into the gap under the filters, and out to the left past a row's
         // background (8 DIP left of the text) to 12 DIP from the icons, stopping 4 DIP short of the divider in the gap between the
         // columns; on the right, the same distance from the text, whose row ends 4 DIP past it.
-        // Stacked, it stays inside the card's padding.
-        double corner = Look.Corner(8), left = layout.Stacked ? Math.Min(12, layout.CardPad - 3) : Math.Min(12, layout.Gap / 2 - 4);
+        // Stacked, stop 4 DIP short of the hairline divider (StripGap - 4), matching side by side (Gap / 2 - 4).
+        double corner = Look.Corner(8), left = layout.Stacked ? Math.Min(12, layout.StripGap - 4) : Math.Min(12, layout.Gap / 2 - 4);
         var frame = new Rectangle { RadiusX = corner, RadiusY = corner, StrokeThickness = 1, StrokeDashArray = [4, 3], Margin = new Thickness(-left, -ListGap, -(left - 4), -4), IsHitTestVisible = false };
         Grid.SetRow(frame, 1); column.Children.Add(frame); _fileFrame = frame; ShowDropFrame();
         column.Children.Add(ColumnHeader(ShelfSide.Files, layout.FileColumn, layout));
@@ -505,11 +503,14 @@ public partial class MainWindow
     // (Fonts.InkRise), which lie lower in the panel's font.
     // DotReach: how far the underline of a filter with a dot runs past the end of its name.
     private const double DotWidth = 11, DotReach = 2;
-    private Ellipse CategoryDot(string color, ShelfLayout layout)
+    private Ellipse CategoryDot(string color, ShelfLayout layout) =>
+        new() { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, DotWidth - 6, 0), VerticalAlignment = VerticalAlignment.Center, RenderTransform = new TranslateTransform(0, InkShift(layout.Body)) };
+    // How far below the middle of a line of the panel's text at this size the middle of its strokes lies: what a mark centred
+    // on the line beside the text is moved by.
+    private double InkShift(double size)
     {
-        var line = new FormattedText("0", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Fonts.Face(UiFontRole.Panel), layout.Body, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        double shift = line.Baseline - Fonts.InkRise * layout.Body - line.Height / 2;
-        return new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, DotWidth - 6, 0), VerticalAlignment = VerticalAlignment.Center, RenderTransform = new TranslateTransform(0, shift) };
+        var line = new FormattedText("0", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Fonts.Face(UiFontRole.Panel), size, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        return line.Baseline - Fonts.InkRise * size - line.Height / 2;
     }
     // The user's categories when they do not all fit: "分类 ⌄", or the one shown, underlined, with "⌄". A click lists them.
     // all: the list starts with "全部" (the header of a narrow strip, which has no room for it beside the name).
@@ -711,25 +712,12 @@ public partial class MainWindow
         grid.Children.Add(content);
         // In "全部", the categories an entry is in, in their order: a dot in each one's color, a star for "常用", at most three (the
         // tip names them all). Under the pointer they give way, as the time does (ShowMore).
-        FrameworkElement? mark = null;
-        var marked = _clipTab is null ? ShelfData.ClipCategories.Where(c => clip.Categories.Contains(c.Id)).ToList() : [];
-        if (marked.Count > 0)
-        {
-            var marks = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                Background = Brushes.Transparent, ToolTip = string.Join(Loc.T("、", ", "), marked.Select(Shelf.CategoryName)) };
-            foreach (var category in marked.Take(3))
-            {
-                FrameworkElement glyph = category.Id == ShelfData.Favorites ? StarGlyph(9, Look.Tertiary, filled: true) : new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(category.Color) };
-                glyph.VerticalAlignment = VerticalAlignment.Center;
-                if (marks.Children.Count > 0) glyph.Margin = new Thickness(3, 0, 0, 0);
-                marks.Children.Add(glyph);
-            }
-            mark = marks;
-            Grid.SetColumn(mark, 1); grid.Children.Add(mark);
-        }
         var aux = AuxSlot(clip.Manual ? Loc.T("常用语", "Phrase") : Shelf.When(clip.Copied, DateTimeOffset.Now), layout, () => OpenDetail(ShelfSide.Clipboard, clip.Id),
             extras: ClipDeeds(clip));
-        if (aux.Tag is RowEnd end) { end.Mark = mark; TrackTime(clip, exact: false, end.Label, end.Label); }
+        var end = (RowEnd)aux.Tag;
+        var mark = ClipMarkStrip(clip, end.Label, new Thickness(8, 0, 0, 0));
+        if (mark is not null) { Grid.SetColumn(mark, 1); grid.Children.Add(mark); }
+        end.Mark = mark; TrackTime(clip, exact: false, end.Label, end.Label);
         Grid.SetColumn(aux, 2); grid.Children.Add(aux);
         frame.Child = grid;
         AutomationProperties.SetName(frame, clip.Kind == ClipKind.Image ? Loc.T("图片", "Picture") : Shelf.FirstLine(clip.Text).First);
@@ -862,9 +850,7 @@ public partial class MainWindow
         }
         NameTip(facts);
         Grid.SetColumn(name, 1); grid.Children.Add(name);
-        // In a column too narrow for all four buttons beside a name, "在文件夹中显示" goes first.
-        var aux = AuxSlot(showFacts ? facts : "", layout, () => OpenDetail(ShelfSide.Files, file.Id), warn: !exists,
-            extras: FileDeeds(file, exists, layout.FileColumn >= 200 ? 4 : 3));
+        var aux = AuxSlot(showFacts ? facts : "", layout, () => OpenDetail(ShelfSide.Files, file.Id), warn: !exists, extras: FileDeeds(file, exists));
         Grid.SetColumn(aux, 2); grid.Children.Add(aux);
         // The icon arrives after the row is built (ShelfFiles.Icon, FolderFiguresChanged), a folder's figures likewise; a flash
         // shows its word meanwhile and keeps the figures to put back (label.Tag).
@@ -892,7 +878,7 @@ public partial class MainWindow
     }
 
     // The time or size at the end of a row; under the pointer it gives way to "›", which shows the whole entry, and to the
-    // row's other buttons at its left (extras): "粘贴为纯文本" on a text; on a file "打开", "在文件夹中显示" and "从文件中转中移除".
+    // row's other buttons at its left (extras): "粘贴为纯文本" on a text; on a file "在文件夹中显示" and "从文件中转中移除".
     private Grid AuxSlot(string text, ShelfLayout layout, Action open, bool warn = false, IReadOnlyList<RowDeed>? extras = null)
     {
         var slot = new Grid { VerticalAlignment = VerticalAlignment.Center, MinWidth = 22, Margin = new Thickness(8, 0, 0, 0) };
@@ -1166,10 +1152,39 @@ public partial class MainWindow
             RenderShelf();
             return;
         }
+        // A second click on the same file within the double-click time opens it, and the first click's paste is dropped.
+        if (_fileClickWait is { IsEnabled: true } && _fileClickPending?.Id == file.Id)
+        {
+            _fileClickWait.Stop(); _fileClickPending = null;
+            if (ShelfFiles.Exists(file.Path)) OpenFile(file.Path);
+            return;
+        }
         if (_picked.Count > 0) { _picked.Clear(); RenderShelf(); }
         _pickAnchor = file.Id;
         if (!ShelfFiles.Exists(file.Path)) return;
-        PasteFiles([file]);
+        WaitForSecondClick(file);
+    }
+    // A single click pastes the file only after the double-click time has passed without a second click on it. A click on
+    // another file meanwhile pastes the waiting file at once and then waits for its own second click.
+    private System.Windows.Threading.DispatcherTimer? _fileClickWait;
+    private TransferFile? _fileClickPending;
+    private void WaitForSecondClick(TransferFile file)
+    {
+        if (_fileClickWait is null)
+        {
+            _fileClickWait = new System.Windows.Threading.DispatcherTimer();
+            _fileClickWait.Tick += (_, _) =>
+            {
+                _fileClickWait.Stop();
+                if (_fileClickPending is not { } waiting) return;
+                _fileClickPending = null;
+                PasteFiles([waiting]);
+            };
+        }
+        if (_fileClickWait.IsEnabled && _fileClickPending is { } earlier) { _fileClickWait.Stop(); _fileClickPending = null; PasteFiles([earlier]); }
+        _fileClickPending = file;
+        _fileClickWait.Interval = TimeSpan.FromMilliseconds(GetDoubleClickTime());
+        _fileClickWait.Start();
     }
     private void PasteFiles(IReadOnlyList<TransferFile> files)
     {

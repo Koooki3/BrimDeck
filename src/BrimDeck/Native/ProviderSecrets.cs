@@ -41,11 +41,20 @@ public sealed class ProviderSecrets(string directory) : IProviderSecrets
     }
     public void Delete(Guid instanceId) => Write(instanceId, "");
     // A file that no longer reads as the store's JSON (cut short, written over by another program) would refuse every change
-    // and leave the user no way to save a key again. Its keys cannot be read either way, so it is kept beside the store as
-    // secrets.dat.bad and the change starts from an empty store.
+    // and leave the user no way to save a key again. Its keys cannot be read either way, so a copy is kept beside the store
+    // and the change starts from an empty store.
     private Dictionary<Guid, string> LoadForWrite()
     {
         try { return Load(); }
-        catch (JsonException) { File.Copy(FilePath, FilePath + ".bad", true); return []; }
+        catch (JsonException) { KeepBroken(); return []; }
+    }
+    // Each unreadable file gets a name of its own ("secrets.broken-20261202-213000.dat", then "-2", "-3" within the same
+    // second), so a file that breaks again never writes over the one kept before it, as AgendaStore keeps its own.
+    private void KeepBroken()
+    {
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        var kept = Path.Combine(directory, $"secrets.broken-{stamp}.dat");
+        for (int i = 2; File.Exists(kept); i++) kept = Path.Combine(directory, $"secrets.broken-{stamp}-{i}.dat");
+        File.Copy(FilePath, kept);
     }
 }

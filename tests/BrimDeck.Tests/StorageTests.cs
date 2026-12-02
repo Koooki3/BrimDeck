@@ -1,9 +1,9 @@
 using BrimDeck.Core;
 
 // The system monitor's drives: which volumes are listed and on which physical drive, a drive split into several letters, the
-// entries the page shows (one per volume, in one or two columns) and the volumes folded into the last one, their figures, their
-// temperatures (the drive's, shown on each of its volumes),
-// and every combination of missing temperatures, which must leave no gap, zero or dash.
+// entries the page shows (one per physical drive, in one or two columns) and the drives folded into the last one, their activity
+// from Windows' counters (busy share and rates), their figures, their temperatures (the drive's, shared by its volumes),
+// the collapsed row's figures for them, and every combination of missing temperatures, which must leave no gap, zero or dash.
 static class StorageTests
 {
     private const ulong G = 1UL << 30;
@@ -19,6 +19,7 @@ static class StorageTests
         Grouping(check);
         Exclusions(check);
         Lines(check);
+        Activity(check);
         Figures(check);
         Temperatures_(check);
         Missing(check);
@@ -84,29 +85,42 @@ static class StorageTests
             && MonitorLayout.For(700, 330, true, 5) is { StorageLines: 3, StorageColumns: 1 } && MonitorLayout.For(440, 380, true, 3) is { StorageColumns: 1 });
         check("Storage columns: none without lines", MonitorLayout.For(1320, 110, true, 4) is { StorageLines: 0, StorageColumns: 0 } && MonitorLayout.For(1320, 330, true) is { StorageColumns: 0 });
         var one = Storage.Group([(Volume("C:", 300, 50), 0)], Disks);
-        check("Storage lines: one volume, one entry", Storage.Rows(one, 3) is [{ Label: "C:", Others: false }]);
+        check("Storage lines: one drive, one entry", Storage.Rows(one, 3) is [{ Label: "C:", Others: false }]);
         var split = Storage.Group([(Volume("C:", 300, 50), 0), (Volume("D:", 100, 50), 0)], Disks);
-        var entries = Storage.Rows(split, 3);
-        check("Storage lines: a split drive gives an entry per volume, each with its own figures",
-            entries is [{ Label: "C:" }, { Label: "D:" }] && entries[0].Total == 300 * G && entries[0].Used == 250 * G && entries[1].Total == 100 * G && Math.Abs(entries[1].UsedFraction - .5) < 1e-9
-            && entries.All(row => row.Drives.Single().Number == 0));
+        check("Storage lines: a split drive is one entry named by its letters", Storage.Rows(split, 3) is [{ Label: "C: D:", Others: false } entry] && entry.Drives.Single().Number == 0);
         var mixed = Storage.Group([(Volume("E:", 100, 50), 0), (Volume("C:", 300, 50), 0), (Volume("D:", 100, 50), 1)], Disks);
-        check("Storage lines: volumes in letter order across drives", Storage.Rows(mixed, 6).Select(row => row.Label).SequenceEqual(["C:", "D:", "E:"]));
+        check("Storage lines: drives in the order of their first letter", Storage.Rows(mixed, 6).Select(row => row.Label).SequenceEqual(["C: E:", "D:"]));
         var three = Storage.Rows(Machine(3), 3);
-        check("Storage lines: three volumes fill three places", three.Count == 3 && three.All(row => !row.Others));
+        check("Storage lines: three drives fill three places", three.Count == 3 && three.All(row => !row.Others));
         var five = Storage.Group(Enumerable.Range(0, 5).Select(i => (Volume(((char)('C' + i)).ToString() + ":", 100, 50), (int?)(10 + i))),
             Enumerable.Range(10, 5).ToDictionary(i => i, i => new StorageDisk("", 17, false)));
-        var folded = Storage.Rows(five, 3);
-        check("Storage lines: the last entry holds the others, counted", folded.Count == 3 && folded[2] is { Label: "+3", Others: true } && folded[2].Drives.Count == 3
-            && folded[2].Total == 300 * G);
-        check("Storage lines: more volumes than places fold into the last; two places show one volume and the rest", Storage.Rows(five, 2) is [{ Label: "C:" }, { Label: "+4", Others: true }]);
-        check("Storage lines: one place names the first volume and counts the rest", Storage.Rows(five, 1) is [{ Label: "C: +4", Others: true }] && Storage.Rows(five, 0).Count == 1);
-        var splitFold = Storage.Rows(Storage.Group([(Volume("C:", 300, 50), 0), (Volume("D:", 100, 50), 0), (Volume("E:", 100, 50), 0)], Disks), 2);
-        check("Storage lines: the others on one drive count that drive once", splitFold[1] is { Label: "+2", Others: true } && splitFold[1].Drives.Count == 1);
+        var busy = DiskActivities.With(five, Enumerable.Range(10, 5).ToDictionary(i => i, i => new DiskActivity((i - 9) / 10.0, 1000 * i, 10 * i)));
+        var folded = Storage.Rows(busy, 3);
+        check("Storage lines: the last entry holds the others, counted", folded.Count == 3 && folded[2] is { Label: "+3", Others: true } && folded[2].Drives.Count == 3);
+        check("Storage lines: the others take the busiest share and their rates summed", folded[2].Activity is { } others && Math.Abs(others.Busy - .5) < 1e-9
+            && others.ReadBytesPerSecond == 1000 * (12 + 13 + 14) && others.WriteBytesPerSecond == 10 * (12 + 13 + 14) && folded[0].Activity?.ReadBytesPerSecond == 10_000);
+        check("Storage lines: more drives than places fold into the last; two places show one drive and the rest", Storage.Rows(five, 2) is [{ Label: "C:" }, { Label: "+4", Others: true }]);
+        check("Storage lines: one place names the first drive and counts the rest", Storage.Rows(five, 1) is [{ Label: "C: +4", Others: true }] && Storage.Rows(five, 0).Count == 1);
+        check("Storage lines: the others without readings have none", Storage.Rows(five, 2)[1].Activity is null);
         check("Storage lines: no drives, no entries", Storage.Rows([], 3).Count == 0);
-        var empty = Storage.Rows([new StorageDrive(0, "", [new StorageVolume("C:", "", 0, 0)])], 3).Single();
-        check("Storage lines: a volume of no size draws an empty bar", empty.UsedFraction == 0);
-        check("Storage lines: the volumes counted for the page", Storage.VolumeCount(mixed) == 3 && Storage.VolumeCount([]) == 0);
+    }
+
+    private static void Activity(Action<string, bool> check)
+    {
+        check("Drive activity: the drive's number from the counter's instance", DiskActivities.Number("0 C: D:") == 0 && DiskActivities.Number("12") == 12
+            && DiskActivities.Number("_Total") is null && DiskActivities.Number("1x C:") is null && DiskActivities.Number("") is null);
+        var read = DiskActivities.FromCounters([("0 C: D:", 80), ("1 E:", 250), ("_Total", 90)], [("0 C: D:", 1000), ("_Total", 1000)], [("0 C: D:", 500), ("1 E:", 7)]);
+        check("Drive activity: busy is the time not idle; an idle time past 100 (several queues) reads as idle", read.Count == 2
+            && Math.Abs(read[0].Busy - .2) < 1e-9 && read[0].ReadBytesPerSecond == 1000 && read[0].WriteBytesPerSecond == 500
+            && read[1].Busy == 0 && read[1].ReadBytesPerSecond == 0 && read[1].WriteBytesPerSecond == 7);
+        check("Drive activity: none before the counters' second collection", DiskActivities.FromCounters([], [], []).Count == 0
+            && DiskActivities.FromCounters([], [("0 C:", 5)], []).Count == 0);
+        check("Drive activity: a busy share and rates never below nothing", DiskActivities.FromCounters([("0 C:", -5)], [("0 C:", -1)], []) is { } low
+            && low[0].Busy == 1 && low[0].ReadBytesPerSecond == 0);
+        var drives = new List<StorageDrive> { new(0, "A", [new StorageVolume("C:", "", 1, 0)]), new(-1, "", [new StorageVolume("D:", "", 1, 0)]) };
+        var with = DiskActivities.With(drives, new Dictionary<int, DiskActivity> { [0] = new(.5, 1, 2) });
+        check("Drive activity: joins the drive of its number; a volume without a drive of its own has none", with[0].Activity == new DiskActivity(.5, 1, 2) && with[1].Activity is null
+            && DiskActivities.With(with, null).All(drive => drive.Activity is null));
     }
 
     private static void Figures(Action<string, bool> check)
@@ -124,15 +138,7 @@ static class StorageTests
     {
         var heat = new Dictionary<int, DiskTemperature> { [0] = new DiskTemperature("YMTC", 44, 80, 85) { Number = 0 } };
         var drives = Storage.Group([(Volume("C:", 300, 50), 0), (Volume("D:", 100, 50), 0), (Volume("E:", 900, 100), 1)], Disks, heat);
-        check("Storage temperatures: the drive's, shared by its volumes' line", drives[0].Temperature?.Celsius == 44 && drives[1].Temperature is null);
-        var rows = Storage.Rows(drives, 3);
-        check("Storage temperatures: each volume shows its drive's", rows is [{ Label: "C:", Celsius: 44 }, { Label: "D:", Celsius: 44 }, { Label: "E:", Celsius: null }]);
-        check("Storage temperatures: left off when temperatures are off", Storage.Rows(drives, 3, temperatures: false).All(row => row.Celsius is null));
-        var hot = new Dictionary<int, DiskTemperature> { [10] = new("A", 50, 80, 85), [11] = new("B", 82, 80, 85), [12] = new("C", 75, 70, 90) };
-        var five = Storage.Group(Enumerable.Range(0, 3).Select(i => (Volume(((char)('C' + i)).ToString() + ":", 100, 50), (int?)(10 + i))),
-            Enumerable.Range(10, 3).ToDictionary(i => i, i => new StorageDisk("", 17, false)), hot);
-        var folded = Storage.Rows(five, 2);
-        check("Storage temperatures: the others' line takes the highest level, then the hottest", folded[1] is { Others: true, Celsius: 82, Level: MemoryLevel.Elevated });
+        check("Storage temperatures: the drive's, shared by its volumes", drives[0].Temperature?.Celsius == 44 && drives[0].Letters == "C: D:" && drives[1].Temperature is null);
         // An NVMe health log as the protocol-specific property returns it: the descriptor, then the log from 48.
         byte[] Log(int kelvin, int version = 48, int offset = 40, int length = 512)
         {
@@ -147,7 +153,6 @@ static class StorageTests
         check("Storage temperatures: a reply that is not a health log gives none", Storage.HealthLogCelsius(Log(309, version: 40)) is null
             && Storage.HealthLogCelsius(Log(309, length: 256)) is null && Storage.HealthLogCelsius(Log(309, offset: 600)) is null && Storage.HealthLogCelsius(new byte[20]) is null);
         check("Storage temperatures: an implausible health log temperature is dropped", Storage.HealthLogCelsius(Log(1000)) is null);
-        check("Storage temperatures: a line's level is its drive's",Storage.Rows(five, 3).Select(row => row.Level).SequenceEqual([MemoryLevel.Normal, MemoryLevel.Elevated, MemoryLevel.Elevated]));
     }
 
     // Every combination of the processor's, the graphics adapter's and the drives' temperatures: what is missing leaves nothing
@@ -172,7 +177,7 @@ static class StorageTests
                 };
                 var rows = Storage.Rows(snapshot.Storage, 3);
                 string cpuDetail = Temperatures.Detail(snapshot.Cpu.OrDefault?.Temperature), gpuDetail = Temperatures.Detail(snapshot.Gpu.OrDefault?.Temperature);
-                bool lines = rows.All(row => (row.Celsius is not null) == withDrives) && rows.Count == Math.Min(count, 3);
+                bool lines = snapshot.Storage.All(drive => (drive.Temperature is not null) == withDrives) && rows.Count == Math.Min(count, 3);
                 bool details = (cpuDetail.Length > 0) == (cpu is not null) && (gpuDetail.Length > 0) == (gpu is not null)
                     && !cpuDetail.Contains('—') && !gpuDetail.Contains('—') && !cpuDetail.StartsWith('0') && !gpuDetail.StartsWith('0');
                 bool strip = (CompactFigures.Heat(CompactMonitorItems.Cpu, snapshot) is null) == (cpu is null) && (CompactFigures.Heat(CompactMonitorItems.Gpu, snapshot) is null) == (gpu is null);
@@ -190,10 +195,14 @@ static class StorageTests
         var readings = CompactMonitor.Normalize(defaults.CompactReadings);
         readings.Single(r => r.Item == Storage_).Sources = ["D:"];
         CompactMonitor.Apply(readings, CompactMonitorMode.Full);
-        check("Compact drive: Full shows it with both figures and keeps its letters", (CompactMonitor.Shown(readings) & Storage_) != 0 && CompactMonitor.Preset(readings) == CompactMonitorMode.Full
-            && readings.Single(r => r.Item == Storage_) is { Figures: [CompactFigures.Usage, CompactFigures.Temperature], Sources: ["D:"] });
-        readings.Single(r => r.Item == Storage_).Figures = [CompactFigures.Usage];
-        check("Compact drive: without its temperature, Full no longer matches", CompactMonitor.Preset(readings) is null);
+        check("Compact drive: Full shows it with its rates and keeps its letters", (CompactMonitor.Shown(readings) & Storage_) != 0 && CompactMonitor.Preset(readings) == CompactMonitorMode.Full
+            && readings.Single(r => r.Item == Storage_) is { Figures: [CompactFigures.Speed], Sources: ["D:"], ShowValue: true, Gauge: DriveGauge.Space });
+        readings.Single(r => r.Item == Storage_).ShowValue = false;
+        check("Compact drive: with its figures off, Full no longer matches", CompactMonitor.Preset(readings) is null);
+        CompactMonitor.Apply(readings, CompactMonitorMode.Full);
+        check("Compact drive: Full turns its figures on again", readings.Single(r => r.Item == Storage_).ShowValue && CompactMonitor.Preset(readings) == CompactMonitorMode.Full);
+        readings.Single(r => r.Item == Storage_).Figures = [CompactFigures.Speed, CompactFigures.Usage];
+        check("Compact drive: with the share as a figure too, Full no longer matches", CompactMonitor.Preset(readings) is null);
         CompactMonitor.Apply(readings, CompactMonitorMode.Brief);
         check("Compact drive: Brief hides it", !readings.Single(r => r.Item == Storage_).Visible);
         var width = CompactMonitor.Widths(CompactMonitor.Rings, 12, _ => 30, 14, 20, 50, 40);
@@ -208,6 +217,38 @@ static class StorageTests
             && ReadingLevels.Of(Storage_, MonitorSnapshot.Empty(4, "test")) == MemoryLevel.Normal && ReadingLevels.Of(Storage_, null) == MemoryLevel.Normal);
         var off = SettingsMigrations.Read("""{"AppVersion":"1.2.0","MonitorStorage":false}""");
         check("Storage setting: saved off stays off", !off.MonitorStorage);
+        var plain = new CompactReading { Item = Storage_ };
+        check("Compact drive: shows its rates without a choice; the rings their share", CompactFigures.Of(plain).SequenceEqual([CompactFigures.Speed])
+            && CompactFigures.Of(new CompactReading { Item = CompactMonitorItems.Cpu }).SequenceEqual([CompactFigures.Usage]));
+        check("Compact drive: offers its rates before the boxes' share, no temperature; the rings no rates",
+            CompactFigures.Offered(Storage_).SequenceEqual([CompactFigures.Speed, CompactFigures.Usage])
+            && !CompactFigures.Offered(CompactMonitorItems.Cpu).Contains(CompactFigures.Speed) && !CompactFigures.Offered(CompactMonitorItems.Gpu).Contains(CompactFigures.Speed));
+        check("Compact drive: a choice of its figures is kept in their order; what it no longer offers is dropped",
+            CompactFigures.Normalize(Storage_, ["Usage", "Activity", "Speed"]) is [CompactFigures.Speed, CompactFigures.Usage]
+            && CompactFigures.Normalize(Storage_, ["Temperature"]) is null && CompactFigures.Normalize(CompactMonitorItems.Cpu, ["Speed"]) is null);
+        check("Compact drive: the rates count as two values for the arrangement", CompactFigures.Values([CompactFigures.Speed]) == 2
+            && CompactFigures.Values([CompactFigures.Usage]) == 1 && CompactFigures.Values([CompactFigures.Speed, CompactFigures.Usage]) == 3);
+        var gauges = CompactMonitor.Normalize([new CompactReading { Item = Storage_ }, new CompactReading { Item = CompactMonitorItems.Cpu, Gauge = DriveGauge.Activity }]);
+        check("Compact drive: its boxes trace the space unless chosen; other readings have no boxes",
+            gauges.Single(r => r.Item == Storage_).Gauge == DriveGauge.Space && gauges.Where(r => r.Item != Storage_).All(r => r.Gauge is null));
+        DriveMigration(check);
+    }
+
+    // The drive figures saved before the boxes start again from the defaults: boxes tracing the space, the rates alone; the figures
+    // are switched on, as the drives always showed them before. Read again, a converted file stays as it is.
+    private static void DriveMigration(Action<string, bool> check)
+    {
+        CompactReading Drives(string figures, string extra = "") => SettingsMigrations.Read(
+            $$"""{"AppVersion":"1.4.0","CompactReadings":[{"Item":128,"Visible":true,"ShowValue":false{{figures}}{{extra}}}]}""")
+            .CompactReadings.Single(r => r.Item == CompactMonitorItems.Storage);
+        check("Drive boxes: any figures saved before become the default, boxes of space and the rates",
+            Drives(""","Figures":["Speed","Activity"]""") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true }
+            && Drives(""","Figures":["Usage","Activity","Temperature"]""") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true }
+            && Drives(""","Figures":["Temperature"]""") is { Gauge: DriveGauge.Space, Figures: null } && Drives("") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true });
+        check("Drive boxes: a converted choice is kept", Drives(""","Figures":["Usage"]""", ""","Gauge":1""") is { Gauge: DriveGauge.Activity, Figures: [CompactFigures.Usage], ShowValue: false });
+        var profile = SettingsMigrations.Read("""{"AppVersion":"1.4.0","Profiles":[{"Name":"A","Values":{"CompactReadings":[{"Item":128,"Figures":["Activity"]}]}}]}""");
+        check("Drive boxes: profiles are converted too", profile.Profiles.Single().Values["CompactReadings"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>()
+            .Single() is { } converted && converted["Gauge"]?.GetValue<int>() == (int)DriveGauge.Space && !converted.ContainsKey("Figures"));
     }
 
     // The drives' bars take the scheme's memory color, so every scheme (and the panel theme's own, and a custom one) colors them.

@@ -154,24 +154,52 @@ internal sealed class DingTalkMessages : IDisposable
     private (DingTalkState, List<DingTalkRow>?) Step()
     {
         if (!Find()) return (State, null);
-        byte[] log = [];
         try
         {
             string logFile = _database + "-wal";
-            if (File.Exists(logFile))
+            IReadOnlyList<string?[]>? rows = null;
+            // The log is gone through first and read again while SQLite queries; if DingTalk started it over in between, the
+            // frames gone through are no longer there, so the reading is done again.
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                using var stream = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var bytes = new byte[stream.Length];
-                stream.ReadExactly(bytes, 0, bytes.Length);
-                log = DingTalkStore.DecryptLog(bytes, _key);
+                using var log = IndexLog(logFile);
+                rows = DingTalkVfs.Query(_database, _key, log, DingTalkStore.Query);
+                if (log is null || LogHeader(logFile).AsSpan().SequenceEqual(log.Header)) break;
+                rows = null;
             }
-            if (DingTalkVfs.Query(_database, _key, log, DingTalkStore.Query) is not { } rows) return (DingTalkState.Unreadable, null);
+            if (rows is null) return (DingTalkState.Unreadable, null);
             var parsed = new List<DingTalkRow>();
             foreach (var row in rows) if (DingTalkStore.Parse(row, _accountId) is { } one) parsed.Add(one);
             return (DingTalkState.Reading, parsed);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or OutOfMemoryException) { return (DingTalkState.Unreadable, null); }
-        finally { CryptographicOperations.ZeroMemory(log); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException) { return (DingTalkState.Unreadable, null); }
+    }
+
+    // Goes through DingTalk's write-ahead log as long as it is now; null when there is none.
+    private DingTalkStore.Log? IndexLog(string logFile)
+    {
+        Microsoft.Win32.SafeHandles.SafeFileHandle file;
+        try { file = File.OpenHandle(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        catch (FileNotFoundException) { return null; }
+        using (file)
+            return DingTalkStore.Log.Index((offset, buffer) =>
+            {
+                int read = 0, count;
+                while (read < buffer.Length && (count = RandomAccess.Read(file, buffer[read..], offset + read)) > 0) read += count;
+                buffer[read..].Clear();
+            }, RandomAccess.GetLength(file), _key);
+    }
+
+    // The first 32 bytes of the log now; empty when there is none.
+    private static byte[] LogHeader(string logFile)
+    {
+        try
+        {
+            using var file = File.OpenHandle(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var header = new byte[(int)Math.Min(RandomAccess.GetLength(file), 32)];
+            return RandomAccess.Read(file, header, 0) == header.Length ? header : [];
+        }
+        catch (FileNotFoundException) { return []; }
     }
 
     public void Dispose()

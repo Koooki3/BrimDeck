@@ -38,7 +38,7 @@ public interface IDesktopSources
     // The sign-in a QwenWork desktop app (either edition) keeps in its data folder (QwenWorkUsage.SignInFile, encrypted the same way), decrypted;
     // null when there is none or it cannot be decrypted.
     string? ReadQwenWorkSignIn(string folder) => null;
-    // Runs a read-only query against an encrypted local Trae database (TraeUsage.DecryptDatabase) in memory without writing plaintext to disk;
+    // Runs a read-only query against an encrypted local Trae database (TraeUsage.Database) in memory without writing plaintext to disk;
     // null when the database cannot be decrypted or queried.
     IReadOnlyList<string?[]>? QueryTraeDatabase(string database, string sql) => null;
     // The Doubao (ProviderId.Doubao) or Dola (ProviderId.Dola) browser sign-in kept in BrimDeck (DoubaoQuotaUsage.Session, serialized);
@@ -2287,13 +2287,10 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         Task pending;
         lock (kept)
         {
-            // The round a finished read asks for only shows it, without starting the next read at once.
-            if (kept.Unshown && kept.Pending is { IsCompleted: true })
-            {
-                kept.Unshown = false;
-                if (now < kept.Started) kept.Started = now;
-            }
-            else if (kept.Pending is not { IsCompleted: false } && (now - kept.Started >= QoderGap || now < kept.Started))
+            // The round a finished read asks for (BackgroundReadFinished) only shows it, without starting the next read at once.
+            // Any other round starts one once QoderGap has passed: with the automatic sync off that round never comes, and the
+            // next sync by hand must still read again. A source never read yet is read in any round.
+            if ((!_backgroundCompletion || kept.Pending is null) && kept.Pending is not { IsCompleted: false } && (now - kept.Started >= QoderGap || now < kept.Started))
             {
                 kept.Started = now;
                 kept.Unshown = false;

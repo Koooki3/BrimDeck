@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
 using BrimDeck.Core;
 
 namespace BrimDeck;
@@ -37,8 +36,9 @@ internal sealed class ClockFace : FrameworkElement
     private readonly ClockDate? _date;
     private DateTime _time;
     private double? _reserved;
-    // The font the reserved width was measured in: another font measures it again.
+    // The font and the device pixels the reserved width was measured in: another font or scale measures it again.
     private int _reservedFont = -1;
+    private double _reservedDevice;
     // The collapsed row's height scale. The face is laid out at 1 and its outlines are drawn scaled: every glyph is filled as
     // geometry, so a scaled outline is the same as one built at the larger size.
     private readonly double _scale;
@@ -111,9 +111,9 @@ internal sealed class ClockFace : FrameworkElement
     {
         get
         {
-            if (_reserved is null || _reservedFont != Fonts.Version)
+            if (_reserved is null || _reservedFont != Fonts.Version || _reservedDevice != Device)
             {
-                _reservedFont = Fonts.Version;
+                _reservedFont = Fonts.Version; _reservedDevice = Device;
                 // Every face with the same look takes the same width: measuring it lays out every sample day (in English, every
                 // month too), so it is done once for all of them (the style cards, the notch and the capsule).
                 var key = (_style, _h24, _seconds, _date, Loc.IsEnglish, Fonts.Version, Device);
@@ -126,9 +126,11 @@ internal sealed class ClockFace : FrameworkElement
     private static readonly Dictionary<(ClockStyle, bool, bool, ClockDate?, bool, int, double), double> Reserved = [];
     // The face is the time and the date side by side or one over the other, so it is widest with the widest time and the widest
     // date: each is found on its own (a width grows with the size it is set at), and the face is laid out once with both.
+    private double Mid => CompactLine.Middle(FaceHeight * _scale, PixelsPerDip) / _scale;
+
     private double MeasureReserved()
     {
-        const double middle = FaceHeight / 2;
+        double middle = Mid;
         var widest = new[] { 10, 22 }.Select(hour => new DateTime(2025, 12, 22, hour, 0, 0)).MaxBy(time => TimeLine(null, time, 0, Brushes.White, 1, middle));
         if (_date is not { } date) return Layout(null, widest, 0, Brushes.White);
         bool months = Loc.IsEnglish && date.Format is ClockDateFormat.MonthDayWords or ClockDateFormat.YearWords;
@@ -149,9 +151,14 @@ internal sealed class ClockFace : FrameworkElement
 
     protected override Size MeasureOverride(Size availableSize) => new(ReservedWidth, FaceHeight * _scale);
 
+    // The face's midline, in the units of the unscaled face: the middle of its height on a whole device pixel (CompactLine.Middle),
+    // which the row puts on its own midline (CompactLine.Top). The time and the date are centred on it exactly: their outlines are
+    // filled where they fall. The face used to centre them on the exact half of its height and stand on the whole pixel nearest
+    // the row's midline, which left them up to half a pixel off it.
+
     protected override void OnRender(DrawingContext dc)
     {
-        double width = Layout(null, _time, 0, Brushes.White), scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double width = Layout(null, _time, 0, Brushes.White), scale = PixelsPerDip;
         // The start is a whole device pixel after scaling, as at the default size.
         double x = Math.Round((ReservedWidth - width * _scale) / 2 * scale) / scale / _scale;
         _paintStart = x; _paintWidth = Math.Max(1, width);
@@ -164,12 +171,19 @@ internal sealed class ClockFace : FrameworkElement
     }
 
     // Device pixels per DIP of the unscaled face.
-    private double Device => _scale * VisualTreeHelper.GetDpi(this).PixelsPerDip;
+    private double Device => _scale * PixelsPerDip;
+
+    // The scale of the window the face is shown in. The row measures the face before it is put in the window, where it would
+    // read the system's scale: on a screen at another scale the pixel blocks came out another size than measured, and the date
+    // stood past the face's left edge.
+    public double? Dpi { get; init; }
+    private double PixelsPerDip => VisualTreeHelper.GetParent(this) is null && Dpi is { } dpi ? dpi : VisualTreeHelper.GetDpi(this).PixelsPerDip;
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); InvalidateMeasure(); InvalidateVisual(); }
 
     // Draws the face from x when dc is set; returns the width either way. dateText: the date shown, the time's own by default.
     private double Layout(DrawingContext? dc, DateTime time, double x, Brush paint, string? dateText = null)
     {
-        const double middle = FaceHeight / 2;
+        double middle = Mid;
         if (_date is not { } date) return TimeLine(dc, time, x, paint, 1, middle);
         string text = dateText ?? DateText(time, date);
         // The stacked digits are two lines already, so the date stands beside them: before them for above, after them for below.
@@ -214,11 +228,17 @@ internal sealed class ClockFace : FrameworkElement
             // Dots smaller than about 1 DIP blur together and thin segments break up, so the drawn dates are a little larger.
             k = Math.Min(1, TwoLineTime / full); timeInk = full * k; dateInk = _style switch { ClockStyle.Dots => 7.5, ClockStyle.Segment => 7.2, _ => TwoLineDate }; gap = TwoLineGap;
         }
-        double top = (FaceHeight - (timeInk + gap + dateInk)) / 2;
+        double top = middle - (timeInk + gap + dateInk) / 2;
         bool above = position == ClockDatePosition.Above;
         double timeMiddle = above ? top + dateInk + gap + timeInk / 2 : top + timeInk / 2;
         double dateMiddle2 = above ? top + dateInk / 2 : top + timeInk + gap + dateInk / 2;
         double timeWide = TimeLine(null, time, 0, paint, k, timeMiddle), dateWide = DateLine(null, text, 0, paint, dateInk, dateMiddle2);
+        // The two lines are centred together by their ink, from the top of the higher to the foot of the lower: a date with Chinese
+        // in it or a weekday reaches past its digits, and the lines spaced by the digits alone stood up to half a pixel off.
+        double timeReal = _style is ClockStyle.Dots or ClockStyle.Pixel or ClockStyle.Segment ? timeInk : DigitsInk(MainRun("0", k)).Height, dateReal = Math.Max(dateInk, _dateExtent);
+        double upper = Math.Min(timeMiddle - timeReal / 2, dateMiddle2 - dateReal / 2), lower = Math.Max(timeMiddle + timeReal / 2, dateMiddle2 + dateReal / 2);
+        double shift = middle - (upper + lower) / 2;
+        timeMiddle += shift; dateMiddle2 += shift;
         double width = Math.Max(timeWide, dateWide);
         TimeLine(dc, time, x + (width - timeWide) / 2, paint, k, timeMiddle);
         DateLine(dc, text, x + (width - dateWide) / 2, paint, dateInk, dateMiddle2);
@@ -257,9 +277,9 @@ internal sealed class ClockFace : FrameworkElement
         string? period = _h24 ? null : time.Hour < 12 ? "AM" : "PM";
         switch (_style)
         {
-            case ClockStyle.Dots: return Dots(dc, clock, x, 2 * k, middle);
-            case ClockStyle.Pixel: return Blocks(dc, clock, x, PixelStairs.Step(2 * k, Device), middle);
-            case ClockStyle.Segment: return Segments(dc, clock, x, k, middle);
+            case ClockStyle.Dots: return Note(dc, clock, null, 12 * k, middle, x, Dots(dc, clock, x, 2 * k, middle), ink: (6 * 2 + 1.7) * k);
+            case ClockStyle.Pixel: return Note(dc, clock, null, 12 * k, middle, x, Blocks(dc, clock, x, PixelStairs.Step(2 * k, Device), middle), ink: 7 * PixelStairs.Step(2 * k, Device));
+            case ClockStyle.Segment: return Note(dc, clock, null, 12 * k, middle, x, Segments(dc, clock, x, k, middle), ink: SegmentHeight * k);
             case ClockStyle.Digits:
             {
                 // Hours over minutes, both as two digits, the minutes dimmer; the seconds, smaller still, follow at the middle.
@@ -268,9 +288,13 @@ internal sealed class ClockFace : FrameworkElement
                 double width = Math.Max(RunWidth(hours), RunWidth(minutes));
                 Draw(dc, x + (width - RunWidth(hours)) / 2, Baseline(hours, middle - 5.75 * k), paint, hours);
                 Draw(dc, x + (width - RunWidth(minutes)) / 2, Baseline(minutes, middle + 5.75 * k), paint, minutes);
+                // The two lines stand about the midline, one as far above it as the other below.
+                Note(dc, hours.Text, hours.Face, hours.Size, middle - 5.75 * k, x, width);
+                Note(dc, minutes.Text, minutes.Face, minutes.Size, middle + 5.75 * k, x, width);
                 if (!_seconds) return width;
                 var seconds = new Run(secs, Bold, 8.5 * k, Opacity: .55);
-                return Draw(dc, x + width + 2.5 * k, Baseline(seconds, middle), paint, seconds) - x;
+                double after = x + width + 2.5 * k;
+                return Note(dc, secs, seconds.Face, seconds.Size, middle, after, Draw(dc, after, Baseline(seconds, middle), paint, seconds) - after) + after - x;
             }
             default:
             {
@@ -282,9 +306,17 @@ internal sealed class ClockFace : FrameworkElement
                     ClockStyle.Minimal => new Run(period, Plain, 10 * k, Opacity: .62, Cells: false),
                     _ => new Run(period, Plain, 10 * k, Opacity: .7, Cells: false)
                 };
-                double baseline = Baseline(main, middle), start = x;
-                x = Draw(dc, x, baseline, paint, main);
-                if (label is { } after) x = Draw(dc, x + 3 * k, baseline, paint, after);
+                double start = x;
+                x = Draw(dc, x, Baseline(main, middle), paint, main);
+                Note(dc, clock, main.Face, main.Size, middle, start, x - start);
+                // AM or PM is centred on the midline by its capitals, as the row's other words are (CompactText), not set on the
+                // digits' baseline, where the smaller letters stood low.
+                if (label is { } after)
+                {
+                    double at = x + 3 * k;
+                    x = Draw(dc, at, CompactText.Exact(after.Face, after.Size, InkKind.Letters, middle, after.Text), paint, after);
+                    Note(dc, after.Text, after.Face, after.Size, middle, at, x - at, InkKind.Letters);
+                }
                 return x - start;
             }
         }
@@ -315,6 +347,7 @@ internal sealed class ClockFace : FrameworkElement
         if (dim) { letters = paint.Clone(); letters.Opacity = DateOpacity; letters.Freeze(); }
         bool drawn = _style is ClockStyle.Dots or ClockStyle.Pixel or ClockStyle.Segment;
         var (face, spacing) = DateFace();
+        _dateExtent = ink;
         // A space is half the digits' height in every face (a serif's own is a hairline). Characters the date's face lacks are set in
         // the panel's font a little smaller, so they look no taller than the digits beside them.
         double start = x, pad = drawn ? ink * .15 : 0, space = ink * .5, other = drawn ? .8 : face.Equals(Plain) ? 1 : .88;
@@ -333,12 +366,12 @@ internal sealed class ClockFace : FrameworkElement
                 // stands as far from the time as any other date.
                 if (i == 0) x -= DrawnLead(part[0], ink) - DrawnLead('0', ink);
                 if (dim) dc!.PushOpacity(DateOpacity);
-                x += _style switch
+                x += Note(dc, part, null, ink, middle, x, ink: ink, width: _style switch
                 {
                     ClockStyle.Dots => Dots(dc, part, x, ink / 6.85, middle),
                     ClockStyle.Pixel => Blocks(dc, part, x, ink / 7, middle),
                     _ => Segments(dc, part, x, ink / SegmentHeight, middle)
-                };
+                });
                 if (dim) dc!.Pop();
                 if (end < text.Length && text[end] != ' ') x += pad;
             }
@@ -349,73 +382,38 @@ internal sealed class ClockFace : FrameworkElement
                 var run = own ? new Run(part, face, ink / InkPerEm(face), spacing, AsText: true)
                     : ChineseFace() is { } chinese ? new Run(part, chinese, ink / InkPerEm(chinese, "日"), Cells: false, AsText: true)
                     : new Run(part, Plain, ink / InkPerEm(Plain) * other, Cells: false, AsText: true);
-                var (fitted, baseline) = OnPixel(run, middle);
+                // Centred on the line by its own ink as the row's other words are (CompactText.Place): as text where it can stand on a
+                // whole pixel within a tenth of one, as its outline otherwise. Its size stays.
+                var (baseline, outline) = CompactText.Place(run.Face, run.Size * _scale, CompactText.Kind(part), middle * _scale, PixelsPerDip, part);
+                var shown = run with { AsText = !outline };
+                var kind = CompactText.Kind(part);
+                _dateExtent = Math.Max(_dateExtent, kind == InkKind.Digits ? DigitsInk(run).Height : CompactText.InkHeight(run.Face, run.Size, kind, part));
                 // As for the drawn digits: a narrow first digit (a 1 in its digit's cell) starts where a 0's ink would.
-                if (i == 0 && own && char.IsAsciiDigit(part[0])) x -= FontLead(part[0], fitted) - FontLead('0', fitted);
-                x = Draw(dc, x, baseline, letters, fitted);
+                if (i == 0 && own && char.IsAsciiDigit(part[0])) x -= FontLead(part[0], shown) - FontLead('0', shown);
+                double from = x;
+                x = Draw(dc, x, baseline / _scale, letters, shown);
+                Note(dc, part, run.Face, run.Size, middle, from, x - from, CompactText.Kind(part), outline);
             }
             i = end;
         }
         return x - start;
     }
     private static bool Drawable(char ch) => char.IsAsciiDigit(ch) || ch is '/' or '-';
+    // How tall the ink of the date last laid out is (DateLine): its digits', or a character's that reaches past them.
+    private double _dateExtent;
 
-    // A run drawn as text, at the size within 12% of the one asked for whose digits' ink, as drawn, comes nearest to being centred on
-    // middle, and the baseline that puts it there. Text is drawn with its baseline on a whole device pixel, and a hinted face also
-    // moves the digits' top and bottom to whole pixels (the italic serif's 1 came out a pixel shorter than its outline at 150%), so
-    // the ink is measured as drawn (DrawnInk) rather than taken from the outline. At the size asked for, the date's digits ended up
-    // half a pixel above or below the time's wherever the room left above and below them was an odd number of pixels.
-    private (Run Run, double Baseline) OnPixel(Run run, double middle)
+    // Says what was drawn, on which line, for the check of the row's line (CompactText.Record), in the element's own coordinates;
+    // returns the width. face: null for glyphs drawn here (dots, pixels, segments), which are centred by their own pattern; text in
+    // a font is filled as its outline unless the date's letters stand as text (outline false).
+    // ink: the height of its ink, which a font's digits give by themselves.
+    private double Note(DrawingContext? dc, string text, Typeface? face, double size, double middle, double x, double width, InkKind kind = InkKind.Digits, bool outline = true, double ink = 0)
     {
-        double device = Device;
-        if (device <= 0) return (run, Baseline(run, middle));
-        var key = (run.Face, run.Size, device, middle);
-        if (!Placed.TryGetValue(key, out var placed))
+        if (dc is not null)
         {
-            double centre = middle * device, best = double.MaxValue;
-            placed = (run.Size, Baseline(run, middle));
-            for (int step = 0; step <= 24; step++)
-            {
-                // 0, +1%, -1%, +2%, -2% … to 12%: the nearest size that centres the digits within a sixth of a pixel, or failing that
-                // the one that comes nearest. A hinted face keeps one height across several sizes, so the next one can be 7% away.
-                double size = run.Size * (1 + (step + 1) / 2 * (step % 2 == 1 ? .01 : -.01));
-                var (top, bottom) = DrawnInk(run.Face, size, device);
-                double reach = -(top + bottom) / 2, baseline = Math.Round(centre + reach), off = Math.Abs(baseline - reach - centre);
-                if (off < best - .01) { best = off; placed = (size, baseline / device); }
-                if (off <= .16) break;
-            }
-            if (Placed.Count > 512) Placed.Clear();
-            Placed[key] = placed;
+            if (ink <= 0 && face is { } font) ink = kind == InkKind.Digits ? DigitsInk(new Run(text, font, size)).Height : CompactText.InkHeight(font, size, kind, text);
+            CompactText.Record(new CompactText.Piece(this, text, face, size * _scale, kind, middle * _scale, x * _scale, width * _scale, outline, ink * _scale));
         }
-        return (run with { Size = placed.Size }, placed.Baseline);
-    }
-    private static readonly Dictionary<(Typeface, double, double, double), (double Size, double Baseline)> Placed = [];
-
-    // Where a face's 0 starts and ends above its baseline when drawn at size on a whole-pixel baseline, in device pixels (negative
-    // above): its rows' ink weighed against the fullest row, so a row only partly lit counts as that much of a row.
-    private static (double Top, double Bottom) DrawnInk(Typeface face, double size, double device)
-    {
-        var text = new FormattedText("0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, size, Brushes.White, device);
-        int width = (int)Math.Ceiling(text.WidthIncludingTrailingWhitespace * device) + 8, height = (int)Math.Ceiling(text.Height * device) + 8;
-        double baseline = Math.Ceiling(text.Baseline * device) + 4;
-        var visual = new DrawingVisual();
-        using (var dc = visual.RenderOpen())
-        {
-            dc.PushTransform(new ScaleTransform(device, device));
-            dc.DrawText(text, new Point(4 / device, baseline / device - text.Baseline));
-        }
-        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        var pixels = new byte[width * height * 4];
-        bitmap.CopyPixels(pixels, width * 4, 0);
-        var rows = new double[height];
-        for (int y = 0; y < height; y++)
-            for (int x = 0; x < width; x++) rows[y] = Math.Max(rows[y], pixels[(y * width + x) * 4 + 3]);
-        double full = rows.Max();
-        int first = Array.FindIndex(rows, row => row > 8), last = Array.FindLastIndex(rows, row => row > 8);
-        if (full <= 0 || first < 0) return (-size * device * .7, 0);
-        double top = first + 1 - rows[first] / full, bottom = last + rows[last] / full;
-        return (top - baseline, bottom - baseline);
+        return width;
     }
 
     // How far a digit's ink starts into its place in the date: in a drawn style, from its pattern; in a font, from its outline, set in
@@ -496,18 +494,19 @@ internal sealed class ClockFace : FrameworkElement
     private static readonly Dictionary<(Typeface, double, double), double> DigitCells = [];
     private double DigitCell(Run run)
     {
-        var key = (run.Face, run.Size, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var key = (run.Face, run.Size, PixelsPerDip);
         if (!DigitCells.TryGetValue(key, out var cell))
             DigitCells[key] = cell = "0123456789".Max(digit => Text(digit.ToString(), run, Brushes.White).WidthIncludingTrailingWhitespace);
         return cell;
     }
+    // In the language of the panel, as the row's other text (CompactText): it picks the face a Chinese character falls back to.
     private FormattedText Text(string text, Run run, Brush paint)
-        => new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, run.Face, run.Size, paint, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        => new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, run.Face, run.Size, paint, PixelsPerDip);
     // The ink of the run's digit 0, measured from its baseline; once for each face, size and scale, as every line is placed by it.
     private static readonly Dictionary<(Typeface, double, double), Rect> Inks = [];
     private Rect Ink(Run run)
     {
-        var key = (run.Face, run.Size, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var key = (run.Face, run.Size, PixelsPerDip);
         if (Inks.TryGetValue(key, out var ink)) return ink;
         var zero = Text("0", run, Brushes.White);
         ink = zero.BuildGeometry(new Point()).Bounds;
@@ -515,12 +514,28 @@ internal sealed class ClockFace : FrameworkElement
         if (Inks.Count > 512) Inks.Clear();
         return Inks[key] = ink;
     }
-    // The baseline that centres the ink of the run's digits on the given height.
+    // The baseline that centres the ink of the run's digits on the given height: of all ten of them, as the row's figures are
+    // centred (CompactText), so the time does not move up or down as its digits change.
     private double Baseline(Run run, double middle)
     {
-        var ink = Ink(run);
+        var ink = DigitsInk(run);
         return middle - (ink.Top + ink.Bottom) / 2;
     }
+    private Rect DigitsInk(Run run)
+    {
+        var key = (run.Face, run.Size, PixelsPerDip);
+        if (!DigitsInks.TryGetValue(key, out var ink))
+        {
+            var digits = Text("0123456789", run, Brushes.White);
+            ink = digits.BuildGeometry(new Point()).Bounds;
+            ink.Offset(0, -digits.Baseline);
+            if (ink.IsEmpty) ink = Ink(run);
+            if (DigitsInks.Count > 512) DigitsInks.Clear();
+            DigitsInks[key] = ink;
+        }
+        return ink;
+    }
+    private static readonly Dictionary<(Typeface, double, double), Rect> DigitsInks = [];
     // How tall a face's digits are per DIP of its size.
     private static readonly Dictionary<Typeface, double> DigitHeights = [];
     private double InkPerEm(Typeface face)

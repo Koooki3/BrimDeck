@@ -107,14 +107,14 @@ The approvals and questions of Kimi Code, TRAE and TRAE CN, and the questions of
 
 ## Notice styles
 
-"Notice styles" in Settings › Notices › Agents decides how each moment shows on the island. A style holds four moments: a session starts, a turn is finished, a tool needs approval, a tool asks a question. For each you choose:
+"Notice styles" in Settings › Notices › Agents decides how each moment shows on the island. A style holds four moments: a new prompt, a turn is finished, a tool needs approval, a tool asks a question. "New prompt" shows each time the tool gets a new prompt, with the prompt; a session's first prompt is titled "Session started". For each you choose:
 
 - None: nothing shows on the island. The notice still goes to the notices page.
 - Text only: the island shows the icon and the words for a few seconds, without an effect or a sound.
 - General · Flash or General · Stay: as "Flash" or "Stay" is set in Settings › Notices › General.
 - Its own · Flash or Its own · Stay: its own time, effect, glow color and sound.
 
-In the "Default" style a session's start shows as text only, and a finished turn, an approval and a question flash for 3 seconds with settings of their own, so that they are told apart from apps' notices: a finished turn with a green glow and the sound "Finished", an approval with an amber glow and "Request", a question with a blue glow and "Query". Each tool uses one style, and a tool that was just turned on uses "Default". To make one tool differ from the others, choose "New style", then "Add a tool" beside "Tools using this style"; to put it back on "Default", choose × after its name. A tool turned off or removed is not listed, and uses its style again once it is turned on. When a style is deleted, the tools that used it use "Default" again. While "Default" is the only style, the styles' tabs and the list of tools do not show.
+In the "Default" style a new prompt shows as text only, and a finished turn, an approval and a question flash for 3 seconds with settings of their own and the effect "Glow + liquid", so that they are told apart from apps' notices: a finished turn with a green glow and the sound "Finished", an approval with an amber glow and "Request", a question with a blue glow and "Query". Each tool uses one style, and a tool that was just turned on uses "Default". To make one tool differ from the others, choose "New style", then "Add a tool" beside "Tools using this style"; to put it back on "Default", choose × after its name. A tool turned off or removed is not listed, and uses its style again once it is turned on. When a style is deleted, the tools that used it use "Default" again. While "Default" is the only style, the styles' tabs and the list of tools do not show.
 
 The play button at the right of each moment (Send an example) sends the island an example notice of that moment, to see how it looks.
 
@@ -122,7 +122,7 @@ The play button at the right of each moment (Send an example) sends the island a
 
 ## Collapsed row
 
-The notch and the capsule's "Notices" part shows the agents' sessions too by default: a round icon for each active session, the tool's own program icon (its first letter when its desktop app is not installed); a tool with several sessions shows its icon once for each, at most 3 icons in all, the session that most needs you at the right. Each icon's ring shows its own session's state: turning blue while it works; yellow, with a small shake and a "!" or "?", while it waits for an approval or an answer; green with a tick once done. The words after them say what the sessions are doing: how long the only working session has run, or how many work or wait. Nothing shows without an active session. Clicking it opens the notices page.
+The notch and the capsule's "Notices" part shows the agents' sessions too by default: a round icon for each active session, the tool's own program icon (its first letter when its desktop app is not installed); a tool with several sessions shows its icon once for each, at most 5 icons in all, the session that most needs you at the right. Each icon's ring shows its own session's state: turning blue while it works; yellow, with a small shake and a "!" or "?", while it waits for an approval or an answer; green with a tick once done. The words after them say what the sessions are doing: how long the only working session has run, or how many work or wait. Nothing shows without an active session. Clicking it opens the notices page.
 
 You can switch "Notices" off, or drag it to another place, in Settings › Collapsed view › Shown content; under Settings › Notices › How notices show › Notices you can switch off "Show agents", or switch on "Stack as one group" to stack the sessions' icons with the unread notices' app icons in one group. A finished session shows for 10 minutes; a working session that sends nothing for 30 minutes counts as ended.
 

@@ -136,18 +136,13 @@ internal static class CompactStacks
     }
 
     // The row's words beside a stack, as the other parts' (the file transfer's count): 11.5 at scale 1, semibold.
-    public static TextBlock Words(string text, double s, string color) => new()
-    {
-        Text = text, FontFamily = UI.PanelFont, FontSize = CompactMusicLayout.Half(11.5 * s), FontWeight = FontWeights.SemiBold,
-        Foreground = UI.Brush(color), TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Top
-    };
+    public static CompactWords Words(string text, double s, string color) => new(text, CompactMusicLayout.Half(11.5 * s), color, FontWeights.SemiBold);
 
     // A stack and the words after it, as one fixed part: it starts and ends on whole device pixels (see TransferBadge). reserve:
     // the words' widest form, whose width the part keeps while the words change within it (a running time).
-    public static Grid Row(FrameworkElement stack, TextBlock? words, double s, double dpi, string? reserve = null)
+    public static Grid Row(FrameworkElement stack, CompactWords? words, double s, double dpi, string? reserve = null)
     {
-        // The icons are centred on the part's midline and the words stand on the row's baseline (CompactLine): centred by its line
-        // box, which holds the font's ascent and descent, a number stood a device pixel below the figures of the readings.
+        // The icons and the words are centred on the part's midline (CompactLine, CompactText): the words take the part's height.
         double height = Math.Max(stack.Height, CompactMusicLayout.Whole(16 * s)), middle = CompactLine.Middle(height, dpi);
         stack.HorizontalAlignment = HorizontalAlignment.Left; stack.VerticalAlignment = VerticalAlignment.Top;
         stack.UseLayoutRounding = false; stack.Margin = new Thickness(0, middle - stack.Height / 2, 0, 0);
@@ -156,11 +151,11 @@ internal static class CompactStacks
         double width = stack.Width;
         if (words is not null)
         {
-            double wordsWidth = Measure(words);
-            if (reserve is not null) { var widest = Words(reserve, s, "#000000"); Typography.SetNumeralAlignment(widest, FontNumeralAlignment.Tabular); wordsWidth = Math.Max(wordsWidth, Measure(widest)); }
+            double wordsWidth = words.WordsWidth;
+            if (reserve is not null) wordsWidth = Math.Max(wordsWidth, Words(reserve, s, "#000000").WordsWidth);
             double start = DevicePixels.Up(stack.Width + CompactMusicLayout.Whole(5 * s), dpi);
-            words.HorizontalAlignment = HorizontalAlignment.Left; words.Margin = new Thickness(start, 0, 0, 0);
-            CompactLine.Place(words, CompactLine.Above(middle, words.FontSize, dpi));
+            words.HorizontalAlignment = HorizontalAlignment.Left; words.VerticalAlignment = VerticalAlignment.Top;
+            words.Margin = new Thickness(start, 0, 0, 0); words.Height = height;
             row.Children.Add(words);
             width = start + wordsWidth;
         }
@@ -176,20 +171,15 @@ internal static class CompactStacks
         // pixels onto the next (17 DIPs are 25.5 pixels at 150% and become 26), which took the room from the number: a count of two
         // digits no longer fit and, wrapping as every TextBlock does by default (App.xaml), stood on two lines cut by the badge.
         double start = DevicePixels.Up(icon + gap, dpi);
-        var number = new TextBlock
-        {
-            Text = count.ToString(CultureInfo.InvariantCulture), FontFamily = UI.PanelFont, FontSize = CompactMusicLayout.Half(11.5 * s), FontWeight = FontWeights.SemiBold,
-            Foreground = UI.Brush(look.Primary), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.NoWrap
-        };
-        Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
-        number.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double digits = number.DesiredSize.Width;
+        var number = Words(count.ToString(CultureInfo.InvariantCulture), s, look.Primary);
+        double digits = number.WordsWidth;
+        number.HorizontalAlignment = HorizontalAlignment.Left; number.VerticalAlignment = VerticalAlignment.Top;
         number.Margin = new Thickness(start, 0, 0, 0);
-        // The tray is centred on the part's midline and the number stands on the row's baseline (CompactLine). The number used to be
-        // centred by its line box and the tray by its box, whose drawing lay half a unit low: both stood a device pixel below the
-        // figures and the rings beside them (150 %).
+        // The tray and the number are centred on the part's midline (CompactLine, CompactText). The number used to be centred by its
+        // line box and the tray by its box, whose drawing lay half a unit low: both stood a device pixel below the figures and the
+        // rings beside them (150 %).
         double height = CompactMusicLayout.Whole(16 * s), middle = CompactLine.Middle(height, dpi);
-        CompactLine.Place(number, CompactLine.Above(middle, number.FontSize, dpi));
+        number.Height = height;
         var badge = new Grid { Width = DevicePixels.Up(start + digits, dpi), Height = height, Background = Brushes.Transparent };
         // The tray on the 16 unit grid of the row's other marks (PowerIcons), scaled to the icon's size with the same 1.35 DIP line,
         // rather than a larger drawing stretched to fit, which thickened and blurred it. It spans 3 to 13, about the grid's centre.
@@ -203,12 +193,6 @@ internal static class CompactStacks
         };
         badge.Children.Add(tray); badge.Children.Add(number);
         return badge;
-    }
-
-    private static double Measure(TextBlock words)
-    {
-        words.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        return words.DesiredSize.Width;
     }
 
     // The front icon of the agents in its state's ring, with its badge. animate false leaves everything still.

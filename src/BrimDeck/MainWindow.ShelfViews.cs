@@ -150,13 +150,13 @@ public partial class MainWindow
     // A button of a row: its icon (MenuIcons), what it does, said when the pointer rests on it, and the action.
     // Solid: the icon is filled, for a state that is on ("常用" on an entry that is in it).
     private readonly record struct RowDeed(string Icon, string Note, Action Act, bool Solid = false);
-    // A file's buttons before "›": open it, show it in its folder, take it off the list. `room` is how many buttons the place has
-    // room for, "›" among them: short of it "在文件夹中显示" goes first, then "打开". A file that is gone can only be taken off.
-    private List<RowDeed> FileDeeds(TransferFile file, bool exists, int room)
+    // A file's buttons before "›": show it in its folder, take it off the list. A double click opens the file (ClickFile), so there
+    // is no open button. `room` is how many buttons the place has room for, "›" among them: short of it "在文件夹中显示" goes. A file
+    // that is gone can only be taken off.
+    private List<RowDeed> FileDeeds(TransferFile file, bool exists, int room = 3)
     {
         var deeds = new List<RowDeed>();
-        if (exists && room >= 3) deeds.Add(new(MenuIcons.Open, Loc.T("打开", "Open"), () => OpenFile(file.Path)));
-        if (exists && room >= 4) deeds.Add(new(MenuIcons.Folder, Loc.T("在文件夹中显示", "Show in folder"), () => ShowInFolder(file.Path)));
+        if (exists && room >= 3) deeds.Add(new(MenuIcons.Folder, Loc.T("在文件夹中显示", "Show in folder"), () => ShowInFolder(file.Path)));
         deeds.Add(new(BinIcon, Loc.T("从文件中转中移除", "Remove from the file transfer"), () => RemoveFiles([file])));
         return deeds;
     }
@@ -257,10 +257,10 @@ public partial class MainWindow
         names.Children.Add(first); names.Children.Add(second);
         var label = Label(exists ? "" : Loc.T("已不存在", "Missing"), layout.Aux, exists ? Look.Tertiary : WarnColor, HorizontalAlignment.Center);
         label.TextAlignment = TextAlignment.Center;
-        // As many buttons as the name's width holds at 16 DIP each, four at most, and each no wider than 18 (16 on the compact
+        // As many buttons as the name's width holds at 16 DIP each, three at most, and each no wider than 18 (16 on the compact
         // page): together they are never wider than the name's lines.
         double room = width - 6;
-        int count = (int)Math.Clamp(Math.Floor(room / 16), 2, 4);
+        int count = (int)Math.Clamp(Math.Floor(room / 16), 2, 3);
         double each = Math.Min(layout.Tier == ShelfTier.Compact ? 16 : 18, Math.Floor(room / count));
         var slot = DeedLine(label, DeedStrip(FileDeeds(file, exists, count), () => OpenDetail(ShelfSide.Files, file.Id), each, line), line, HorizontalAlignment.Center);
         var end = (RowEnd)slot.Tag;
@@ -393,9 +393,8 @@ public partial class MainWindow
         if (TextWidth(file.Name, layout.Body, FontWeights.Normal) > room) WholeNameTip(name, () => file.Name);
         var facts = Label(Facts(), layout.Aux, exists ? Look.Tertiary : WarnColor, HorizontalAlignment.Left);
         Typography.SetNumeralAlignment(facts, FontNumeralAlignment.Tabular);
-        // The row's end as the one-line row has it: empty at rest, the buttons under the pointer, "已粘贴" after a paste. In a
-        // column too narrow for all four buttons beside a name, "在文件夹中显示" goes first.
-        var aux = AuxSlot("", layout, () => OpenDetail(ShelfSide.Files, file.Id), extras: FileDeeds(file, exists, layout.FileColumn >= 200 ? 4 : 3));
+        // The row's end as the one-line row has it: empty at rest, the buttons under the pointer, "已粘贴" after a paste.
+        var aux = AuxSlot("", layout, () => OpenDetail(ShelfSide.Files, file.Id), extras: FileDeeds(file, exists));
         // A folder's figures arrive after the row is built (FolderFiguresChanged), a picture's own picture likewise.
         ((RowEnd)aux.Tag).Refresh = () =>
         {
@@ -520,11 +519,41 @@ public partial class MainWindow
     }
     // In "全部", the categories the entry is in, in their order (in a category of its own the list already says it).
     private List<ShelfCategory> ClipMarks(ClipEntry clip) => _clipTab is null ? ShelfData.ClipCategories.Where(category => clip.Categories.Contains(category.Id)).ToList() : [];
-    private FrameworkElement MarkGlyph(ShelfCategory category)
+    // The marks before the time (`when`): a star for "常用", a dot in each category's color, three at most (the note names them
+    // all); none when the entry is in no category or a category's own list is shown. Their middle is put on the middle of the
+    // time's letters, which lie lower than the middle of its line, measured from where the time is laid out: the time's line is
+    // rounded to whole pixels on its own, so marks centred apart from it, even moved by the font's own figure (InkShift, which
+    // they start from), miss by up to a pixel or two, more on some pages than on others.
+    private StackPanel? ClipMarkStrip(ClipEntry clip, TextBlock when, Thickness margin)
     {
-        FrameworkElement glyph = category.Id == ShelfData.Favorites ? StarGlyph(9, Look.Tertiary, filled: true) : new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(category.Color) };
-        glyph.VerticalAlignment = VerticalAlignment.Center;
-        return glyph;
+        var marked = ClipMarks(clip);
+        if (marked.Count == 0) return null;
+        var shift = new TranslateTransform(0, InkShift(when.FontSize));
+        var marks = new StackPanel { Orientation = Orientation.Horizontal, Margin = margin, VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent,
+            ToolTip = string.Join(Loc.T("、", ", "), marked.Select(Shelf.CategoryName)), RenderTransform = shift };
+        foreach (var category in marked.Take(3))
+        {
+            FrameworkElement glyph = category.Id == ShelfData.Favorites ? StarGlyph(9, Look.Tertiary, filled: true) : new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(category.Color) };
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            if (marks.Children.Count > 0) glyph.Margin = new Thickness(3, 0, 0, 0);
+            marks.Children.Add(glyph);
+        }
+        // The middle of the letters as the screen draws them in the time's font, size and scale (InkCentredText.InkSpan): of the
+        // capitals, which stand as high as the time's digits. Not of the time's own words, whose measured ink differs a little
+        // from word to word and would put each row's marks at a slightly different height. Below the top of the time's line as
+        // laid out, without the shift given before.
+        void Align()
+        {
+            if (PresentationSource.FromVisual(marks) is null || PresentationSource.FromVisual(when) is null || marks.ActualHeight <= 0) return;
+            var (inkTop, inkBottom) = InkCentredText.InkSpan(when, "0", UI.PixelsPerDip(when));
+            double top = when.TranslatePoint(new Point(0, 0), marks).Y + shift.Y;
+            double y = top + (inkTop + inkBottom) / 2 - marks.ActualHeight / 2;
+            if (Math.Abs(y - shift.Y) > .01) shift.Y = y;
+        }
+        marks.Loaded += (_, _) => Align();
+        marks.SizeChanged += (_, _) => Align();
+        when.SizeChanged += (_, _) => Align();
+        return marks;
     }
     // At the left the text, on one line when it is one line and on up to three when it is longer, or the picture, or the color;
     // at the right three lines of facts: when it was copied, with the time of day (Shelf.WhenExact), and before it the marks of
@@ -578,22 +607,8 @@ public partial class MainWindow
         // The first line: the marks of the entry's categories (a star for "常用", a dot in each category's color, three at most;
         // the note names them all), then the time.
         var first = new DockPanel { Height = line, HorizontalAlignment = HorizontalAlignment.Right };
-        FrameworkElement? mark = null;
-        var marked = ClipMarks(clip);
-        if (marked.Count > 0)
-        {
-            var marks = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
-                Background = Brushes.Transparent, ToolTip = string.Join(Loc.T("、", ", "), marked.Select(Shelf.CategoryName)) };
-            foreach (var category in marked.Take(3))
-            {
-                var glyph = MarkGlyph(category);
-                if (marks.Children.Count > 0) glyph.Margin = new Thickness(3, 0, 0, 0);
-                marks.Children.Add(glyph);
-            }
-            DockPanel.SetDock(marks, System.Windows.Controls.Dock.Left);
-            first.Children.Add(marks);
-            mark = marks;
-        }
+        var mark = ClipMarkStrip(clip, when, new Thickness(0, 0, 6, 0));
+        if (mark is not null) { DockPanel.SetDock(mark, System.Windows.Controls.Dock.Left); first.Children.Add(mark); }
         first.Children.Add(when);
         var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
         lines.Children.Add(first);
@@ -692,22 +707,10 @@ public partial class MainWindow
             if (value) note.FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
             bottom.Children.Add(note);
         }
-        FrameworkElement? mark = null;
-        if (marked.Count > 0)
-        {
-            var marks = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                Background = Brushes.Transparent, ToolTip = string.Join(Loc.T("、", ", "), marked.Select(Shelf.CategoryName)) };
-            foreach (var category in marked.Take(3))
-            {
-                var glyph = MarkGlyph(category);
-                if (marks.Children.Count > 0) glyph.Margin = new Thickness(3, 0, 0, 0);
-                marks.Children.Add(glyph);
-            }
-            mark = marks;
-            Grid.SetColumn(mark, 1); bottom.Children.Add(mark);
-        }
         var when = Label(time, layout.Aux, picture ? "#EBFFFFFF" : Look.Tertiary, HorizontalAlignment.Right);
         Typography.SetNumeralAlignment(when, FontNumeralAlignment.Tabular);
+        var mark = ClipMarkStrip(clip, when, new Thickness(6, 0, 0, 0));
+        if (mark is not null) { Grid.SetColumn(mark, 1); bottom.Children.Add(mark); }
         var strip = DeedStrip(ClipDeeds(clip), () => OpenDetail(ShelfSide.Clipboard, clip.Id), 20, Math.Min(layout.BlockFoot - 2, 18));
         strip.Margin = new Thickness(0, 0, -4, 0);
         var slot = DeedLine(when, strip, layout.BlockFoot, HorizontalAlignment.Right);

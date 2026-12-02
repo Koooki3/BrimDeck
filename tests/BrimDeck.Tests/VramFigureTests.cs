@@ -20,7 +20,7 @@ static class VramFigureTests
     private static void Choice(Action<string, bool> check)
     {
         check("VRAM figure: only the GPU offers it, between the share and the temperature", CompactFigures.Offered(Gpu).SequenceEqual([Usage, Vram, Temperature])
-            && CompactFigures.Offered(Cpu).SequenceEqual([Usage, Temperature]) && CompactFigures.Offered(Storage_).SequenceEqual([Usage, Temperature]));
+            && CompactFigures.Offered(Cpu).SequenceEqual([Usage, Temperature]) && !CompactFigures.Offered(Storage_).Contains(Vram));
         check("VRAM figure: a GPU choice in order, each once, any case", CompactFigures.Normalize(Gpu, ["temperature", "vram", "Usage", "VRAM", "x", null])!.SequenceEqual([Usage, Vram, Temperature])
             && CompactFigures.Normalize(Gpu, ["VRAM"])!.SequenceEqual([Vram]));
         check("VRAM figure: CPU and the drives drop it, and keep the rest", CompactFigures.Normalize(Cpu, ["VRAM"]) is null && CompactFigures.Normalize(Storage_, ["Vram"]) is null

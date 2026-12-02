@@ -23,6 +23,8 @@ internal sealed class AgentCenter
     private bool _reading;
     // The tools whose first report is being saved as seen (Seen), so that the reports that follow meanwhile do not save it again.
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    // The sessions that said they started and have shown no prompt yet (Report), by the session's key.
+    private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
 
     public event Action? Changed;
 
@@ -73,8 +75,17 @@ internal sealed class AgentCenter
         if (_sessions.Apply(message, DateTimeOffset.UtcNow)) Changed?.Invoke();
         var session = _sessions.Find(harness, id);
         if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness);
-        // A session not known before says it started: its start shows when the tool's style shows it (NoticeCenter.PostAgentStart).
-        if (before is null && session is { State: AgentState.Started }) _notices.PostAgentStart(session.Harness, session.Id, session.Name, session.Project);
+        // Every new prompt shows, with its words, when the tool's style shows it (NoticeCenter.PostAgentPrompt). A tool that tells
+        // the same prompt again within its turn (Antigravity, with each call of the model) shows it once. A session not known
+        // before says it started, with no prompt, and a terminal may open one long before the user types: its start shows with its
+        // first prompt, or once it works or waits for the user when its hook tells none. One that finishes or ends first shows none.
+        bool prompted = message.Title is { Length: > 0 } && session?.State == AgentState.Working
+            && !(Busy(before) && before!.Prompt == session.Prompt);
+        if (session is null) _starting.Remove(harness + "\u0001" + id);
+        else if (before is null && session.State == AgentState.Started) _starting.Add(session.Key);
+        else if (prompted || Busy(session) && _starting.Contains(session.Key))
+            _notices.PostAgentPrompt(session.Harness, session.Id, session.Name, session.Project, prompted ? session.Prompt : "", first: _starting.Remove(session.Key));
+        else if (session.State == AgentState.Done) _starting.Remove(session.Key);
         // The session no longer waits for the user (it ran the tool, took a new prompt, finished, ended): the notice of its
         // approval or question leaves the island, and a hook that still waits for an answer here is let go.
         if (!Waits(session)) _notices.CloseAsk(AgentKeys.For(harness, id));
@@ -193,9 +204,10 @@ internal sealed class AgentCenter
         var all = _sessions.All;
         if (all.Count > 0 && !_age.IsEnabled) _age.Start(); else if (all.Count == 0) _age.Stop();
         foreach (var key in _tails.Keys.Where(key => all.All(session => session.Key != key)).ToList()) _tails.Remove(key);
+        _starting.RemoveWhere(key => all.All(session => session.Key != key));
         bool watch = all.Any(session => Busy(session) && _tails.ContainsKey(session.Key));
         if (watch && !_watch.IsEnabled) _watch.Start(); else if (!watch) _watch.Stop();
     }
 
-    public void Clear() { _sessions.Clear(); _tails.Clear(); UpdateTimers(); Changed?.Invoke(); }
+    public void Clear() { _sessions.Clear(); _tails.Clear(); _starting.Clear(); UpdateTimers(); Changed?.Invoke(); }
 }

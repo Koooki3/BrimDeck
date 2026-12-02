@@ -6,10 +6,10 @@ namespace BrimDeck;
 
 // The system readings in the collapsed notch or capsule, after ftop's strip and corner sizes: the core columns small, CPU,
 // memory and GPU each as a dial with its letter inside, with its figure after it or alone (narrower), download and upload, and,
-// when chosen, the drives' space with a drive glyph, in the order and the colors set in the settings' table (CompactReading);
-// the rings alone sit closer together. CPU, GPU and the drives show their share in use, their temperature, or both one above the
-// other in two smaller lines, or side by side when so chosen (CompactFigures); the drives show each chosen letter after one glyph, each after its letter when
-// there are several (CompactSources); the frame rate shows the program in front's frames a second after its icon or a screen glyph
+// when chosen, the drives, in the order and the colors set in the settings' table (CompactReading); the rings alone sit closer
+// together. CPU and GPU show their share in use, their temperature, or both one above the other in two smaller lines, or side by
+// side when so chosen (CompactFigures); the drives show a box for each chosen letter, the letters of one physical drive side by
+// side, then that drive's rates and the boxes' shares (CompactSources); the frame rate shows the program in front's frames a second after its icon or a screen glyph
 // (CompactFrames). It asks for the width of everything chosen (PreferredWidth); when its region is narrower,
 // the row draws it at that width and scrolls it through a window of whole readings (ReadingsCarousel, CompactSpacing.Window).
 // Each reading keeps the width of the widest figures it can show, so the window and the readings in it never move with the
@@ -22,9 +22,6 @@ internal sealed class MonitorStrip : FrameworkElement
 {
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
-    // The parts of the drive reading a strip draws: the glyph and the letters as in the row, or the letters alone.
-    internal enum DriveParts { All, Letters }
-    private readonly DriveParts _driveParts;
     private readonly StripPresence _presence;
     private readonly CompactMonitorItems _shown, _values;
     private readonly IReadOnlyList<CompactMonitorItems> _order;
@@ -42,12 +39,14 @@ internal sealed class MonitorStrip : FrameworkElement
     private readonly Func<CompactMonitorItems, double> _presenceNow, _ringFigure;
     private readonly List<(CompactMonitorItems Item, double X, double Width, double Presence)> _arranged = [];
     private double _now;
-    // The rings showing their share in use, the graphics memory's share (_vram) and their temperature after them; the drive letters showing, the tag before each
-    // (empty when one shows), and whether each shows its space and its temperature. _inline: the readings showing both figures
-    // side by side rather than one above the other.
+    // The rings showing their share in use, the graphics memory's share (_vram) and their temperature after them. _inline: the
+    // readings showing their figures side by side rather than one above the other.
     private readonly CompactMonitorItems _usage, _heat, _vram, _inline;
-    private readonly string[] _letters, _tags;
-    private readonly bool[] _letterUsage, _letterHeat;
+    // The drive letters showing, by physical drive: each group's letters in order, whether its drive's rates show after them and how
+    // many shares follow (one per letter for the space, one for the drive's busy share, none when not chosen). What the boxes trace.
+    private sealed record DriveGroup(string[] Letters, bool Rates, int Shares);
+    private readonly DriveGroup[] _driveGroups;
+    private readonly DriveGauge _gauge;
     // Whether the frame rate shows its program's icon in place of the glyph (CompactFrames).
     private readonly bool _framesIcon;
     // Memory and the drives show what is free in place of what is in use; their level still follows the share in use.
@@ -55,14 +54,13 @@ internal sealed class MonitorStrip : FrameworkElement
 
     // unavailable: readings left out (StripAdmission.Hidden): the drives until their first figures, and for good on a machine
     // without them, so the row never shows a dash for them. admission: which temperatures and letters have given their first
-    // figures (StripAdmission.Shows); without it every chosen one shows.
-    // parts: what the drive reading draws. The collapsed column (MainWindow.CompactColumn.cs) gives each drive a line without the
-    // glyph, its letter shown even when it is the only one. free: memory and the drives show what is free (DeckSettings.MonitorShowFree).
+    // figures (StripAdmission.Shows) and the drive each letter lies on; without it every chosen one shows, each letter on its own.
+    // free: memory and the drives show what is free (DeckSettings.MonitorShowFree).
     public MonitorStrip(IReadOnlyList<CompactReading> readings, StripColors colors, double scale, bool centered, StripPresence presence, double dpi,
-        CompactMonitorItems unavailable = CompactMonitorItems.None, StripAdmission? admission = null, DriveParts parts = DriveParts.All,
+        CompactMonitorItems unavailable = CompactMonitorItems.None, StripAdmission? admission = null,
         CoreDisplay coreDisplay = CoreDisplay.Auto, bool free = false, int matrixColumns = 0, int coreCount = 0)
     {
-        _driveParts = parts; _coreDisplay = coreDisplay; _free = free; _matrixColumns = matrixColumns;
+        _coreDisplay = coreDisplay; _free = free; _matrixColumns = matrixColumns;
         _reservedCores = coreCount > 0 ? coreCount : Environment.ProcessorCount;
         AddVisualChild(_moving);
         _easing = new PromptTimer(Dispatcher, EaseStep);
@@ -83,13 +81,21 @@ internal sealed class MonitorStrip : FrameworkElement
             if (reading.FiguresInLine || reading.Item == CompactMonitorItems.Gpu && CompactFigures.Shows(reading, CompactFigures.Vram)) _inline |= reading.Item;
         }
         var drives = readings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Storage) ?? new CompactReading { Item = CompactMonitorItems.Storage };
-        bool driveUsage = CompactFigures.Shows(drives, CompactFigures.Usage), driveHeat = CompactFigures.Shows(drives, CompactFigures.Temperature);
+        _gauge = drives.Gauge ?? DriveGauge.Space;
+        // Switched off, "显示数值" leaves the boxes alone.
+        bool driveRates = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Speed), driveShares = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Usage);
         if (drives.FiguresInLine) _inline |= CompactMonitorItems.Storage;
-        _letters = [.. admission?.Letters(drives) ?? CompactSources.Of(drives)];
-        _tags = [.. _letters.Select(letter => _letters.Length > 1 || parts == DriveParts.Letters ? CompactSources.Tag(letter) : "")];
-        _letterUsage = [.. _letters.Select(letter => driveUsage && shows(CompactMonitorItems.Storage, letter))];
-        _letterHeat = [.. _letters.Select(letter => driveHeat && shows(CompactMonitorItems.Storage, letter + StripAdmission.Heat))];
-        if (_letters.Length == 0) unavailable |= CompactMonitorItems.Storage;
+        var groups = new List<(int? Drive, List<string> Letters)>();
+        foreach (var letter in admission?.Letters(drives) ?? CompactSources.Of(drives))
+        {
+            int? drive = admission?.DriveOf(letter);
+            if (groups.Count > 0 && drive is not null && groups[^1].Drive == drive) groups[^1].Letters.Add(letter);
+            else groups.Add((drive, [letter]));
+        }
+        _driveGroups = [.. groups.Select(group => new DriveGroup([.. group.Letters],
+            driveRates && group.Letters.Any(letter => shows(CompactMonitorItems.Storage, letter + StripAdmission.Rates)),
+            !driveShares ? 0 : _gauge == DriveGauge.Space ? group.Letters.Count : 1))];
+        if (_driveGroups.Length == 0) unavailable |= CompactMonitorItems.Storage;
         var frames = readings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Frames) ?? new CompactReading { Item = CompactMonitorItems.Frames };
         _framesIcon = CompactFrames.Shows(frames, CompactFrames.Icon);
         _shown = CompactMonitor.Shown(readings) & ~unavailable;
@@ -124,6 +130,8 @@ internal sealed class MonitorStrip : FrameworkElement
     // Monitors run up to 500 Hz and more, so three digits; the unit follows in the smaller type.
     private const string WidestFrames = "999", FramesUnit = "FPS";
     private double FramesSlot => _framesIcon ? Math.Round(14 * _scale) : Glyph;
+    // The frame rate's screen glyph.
+    private double Glyph => Math.Round(11 * _scale);
     // The figures after a ring or a drive letter: the share alone, the temperature alone, or both stacked in the smaller type or
     // side by side in the row's type, at the widest each can show. The graphics memory's share (vram) is a percent like the usage;
     // with it, two or three figures always sit side by side.
@@ -139,16 +147,42 @@ internal sealed class MonitorStrip : FrameworkElement
     private double InlineGap => Math.Round(3 * _scale);
     private double RingFigure(CompactMonitorItems item) => Math.Round(4 * _scale) + Column(item, (_usage & item) != 0, (_heat & item) != 0, (_vram & item) != 0);
 
-    // The drives: a glyph, then each letter, its tag (if any) and its figures.
-    private double Glyph => Math.Round(11 * _scale);
-    private double TagGap => Math.Round(2 * _scale);
-    private double EntryGap => Math.Round(5 * _scale);
+    // The drives: each group's boxes, then its figures (DriveFigures), the groups apart.
+    private double BoxStroke => Math.Max(1.2, CompactMusicLayout.Half(2 * _scale));
+    private double BoxLetter => Math.Max(1, 7 * _scale);
+    private double BoxWidth(string letter) => MonitorDraw.DriveBoxWidth(CompactSources.Tag(letter), _dial, BoxStroke, BoxLetter, 1);
+    private double BoxGap => Math.Round(3 * _scale);
+    private double GroupGap => Math.Round(10 * _scale);
+    private double FiguresGap => Math.Round(4 * _scale);
     private double DrivesWidth()
     {
-        double width = _driveParts == DriveParts.Letters ? 0 : Glyph + Math.Round(3 * _scale);
-        for (int i = 0; i < _letters.Length; i++)
-            width += (i > 0 ? EntryGap : 0) + (_tags[i].Length > 0 ? FigureWidth(_tags[i]) + TagGap : 0) + Column(CompactMonitorItems.Storage, _letterUsage[i], _letterHeat[i]);
+        double width = 0;
+        for (int i = 0; i < _driveGroups.Length; i++) width += (i > 0 ? GroupGap : 0) + GroupWidth(_driveGroups[i]);
         return width;
+    }
+    private double GroupWidth(DriveGroup group)
+    {
+        double width = 0;
+        for (int i = 0; i < group.Letters.Length; i++) width += (i > 0 ? BoxGap : 0) + BoxWidth(group.Letters[i]);
+        double figures = DriveFiguresWidth(group);
+        return width + (figures > 0 ? FiguresGap + figures : 0);
+    }
+
+    // A group's figures, left to right: its drive's rates, read above write in the smaller type or side by side in the row's type,
+    // each after its arrow; then the shares its boxes trace. In two lines two shares stand one above the other in the smaller type and
+    // one left over in the row's type; in one line each stands in the row's type. Each keeps the room of its widest figure.
+    private bool DrivesInLine => (_inline & CompactMonitorItems.Storage) != 0;
+    private double RateWidth(double size) => Math.Ceiling(Math.Max(MonitorDraw.Text("99.9M", size, Look.Primary, 1).WidthIncludingTrailingWhitespace, MonitorDraw.Text("99.9G", size, Look.Primary, 1).WidthIncludingTrailingWhitespace));
+    // The room of a rate's arrow and the space after it: 7 and 2 in the smaller type, 9 and 2 in the row's.
+    private double RateSlot(bool inLine) => Math.Round((inLine ? 11 : 9) * _scale);
+    private double DriveFiguresWidth(DriveGroup group)
+    {
+        bool inLine = DrivesInLine;
+        var widths = new List<double>(4);
+        if (group.Rates) widths.Add(inLine ? 2 * (RateSlot(true) + RateWidth(_font)) + InlineGap : RateSlot(false) + RateWidth(_small));
+        if (inLine) for (int k = 0; k < group.Shares; k++) widths.Add(FigureWidth(WidestPercent));
+        else for (int k = 0; k < group.Shares; k += 2) widths.Add(k + 1 < group.Shares ? SmallWidth(WidestPercent) : FigureWidth(WidestPercent));
+        return widths.Count == 0 ? 0 : widths.Sum() + (widths.Count - 1) * InlineGap;
     }
 
     // The cores' room: the columns', or, as chosen or once the columns no longer fit, the dot matrix's.
@@ -253,9 +287,13 @@ internal sealed class MonitorStrip : FrameworkElement
         return _cpu.Moving(now) || _memory.Moving(now) || _gpu.Moving(now);
     }
 
-    // The baseline of the row's figures and of the smaller type, for a midline (CompactLine): on whole device pixels, with the
-    // middle of the font's digits on the midline.
-    private double Line(double center) => CompactLine.Above(center, _font, _dpi);
+    // The row's words (CompactText): each piece's ink centred on the line at middle, the midline or a line of two stacked ones.
+    private double Words(DrawingContext drawing, string text, double size, string color, double x, double middle)
+        => CompactText.Draw(drawing, this, text, Fonts.Face(UiFontRole.Panel), size, UI.Brush(color), x, middle, _dpi);
+    // The middles of two lines stacked about the midline in the smaller type: the upper line's baseline half the gap above it, the
+    // lower line's digits starting half the gap below it.
+    private double Upper(double center) => center - 2.25 * _scale - CompactLine.DigitHeight * _small / 2;
+    private double Lower(double center) => center + 2.25 * _scale + CompactLine.DigitHeight * _small / 2;
     private double Pixel(double value) => CompactLine.Snap(value, _dpi);
     // A size on an even number of device pixels: a mark with straight edges (the core columns, a program's icon) centred on the
     // midline then has its edges on whole pixels and is drawn sharp.
@@ -322,7 +360,7 @@ internal sealed class MonitorStrip : FrameworkElement
     // rest (Steady).
     private void Draw(DrawingContext drawing, Layer layer, double now)
     {
-        // The row's midline (CompactLine): every mark is centred on it, and every figure stands on the baseline of its size.
+        // The row's midline (CompactLine): every mark and every piece of text is centred on it (CompactText).
         double ppd = MonitorDraw.PixelsPerDip(this), center = CompactLine.Middle(_row, _dpi);
         var s = _snapshot;
         var dial = layer switch { Layer.Steady => DialParts.Face, Layer.Moving => DialParts.Share, _ => DialParts.All };
@@ -465,37 +503,33 @@ internal sealed class MonitorStrip : FrameworkElement
         string ShareColor() => FigureColor(usage!.Value.Level, _colors.At(item, usage.Value.Level));
         string HeatColor() => FigureColor(heatLevel, _colors.At(item, heatLevel));
         string MemoryColor() => FigureColor(memory?.Level ?? MemoryLevel.Normal, _colors.At(item, memory?.Level ?? MemoryLevel.Normal));
-        double baseline = Line(center);
         int count = (shareText is null ? 0 : 1) + (heatText is null ? 0 : 1) + (memoryText is null ? 0 : 1);
         if (count > 1 && (memoryText is not null || (_inline & item) != 0))
         {
             double at = x;
-            Side(drawing, ref at, shareText, shareText is null ? "" : ShareColor(), baseline, ppd);
-            Side(drawing, ref at, memoryText, memoryText is null ? "" : MemoryColor(), baseline, ppd);
-            Side(drawing, ref at, heatText, heatText is null ? "" : HeatColor(), baseline, ppd);
+            Side(drawing, ref at, shareText, shareText is null ? "" : ShareColor(), center);
+            Side(drawing, ref at, memoryText, memoryText is null ? "" : MemoryColor(), center);
+            Side(drawing, ref at, heatText, heatText is null ? "" : HeatColor(), center);
             return;
         }
-        if (count == 1 && memoryText is not null) { MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(memoryText, _font, MemoryColor(), ppd), x, baseline); return; }
+        if (count == 1 && memoryText is not null) { Words(drawing, memoryText, _font, MemoryColor(), x, center); return; }
         if (shareText is not null && heatText is not null)
         {
-            // The two lines stand as far above the midline as below it: the upper line's baseline half the gap above it, the lower
-            // line's digits starting half the gap below it. The gap is about four and a half DIPs, within the row's height.
-            double half = 2.25 * _scale;
-            MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(shareText, _small, ShareColor(), ppd), x, Pixel(center - half));
-            MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(heatText, _small, HeatColor(), ppd), x, Pixel(center + half + CompactLine.DigitHeight * _small));
+            // The two lines stand as far above the midline as below it (Upper, Lower). The gap is about four and a half DIPs,
+            // within the row's height.
+            Words(drawing, shareText, _small, ShareColor(), x, Upper(center));
+            Words(drawing, heatText, _small, HeatColor(), x, Lower(center));
             return;
         }
-        if (shareText is not null) MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(shareText, _font, ShareColor(), ppd), x, baseline);
-        else if (heatText is not null) MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(heatText, _font, HeatColor(), ppd), x, baseline);
+        if (shareText is not null) Words(drawing, shareText, _font, ShareColor(), x, center);
+        else if (heatText is not null) Words(drawing, heatText, _font, HeatColor(), x, center);
     }
 
     // A figure in the row's type at `at`, which moves on past it and the gap.
-    private void Side(DrawingContext drawing, ref double at, string? text, string color, double baseline, double ppd)
+    private void Side(DrawingContext drawing, ref double at, string? text, string color, double middle)
     {
         if (text is null) return;
-        var figure = MonitorDraw.Text(text, _font, color, ppd);
-        MonitorDraw.BaselineKept(drawing, figure, at, baseline);
-        at += Math.Ceiling(figure.WidthIncludingTrailingWhitespace) + InlineGap;
+        at += Math.Ceiling(Words(drawing, text, _font, color, at, middle)) + InlineGap;
     }
 
     // A figure keeps the text color while its reading is normal and takes the level's color at the warning and critical
@@ -507,47 +541,100 @@ internal sealed class MonitorStrip : FrameworkElement
     {
         double size = Math.Round(9 * _scale);
         MonitorDraw.Arrow(drawing, new Point(x, center - size / 2), size, Math.Max(1, 1.4 * _scale), glyph, color);
-        var text = MonitorDraw.Text(figure, _font, FigureColor(level, color), ppd);
-        MonitorDraw.BaselineKept(drawing, text, x + size + Math.Round(3 * _scale), Line(center));
+        Words(drawing, figure, _font, FigureColor(level, color), x + size + Math.Round(3 * _scale), center);
     }
 
-    // A drive glyph in the color of the highest level among the figures shown, then each letter's tag, in the tertiary text
-    // color, and its figures: "C 45% D 60%", or each share above its drive's temperature. A figure missing for the moment shows
-    // a dash.
+    // Each group of letters: a box for each letter (MonitorDraw.DriveBox), its outline in the color of its level, then the group's
+    // figures (DriveFigures). A box without its reading shows its track alone; a figure missing for the moment shows a dash.
     private void Drives(DrawingContext drawing, double x, double center, MonitorSnapshot? s, double ppd)
     {
-        const CompactMonitorItems item = CompactMonitorItems.Storage;
-        var level = MemoryLevel.Normal;
-        bool any = false;
-        for (int i = 0; i < _letters.Length; i++)
+        double at = x, top = center - _dial / 2;
+        for (int i = 0; i < _driveGroups.Length; i++)
         {
-            if (_letterUsage[i] && CompactSources.Share(_letters[i], s, _free) is { } share) { any = true; if (share.Level > level) level = share.Level; }
-            if (_letterHeat[i] && CompactSources.Heat(_letters[i], s) is { } heat) { any = true; if (heat.Level > level) level = heat.Level; }
-        }
-        double size = Glyph, baseline = Line(center);
-        if (_driveParts != DriveParts.Letters)
-            MonitorDraw.Arrow(drawing, new Point(x, center - size / 2), size, Math.Max(1, 1.3 * _scale), MonitorGlyph.Drive, any ? _colors.At(item, level) : Look.Tertiary);
-        double at = _driveParts == DriveParts.Letters ? x : x + size + Math.Round(3 * _scale);
-        for (int i = 0; i < _letters.Length; i++)
-        {
-            if (i > 0) at += EntryGap;
-            if (_tags[i].Length > 0)
+            var group = _driveGroups[i];
+            if (i > 0) at += GroupGap;
+            for (int k = 0; k < group.Letters.Length; k++)
             {
-                MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(_tags[i], _font, Look.Tertiary, ppd), at, baseline);
-                at += FigureWidth(_tags[i]) + TagGap;
+                if (k > 0) at += BoxGap;
+                string letter = group.Letters[k];
+                double width = BoxWidth(letter);
+                var gauge = CompactSources.Gauge(letter, s, _gauge, _free);
+                string color = gauge is { } traced ? _colors.At(CompactMonitorItems.Storage, traced.Level) : Look.Tertiary;
+                MonitorDraw.DriveBox(drawing, new Rect(at, top, width, _dial), BoxStroke, BoxLetter, gauge?.Share, color, CompactSources.Tag(letter), ppd, Look);
+                at += width;
             }
-            var share = _letterUsage[i] ? CompactSources.Share(_letters[i], s, _free) : null;
-            var heat = _letterHeat[i] ? CompactSources.Heat(_letters[i], s) : null;
-            Figures(drawing, at, center, item, _letterUsage[i] ? (share?.Share, share?.Level ?? MemoryLevel.Normal) : null, _letterHeat[i], heat, ppd);
-            // Each letter keeps the room of the widest figures it can show.
-            at += Column(item, _letterUsage[i], _letterHeat[i]);
+            double figures = DriveFiguresWidth(group);
+            if (figures <= 0) continue;
+            at += FiguresGap;
+            DriveFigures(drawing, at, center, group, s, ppd);
+            at += figures;
         }
     }
 
-    // The figure of a reading that is a share: "83%", one size, weight and baseline for every reading that has one (the dials' figures,
+    // A group's figures at x, as DriveFiguresWidth lays them out: the read arrow in the upload's color and the write arrow in the
+    // download's, as their directions go, the rates in the text color; the shares in the text color while normal and in their level's
+    // color at the warning and critical levels.
+    private void DriveFigures(DrawingContext drawing, double x, double center, DriveGroup group, MonitorSnapshot? s, double ppd)
+    {
+        const CompactMonitorItems item = CompactMonitorItems.Storage;
+        bool inLine = DrivesInLine;
+        // The two lines stand as far above the midline as below it, as the rings' share and temperature do (Figures).
+        double upper = Upper(center), lower = Lower(center);
+        double at = x;
+        if (group.Rates)
+        {
+            var activity = CompactSources.Activity(group.Letters[0], s);
+            string read = RateFigure(activity?.ReadBytesPerSecond), written = RateFigure(activity?.WriteBytesPerSecond), ink = activity is null ? Look.Tertiary : Look.Primary;
+            string readColor = _colors.Normal(CompactMonitorItems.Upload), writeColor = _colors.Normal(CompactMonitorItems.Download);
+            if (inLine)
+            {
+                double size = Math.Round(9 * _scale), slot = RateSlot(true), rate = RateWidth(_font), stroke = Math.Max(1, 1.4 * _scale);
+                MonitorDraw.Arrow(drawing, new Point(at, center - size / 2), size, stroke, MonitorGlyph.DriveRead, readColor);
+                Words(drawing, read, _font, ink, at + slot, center);
+                at += slot + rate + InlineGap;
+                MonitorDraw.Arrow(drawing, new Point(at, center - size / 2), size, stroke, MonitorGlyph.DriveWrite, writeColor);
+                Words(drawing, written, _font, ink, at + slot, center);
+                at += slot + rate + InlineGap;
+            }
+            else
+            {
+                // Each arrow centred on its figure's line.
+                double size = Math.Round(7 * _scale), slot = RateSlot(false), stroke = Math.Max(1, 1.15 * _scale);
+                MonitorDraw.Arrow(drawing, new Point(at, upper - size / 2), size, stroke, MonitorGlyph.DriveRead, readColor);
+                Words(drawing, read, _small, ink, at + slot, upper);
+                MonitorDraw.Arrow(drawing, new Point(at, lower - size / 2), size, stroke, MonitorGlyph.DriveWrite, writeColor);
+                Words(drawing, written, _small, ink, at + slot, lower);
+                at += slot + RateWidth(_small) + InlineGap;
+            }
+        }
+        if (group.Shares == 0) return;
+        (string Text, string Color) Share(int k)
+        {
+            var share = _gauge == DriveGauge.Space ? CompactSources.Share(group.Letters[k], s, _free) : CompactSources.Gauge(group.Letters[0], s, DriveGauge.Activity);
+            if (share is not { } value) return (GaugeFigure(null), Look.Tertiary);
+            return (GaugeFigure(value.Share), FigureColor(value.Level, _colors.At(item, value.Level)));
+        }
+        for (int k = 0; k < group.Shares; k++)
+        {
+            var (text, color) = Share(k);
+            if (inLine || k + 1 >= group.Shares)
+            {
+                Words(drawing, text, _font, color, at, center);
+                at += FigureWidth(WidestPercent) + InlineGap;
+                continue;
+            }
+            var (below, belowColor) = Share(k + 1);
+            Words(drawing, text, _small, color, at, upper);
+            Words(drawing, below, _small, belowColor, at, lower);
+            at += SmallWidth(WidestPercent) + InlineGap;
+            k++;
+        }
+    }
+
+    // The figure of a reading that is a share: "83%", one size and weight for every reading that has one (the dials' figures,
     // the drives', the battery's).
     private void Figure(DrawingContext drawing, double x, double center, double? share, string color, double ppd)
-        => MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(GaugeFigure(share), _font, color, ppd), x, Line(center));
+        => Words(drawing, GaugeFigure(share), _font, color, x, center);
 
     // The whole machine's power: a bolt in the theme's curve color, then the draw in watts, "38W"; a dash
     // while there is no reading. The room is kept for the widest figure ("999W"; the font's 1 is narrower than its other digits).
@@ -557,14 +644,14 @@ internal sealed class MonitorStrip : FrameworkElement
         double size = Math.Round(14 * _scale), slot = Math.Round(9 * _scale);
         PowerIcons.Draw(drawing, PowerIcon.Bolt, new Rect(x + Math.Round((slot - size) / 2), center - size / 2, size, size), power is null ? Look.Tertiary : _powerStyle.Draw, _powerStyle, ppd);
         string figure = power is { } p ? PowerFormat.Compact(p.Watts) + "W" : "—";
-        MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(figure, _font, Look.Primary, ppd), x + slot + Math.Round(3 * _scale), Line(center));
+        Words(drawing, figure, _font, Look.Primary, x + slot + Math.Round(3 * _scale), center);
     }
 
     // The frame rate: the program's icon (when chosen and it has one) or a screen glyph in the reading's color, then the whole frames
     // a second and "FPS" in the smaller type, "60 FPS"; a dash while there is no reading.
     private void Frames(DrawingContext drawing, double x, double center, FrameSample? frames, string color, double ppd)
     {
-        double slot = FramesSlot, baseline = Line(center);
+        double slot = FramesSlot;
         if (_framesIcon && ProcessIcons.For(frames?.Path) is { } icon)
         {
             // A picture: on whole device pixels, in the middle of its room, so it is not drawn between two rows of them.
@@ -577,9 +664,8 @@ internal sealed class MonitorStrip : FrameworkElement
             MonitorDraw.Arrow(drawing, new Point(x + (slot - size) / 2, center - size / 2), size, Math.Max(1, 1.3 * _scale), MonitorGlyph.Screen, frames is null ? Look.Tertiary : color);
         }
         double at = x + slot + Math.Round(3 * _scale);
-        var figure = MonitorDraw.Text(FramesFigure(frames?.PerSecond), _font, Look.Primary, ppd);
-        MonitorDraw.BaselineKept(drawing, figure, at, baseline);
-        MonitorDraw.BaselineKept(drawing, MonitorDraw.Text(FramesUnit, _small, Look.Tertiary, ppd), at + Math.Ceiling(figure.WidthIncludingTrailingWhitespace) + Math.Round(2 * _scale), baseline);
+        double figure = Words(drawing, FramesFigure(frames?.PerSecond), _font, Look.Primary, at, center);
+        Words(drawing, FramesUnit, _small, Look.Tertiary, at + Math.Ceiling(figure) + Math.Round(2 * _scale), center);
     }
     private static FrameSample? FrameOf(MonitorSnapshot? s) => s?.Frames.OrDefault;
     private static readonly string[] FrameFigures = [.. Enumerable.Range(0, 1000).Select(count => count.ToString(System.Globalization.CultureInfo.InvariantCulture))];
@@ -622,11 +708,28 @@ internal sealed class MonitorStrip : FrameworkElement
                 case CompactMonitorItems.Power when s?.Power.OrDefault is { } power:
                     parts.Add(Loc.T("整机功耗 ", "System power ") + PowerText.Watts(power.Watts) + Loc.T("，", ", ") + (power.Estimated ? Loc.T("估算", "estimated") : Loc.T("实测", "measured"))); break;
                 case CompactMonitorItems.Frames when FrameOf(s) is { } frames: parts.Add(Loc.T("帧率 ", "Frame rate ") + FramesFigure(frames.PerSecond) + " FPS" + Loc.T("，", ", ") + frames.Program); break;
+                case CompactMonitorItems.Storage:
+                    foreach (var group in _driveGroups) parts.Add(SpokenDrive(group, s));
+                    break;
                 case CompactMonitorItems.Charge when s?.Battery.OrDefault is { } own:
                     parts.Add(Loc.T("本机电池 ", "This PC's battery ") + PowerText.Percent(own.Percent) + Loc.T("，", ", ") + PowerText.State(own) + LevelWords(BatteryModel.Level(own, BatteryModel.LowPercent))); break;
             }
         }
         return string.Join(Loc.T("；", "; "), parts);
+    }
+    // "硬盘 C D，占用 34%、52%，读取 2.8 MB/s，写入 1.0 MB/s", or with the busy share: "利用率 12%".
+    private string SpokenDrive(DriveGroup group, MonitorSnapshot? s)
+    {
+        string said = Loc.T("硬盘 ", "Drive ") + string.Join(" ", group.Letters.Select(CompactSources.Tag));
+        var shares = _gauge == DriveGauge.Space
+            ? group.Letters.Select(letter => CompactSources.Share(letter, s, _free)).ToList()
+            : [CompactSources.Gauge(group.Letters[0], s, DriveGauge.Activity)];
+        if (shares.Any(share => share is not null))
+            said += Loc.T("，", ", ") + (_gauge == DriveGauge.Activity ? Loc.T("利用率 ", "active ") : _free ? Loc.T("剩余 ", "free ") : Loc.T("占用 ", "used "))
+                + string.Join(Loc.T("、", ", "), shares.Select(share => share is { } value ? MonitorFormat.Percent(value.Share) + "%" : "—"));
+        if (group.Rates && CompactSources.Activity(group.Letters[0], s) is { } activity)
+            said += Loc.T("，读取 ", ", read ") + MonitorFormat.Rate(activity.ReadBytesPerSecond).Text + Loc.T("，写入 ", ", write ") + MonitorFormat.Rate(activity.WriteBytesPerSecond).Text;
+        return said;
     }
     private static string LevelWords(MemoryLevel level) => level switch
     { MemoryLevel.Critical => Loc.T("，低电量", ", low"), MemoryLevel.Elevated => Loc.T("，电量偏低", ", getting low"), _ => "" };
