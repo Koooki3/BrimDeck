@@ -30,6 +30,7 @@ internal static class Checks
         if (args is ["activity", ..]) return IslandChecks.ActivityPreview.Run(args.Length > 1 ? args[1] : null);
         // "rings": the round marks' circles and faces at their middles (RoundMarkChecks).
         if (args is ["rings", ..]) return RoundMarkChecks.Run(args.Length > 1 ? args[1] : null);
+        if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         try
         {
             int at = Array.IndexOf(args, "--rows");
