@@ -2305,7 +2305,12 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         lock (kept)
         {
             // The round a finished read asks for only shows it, without starting the next read at once.
-            if (kept.Pending is not { IsCompleted: false } && (now - kept.Started >= QoderGap || now < kept.Started))
+            if (kept.Unshown && kept.Pending is { IsCompleted: true })
+            {
+                kept.Unshown = false;
+                if (now < kept.Started) kept.Started = now;
+            }
+            else if (kept.Pending is not { IsCompleted: false } && (now - kept.Started >= QoderGap || now < kept.Started))
             {
                 kept.Started = now;
                 kept.Unshown = false;

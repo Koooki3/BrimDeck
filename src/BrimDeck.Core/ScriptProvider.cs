@@ -43,7 +43,7 @@ public static class WeatherSecrets
 public sealed record ProviderTestResult(ProviderSnapshot Snapshot, double Seconds, IReadOnlyList<string> Logs);
 
 // secrets gives the sign-ins kept for all rows, which the Volcengine Ark and BytePlus ModelArk rows also read with.
-internal sealed class ScriptSession(HttpClient http, AppEntry entry, string secret, DateTimeOffset now, CancellationToken cancellation, string? memory = null, IProviderSecrets? secrets = null)
+internal sealed class ScriptSession(HttpClient http, AppEntry entry, string secret, DateTimeOffset now, CancellationToken cancellation, string? memory = null, IProviderSecrets? secrets = null, Func<DateTimeOffset>? clock = null)
 {
     private readonly ConcurrentQueue<string> _logs = new();
     private readonly ConcurrentQueue<int> _statuses = new();
@@ -55,7 +55,7 @@ internal sealed class ScriptSession(HttpClient http, AppEntry entry, string secr
     // to an authorized host, and swaps the key back for it in what comes back.
     private readonly string _placeholder = "brimdeck-key-" + Guid.NewGuid().ToString("N");
     private bool Injected => _policy.Secret == SecretAccess.Injected && secret.Length > 0;
-    public DateTimeOffset? RetryAt { get; private set; }
+    public (DateTimeOffset Read, DateTimeOffset Until)? RetryAt { get; private set; }
     public IReadOnlyList<string> Logs => _logs.ToArray();
     // Hosts the script asked for that it is not authorized for, in the order asked, once each.
     public IReadOnlyList<string> Denied => _denied.Distinct().ToList();
@@ -185,8 +185,9 @@ internal sealed class ScriptSession(HttpClient http, AppEntry entry, string secr
                 _statuses.Enqueue((int)response.StatusCode);
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
+                    var readAt = clock?.Invoke() ?? now;
                     var retry = response.Headers.RetryAfter;
-                    RetryAt = retry?.Date ?? now.Add(retry?.Delta ?? TimeSpan.FromSeconds(60));
+                    RetryAt = (readAt, retry?.Date ?? readAt.Add(retry?.Delta ?? TimeSpan.FromSeconds(60)));
                 }
                 if ((int)response.StatusCode is >= 300 and < 400)
                     return Error(response.Headers.Location is { IsAbsoluteUri: true } moved
@@ -470,7 +471,7 @@ public sealed class ConfiguredProviders : IDisposable
     private DateTimeOffset? RetryUntil(string requestKey, DateTimeOffset now)
     {
         if (!_retryAt.TryGetValue(requestKey, out var pause)) return null;
-        if (now < pause.Read) _retryAt[requestKey] = pause = (now, now + (pause.Until - pause.Read));
+        if (now < pause.Read) _retryAt[requestKey] = pause = (now, now + TimeSpan.FromTicks(Math.Max(0, (pause.Until - pause.Read).Ticks)));
         return now < pause.Until ? pause.Until : null;
     }
     private readonly ConcurrentDictionary<string, string> _memory = new();
@@ -528,7 +529,7 @@ public sealed class ConfiguredProviders : IDisposable
             {
                 var now = _clock(); var timer = Stopwatch.StartNew();
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(10));
-                var session = new ScriptSession(_http, entry, secret, now, deadline.Token, _memory.GetValueOrDefault(requestKey), _secrets);
+                var session = new ScriptSession(_http, entry, secret, now, deadline.Token, _memory.GetValueOrDefault(requestKey), _secrets, _clock);
                 ProviderSnapshot snapshot = new(entry.QuotaSource) { Configurations = [entry.ConfigurationKey], Source = ProviderCatalog.Name(entry.QuotaSource) };
                 try
                 {
@@ -576,7 +577,7 @@ public sealed class ConfiguredProviders : IDisposable
                     if (snapshot.Status.Length > 200) snapshot.Status = snapshot.Status[..200];
                     if (snapshot.IsStale) snapshot.Status += Loc.T($" 显示 {snapshot.QuotaTime?.LocalDateTime:MM-dd HH:mm} 读取的数据。", $" Showing the data read at {snapshot.QuotaTime?.LocalDateTime:MM-dd HH:mm}.");
                 }
-                if (session.RetryAt is { } next) _retryAt[requestKey] = (now, next);
+                if (session.RetryAt is { } next) _retryAt[requestKey] = next;
                 foreach (var host in session.Denied)
                 {
                     _denials.Enqueue(new(entry.InstanceId, entry.Name, host, now));

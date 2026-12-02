@@ -90,6 +90,37 @@ internal static class ConfiguredProviderTests
         check("With the clock set back, Retry-After still holds requests back", handler.Calls.Count == calls);
         now = now.AddSeconds(181); await providers.TestAsync(entry);
         check("With the clock set back, Retry-After holds requests back no longer than the site asked", handler.Calls.Count > calls);
+        // Clock set back mid-request: both absolute HTTP-Date and delta Retry-After still hold back from the read time.
+        handler.Respond = _ =>
+        {
+            now = now.AddHours(-8);
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("{}"),
+                Headers = { RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(now.AddSeconds(180)) }
+            };
+        };
+        now = now.AddSeconds(181); await providers.TestAsync(entry);
+        int midDateCalls = handler.Calls.Count;
+        now = now.AddSeconds(60); await providers.TestAsync(entry);
+        bool heldMidDate = handler.Calls.Count == midDateCalls;
+        now = now.AddSeconds(121);
+        handler.Respond = _ =>
+        {
+            now = now.AddHours(-8);
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("{}"),
+                Headers = { RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(180)) }
+            };
+        };
+        await providers.TestAsync(entry);
+        int midDeltaCalls = handler.Calls.Count;
+        now = now.AddSeconds(60); await providers.TestAsync(entry);
+        bool heldMidDelta = handler.Calls.Count == midDeltaCalls;
+        now = now.AddSeconds(121); await providers.TestAsync(entry);
+        check("A clock set back during a 429 response keeps both date and delta Retry-After intact",
+            heldMidDate && midDeltaCalls > midDateCalls && heldMidDelta && handler.Calls.Count > midDeltaCalls);
         now = setBack;
         now = now.AddSeconds(121);
         handler.Respond = request => request.RequestUri!.AbsolutePath.EndsWith("/status")

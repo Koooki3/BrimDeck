@@ -386,6 +386,28 @@ static class QoderUsageTests
             snapshot = await Refresh(service);
             check("That round shows the reading without starting another read", calls.Count == 0 && snapshot is { LiveQuota: true, Source: "Qoder CLI" });
         }
+        // When the clock steps back while a slow background Qoder read completes, the triggered round still displays that
+        // reading first without immediately starting a second read (which could mark the fresh reading stale if it failed).
+        release = new TaskCompletionSource();
+        gate = () => release.Task;
+        using (var service = Service(TimeSpan.FromMilliseconds(200)))
+        {
+            var finished = new TaskCompletionSource<bool>();
+            service.BackgroundReadFinished += first => finished.TrySetResult(first);
+            calls.Clear();
+            var waiting = await Refresh(service);
+            release.SetResult();
+            await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var beforeBack = now;
+            now = now.AddHours(-8);
+            cliFailure = new QoderUsage.DaemonException("DAEMON_COMMAND_FAILED", "transient error");
+            calls.Clear();
+            var shown = await Refresh(service);
+            check("A finished slow Qoder read is shown after a clock step-back without immediately re-reading",
+                !waiting.LiveQuota && calls.Count == 0 && shown is { LiveQuota: true, IsStale: false, Source: "Qoder CLI" });
+            cliFailure = null;
+            now = beforeBack;
+        }
         gate = null;
 
         // After a restart the previous run's reading stands in until a read of this run ends: while the read is under way, and when it fails.
