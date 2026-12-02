@@ -22,6 +22,7 @@ internal static class WslAgentRelayTests
         }
         await AgentThroughSocket(Check);
         await HookThroughSocket(Check);
+        await CodexApprovalThroughSocket(Check);
         await OldAgent(Check);
         AsksThroughAgent(Check);
         Refusals(Check);
@@ -138,6 +139,30 @@ internal static class WslAgentRelayTests
         var end = await Brim(agent.Sender("{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"cc-w\",\"cwd\":\"/home/u/demo\",\"reason\":\"exit\"}"), "hook", "claude");
         lock (sessions) session = sessions.Find("claude", "cc-w");
         check("WSL agent: the session's end through the agent removes it", end.Code == 0 && session is null && agent.Relayed.Count >= 3);
+    }
+
+    private static async Task CodexApprovalThroughSocket(Action<string, bool> check)
+    {
+        var sessions = new AgentSessions();
+        await using var agent = new Agent(message =>
+        {
+            lock (sessions) sessions.Apply(message, DateTimeOffset.UtcNow);
+            return Accept(message);
+        });
+        const string approval = """{"hook_event_name":"PermissionRequest","session_id":"cx-w","turn_id":"turn","tool_name":"Bash","tool_input":{"command":"git status","description":"Read repository status"}}""";
+        const string complete = """{"hook_event_name":"PostToolUse","session_id":"cx-w","turn_id":"turn","tool_name":"Bash","tool_use_id":"call","tool_input":{"command":"git status"}}""";
+        var opened = await Brim(agent.Sender(approval), "hook", "codex");
+        bool awaiting;
+        lock (sessions) awaiting = sessions.Find("codex", "cx-w")?.State == AgentState.Approval;
+        var unrelated = await Brim(agent.Sender(complete.Replace("git status", "git log")), "hook", "codex");
+        bool stillAwaiting;
+        lock (sessions) stillAwaiting = sessions.Find("codex", "cx-w")?.State == AgentState.Approval;
+        var closed = await Brim(agent.Sender(complete), "hook", "codex");
+        bool working;
+        lock (sessions) working = sessions.Find("codex", "cx-w")?.State == AgentState.Working;
+        check("WSL agent: Codex approval closes after its matching Bash completion relays, with no hook verdict",
+            opened.Code == 0 && unrelated.Code == 0 && closed.Code == 0 && opened.Printed.Length == 0
+            && closed.Printed.Length == 0 && awaiting && stillAwaiting && working);
     }
 
     // An agent of an earlier BrimDeck, which refuses agent messages: the hook still exits 0 at once and prints nothing, and
