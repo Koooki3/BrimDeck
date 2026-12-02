@@ -594,13 +594,6 @@ internal sealed class MusicMarquee : FrameworkElement
             return _sweepBrush;
         }
     }
-    // The color the words still to come are drawn in: the line's color at KaraokeFadedShare, or under high contrast the
-    // system's gray text (Look.Tertiary) at full strength, which the system keeps legible on its window color.
-    private Color FadedColor(Color color)
-    {
-        var faded = MusicTitleFit.KaraokeFaded(new ThemeColor(color.A, color.R, color.G, color.B), Look.HighContrast, Look.Current["textTertiary"]);
-        return Color.FromArgb(faded.A, faded.R, faded.G, faded.B);
-    }
     // The wrapped line's sweep (ApplyKaraoke with Wrap): an edge over the character being sung, and the faded color after it.
     private Brush SweepEdge(double from, double to)
     {
