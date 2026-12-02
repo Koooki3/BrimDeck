@@ -35,6 +35,7 @@ internal static class Checks
         if (args is ["monitor-grid-matrix"]) return MonitorGridMatrix();
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         if (args is ["codex-approval-audio"]) return CodexApprovalAudio();
+        if (args is ["codex-approval-windows", var dotnet, var fixture]) return WindowsApprovalCheck.Run(dotnet, fixture, new NoUpdates());
         if (args is ["theme-motion-editor"]) return ThemeMotionEditor();
         try
         {
