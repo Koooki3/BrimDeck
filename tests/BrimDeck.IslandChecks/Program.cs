@@ -72,6 +72,7 @@ internal static class Checks
         app.UseOffscreen(settings, new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1);
         using var notices = app.Notices!;
         typeof(App).GetProperty(nameof(App.Prices))!.SetValue(app, new Pricing(app.Store.DirectoryPath));
+        app.Updates = new AppUpdates(new NoUpdates(), app.Store.DirectoryPath);
         var window = new SettingsWindow(app);
         var theme = PanelTheme.ShownTheme;
         try
