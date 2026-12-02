@@ -19,6 +19,20 @@ internal static class Program
             // "--only power": just the power and battery checks, for a quick look at what this machine reports.
             if (args is ["--only", "power"]) { PowerChecks.Run(Check); return Finish(); }
             if (args is ["--only", "cpu"]) { CpuProviderChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "disk-activity"])
+            {
+                using var reader = new DiskActivityReader(() => new PdhQuery());
+                var disks = StorageReader.Volumes().Where(entry => entry.Disk.HasValue).GroupBy(entry => entry.Disk!.Value)
+                    .Select(group => new StorageDrive(group.Key, "", group.Select(entry => entry.Volume).ToArray())).ToArray();
+                Check("Disk activity: first sample is unavailable", ReferenceEquals(reader.Sample(disks, 0), disks));
+                Thread.Sleep(1100);
+                var active = reader.Sample(disks, 1.1);
+                Check("Disk activity: Windows returns valid physical disk readings", active.Any(disk => disk.ActiveFraction is >= 0 and <= 1));
+                Check("Disk activity: reuses the formatted sample inside the interval", ReferenceEquals(active, reader.Sample(disks, 1.2)));
+                reader.Reset();
+                Check("Disk activity: restarting does not reuse a rate from the previous window", ReferenceEquals(reader.Sample(disks, 2), disks));
+                return Finish();
+            }
             if (args is ["--only", "gpu"]) { CheckGpus(); return Finish(); }
             if (args is ["--only", "capture"]) { CaptureChecks.Run(Check); return Finish(); }
             if (args is ["--only", "layout"]) { LayoutRetryTests.Run(Check); return Finish(); }

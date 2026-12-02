@@ -861,7 +861,13 @@ internal sealed class StorageBlock : FrameworkElement
     private string Spoken(StorageRow row)
     {
         var (shown, total, unit) = Storage.Sizes(row.Shown(_free), row.Total);
-        return $"{row.Label} · {FreeWord}{shown} / {total} {unit}" + (row.Celsius is { } celsius ? " · " + Temperatures.Detail(celsius) : "");
+        return $"{row.Label} · {FreeWord}{shown} / {total} {unit} · {Activity(row.ActiveFraction)}"
+            + (row.Celsius is { } celsius ? " · " + Temperatures.Detail(celsius) : "");
+    }
+    private static string Activity(double? fraction)
+    {
+        string reading = fraction?.ToString("P0", System.Globalization.CultureInfo.CurrentCulture) ?? "—";
+        return Loc.T($"活动 {reading}", $"Active {reading}");
     }
     // Before the space free in the tooltip and for screen readers; the line itself shows the figures alone.
     private string FreeWord => _free ? Loc.T("剩余 ", "free ") : "";
@@ -894,7 +900,7 @@ internal sealed class StorageBlock : FrameworkElement
     private string Describe(StorageDrive drive)
     {
         var (shown, total, unit) = Storage.Sizes(_free ? drive.Total - Math.Min(drive.Used, drive.Total) : drive.Used, drive.Total);
-        string text = drive.Letters + (drive.Model.Length > 0 ? " · " + drive.Model : "") + $" · {FreeWord}{shown} / {total} {unit}";
+        string text = drive.Letters + (drive.Model.Length > 0 ? " · " + drive.Model : "") + $" · {FreeWord}{shown} / {total} {unit} · {Activity(drive.ActiveFraction)}";
         if (drive.Temperature is { } heat)
             text += " · " + Temperatures.Detail(heat.Celsius) + (heat.Warning is { } warning ? Loc.T($"（警告 {Temperatures.Format(warning)}°C）", $" (warning at {Temperatures.Format(warning)}°C)") : "");
         if (drive.Volumes.Count > 1)
@@ -931,8 +937,11 @@ internal sealed class StorageBlock : FrameworkElement
         // A narrow cell (a grid tile a quarter of the page wide) leaves out the temperature first, then the total and the bar, so
         // nothing is drawn over anything else.
         if (cell < barX + 16 + heatWidth) heatWidth = 0;
+        double activityWidth = _rows.Any(row => row.ActiveFraction.HasValue)
+            ? MonitorDraw.Text(Activity(1), _caption, Look.Tertiary, ppd).WidthIncludingTrailingWhitespace + space : 0;
+        if (cell < barX + 16 + heatWidth + activityWidth) activityWidth = 0;
         bool sizes = cell >= barX - space;
-        double barEnd = sizes ? Math.Max(barX, cell - heatWidth) : barX;
+        double barEnd = sizes ? Math.Max(barX, cell - heatWidth - activityWidth) : barX;
         for (int i = 0; i < _rows.Count; i++)
         {
             var row = _rows[i]; var t = texts[i];
@@ -942,6 +951,11 @@ internal sealed class StorageBlock : FrameworkElement
             MonitorDraw.Baseline(drawing, t.Used, left + figureX, baseline);
             if (sizes) MonitorDraw.Baseline(drawing, t.Size, left + figureX + t.Used.WidthIncludingTrailingWhitespace, baseline);
             if (barEnd - barX >= 16) Bar(drawing, new Rect(left + barX, Math.Round(middle - 2), barEnd - barX, 4), row, i, now);
+            if (activityWidth > 0)
+            {
+                var active = MonitorDraw.Text(Activity(row.ActiveFraction), _caption, Look.Tertiary, ppd);
+                MonitorDraw.Baseline(drawing, active, left + cell - heatWidth - active.WidthIncludingTrailingWhitespace, baseline);
+            }
             if (row.Celsius is { } celsius && heatWidth > 1)
             {
                 var number = MonitorDraw.Text(Temperatures.Format(celsius), _body, _colors.Level(row.Level, Look.Primary), ppd, strong: true);

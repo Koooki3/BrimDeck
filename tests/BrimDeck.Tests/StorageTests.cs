@@ -17,6 +17,7 @@ static class StorageTests
     public static void Run(Action<string, bool> check)
     {
         Grouping(check);
+        Activity(check);
         Exclusions(check);
         Lines(check);
         Figures(check);
@@ -24,6 +25,22 @@ static class StorageTests
         Missing(check);
         Strip(check);
         Colors(check);
+    }
+
+    private static void Activity(Action<string, bool> check)
+    {
+        var values = Storage.ActivityByDisk([("0 C: D:", 25), ("1 E:", 100), ("2", 0), ("_Total", 42),
+            ("3 F:", double.NaN), ("4 G:", 20), ("4 H:", 40), ("4 I:", 50)]);
+        check("Storage activity: parse physical disk IDs, skip totals and ambiguous instances, preserve zero and full activity",
+            values.Count == 3 && values[0] == .75 && values[1] == 0 && values[2] == 1);
+        var drives = Storage.Group([(Volume("C:", 200, 20), 0), (Volume("D:", 200, 20), 0), (Volume("E:", 200, 20), 1),
+            (Volume("F:", 200, 20), null)], Disks);
+        drives[0] = drives[0] with { ActiveFraction = values[0] };
+        drives[1] = drives[1] with { ActiveFraction = values[1] };
+        var rows = Storage.Rows(drives, 4);
+        check("Storage activity: same disk volumes share the activity, unknown and combined disks do not invent a reading",
+            rows[0].ActiveFraction == .75 && rows[1].ActiveFraction == .75
+            && rows[2].ActiveFraction == 0 && rows[3].ActiveFraction is null && Storage.Rows(drives, 2)[1].ActiveFraction is null);
     }
 
     private static void Grouping(Action<string, bool> check)

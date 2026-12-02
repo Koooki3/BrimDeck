@@ -17,6 +17,7 @@ public sealed record StorageVolume(string Letter, string Label, ulong Total, ulo
 public sealed record StorageDrive(int Number, string Model, IReadOnlyList<StorageVolume> Volumes)
 {
     public DiskTemperature? Temperature { get; init; }
+    public double? ActiveFraction { get; init; }
     public bool SolidState { get; init; }
     public ulong Total => Volumes.Aggregate(0UL, (sum, volume) => sum + volume.Total);
     public ulong Used => Volumes.Aggregate(0UL, (sum, volume) => sum + volume.Used);
@@ -32,6 +33,7 @@ public sealed record StorageDisk(string Model, int Bus, bool Removable);
 // together. Drives: the physical drives its volumes lie on.
 public sealed record StorageRow(string Label, ulong Total, ulong Used, double? Celsius, MemoryLevel Level, IReadOnlyList<StorageDrive> Drives, bool Others)
 {
+    public double? ActiveFraction => Drives.Count == 1 ? Drives[0].ActiveFraction : null;
     public double UsedFraction => Total > 0 ? Math.Clamp((double)Used / Total, 0, 1) : 0;
     public ulong Free => Total - Math.Min(Used, Total);
     // The space shown and its share: in use, or free (DeckSettings.MonitorShowFree).
@@ -44,6 +46,26 @@ public sealed record StorageRow(string Label, ulong Total, ulong Used, double? C
 // are volumes too small to matter (a system reserved or recovery partition that has a letter).
 public static class Storage
 {
+    // PDH PhysicalDisk instances start with the Windows disk number (for example "0 C: D:").
+    public static Dictionary<int, double> ActivityByDisk(IEnumerable<(string Instance, double IdlePercent)> values)
+    {
+        var activity = new Dictionary<int, double>();
+        var ambiguous = new HashSet<int>();
+        foreach (var (instance, idle) in values)
+        {
+            var name = instance.AsSpan();
+            int separator = name.IndexOf(' ');
+            var number = separator < 0 ? name : name[..separator];
+            if (!int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int disk) || !double.IsFinite(idle)) continue;
+            if (!ambiguous.Contains(disk) && !activity.TryAdd(disk, Math.Clamp(1 - idle / 100, 0, 1)))
+            {
+                ambiguous.Add(disk);
+                activity.Remove(disk);
+            }
+        }
+        return activity;
+    }
+
     // STORAGE_BUS_TYPE values that are not internal drives.
     public const int BusUsb = 7, BusSd = 12, BusMmc = 13, BusVirtual = 14, BusFileBackedVirtual = 15;
     // A drive behind a RAID controller (Intel Rapid Storage Technology, a vendor's RAID mode).
