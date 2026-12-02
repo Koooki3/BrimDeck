@@ -157,6 +157,8 @@ public static class MediaRouting
 
     public readonly record struct AudioSessionCandidate(uint ProcessId, string ProcessName, bool Active);
     public enum AudioCaptureAction { Keep, Reenumerate, FallbackToPeak }
+    // Session peak threshold above which a silent process loopback capture is treated as DRM/protected or uncaptured audio.
+    public const float ActiveSessionPeak = 0.005f;
 
     // Picks the session process to loopback-capture: prefers an active process matching the player's known audio process
     // (e.g. Apple Music's AMPLibraryAgent over AppleMusic UI), then any active session, then an inactive match, then first.
@@ -185,7 +187,7 @@ public static class MediaRouting
     {
         if (silentSeconds < 1.5) return AudioCaptureAction.Keep;
         if (hasActiveOtherPid) return AudioCaptureAction.Reenumerate;
-        if (maxSessionPeak > 0.005f) return AudioCaptureAction.FallbackToPeak;
+        if (maxSessionPeak > ActiveSessionPeak) return AudioCaptureAction.FallbackToPeak;
         return AudioCaptureAction.Keep;
     }
 

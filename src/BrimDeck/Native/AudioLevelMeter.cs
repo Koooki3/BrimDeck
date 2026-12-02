@@ -139,7 +139,18 @@ internal sealed class AudioLevelMeter : IDisposable
                         }
                         catch { }
                         var action = MediaRouting.EvaluateSilentCapture(silentSeconds, otherActive, maxPeak);
-                        if (action == MediaRouting.AudioCaptureAction.Reenumerate) { Look(); capture = _capture; }
+                        if (action == MediaRouting.AudioCaptureAction.Reenumerate)
+                        {
+                            uint prevPid = capture.ProcessId;
+                            Look();
+                            capture = _capture;
+                            if (capture is not null && capture.ProcessId == prevPid)
+                            {
+                                if (maxPeak > MediaRouting.ActiveSessionPeak)
+                                { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
+                                else nextSilenceCheck = now + 10;
+                            }
+                        }
                         else if (action == MediaRouting.AudioCaptureAction.FallbackToPeak) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
                     }
                 }
