@@ -30,6 +30,7 @@ internal static class Checks
         if (args is ["activity", ..]) return IslandChecks.ActivityPreview.Run(args.Length > 1 ? args[1] : null);
         // "rings": the round marks' circles and faces at their middles (RoundMarkChecks).
         if (args is ["rings", ..]) return RoundMarkChecks.Run(args.Length > 1 ? args[1] : null);
+        if (args is ["monitor-grid-matrix"]) return MonitorGridMatrix();
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         try
         {
@@ -58,6 +59,36 @@ internal static class Checks
             return FontChecks.Run(app, deck);
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static int MonitorGridMatrix()
+    {
+        int failed = 0;
+        foreach (double scale in new[] { 1d, 1.25, 1.5 })
+        {
+            int Render(double cellLimit)
+            {
+                var chart = new ColumnGraph(double.PositiveInfinity, 12, labels: false,
+                    display: CoreDisplay.Matrix, matrixCellLimit: cellLimit);
+                VisualTreeHelper.SetRootDpi(chart, new DpiScale(scale, scale));
+                chart.Set(Enumerable.Repeat(new GraphColumn(1, null, "#FFFFFF", 0, "CPU"), 16).ToArray(), false);
+                chart.Measure(new Size(480, 45));
+                chart.Arrange(new Rect(0, 0, 480, 45));
+                chart.UpdateLayout();
+                var image = new RenderTargetBitmap((int)Math.Ceiling(480 * scale), (int)Math.Ceiling(45 * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                image.Render(chart);
+                var pixels = new byte[image.PixelWidth * image.PixelHeight * 4];
+                image.CopyPixels(pixels, image.PixelWidth * 4, 0);
+                int drawn = 0;
+                for (int i = 3; i < pixels.Length; i += 4) if (pixels[i] != 0) drawn++;
+                return drawn;
+            }
+            int narrow = Render(ColumnGraph.DefaultMatrixCellLimit), wide = Render(22);
+            bool ok = narrow > 0 && wide > narrow;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}: Monitor grid matrix pixels at {scale:P0} ({narrow} -> {wide})");
+            if (!ok) failed++;
+        }
+        return failed == 0 ? 0 : 1;
     }
 
     private const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
