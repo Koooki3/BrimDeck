@@ -289,7 +289,7 @@ public static class ExpandedGrid
     // memory puts its bar under its figure, the process list shows more rows; a rate, a drive, power and the frame rate are one line.
     public static (int Min, int Max) RowRange(ExpandedItem item) => item switch
     {
-        ExpandedItem.Processes => (2, 4),
+        ExpandedItem.Processes => (2, MonitorLayout.MaximumRows),
         ExpandedItem.Cpu or ExpandedItem.Gpu => (1, 4),
         ExpandedItem.Memory => (1, 2),
         _ => (1, 1)

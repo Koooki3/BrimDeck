@@ -16,14 +16,18 @@ internal static class ExpandedGridTests
     {
         var clamped = ExpandedGrid.Constrain(new(ExpandedItem.Cpu, "D:", 8, -3, 0, 99));
         var full = ExpandedGrid.Constrain(new(ExpandedItem.Memory, "C:", 1, int.MaxValue, 2, 4));
-        var process = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows, 1, 9));
+        var process = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows, 1, int.MaxValue));
         var shortProcess = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 0, 0, 2, 1));
         check("Expanded grid: constrain clears unrelated letters, clamps widths and graph heights, and bounds row extents",
             clamped == new ExpandedGridTile(ExpandedItem.Cpu, null, ExpandedGrid.ColumnCount - 1, 0, 1, 4)
             && full == new ExpandedGridTile(ExpandedItem.Memory, null, 1, ExpandedGrid.MaxRows - 2, 2, 2)
             && ExpandedGrid.Constrain(new(ExpandedItem.Storage, "c:", 0, 0, 1, 3)).Rows == 1 && ExpandedGrid.Constrain(new(ExpandedItem.Upload, null, 0, 0, 1, 2)).Rows == 1
-            && process == new ExpandedGridTile(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows - 4, 1, 4)
+            && process == new ExpandedGridTile(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows - MonitorLayout.MaximumRows, 1, MonitorLayout.MaximumRows)
             && shortProcess.Rows == 2);
+
+        check("Expanded grid: process list can grow beyond four rows and an existing four-row list stays four rows",
+            ExpandedGrid.Normalize([new(ExpandedItem.Processes, null, 0, 0, 2, 9)]) is [{ Rows: 9 }]
+            && ExpandedGrid.Normalize([new(ExpandedItem.Processes, null, 0, 0, 2, 4)]) is [{ Rows: 4 }]);
 
         var normalized = ExpandedGrid.Normalize([
             new(ExpandedItem.Cpu, null, 9, -2, 2, 8),
