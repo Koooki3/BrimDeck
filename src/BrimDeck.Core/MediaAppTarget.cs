@@ -25,7 +25,10 @@ public static class MediaAppTarget
     // and packaged ones, are matched by the id Windows resolves for their processes instead (see Plays and Belongs).
     public static string ProcessName(string appId)
     {
-        string lower = appId.ToLowerInvariant();
+        bool isExe = !appId.Contains('!') && appId.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        if (!isExe && (appId.Contains('\\') || appId.Contains('/'))) return "";
+        string name = isExe ? Path.GetFileNameWithoutExtension(appId) : appId;
+        string lower = name.ToLowerInvariant();
         if (lower.Contains("cloudmusic") || lower.Contains("netease")) return "cloudmusic";
         if (lower.Contains("qqmusic")) return "QQMusic";
         if (lower.Contains("msedge")) return "msedge";
@@ -33,9 +36,9 @@ public static class MediaAppTarget
         // Apple Music's sound comes from its AMPLibraryAgent.exe, not AppleMusic.exe (measured in the audio sessions); its
         // window is matched by package family.
         if (lower.Contains("applemusic")) return "AMPLibraryAgent";
+        if (isExe) return name;
         if (appId.Contains('!')) return "";
-        if (lower.EndsWith(".exe", StringComparison.Ordinal)) return Path.GetFileNameWithoutExtension(appId);
-        return appId.Contains('.') || appId.Contains('\\') ? "" : appId;
+        return appId.Contains('.') ? "" : appId;
     }
 
     // Whether a media session, by its AppUserModelID, is the session of the player read through its own connection (named by

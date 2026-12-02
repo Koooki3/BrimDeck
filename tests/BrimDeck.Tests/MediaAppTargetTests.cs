@@ -25,7 +25,10 @@ internal static class MediaAppTargetTests
         check("Another player's session stays its own",
             !MediaAppTarget.SessionOf("Chrome", "QQMusic") && !MediaAppTarget.SessionOf("MSEdge", "cloudmusic") && !MediaAppTarget.SessionOf("foobar2000.exe", "QQMusic")
             && !MediaAppTarget.SessionOf("Spotify.exe", "kugou") && !MediaAppTarget.SessionOf("cloudmusic.exe", "QQMusic") && !MediaAppTarget.SessionOf("QQMusic.exe", "kugou")
-            && !MediaAppTarget.SessionOf("BroNekoX.QueMusic", "QQMusic"));
+            && !MediaAppTarget.SessionOf("BroNekoX.QueMusic", "QQMusic")
+            && MediaAppTarget.ProcessName(@"C:\Tools\NetEase\foobar2000.exe") == "foobar2000"
+            && !MediaAppTarget.SessionOf(@"C:\Tools\NetEase\foobar2000.exe", "cloudmusic")
+            && !MediaAppTarget.SessionOf(@"D:\Tools\QQMusic\foobar2000.exe", "QQMusic"));
 
         MediaAppProcess P(int pid, string name, string appId = "", string? family = null) => new(pid, name, family, appId);
         var queMusic = new MediaAppOwner(null, MediaAppTarget.ProcessName("BroNekoX.QueMusic"), "BroNekoX.QueMusic");
