@@ -36,6 +36,8 @@ In grid mode, each row has four columns. Drag available readings into the grid. 
 
 Each mode keeps its own settings, and the grid is saved in the profile. A disconnected drive keeps its position and resumes showing readings when it returns. Each column is always a quarter of the expanded page; a layout using fewer columns sits in the middle. Resizing the panel keeps the arrangement, and every row has a fixed height: to make a CPU or GPU graph or the process list taller, give it more rows in the settings. Rows that do not fill the panel sit in its middle; on a panel too short for every row, scroll the grid. A download or upload tile one column wide shows the rate and its curve; from two columns it also shows the traffic over the chosen period.
 
+The process list can occupy up to 14 grid rows.
+
 ## CPU and GPU
 
 - CPU usage is worked out from the time the processor is busy (including WSL2 and virtual machines when Hyper-V is on), as Task Manager does from Windows 11 24H2.

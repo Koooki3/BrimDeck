@@ -163,6 +163,14 @@ internal static class ExpandedGridTests
             restored.ExpandedGridTiles is { Count: 1 } && restored.ExpandedGridTiles[0] == new ExpandedGridTile(ExpandedItem.Cpu, null, 1, 3, 1, 2)
             && oldProfile.ExpandedGridTiles is null);
 
+        List<ExpandedGridTile> tallerTiles = [new(ExpandedItem.Processes, null, 0, 0, 4, 14), new(ExpandedItem.Memory, null, 0, 14, 2, 1)];
+        var tallerLayout = new DeckSettings { ExpandedGridTiles = tallerTiles };
+        var tallerRoundTrip = SettingsMigrations.Read(JsonSerializer.Serialize(tallerLayout));
+        var tallerProfile = Profiles.With(new DeckSettings(), Profiles.Values(tallerRoundTrip));
+        check("Expanded grid: upgrading keeps a saved 14-row process tile and its neighbor in settings and profiles",
+            tallerRoundTrip.ExpandedGridTiles?.SequenceEqual(tallerTiles) == true
+            && tallerProfile.ExpandedGridTiles?.SequenceEqual(tallerTiles) == true);
+
         var damaged = new DeckSettings
         {
             ExpandedGridTiles =
