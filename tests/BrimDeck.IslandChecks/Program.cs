@@ -10,7 +10,9 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BrimDeck;
 using BrimDeck.Core;
+using BrimDeck.Core.Agents;
 using BrimDeck.Core.Notices;
+using BrimDeck.Protocol;
 using Path = System.IO.Path;
 
 // The notice window's warm-up on the real MainWindow, offscreen (B8, 2026-11-01): IslandNotice.Prepare() shows the window once, far
@@ -31,6 +33,7 @@ internal static class Checks
         // "rings": the round marks' circles and faces at their middles (RoundMarkChecks).
         if (args is ["rings", ..]) return RoundMarkChecks.Run(args.Length > 1 ? args[1] : null);
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
+        if (args is ["codex-approval-audio"]) return CodexApprovalAudio();
         try
         {
             int at = Array.IndexOf(args, "--rows");
@@ -61,6 +64,40 @@ internal static class Checks
     }
 
     private const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
+
+    private static int CodexApprovalAudio()
+    {
+        var app = new App();
+        app.InitializeComponent();
+        var settings = new DeckSettings { Language = Loc.English, Animations = false, NoticeSoundVolume = 0, NoticesPage = true };
+        settings.Normalize();
+        var deck = app.UseOffscreen(settings, new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1);
+        using var notices = app.Notices!;
+        var agents = new AgentCenter(notices);
+        AgentHookPlan Plan(string json)
+        {
+            using var input = System.Text.Json.JsonDocument.Parse(json);
+            return AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", input.RootElement, chinese: false);
+        }
+        var pending = Plan("""{"hook_event_name":"PermissionRequest","session_id":"offscreen","turn_id":"t","tool_name":"Bash","tool_input":{"command":"git status","description":"Read repository status"}}""");
+        notices.AgentReport!(pending.Report!);
+        var input = AgentAsks.FromPipe(pending.Ask!, settings, _ => null).Input;
+        if (notices.Receive(input).Notice is not { SourcePresent: true } notice) return Fail("approval notice was not accepted");
+        // The offscreen deck is never visible, so seed its lane as if it were showing the pending card.
+        notices.Attention.CanShow = _ => true;
+        notices.Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Notice, Key = notice.Id,
+            Level = NoticeLevel.Persistent, Payload = notice }, DateTimeOffset.UtcNow);
+        notices.Withdraw("offscreen-unused");
+        if (!notices.Sounds.Looping || agents.All.Single().State != AgentState.Approval) return Fail("approval did not start a loop");
+        const string complete = """{"hook_event_name":"PostToolUse","session_id":"offscreen","turn_id":"t","tool_name":"Bash","tool_input":{"command":"git status"}}""";
+        notices.AgentReport!(Plan(complete.Replace("git status", "git log")).Report!);
+        if (!notices.Sounds.Looping || agents.All.Single().State != AgentState.Approval) return Fail("another tool cleared the pending approval");
+        notices.AgentReport!(Plan(complete).Report!);
+        if (notices.Attention.Current(deck.NoticeLane) is not null || notices.Sounds.Looping || agents.All.Single().State != AgentState.Working)
+            return Fail("completed approval left a card, a loop, or a waiting session");
+        Console.WriteLine("PASS: matched Codex completion withdraws the pending notice and clears the loop request");
+        return 0;
+    }
 
     private static NoticeInput N(int i) => new()
     {
