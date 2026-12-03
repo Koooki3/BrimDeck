@@ -88,6 +88,26 @@ static class PlaceSearchTests
             Names(shenzhen.Places).SequenceEqual(["深圳市", "深圳村"]) && shenzhen.Places[0] is { Kind: PlaceKind.City, AboveLine: "广东省" }
             && shenzhen.Places[1] is { AboveLine: "桃园市", Country: "中国台湾" } && !shenzhen.Places.Concat(shenzhen.Below).Any(place => place.Name == "深圳"));
         check("Place search: 深圳市's districts lie below it", Names(shenzhen.Below).SequenceEqual(["罗湖区", "福田区", "南山区", "龙岗区", "盐田区", "坪山区", "龙华区", "宝安区", "光明区"]));
+
+        // A province: by its short name or in full; not a municipality, Hong Kong, Macau or Taiwan, and not a city of its name.
+        check("Provinces typed", PlaceSearch.ProvinceOf("黑龙江") == "黑龙江" && PlaceSearch.ProvinceOf(" 黑龙江省 ") == "黑龙江" && PlaceSearch.ProvinceOf("广西壮族自治区") == "广西"
+            && PlaceSearch.ProvinceOf("内蒙古") == "内蒙古" && PlaceSearch.ProvinceOf("北京") is null && PlaceSearch.ProvinceOf("香港") is null && PlaceSearch.ProvinceOf("台湾") is null
+            && PlaceSearch.ProvinceOf("吉林市") is null && PlaceSearch.ProvinceOf("黑龙") is null && PlaceSearch.ProvinceOf("Zhejiang") is null);
+        var regions = PlaceSearch.ParseRegions(WeatherCnRegions);
+        check("China Weather's list: each province's cities in its order, by the number of the city's own entry",
+            regions["黑龙江"].Count == 13 && regions["黑龙江"][0] == ("哈尔滨", "101050101") && regions["黑龙江"].Contains(("七台河", "101051002")) && regions["北京"] is [("北京", "101010100")]
+            && PlaceSearch.ParseRegions("var city_data = ;").Count == 0 && PlaceSearch.ParseRegions(null).Count == 0);
+        var heilongjiang = PlaceSearch.ProvinceResults("黑龙江", regions["黑龙江"], PlaceResults.None);
+        check("Place search: a province up top, its cities below with China Weather's names, to be looked up when added",
+            heilongjiang.Places is [{ Name: "黑龙江省", Kind: PlaceKind.Province, AboveLine: "" }] && heilongjiang.Below.Count == 13
+            && heilongjiang.Below[0] is { Name: "哈尔滨", Kind: PlaceKind.City, Code: "101050101", AboveLine: "黑龙江省", Latitude: null });
+        var jilin = PlaceSearch.ProvinceResults("吉林", [("长春", "101060101"), ("吉林", "101060201")], PlaceSearch.Merge("吉林", PlaceSearch.ParseXiaomi(XiaomiHarbin.Replace("哈尔滨", "吉林")), []));
+        check("Place search: a province first, then a city of its name", Names(jilin.Places).SequenceEqual(["吉林省", "吉林市"]) && Names(jilin.Below).SequenceEqual(["长春", "吉林"]));
+        check("A province's city by its number among Xiaomi's places: the city of the prefecture; else the place of the number; else the first of the prefecture",
+            PlaceSearch.CityOf("101050101", "哈尔滨", PlaceSearch.ParseXiaomi(XiaomiHarbin))?.Name == "哈尔滨市"
+            && PlaceSearch.CityOf("101050701", "大兴安岭", PlaceSearch.ParseXiaomi(XiaomiDaxinganling))?.Name == "大兴安岭区"
+            && PlaceSearch.CityOf("101050799", "大兴安岭", PlaceSearch.ParseXiaomi(XiaomiDaxinganling))?.Name == "大兴安岭区"
+            && PlaceSearch.CityOf("101060201", "吉林", PlaceSearch.ParseXiaomi(XiaomiHarbin)) is null);
     }
 
     // A stand-in for the network: what each address is answered with, and the addresses asked for in order.
@@ -170,6 +190,23 @@ static class PlaceSearchTests
         var lone = PlaceSearch.ParseWeatherCn(WeatherCnWuchangStreet)[0];
         var ready = await net.Finder().ResolveAsync(lone, CancellationToken.None);
         check("Adding a town: its county's position and city from Xiaomi's search for the county", lone.Latitude is null && ready is { Latitude: 30.274, AboveLine: "浙江省 · 杭州市 · 余杭区" } && net.Asked.Count == 1);
+
+        // A province: China Weather's list asked for alongside, once while the app runs; no town of the province's name is looked for.
+        net = new Net { Answer = url => url.Contains("city.js") ? Ok(WeatherCnRegions) : url.Contains("xiaomi") ? Ok(url.Contains("name=哈尔滨") ? XiaomiHarbin : "[]") : Ok(WeatherCnWuchang) };
+        finder = net.Finder();
+        var province = await finder.SearchAsync("黑龙江省", CancellationToken.None);
+        check("Search for a province: Xiaomi, China Weather's search and its list, nothing more", net.Asked.Count == 3 && net.Asked.Count(url => url.Contains("city.js")) == 1
+            && province.Results.Places[0] is { Name: "黑龙江省", Kind: PlaceKind.Province } && province.Results.Below.Count == 13);
+        await finder.SearchAsync("黑龙江", CancellationToken.None);
+        check("Search for a province: the list is asked for once", net.Asked.Count == 5 && net.Asked.Count(url => url.Contains("city.js")) == 1);
+        var harbin = await finder.ResolveAsync(province.Results.Below[0], CancellationToken.None);
+        check("Adding a province's city: Xiaomi's city of its number, with its full name and position",
+            harbin is { Name: "哈尔滨市", AboveLine: "黑龙江省", Latitude: 45.758 } && harbin.ToCity() is { Name: "哈尔滨市 · 黑龙江省 · 中国", LocationId: "101050101" });
+        net = new Net { Answer = url => url.Contains("city.js") ? new(null, 404) : url.Contains("xiaomi") ? Ok("[]") : Ok("([])") };
+        finder = net.Finder();
+        var listless = await finder.SearchAsync("黑龙江", CancellationToken.None);
+        check("Search for a province without China Weather's list: no province, and not kept", listless.Results.Places.Count == 0 && !listless.Unavailable
+            && (await finder.SearchAsync("黑龙江", CancellationToken.None)) is not null && net.Asked.Count == 6);
     }
 
     private static void Located(Action<string, bool> check)

@@ -100,7 +100,8 @@ public sealed class Pricing : IDisposable
     public bool IsManual(string model) { lock (_sync) return _manual.ContainsKey(Normalize(model)); }
     // The prices added by hand, for a settings backup (ConfigBackup).
     public IReadOnlyList<ModelPrice> ManualModels { get { lock (_sync) return [.. _manual.Values.OrderBy(m => m.Model, StringComparer.OrdinalIgnoreCase)]; } }
-    public bool IsStale => UpdatedAt is null || _now() - UpdatedAt >= RefreshInterval;
+    // A time later than now (the clock set back since) does not tell how old the prices are: they count as old until read again.
+    public bool IsStale => UpdatedAt is not { } at || _now() is var now && (at > now || now - at >= RefreshInterval);
 
     public Pricing(string directory, HttpClient? http = null, Func<DateTimeOffset>? now = null)
     {
@@ -117,7 +118,8 @@ public sealed class Pricing : IDisposable
                 using var cache = JsonDocument.Parse(File.ReadAllText(_cacheFile));
                 var timestamp = cache.RootElement.Get("updatedAt").Date();
                 stamped = cache.RootElement.Get("stamp").Text() == CacheStamp;
-                if (timestamp is null || timestamp > _now().AddMinutes(5)) throw new InvalidDataException();
+                // A cache saved later than now is kept: the clock was set back since. It is asked for again at once (below).
+                if (timestamp is null) throw new InvalidDataException();
                 var stored = cache.RootElement.Get("models");
                 var models = stored.ValueKind == JsonValueKind.Array
                     ? stored.Deserialize<List<ModelPrice>>()?.Where(ValidModel).ToArray() ?? []

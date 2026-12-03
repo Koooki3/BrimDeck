@@ -37,7 +37,7 @@ public partial class MainWindow
     private string NoticeQuery => _noticeSearching ? _noticeQuery : "";
 
     // What the list shows: the day (or all), unread or not, the family, and the query.
-    private NoticeListFilter NoticeFilter => new(_noticeEarlier, _noticeUnread, _noticeFamily, NoticeQuery, Settings.CodesHidden);
+    private NoticeListFilter NoticeFilter => new(_noticeUnread, _noticeFamily, NoticeQuery, Settings.CodesHidden);
 
     // The families the filter offers now (none: no filter).
     private IReadOnlyList<NoticeFamily> ShownFamilies(NoticeCenter center)

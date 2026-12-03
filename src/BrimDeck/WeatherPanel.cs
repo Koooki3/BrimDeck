@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using BrimDeck.Core;
 namespace BrimDeck;
 
@@ -160,9 +159,8 @@ public partial class MainWindow
 }
 
 // The collapsed weather part: the icon and the temperature (actual or as it feels); the place's last level and the condition when
-// switched on. The place is in the secondary color. Its words stand on the collapsed row's line as the clock's and the other
-// parts' do (CompactLine): the middle of the digits on the row's middle line, the baseline on a whole device pixel; the icon is
-// centred on the same line.
+// switched on. The place is in the secondary color. The icon is centred on the collapsed row's midline (CompactLine), and so is
+// each piece of the words (CompactText): the condition by its characters, the temperature by its digits.
 internal static class CompactWeatherBadge
 {
     internal static FrameworkElement Build(string name, double temperature, double? feels, int? code, bool day, WeatherSettings weather, double scale, string ink, string secondary, WeatherInks inks, double dpi = 1, PanelLook? look = null)
@@ -175,31 +173,16 @@ internal static class CompactWeatherBadge
             if (badge.Children.Count > 0) child.Margin = new Thickness(before, 0, 0, 0);
             badge.Children.Add(child);
         }
-        // One baseline for the place and the temperature, the temperature's: two sizes on one line share it.
-        FrameworkElement OnLine(TextBlock text)
-        {
-            CompactLine.Place(text, CompactLine.Baseline(height, 12.5 * scale, dpi));
-            var line = new Grid { Height = height };
-            line.Children.Add(text);
-            return line;
-        }
         if (weather.CompactCity && City.FirstOf(name) is { Length: > 0 } place)
-            Add(OnLine(UI.Centered(place, 12 * scale, secondary)), 0);
+            Add(new CompactWords(place, 12 * scale, secondary) { Height = height }, 0);
         if (weather.CompactDotGlyph && code is { } dotCode)
-            Add(new WeatherDotGlyph(dotCode, day, look ?? PanelTheme.Main) { Width = 15 * scale, Height = 15 * scale }, gap);
+            Add(new CompactMark(new WeatherDotGlyph(dotCode, day, look ?? PanelTheme.Main) { Width = 15 * scale, Height = 15 * scale }) { Height = height }, gap);
         else
-            Add(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale), gap);
+            Add(new CompactMark(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale)) { Height = height }, gap);
         double shown = weather.CompactFeelsLike ? feels ?? temperature : temperature;
         string figure = WeatherText.Degree(shown, weather.Temperature) ?? "";
-        var words = UI.Centered(figure, 12.5 * scale, ink);
-        words.FontWeight = FontWeights.SemiBold;
-        if (weather.CompactCondition && code is { } known)
-        {
-            words.Inlines.Clear();
-            words.Inlines.Add(new Run(WeatherText.Condition(known, day) + " "));
-            words.Inlines.Add(new Run(figure));
-        }
-        Add(OnLine(words), 4 * scale);
+        string words = weather.CompactCondition && code is { } known ? WeatherText.Condition(known, day) + " " + figure : figure;
+        Add(new CompactWords(words, 12.5 * scale, ink, FontWeights.SemiBold) { Height = height }, 4 * scale);
         return badge;
     }
 }

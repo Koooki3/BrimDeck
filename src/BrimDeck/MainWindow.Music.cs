@@ -60,6 +60,9 @@ public partial class MainWindow
     private readonly LyricHold _lyricHold = new();
     // Whether the collapsed row is showing a word-timed lyric, so the frame loop knows whose sweep to drive.
     private bool _karaokeCompact;
+    // The words of the line the lyric areas show, as the last position update gave them: a frame that finds other words knows
+    // the next line has started (KaraokeFrame).
+    private IReadOnlyList<LyricWord>? _karaokeWords;
     // Keeps the progress bar's room while the player moves to its next song; the timer lays the page out again when it ends.
     private readonly MusicTimelineHold _timelineHold = new();
     private DispatcherTimer? _timelineHoldEnd;
@@ -242,13 +245,17 @@ public partial class MainWindow
     private void DevicesPage_Click(object sender, RoutedEventArgs e) => SelectPage(DeckPage.Devices);
     private void AgendaPage_Click(object sender, RoutedEventArgs e) => SelectPage(DeckPage.Agenda);
     private PanelHeader _header = PanelHeader.For(36, 20);
-    private void ApplyPageHeader(PanelHeader page)
+    // The toolbar every page shares: sized from the first visible tab, even on a shorter or taller page.
+    private PanelHeader SharedHeader()
     {
-        // Size the toolbar from the first visible tab, even on a shorter or taller page.
         var settings = Settings;
         double wanted = DeckPages.Size(settings, DeckPages.FirstVisible(settings)).Height;
-        double height = PageHeight(wanted, PanelFor(wanted));
-        var header = page.WithControlsOf(PanelHeader.ForPanel(height));
+        return PanelHeader.ForPanel(PageHeight(wanted, PanelFor(wanted)));
+    }
+
+    private void ApplyPageHeader(PanelHeader page)
+    {
+        var header = page.WithControlsOf(SharedHeader());
         bool gripBoundaryChanged = _header.Height != header.Height;
         _header = header;
         ToolbarRow.Height = new GridLength(header.Row);
@@ -684,7 +691,11 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{track?.IsLive}|{logM
         // hit testing and its fade-in on every metadata, artwork or lyric update.
         _handover.Hold(MusicContent, keep: _musicControls);
         _musicSeek = null; _musicElapsed = null; _musicDuration = null; _musicEqualizer = null; _musicTitle = null; _lyricCurrent = null; _lyricNext = null; _lyricBefore.Clear(); _lyricAfter.Clear(); _lyricView = null; _lyricStack = null; _lyricLeaving = null; _musicMessage = null; _musicInfo = null;
-        MusicContent.Margin = new Thickness(c.Side, 0, c.Side, c.Bottom);
+        // The page is laid out from its top (MusicLayout), so the bottom margin only sets how far the content area reaches. The
+        // transport's ink ends at the body's bottom, but the buttons' hover circles reach below it into the margin; the area
+        // therefore reaches the panel's bottom, so a picture or clip of the area keeps the circles whole. The empty page is
+        // centred in the body and keeps the margin.
+        MusicContent.Margin = new Thickness(c.Side, 0, c.Side, track is null ? c.Bottom : 0);
         if (track is null)
         {
             MusicContent.Children.Clear(); _musicControls = null; _musicFullControl = null; _musicSmtcHint = null; _musicControlButtons.Clear();
@@ -1265,6 +1276,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{track?.IsLive}|{logM
         // How far the current line is sung (Karaoke): the lyric area lights each character up as it is sung, sweeping through
         // them, in the open page's line and in the collapsed row's middle text.
         var (words, sweep) = _lyrics.Karaoke(track, DateTimeOffset.UtcNow, _lyricHold, Settings.MusicSimulatedKaraoke);
+        _karaokeWords = words;
         if (page && _lyricCurrent is not null)
         {
             // The current line and as many lines before and after it as the window has; before the timeline comes they stand at
@@ -1318,6 +1330,9 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{track?.IsLive}|{logM
         // or non-lyric row. The 250 ms position tick starts it again when a target becomes visible.
         if (page ? _lyricCurrent is null : !_karaokeCompact || _compactMarquee is null) return false;
         var (words, sweep) = _lyrics.Karaoke(track, DateTimeOffset.UtcNow, _lyricHold, Settings.MusicSimulatedKaraoke);
+        // The next line started between position updates (TickMusic, at most four a second): move the lines on now. Its words
+        // handed to the line still on show lit that line again from its first character until the update came.
+        if (!ReferenceEquals(words, _karaokeWords)) { UpdateMusicPosition(); return words is not null; }
         if (words is null) return false;
         if (page) _lyricCurrent!.Karaoke(words, sweep);
         else _compactMarquee!.Karaoke(words, sweep);
@@ -1414,7 +1429,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{track?.IsLive}|{logM
         var apps = Settings.ShowsSummary(EffectiveStyle) ? Settings.EnabledApps : [];
         var steadyItems = Settings.ShowsSummary(EffectiveStyle) ? QuotaRings(Settings.EnabledApps) : [];
         // The clock keeps its own width; shown alone, it is centred.
-        var clock = Settings.ShowsClock(EffectiveStyle) ? new ClockFace(Settings.ClockStyle, Settings.Clock24Hour, Settings.ClockSeconds, ClockFace.Palette(Settings, CoverColor, Look), DateTime.Now, scale, Look, ClockDate.Of(Settings)) : null;
+        var clock = Settings.ShowsClock(EffectiveStyle) ? new ClockFace(Settings.ClockStyle, Settings.Clock24Hour, Settings.ClockSeconds, ClockFace.Palette(Settings, CoverColor, Look), DateTime.Now, scale, Look, ClockDate.Of(Settings)) { Dpi = VisualTreeHelper.GetDpi(this).DpiScaleX } : null;
         // The file transfer's count keeps one width, as the clock does; with both, they are counted as one fixed part with a gap between.
         var transfer = TransferBadge(scale);
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -1572,7 +1587,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{track?.IsLive}|{logM
                         Color = EqualizerColor, OnRowLine = true };
                     element = CompactRegion(_compactEqualizer, room, layout.EqualizerSize, layout.EqualizerHeight, row, RegionAnchor.Left, dpi); break;
                 case CompactPart.Clock:
-                    element = CompactRegion(clock!, room, clock!.ReservedWidth, clock.Height, row, RegionAnchor.Left, dpi, top: CompactLine.TopOfCentred(row, clock.Height, dpi)); _compactClock = clock; break;
+                    element = CompactRegion(clock!, room, clock!.ReservedWidth, clock.Height, row, RegionAnchor.Left, dpi); _compactClock = clock; break;
                 case CompactPart.Transfer:
                     element = CompactRegion(transfer!, room, transferWidth, transfer!.Height, row, RegionAnchor.Left, dpi); break;
                 case CompactPart.Devices:
@@ -1721,8 +1736,8 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{track?.IsLive}|{logM
     {
         var title = new MusicMarquee { Text = text, Scroll = _compactScroll, Width = width, Height = layout.TextHeight, FontSize = layout.TextFont, EdgeWidth = layout.TextEdge,
             ScrollAllowed = layout.TextScrolls, Backdrop = MarqueeBackdrop(compact: true), InkFade = MarqueeInkFade(compact: true),
-            // On the row's baseline, level with the figures of the parts beside it.
-            Baseline = CompactLine.Baseline(layout.TextHeight, layout.TextFont, VisualTreeHelper.GetDpi(this).DpiScaleX) };
+            // Place the ink on the collapsed row's midline.
+            Middle = CompactLine.Middle(layout.TextHeight, VisualTreeHelper.GetDpi(this).DpiScaleX) };
         title.Gliding += _ => UpdateMusicTimer();
         return title;
     }

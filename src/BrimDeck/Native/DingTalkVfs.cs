@@ -7,9 +7,9 @@ namespace BrimDeck.Native;
 
 // Reads DingTalk's encrypted store (DingTalkStore) through a SQLite file layer of BrimDeck's own: SQLite asks for the parts
 // of the file it needs, and each 4096-byte page is decrypted as it is handed over, so only the pages of the few small tables
-// that are queried are ever decrypted and what it costs does not grow with the chat history. The write-ahead log is small and
-// is decrypted as a whole into memory beforehand (its checksums have to be written again, DingTalkStore.DecryptLog), and the
-// file layer serves the log from there. Nothing is written: the database is opened read-only, no file of DingTalk's is
+// that are queried are ever decrypted and what it costs does not grow with the chat history. The write-ahead log is gone
+// through beforehand (its checksums have to be written again, DingTalkStore.Log), and the file layer serves it from
+// DingTalk's file a frame at a time, decrypting each as it is handed over. Nothing is written: the database is opened read-only, no file of DingTalk's is
 // changed, and no shared memory is touched -- refusing it (SQLITE_READONLY_CANTINIT) is what makes SQLite build the log's
 // index in heap memory, the way a read-only reader of a database another program owns is meant to.
 internal static unsafe class DingTalkVfs
@@ -17,24 +17,25 @@ internal static unsafe class DingTalkVfs
     private const string Name = "brimdeck-dingtalk";
     private const int KindOther = 0, KindDatabase = 1, KindLog = 2;
     private const int OpenMainDb = 0x00000100, OpenWal = 0x00080000, OpenReadOnly = 0x00000001;
-    private const int Ok = 0, Row = 100, Done = 101, NotFound = 12, CantOpen = 14, ShortRead = 522, ReadOnlyCantInit = 8 | (5 << 8);
+    private const int Ok = 0, Row = 100, Done = 101, NotFound = 12, CantOpen = 14, ShortRead = 522, IoErrRead = 266, ReadOnlyCantInit = 8 | (5 << 8);
     // The layout of SQLite's own structures on 64-bit Windows: a vfs is 168 bytes, its name is at 24, what it carries at 32
     // and its open at 40; the methods of a file are a table of pointers, close at 8, read at 16, size at 48.
     private const int VfsSize = 168, VfsNameAt = 24, VfsDataAt = 32, VfsOpenAt = 40, VfsFileSizeAt = 4;
     private const int MethodsSize = 160, CloseAt = 8, ReadAt = 16, SizeAt = 48, LockAt = 56, UnlockAt = 64;
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct File { public nint Methods, Real, Kind, Log, LogLength; }
+    private struct File { public nint Methods, Real, Kind; }
 
     private static readonly Lock Gate = new();
     private static nint s_realVfs, s_realMethods, s_methods;
     private static bool s_registered;
     // The account being read now: set under Gate for the one query that is running.
-    private static byte[] s_key = [], s_log = [];
+    private static byte[] s_key = [];
+    private static DingTalkStore.Log? s_log;
 
     // Runs one query against DingTalk's store. key is the account's key (DingTalkStore.Key) and log the account's
-    // write-ahead log, decrypted. Null when the store could not be opened or read.
-    public static IReadOnlyList<string?[]>? Query(string database, byte[] key, byte[] log, string sql)
+    // write-ahead log as gone through (null when there is none). Null when the store could not be opened or read.
+    public static IReadOnlyList<string?[]>? Query(string database, byte[] key, DingTalkStore.Log? log, string sql)
     {
         lock (Gate)
         {
@@ -51,7 +52,7 @@ internal static unsafe class DingTalkVfs
             finally
             {
                 if (handle != 0) sqlite3_close(handle);
-                s_key = []; s_log = [];
+                s_key = []; s_log = null;
             }
         }
     }
@@ -111,15 +112,6 @@ internal static unsafe class DingTalkVfs
         if (result != Ok) { sqlite3_free(shim->Real); shim->Real = 0; return result; }
         s_realMethods = *(nint*)shim->Real;
         shim->Kind = (flags & OpenMainDb) != 0 ? KindDatabase : (flags & OpenWal) != 0 ? KindLog : KindOther;
-        if (shim->Kind == KindLog)
-        {
-            var log = s_log;
-            if (log.Length > 0 && (shim->Log = sqlite3_malloc64((ulong)log.Length)) != 0)
-            {
-                Marshal.Copy(log, 0, shim->Log, log.Length);
-                shim->LogLength = log.Length;
-            }
-        }
         shim->Methods = s_methods;
         return Ok;
     }
@@ -134,11 +126,6 @@ internal static unsafe class DingTalkVfs
             result = ((delegate* unmanaged[Cdecl]<nint, int>)(*(nint*)(s_realMethods + CloseAt)))(shim->Real);
             sqlite3_free(shim->Real); shim->Real = 0;
         }
-        if (shim->Log != 0)
-        {
-            CryptographicOperations.ZeroMemory(new Span<byte>((void*)shim->Log, (int)shim->LogLength));
-            sqlite3_free(shim->Log); shim->Log = 0; shim->LogLength = 0;
-        }
         return result;
     }
 
@@ -150,11 +137,25 @@ internal static unsafe class DingTalkVfs
         var read = (delegate* unmanaged[Cdecl]<nint, nint, int, long, int>)(*(nint*)(s_realMethods + ReadAt));
         if (shim->Kind == KindLog)
         {
-            long length = shim->LogLength;
-            int got = (int)Math.Clamp(length - offset, 0, amount);
-            if (got > 0) Buffer.MemoryCopy((void*)(shim->Log + (nint)offset), (void*)buffer, amount, got);
-            if (got < amount) { new Span<byte>((byte*)buffer + got, amount - got).Clear(); return ShortRead; }
-            return Ok;
+            var log = s_log;
+            var destination = new Span<byte>((void*)buffer, amount);
+            if (log is null) { destination.Clear(); return ShortRead; }
+            nint real = shim->Real;
+            try
+            {
+                if (!log.Read((at, part) =>
+                {
+                    fixed (byte* start = part)
+                    {
+                        var readReal = (delegate* unmanaged[Cdecl]<nint, nint, int, long, int>)(*(nint*)(s_realMethods + ReadAt));
+                        int result = readReal(real, (nint)start, part.Length, at);
+                        if (result != Ok && result != ShortRead) part.Clear();
+                    }
+                }, destination, offset)) return IoErrRead;
+            }
+            // No exception may leave a function SQLite calls.
+            catch (Exception) { return IoErrRead; }
+            return offset + amount > log.Length ? ShortRead : Ok;
         }
         if (shim->Kind != KindDatabase) return read(shim->Real, buffer, amount, offset);
         // Whole pages are read, decrypted and the asked-for part handed over: a page is the unit the store is encrypted in,
@@ -189,7 +190,7 @@ internal static unsafe class DingTalkVfs
     private static int Size(nint file, long* size)
     {
         var shim = (File*)file;
-        if (shim->Kind == KindLog) { *size = shim->LogLength; return Ok; }
+        if (shim->Kind == KindLog) { *size = s_log?.Length ?? 0; return Ok; }
         return ((delegate* unmanaged[Cdecl]<nint, long*, int>)(*(nint*)(s_realMethods + SizeAt)))(shim->Real, size);
     }
 

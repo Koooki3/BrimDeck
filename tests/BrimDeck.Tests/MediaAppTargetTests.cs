@@ -15,10 +15,10 @@ internal static class MediaAppTargetTests
         // Issue #401: a session the panel names after QQ Music, NetEase or KuGou belongs to that player's connection, so it is
         // not listed a second time beside the connection's own entry with the same song.
         string Named(string id) => MediaAppTarget.DisplayName(id, _ => null);
-        string[] qq = ["QQMusic.exe", @"D:\Tencent\QQMusic\QQMusic.exe", "qqmusic.exe", "QQMusic", "Tencent.QQMusic"];
+        string[] qq = ["QQMusic.exe", @"D:\Tencent\QQMusic\QQMusic.exe", @"D:\Apps!\QQMusic.exe", "qqmusic.exe", "QQMusic", "Tencent.QQMusic"];
         check("Every session named after QQ Music belongs to QQ Music's connection",
             qq.All(id => Named(id) == "QQ 音乐" && MediaAppTarget.SessionOf(id, "QQMusic")));
-        string[] netease = ["cloudmusic.exe", @"C:\Program Files\NetEase\CloudMusic\cloudmusic.exe", "cloudmusic"];
+        string[] netease = ["cloudmusic.exe", @"C:\Program Files\NetEase\CloudMusic\cloudmusic.exe", @"D:\Apps!\CloudMusic\cloudmusic.exe", "cloudmusic"];
         check("Every session named after NetEase or KuGou belongs to that player's connection",
             netease.All(id => Named(id) == "网易云音乐" && MediaAppTarget.SessionOf(id, "cloudmusic"))
             && Named("kugou") == "酷狗音乐" && MediaAppTarget.SessionOf("kugou", "kugou"));
@@ -29,6 +29,10 @@ internal static class MediaAppTargetTests
             && MediaAppTarget.ProcessName(@"C:\Tools\NetEase\foobar2000.exe") == "foobar2000"
             && !MediaAppTarget.SessionOf(@"C:\Tools\NetEase\foobar2000.exe", "cloudmusic")
             && !MediaAppTarget.SessionOf(@"D:\Tools\QQMusic\foobar2000.exe", "QQMusic"));
+        // A "!" in a folder's name does not make an executable's path a packaged id; a packaged id has no path separator.
+        check("An executable's path names its process even when a folder's name has a \"!\"",
+            MediaAppTarget.ProcessName(@"D:\Apps!\foobar2000.exe") == "foobar2000" && MediaAppTarget.ProcessName("D:/Apps!/foobar2000.exe") == "foobar2000"
+            && MediaAppTarget.ProcessName("Vendor.Player_8wekyb3d8bbwe!Player.exe") == "" && MediaAppTarget.ProcessName(@"D:\Apps!\Player") == "");
 
         MediaAppProcess P(int pid, string name, string appId = "", string? family = null) => new(pid, name, family, appId);
         var queMusic = new MediaAppOwner(null, MediaAppTarget.ProcessName("BroNekoX.QueMusic"), "BroNekoX.QueMusic");

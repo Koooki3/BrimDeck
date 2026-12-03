@@ -74,6 +74,47 @@ static class BrandsGapTests
             && Pushes.Battery(Pushes.Kind.RapooKeyboard, Bytes("BD 01 00 07 00 46 00 02 32 00")) == new BatteryRead(50, true)
             && Pushes.Battery(Pushes.Kind.RapooKeyboard, Bytes("BD 01 00 07 00 46 00 00 54 00")) is null && Pushes.Battery(Pushes.Kind.RapooKeyboard, Bytes("BD 02 00 07 00 46 00 01 54 00")) is null
             && Pushes.KindOf(Pushes.Kind.RapooKeyboard) == DeviceKind.Keyboard && Pushes.Battery(Pushes.Kind.Rapoo, Bytes("BD 01 00 07 00 46 00 01 54 00")) is null);
+        check("Rapoo V700DIY-98, 87, 75: the same push as the Long Battery Edition, each named by its receiver and its cable",
+            new[] { 0x1905, 0x4805, 0x1906, 0x4806, 0x1907, 0x4807 }.All(id => Pushes.Find(0x24AE, id, 0xFF00, 0x000E, 1, 20) == Pushes.Kind.RapooKeyboard)
+            && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x1905) == "Rapoo V700DIY-98" && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x4806) == "Rapoo V700DIY-87"
+            && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x1907) == "Rapoo V700DIY-75" && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x4824) == "Rapoo V700DIY-98 Long Battery Edition"
+            && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x19FF) == "Rapoo Keyboard");
+        // The general layout: BD 01, then config, effect, brightness, speed, colour, sleep, rate, the level, and the word whose
+        // bits 14 and 15 are the state (byte 11's top two bits).
+        static byte[] Telink(byte level, int state) { var r = new byte[20]; r[0] = 0xBD; r[1] = 0x01; r[9] = level; r[10] = 0x40; r[11] = (byte)(state << 6 | 0x01); return r; }
+        check("Rapoo A83 Air and V700DIY-75 Long Battery Edition: the general layout, states 1 on battery, 2 and 3 charging, 0 none",
+            new[] { 0x1914, 0x4814, 0x7204, 0x6204 }.All(id => Pushes.Find(0x24AE, id, 0xFF00, 0x000E, 1, 20) == Pushes.Kind.RapooTelink)
+            && Pushes.Find(0x24AE, 0x1914, 0xFF00, 0x000E, 1, 9) is null
+            && Pushes.Battery(Pushes.Kind.RapooTelink, Telink(66, 1)) == new BatteryRead(66) && Pushes.Battery(Pushes.Kind.RapooTelink, Telink(40, 2)) == new BatteryRead(40, true)
+            && Pushes.Battery(Pushes.Kind.RapooTelink, Telink(100, 3)) == new BatteryRead(100, true) && Pushes.Battery(Pushes.Kind.RapooTelink, Telink(66, 0)) is null
+            && Pushes.Battery(Pushes.Kind.RapooTelink, Telink(101, 1)) is null && Pushes.Battery(Pushes.Kind.RapooTelink, Telink(66, 1)[..16]) is null
+            && Pushes.Battery(Pushes.Kind.RapooTelink, Bytes("BD 01 00 07 00 46 00 01 54 00")) is null
+            && Pushes.Name(Pushes.Kind.RapooTelink, null, 0x4814) == "Rapoo A83 Air" && Pushes.Name(Pushes.Kind.RapooTelink, null, 0x7204) == "Rapoo V700DIY-75 Long Battery Edition"
+            && Pushes.KindOf(Pushes.Kind.RapooTelink) == DeviceKind.Keyboard);
+        // A GCOME_AP frame as the keyboard sends it: AA, command, key, checksum, length, address, reserved, data; masked from 3 on.
+        static byte[] Gcome(byte key, params byte[] data)
+        {
+            var f = new byte[64]; f[0] = 0xAA; f[1] = 0xA2; f[2] = key; f[4] = (byte)data.Length; data.CopyTo(f, 8);
+            int sum = 0; for (int i = 4; i < 8 + data.Length; i++) sum = (sum + f[i]) & 0xFF;
+            f[3] = (byte)sum;
+            if (key != 0) for (int i = 3; i < 64; i++) f[i] ^= key;
+            return [0x00, .. f];
+        }
+        var vt68Charging = Gcome(0x5A, 0xFA, 0xFB, 0x07, 0x00, 0x01, 0x4B);
+        var broken = (byte[])vt68Charging.Clone(); broken[10] ^= 0x01;
+        check("Rapoo VT68: the GCOME_AP frame unmasked and checked, any charging code but 0 charging, the link report, sent nothing",
+            Pushes.Find(0x24AE, 0x4832, 0x0001, 0x0000, 0, 65) == Pushes.Kind.RapooGcome && Pushes.Find(0x24AE, 0x4832, 0x0001, 0x0006, 0, 65) is null
+            && Pushes.Find(0x24AE, 0x4832, 0x0001, 0x0000, 0, 33) is null
+            && Pushes.Battery(Pushes.Kind.RapooGcome, vt68Charging) == new BatteryRead(75, true)
+            && Pushes.Battery(Pushes.Kind.RapooGcome, Gcome(0x00, 0xFA, 0xFB, 0x07, 0x00, 0x00, 0x32)) == new BatteryRead(50)
+            && Pushes.Battery(Pushes.Kind.RapooGcome, Gcome(0x13, 0xFA, 0xFB, 0x07, 0x00, 0x04, 0x64)) == new BatteryRead(100, true)
+            && Pushes.Battery(Pushes.Kind.RapooGcome, broken) is null && Pushes.Battery(Pushes.Kind.RapooGcome, Gcome(0x5A, 0xFA, 0xFB, 0x07, 0x00, 0x05, 0x4B)) is null
+            && Pushes.Apply(Pushes.Kind.RapooGcome, new BatteryRead(60), Gcome(0x22, 0xFA, 0xFB, 0x06, 0x00)) == new BatteryRead(60, Asleep: true)
+            && Pushes.Battery(Pushes.Kind.RapooGcome, Gcome(0x22, 0xFA, 0xFB, 0x06, 0x01)) is null
+            && Pushes.Name(Pushes.Kind.RapooGcome, null, 0x4832) == "Rapoo VT68" && Pushes.KindOf(Pushes.Kind.RapooGcome) == DeviceKind.Keyboard
+            && Dongles.Find(0x24AE, 0x1905, 0xFF00, "", 0, 1, 0x0E, 32, 32, 3, new HashSet<byte> { 0xBA }) is null
+            && Dongles.Find(0x24AE, 0x1914, 0xFF00, "", 0, 1, 0x0E, 32, 32, 3, new HashSet<byte> { 0xBA }) is null
+            && Dongles.Find(0x24AE, 0x1870, 0xFF00, "", 0, 1, 0x0E, 32, 32, 3, new HashSet<byte> { 0xBA }) == Dongles.Protocol.RapooQuery);
     }
 
     private static void Mchose(Action<string, bool> check)

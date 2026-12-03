@@ -380,7 +380,8 @@ static class DeviceProtocolTests
             && Pushes.Name(Pushes.Kind.Rapoo, null, 0x46A9) == "Rapoo VT9 PRO V2" && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1A00) == "Rapoo VT7 SE"
             && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1406) == "Rapoo Mouse" && Pushes.Name(Pushes.Kind.Rapoo, null) == "Rapoo Mouse"
             && Pushes.RapooMice.Keys.All(id => id is >= 0x1400 and < 0x1C00 or >= 0x4600 and < 0x4C00) && !Pushes.RapooMice.Keys.Intersect(Pushes.RapooKeyboards).Any()
-            && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x1924) == "Rapoo V700DIY-98");
+            && Pushes.Name(Pushes.Kind.RapooKeyboard, null, 0x1924) == "Rapoo V700DIY-98 Long Battery Edition"
+            && !Pushes.RapooMice.Keys.Intersect(Pushes.RapooTelinkKeyboards).Any() && !Pushes.RapooMice.ContainsKey(Pushes.RapooVt68));
         check("AULA G9: the percent and charging; 0 and 0 is none", Pushes.Battery(Pushes.Kind.AulaG9, Bytes("AB 47 4D 86 00 00 50 02")) == new BatteryRead(80, true)
             && Pushes.Battery(Pushes.Kind.AulaG9, Bytes("AB 47 4D 86 00 00 00 00")) is null && Pushes.KindOf(Pushes.Kind.AulaG9) == DeviceKind.Headphones);
         var steam = new byte[15]; steam[0] = 0x43; steam[1] = 2; steam[2] = 55;

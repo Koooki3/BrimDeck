@@ -33,7 +33,8 @@ internal sealed class SystemSampler : IDisposable
     // milliseconds, which the panel must not wait for. Only HoldProcesses reaches them from the UI thread. Each kind of counter has a
     // query of its own: counters just asked for (the adapters', the power meter's) are primed without starting the processor's
     // deltas over, and a stuck collection (the thermal zones', the power meter's) is known to be theirs.
-    private PdhQuery? _cpuPdh, _gpuPdh, _zonesPdh, _meterPdh;
+    private PdhQuery? _cpuPdh, _gpuPdh, _zonesPdh, _meterPdh, _diskPdh;
+    private DiskActivityReader? _disks;
     private CpuProvider? _cpu;
     private GpuProvider? _gpu;
     private GpuDrivers? _drivers;
@@ -53,8 +54,7 @@ internal sealed class SystemSampler : IDisposable
     // _gpuWanted: the graphics adapters' counters, for the page, the row's GPU reading and the power.
     // Whether the processor, memory and the network are read (SetReads): a page that does not show one does not ask for it.
     private volatile bool _readCpu = true, _readMemory = true, _readNetwork = true;
-    private volatile bool _temperatures, _storageWanted, _driveTemperatures, _powerWanted, _batteryWanted, _gpuWanted;
-    private volatile bool _driveActivity;
+    private volatile bool _temperatures, _storageWanted, _driveTemperatures, _driveActivity, _powerWanted, _batteryWanted, _gpuWanted;
     // Where the adapters' usage comes from (DeckSettings.MonitorGpuUsage), set on the UI thread and read on the sampling thread.
     private volatile GpuUsageSource _gpuUsage;
     public GpuUsageSource GpuUsage { set => _gpuUsage = value; }
@@ -170,7 +170,8 @@ internal sealed class SystemSampler : IDisposable
     // with temperatures on, or the collapsed row's temperature); storage, the drives (the page with storage on, or the collapsed
     // row's drive); driveTemperatures, the drives' temperatures (the page with both on). The drives are first read at once, so the
     // page knows early how many lines it needs for them. frames: a collapsed row or an open page shows the frame rate. gpu: the graphics
-    // adapters (the page, the row's GPU reading, the power).
+    // adapters (the page, the row's GPU reading, the power). driveActivity: the drives' activity, their busy share and their rates
+    // (the page with storage on, or the collapsed row's drives showing either).
     // Turning the network off is noted here, not only seen as the flag: off and on again between two collections still starts over.
     // The processor likewise: its counters and times kept their baseline while it was off, so the first reading after would cover the whole time off.
     // A processor that was off for no longer than CpuGapSeconds goes on with the baseline it had: the page was just closed and opened again
@@ -185,12 +186,12 @@ internal sealed class SystemSampler : IDisposable
         if (_readCpu && !cpu) CpuOff(Now());
         _readCpu = cpu; _readMemory = memory; _readNetwork = network;
     }
-    public void SetExtras(bool temperatures, bool storage, bool driveTemperatures, bool power = false, bool battery = false,
-        bool frames = false, bool gpu = false, bool driveActivity = false)
+    public void SetExtras(bool temperatures, bool storage, bool driveTemperatures, bool power = false, bool battery = false, bool frames = false, bool gpu = false, bool driveActivity = false)
     {
         if (!_disposed) _frames.Want(frames);
         bool newly = power && !_powerWanted || gpu && !_gpuWanted;
-        _temperatures = temperatures; _storageWanted = storage; _driveTemperatures = storage && driveTemperatures; _powerWanted = power; _batteryWanted = power || battery;
+        _temperatures = temperatures; _storageWanted = storage; _driveTemperatures = storage && driveTemperatures; _driveActivity = storage && driveActivity;
+        _powerWanted = power; _batteryWanted = power || battery;
         _gpuWanted = gpu || power;
         _driveActivity = storage && driveActivity;
         // Power or the adapters asked for while the sampler already runs (the collapsed row's readings kept it going): the counters are read
@@ -206,6 +207,8 @@ internal sealed class SystemSampler : IDisposable
     public SensorState DriveSensor => _storage.Temperatures;
     public SensorState StorageState => _storage.Drives;
     public int StorageCount => _storage.Count;
+    // Whether the drives' activity can be read; Unknown until first asked for.
+    public SensorState DiskActivitySensor => _disks?.State ?? SensorState.Unknown;
     // Whether the machine gives a power reading and has a battery of its own; Unknown until read.
     public SensorState PowerSensor => _power?.State ?? SensorState.Unknown;
     public SensorState BatterySensor => _battery?.State ?? SensorState.Unknown;
@@ -223,7 +226,8 @@ internal sealed class SystemSampler : IDisposable
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { MonitorLog.Note("performance counters", ex); return null; }
         }
         Action stuck = () => Replace(generation);
-        _cpuPdh = Query(); _gpuPdh = Query(); _zonesPdh = Query(); _meterPdh = Query();
+        _cpuPdh = Query(); _gpuPdh = Query(); _zonesPdh = Query(); _meterPdh = Query(); _diskPdh = Query();
+        _disks = new DiskActivityReader(_diskPdh);
         _cpu = new CpuProvider(_cpuPdh);
         _gpu = new GpuProvider(_gpuPdh);
         _drivers = new GpuDrivers(stuck);
@@ -231,7 +235,7 @@ internal sealed class SystemSampler : IDisposable
         _zones = new ThermalZones(_zonesPdh, stuck);
         _power = new PowerProvider(_meterPdh, stuck);
         _gpuTemperatures = new GpuTemperatures(stuck);
-        using var diskActivity = new DiskActivityReader(Query);
+
         bool primed = false, first = false, holdGpu = false;
         // A thread that took over from one stuck in a driver (Replace) finds the page showing current readings and curves: they stay.
         bool replacing = generation > 0;
@@ -243,7 +247,7 @@ internal sealed class SystemSampler : IDisposable
                 {
                     // Started without a demand (Warm): the counters are set up now, where nothing waits for them.
                     if (!_cpu!.Attached) { AttachCounters(); if (_gpuWanted) _gpu!.Describe(); }
-                    primed = false; replacing = false; diskActivity.Reset(); Rest(); _wake.WaitOne(); continue;
+                    primed = false; replacing = false; Rest(); _wake.WaitOne(); continue;
                 }
                 bool primeCounters = _primeCounters;
                 _primeCounters = false;
@@ -263,7 +267,7 @@ internal sealed class SystemSampler : IDisposable
                     if (!primed)
                     {
                         _bridges.Rescan();
-                        var early = Collect(diskActivity, listProcesses: true);
+                        var early = Collect(listProcesses: true);
                         if (!replacing) { ForgetWindowed(); Publish(early.WithoutWindowed(Why.Waiting)); }
                         replacing = false; holdGpu = false;
                     }
@@ -279,7 +283,7 @@ internal sealed class SystemSampler : IDisposable
                     Pause(PrimeMilliseconds);
                     continue;
                 }
-                var snapshot = Collect(diskActivity, listProcesses: first, holdGpu);
+                var snapshot = Collect(listProcesses: first, holdGpu);
                 first = false; holdGpu = false;
                 if (_disposed) break;
                 Publish(snapshot);
@@ -343,7 +347,7 @@ internal sealed class SystemSampler : IDisposable
         ForgetWindowed();
         // Sampling paused as a whole: the network's baseline goes, so the first rate after it is not an average over the pause.
         _network.Forget();
-        _power!.Sample(false, false, 0, [], default, false); _storage.Rest(); _bridges.Rest();
+        _power!.Sample(false, false, 0, [], default, false); _storage.Rest(); _bridges.Rest(); _disks?.Rest();
         _lastProcesses = Reading<ProcessList>.Unavailable(Why.Waiting);
         _processes.Forget();
         if (!_keepCaches) { _processes.Dispose(); ProcessIcons.Clear(); }
@@ -371,7 +375,7 @@ internal sealed class SystemSampler : IDisposable
 
     // holdGpu: the adapters keep their last reading, as if collected too soon, when it came from a collection after their counters
     // joined the query (one over a whole interval, not the priming's); their next collection then covers the time since that one.
-    private MonitorSnapshot Collect(DiskActivityReader diskActivity, bool listProcesses, bool holdGpu = false)
+    private MonitorSnapshot Collect(bool listProcesses, bool holdGpu = false)
     {
         double now = Now();
         // Before the counters have joined (the first readings) only what needs none is read: the kernel's times stand in for the processor.
@@ -438,8 +442,9 @@ internal sealed class SystemSampler : IDisposable
         _processorHeat = temperatures && cpu.OrDefault?.TemperatureSource is not null and not CpuTemperatureSource.Zone;
         if (_processorHeat) Volatile.Write(ref _processorHeatUntil, now + HeatHold);
         IReadOnlyList<StorageDrive> storage = _storageWanted ? _storage.Sample(now, _driveTemperatures) : [];
-        if (_driveActivity) storage = diskActivity.Sample(storage, now);
-        else diskActivity.Reset();
+        // The drives' activity joins them once the counters have (it is read for the drives listed, not before).
+        var activity = _disks!.Sample(_driveActivity && counters);
+        if (storage.Count > 0) storage = DiskActivities.With(storage, activity);
         Remember(_cpuHistory, cpu.OrDefault?.Usage);
         // The usage each adapter's driver gives, where it gives one (GpuDrivers); the curves follow the figure shown.
         var adapters = gpus.TryGet(out var read) ? Remember(_drivers!.Read(read, now, temperatures, _gpuUsage, _powerWanted)) : [];
@@ -582,7 +587,7 @@ internal sealed class SystemSampler : IDisposable
         _frames.Dispose();
         _wake.Set();
         // The thread may be inside a reading; it ends on its own as a background thread if it does not stop in time.
-        if (_thread?.Join(1000) != false) { _cpuPdh?.Dispose(); _gpuPdh?.Dispose(); _zonesPdh?.Dispose(); _meterPdh?.Dispose(); _power?.Dispose(); _processes.Dispose(); _network.Dispose(); _gpuTemperatures?.Dispose(); _wake.Dispose(); }
+        if (_thread?.Join(1000) != false) { _cpuPdh?.Dispose(); _gpuPdh?.Dispose(); _zonesPdh?.Dispose(); _meterPdh?.Dispose(); _diskPdh?.Dispose(); _power?.Dispose(); _processes.Dispose(); _network.Dispose(); _gpuTemperatures?.Dispose(); _wake.Dispose(); }
     }
 }
 

@@ -46,6 +46,19 @@ internal static class NoticeDingTalkTests
         check("DingTalk: the log keeps its length and header", plain.Length == log.Length && plain.AsSpan(0, 24).SequenceEqual(log.AsSpan(0, 24)));
         check("DingTalk: every frame's page comes back as it was", plain.AsSpan(32 + 24, size).SequenceEqual(pages[0]) && plain.AsSpan(32 + 24 + size + 24 + 24 - 24, size).SequenceEqual(pages[1]));
         check("DingTalk: the frames' checksums are written again over what they now hold", Checked(plain, size));
+        void FromLog(long offset, Span<byte> buffer) { buffer.Clear(); if (offset < log.Length) log.AsSpan((int)offset, (int)Math.Min(buffer.Length, log.Length - offset)).CopyTo(buffer); }
+        using (var index = DingTalkStore.Log.Index(FromLog, log.Length, key))
+        {
+            var across = new byte[100];
+            var past = new byte[40];
+            check("DingTalk: the log is read from its file in pieces that cross frames and stops at its end",
+                index.Length == log.Length && index.Read(FromLog, across, 32 + 24 + size - 30) && across.AsSpan().SequenceEqual(plain.AsSpan(32 + 24 + size - 30, 100))
+                && index.Read(FromLog, past, log.Length - 20) && past.AsSpan(0, 20).SequenceEqual(plain.AsSpan(log.Length - 20)) && past.AsSpan(20).IndexOfAnyExcept((byte)0) < 0);
+            var restarted = Build(pages, size, key);
+            DingTalkStore.WriteBE(restarted, 32 + 8, 0x33333333); // a frame written under other salts, after the log started over
+            void FromRestarted(long offset, Span<byte> buffer) => restarted.AsSpan((int)offset, buffer.Length).CopyTo(buffer);
+            check("DingTalk: a frame that is no longer the one gone through is not handed on", !index.Read(FromRestarted, new byte[size], 32 + 24));
+        }
         var torn = (byte[])log.Clone();
         torn[32 + 24 + size + 24 + 10] ^= 0xFF; // a frame DingTalk is still writing
         var cut = DingTalkStore.DecryptLog(torn, key);

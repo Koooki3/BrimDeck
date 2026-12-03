@@ -104,7 +104,6 @@ internal sealed partial class IslandNotice : Window
         _deck = deck; _app = app;
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ResizeMode = ResizeMode.NoResize;
         Topmost = true; ShowActivated = false; ShowInTaskbar = false; Title = "BrimDeck notices"; UseLayoutRounding = true;
-        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         Content = _stage;
         // Back to front: the shadow, the shade and over it the backlight (or the indicator's bloom) behind the island, the island,
         // what the liquid pushes out of it, the light along its edge, the beads that trail the ripples, the content and the area
@@ -126,8 +125,10 @@ internal sealed partial class IslandNotice : Window
         _shadow.Draw = DrawShadow; _shade.Draw = DrawShade; _glowWide.Draw = d => DrawGlow(d, wide: true); _glowCore.Draw = d => DrawGlow(d, wide: false);
         _bloomWide.Draw = d => DrawBloom(d, 3, 4); _bloomMiddle.Draw = d => DrawBloom(d, 1.5, 1.5); _bloomSmall.Draw = d => DrawBloom(d, .5, 0);
         _body.Draw = DrawBody; _parts.Draw = DrawParts; _edge.Draw = DrawEdgeLight; _beads.Draw = DrawBeads;
-        // The notice lies over the island's opaque body; its text keeps ClearType under the clips that hold it.
-        TextClarity.SetClearType(_content, true);
+        // The notice lies over the island's opaque body; its words and its buttons keep ClearType under the clips that hold them.
+        // Their text is laid out as the island's own (TextFormattingMode.Ideal): set to Display, the window's Chinese text was
+        // drawn with uneven, jagged strokes beside the island's even ones.
+        TextClarity.SetClearType(_content, true); TextClarity.SetClearType(_hit, true);
         AutomationProperties.SetName(_hit, Loc.T("通知", "Notice"));
         _hoverOpen = new(Dispatcher, () => { _hoverOpen!.Stop(); if (_item is not null && !_leaving && _hit.IsMouseOver) OpenPage(byKey: false); });
         // A notice that stays until handled plays its motion again while it shows.
@@ -404,10 +405,12 @@ internal sealed partial class IslandNotice : Window
         _shape = _deck.Collapsed;
         _frame = _deck.Frame;
         var surface = _shape.Surface;
-        var island = new Rect(surface.X, surface.Y, Math.Max(1, surface.Width), Math.Max(1, surface.Height));
-        _k = Form switch { IslandForm.Capsule => island.Height / IslandLiquid.DesignHeight, IslandForm.Notch => Math.Max(.5, _shape.BottomRadius / CollapsedLimits.NotchCorner), _ => Math.Max(.5, _deck.Scale) };
+        double scale = (WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen()).Scale;
+        var island = OnPixels(new Rect(surface.X, surface.Y, Math.Max(1, surface.Width), Math.Max(1, surface.Height)));
+        _k = Form switch { IslandForm.Capsule => Math.Max(1, surface.Height) / IslandLiquid.DesignHeight, IslandForm.Notch => Math.Max(.5, _shape.BottomRadius / CollapsedLimits.NotchCorner), _ => Math.Max(.5, _deck.Scale) };
         double side = Form == IslandForm.Line ? 40 : 28, below = Form == IslandForm.Line ? 32 : 26;
         var stage = new Rect(island.X - side * _k, island.Y - 26 * _k, island.Width + 2 * side * _k, island.Height + (26 + below) * _k);
+        stage = Outward(stage, scale);
         var monitor = _deck.MonitorBoundsDip;
         stage.Intersect(new Rect(0, 0, Math.Max(1, monitor.Width), Math.Max(1, monitor.Height)));
         if (stage.IsEmpty) stage = island;
@@ -441,6 +444,36 @@ internal sealed partial class IslandNotice : Window
         // The clip lies under the content's own mirroring, so it is mirrored as well to keep the island's outline.
         if (mirrored) { clip = clip.Clone(); clip.Transform = new ScaleTransform(1, -1, 0, _island.Height / 2); }
         _content.Clip = clip;
+    }
+
+    // The island on the device pixels the island underneath is drawn on. Its edges in DIPs fall between pixels at a display scale
+    // above 100 percent, and the island underneath is laid out on whole pixels: drawn at those DIPs, the notice's island stood
+    // half a pixel off it, and its words, placed by layout rounding from the same fraction, a pixel below its midline. The island
+    // underneath is taken as drawn while it is at rest where the shape puts it; moving, or not yet shown, the surface's edges are
+    // rounded to the nearest pixels instead.
+    private Rect OnPixels(Rect island)
+    {
+        var (bounds, _, scale) = WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen();
+        if (_deck.Island is { } drawn && scale > 0 && PresentationSource.FromVisual(drawn) is not null && drawn.ActualWidth > 0 && drawn.ActualHeight > 0)
+        {
+            var pixels = new Rect(drawn.PointToScreen(new Point(0, 0)), drawn.PointToScreen(new Point(drawn.ActualWidth, drawn.ActualHeight)));
+            var framed = _frame.FromScreen(new DipRect((pixels.X - bounds.Left) / scale, (pixels.Y - bounds.Top) / scale, pixels.Width / scale, pixels.Height / scale));
+            var shown = new Rect(framed.X, framed.Y, framed.Width, framed.Height);
+            double near = 1.5 / scale;
+            if (Math.Abs(shown.X - island.X) <= near && Math.Abs(shown.Y - island.Y) <= near && Math.Abs(shown.Right - island.Right) <= near && Math.Abs(shown.Bottom - island.Bottom) <= near)
+                return shown;
+        }
+        return Outward(island, scale, nearest: true);
+    }
+
+    // A rectangle's edges on whole device pixels: moved outwards, or to the nearest pixels.
+    private static Rect Outward(Rect r, double scale, bool nearest = false)
+    {
+        if (!(scale > 0) || r.IsEmpty) return r;
+        double Down(double v) => (nearest ? Math.Round(v * scale, MidpointRounding.AwayFromZero) : Math.Floor(v * scale + 1e-6)) / scale;
+        double Up(double v) => (nearest ? Math.Round(v * scale, MidpointRounding.AwayFromZero) : Math.Ceiling(v * scale - 1e-6)) / scale;
+        double left = Down(r.Left), top = Down(r.Top), right = Math.Max(left + 1 / scale, Up(r.Right)), bottom = Math.Max(top + 1 / scale, Up(r.Bottom));
+        return new Rect(left, top, right - left, bottom - top);
     }
 
     // The frame's linear mapping as a transform, as MainWindow.Turn makes it; and whether it mirrors (the bottom and the left edges).
@@ -1228,7 +1261,10 @@ internal sealed partial class IslandNotice : Window
         if (!withIcon) plate = gap = 0;
         var (title, summary) = Texts();
         var icon = withIcon ? Plate(plate) : new Canvas();
-        Canvas.SetTop(icon, (_island.Height - plate) / 2);
+        // The icon is centred on the island's midline, on a whole device pixel, and the words by their ink as drawn (CompactLine.Centre):
+        // centred by their line box, which holds the font's ascent and descent, Chinese stood two device pixels low.
+        double middle = CompactLine.Middle(_island.Height, _dpi);
+        Canvas.SetTop(icon, middle - plate / 2);
         _content.Children.Add(icon);
         // A countdown shows how far it has run as a ring at the right end of the words' area (it replaces nothing: the words give it room).
         double ring = 0;
@@ -1266,7 +1302,7 @@ internal sealed partial class IslandNotice : Window
         var window = new Canvas { Width = viewport - shift, Height = _island.Height, ClipToBounds = true };
         Canvas.SetLeft(window, origin + inset + shift + plate + gap);
         _content.Children.Add(window);
-        Canvas.SetTop(line, (_island.Height - line.DesiredSize.Height) / 2);
+        CompactLine.Centre(line, _island.Height / 2, _dpi);
         window.Children.Add(line);
         if (width <= viewport) return;
         if (!Soft.At(_deck)) { line.Width = viewport; line.TextTrimming = TextTrimming.CharacterEllipsis; return; }
@@ -1329,7 +1365,7 @@ internal sealed partial class IslandNotice : Window
             var label = new TextBlock
             {
                 Text = button.Label, FontFamily = UI.PanelFont, FontSize = 11.5 * scale, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = labelRoom, VerticalAlignment = VerticalAlignment.Center, Foreground = button.Primary ? Freeze(new SolidColorBrush(Color.FromRgb(_look.Surface.R, _look.Surface.G, _look.Surface.B))) : UI.Brush(_look.Primary)
+                MaxWidth = labelRoom, Foreground = button.Primary ? Freeze(new SolidColorBrush(Color.FromRgb(_look.Surface.R, _look.Surface.G, _look.Surface.B))) : UI.Brush(_look.Primary)
             };
             // Where the whole label has no room, its shorter form says it rather than an ellipsis.
             if (button.Short is { } brief)
@@ -1339,6 +1375,8 @@ internal sealed partial class IslandNotice : Window
                 if (label.DesiredSize.Width > labelRoom) label.Text = brief;
                 label.MaxWidth = labelRoom;
             }
+            // The label is centred in the button by its ink as drawn (CompactLine.Centre), as the words beside it are on the island.
+            CompactLine.Centre(label, height / 2, _dpi);
             var face = new Border
             {
                 Height = height, CornerRadius = new CornerRadius(_look.Corner(height / 2)), Padding = new Thickness(side, 0, side, 0), Child = label,
@@ -1370,7 +1408,7 @@ internal sealed partial class IslandNotice : Window
         double x = inset + available - total;
         foreach (var face in faces.Take(shown))
         {
-            Canvas.SetLeft(face, x); Canvas.SetTop(face, (_island.Height - height) / 2);
+            Canvas.SetLeft(face, x); Canvas.SetTop(face, CompactLine.Top(_island.Height, height, _dpi));
             _buttons.Children.Add(face);
             x += face.DesiredSize.Width + gap;
         }

@@ -24,14 +24,22 @@ internal static class ProviderSecretsChecks
             File.WriteAllBytes(file, damaged);
             check("secrets: a key can be saved over an unreadable key file", Try(() => store.Write(one, "new-key")));
             check("secrets: the key saved over an unreadable file reads back", Try(() => store.Read(one)) && store.Read(one) == "new-key");
-            check("secrets: the unreadable key file is set aside unchanged", File.Exists(file + ".bad") && File.ReadAllBytes(file + ".bad").AsSpan().SequenceEqual(damaged));
+            check("secrets: the unreadable key file is set aside unchanged", Kept(folder) is [var first] && first.AsSpan().SequenceEqual(damaged));
 
-            File.WriteAllBytes(file, damaged);
+            // Broken again (most likely within the same second): the copy kept the first time stays as it was.
+            var damagedAgain = Encoding.UTF8.GetBytes("{\"" + two + "\":");
+            File.WriteAllBytes(file, damagedAgain);
             check("secrets: a provider's key can be removed while the key file is unreadable", Try(() => store.Delete(two)));
             check("secrets: after the removal the file reads again and holds no key for it", Try(() => store.Read(two)) && store.Read(two) == "");
+            var kept = Kept(folder);
+            check("secrets: a file broken again is kept beside the earlier one, which is not written over",
+                kept.Count == 2 && kept.Any(bytes => bytes.AsSpan().SequenceEqual(damaged)) && kept.Any(bytes => bytes.AsSpan().SequenceEqual(damagedAgain)));
         }
         finally { try { Directory.Delete(folder, true); } catch (IOException) { } }
     }
+
+    private static List<byte[]> Kept(string folder) =>
+        Directory.GetFiles(folder, "secrets.broken-*.dat").Select(File.ReadAllBytes).ToList();
 
     private static bool Try(Action action)
     {

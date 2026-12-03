@@ -16,13 +16,15 @@ internal static class ExpandedGridTests
     {
         var clamped = ExpandedGrid.Constrain(new(ExpandedItem.Cpu, "D:", 8, -3, 0, 99));
         var full = ExpandedGrid.Constrain(new(ExpandedItem.Memory, "C:", 1, int.MaxValue, 2, 4));
-        var process = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows, 1, int.MaxValue));
+        var process = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows, 1, 99));
+        var tallProcess = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 0, 0, 2, 10));
         var shortProcess = ExpandedGrid.Constrain(new(ExpandedItem.Processes, null, 0, 0, 2, 1));
         check("Expanded grid: constrain clears unrelated letters, clamps widths and graph heights, and bounds row extents",
-            clamped == new ExpandedGridTile(ExpandedItem.Cpu, null, ExpandedGrid.ColumnCount - 1, 0, 1, 4)
+            clamped == new ExpandedGridTile(ExpandedItem.Cpu, null, ExpandedGrid.ColumnCount - 1, 0, 1, ExpandedGrid.TallestGraph)
             && full == new ExpandedGridTile(ExpandedItem.Memory, null, 1, ExpandedGrid.MaxRows - 2, 2, 2)
             && ExpandedGrid.Constrain(new(ExpandedItem.Storage, "c:", 0, 0, 1, 3)).Rows == 1 && ExpandedGrid.Constrain(new(ExpandedItem.Upload, null, 0, 0, 1, 2)).Rows == 1
-            && process == new ExpandedGridTile(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows - MonitorLayout.MaximumRows, 1, MonitorLayout.MaximumRows)
+            && process == new ExpandedGridTile(ExpandedItem.Processes, null, 1, ExpandedGrid.MaxRows - ExpandedGrid.TallestList, 1, ExpandedGrid.TallestList)
+            && tallProcess.Rows == 10 && ExpandedGrid.Constrain(new(ExpandedItem.Gpu, null, 0, 0, 4, 8)).Rows == 8
             && shortProcess.Rows == 2);
 
         check("Expanded grid: process list can grow beyond four rows and an existing four-row list stays four rows",
@@ -44,7 +46,7 @@ internal static class ExpandedGridTests
         var memory = normalized.Single(tile => tile.Item == ExpandedItem.Memory);
         var drive = normalized.Single(tile => tile.Item == ExpandedItem.Storage);
         check("Expanded grid: normalization filters invalid identities, deduplicates drives and relocates colliding tiles",
-            cpu is { Column: 2, Row: 0, Columns: 2, Rows: 4 }
+            cpu is { Column: 2, Row: 0, Columns: 2, Rows: 8 }
             && gpu is { Column: 0, Row: 0, Columns: 1, Rows: 2 }
             && memory is { Column: 1, Row: 0, Columns: 1, Rows: 2, Letter: null }
             && drive is { Letter: "D:", Columns: 2, Column: 0, Row: 2, Rows: 1 }
@@ -164,6 +166,14 @@ internal static class ExpandedGridTests
         check("Expanded grid: a profile restores its edited tiles and an older profile returns to null seeding",
             restored.ExpandedGridTiles is { Count: 1 } && restored.ExpandedGridTiles[0] == new ExpandedGridTile(ExpandedItem.Cpu, null, 1, 3, 1, 2)
             && oldProfile.ExpandedGridTiles is null);
+
+        List<ExpandedGridTile> tallerTiles = [new(ExpandedItem.Processes, null, 0, 0, 4, 14), new(ExpandedItem.Memory, null, 0, 14, 2, 1)];
+        var tallerLayout = new DeckSettings { ExpandedGridTiles = tallerTiles };
+        var tallerRoundTrip = SettingsMigrations.Read(JsonSerializer.Serialize(tallerLayout));
+        var tallerProfile = Profiles.With(new DeckSettings(), Profiles.Values(tallerRoundTrip));
+        check("Expanded grid: upgrading keeps a saved 14-row process tile and its neighbor in settings and profiles",
+            tallerRoundTrip.ExpandedGridTiles?.SequenceEqual(tallerTiles) == true
+            && tallerProfile.ExpandedGridTiles?.SequenceEqual(tallerTiles) == true);
 
         var damaged = new DeckSettings
         {

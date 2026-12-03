@@ -11,7 +11,7 @@ using BrimDeck.Core.Agents;
 namespace BrimDeck;
 
 // The collapsed row's coding agents (CompactPart.Agents): a round icon per session that works, waits for the user or finished a
-// short while ago, each tool's own program icon, stacked as the notices' applications are (AgentStacks: at most three, the
+// short while ago, each tool's own program icon, stacked as the notices' applications are (AgentStacks: at most five, the
 // session that most needs the user at the right, on top). That front icon carries its session's state (CompactStacks.State),
 // and the words after the stack say what the sessions are doing: what one waits for, how many wait, the time one has worked,
 // how many work. Nothing shows without such a session. Pointed at, the panel opens on the notices page, where approvals and
@@ -22,7 +22,7 @@ public partial class MainWindow
     private string _agentStripShown = "";
     private bool _agentsSubscribed;
     // The running time the row shows (AgentLabel.Elapsed), counted from when, and the widest form its width was kept for.
-    private TextBlock? _agentElapsed;
+    private CompactWords? _agentElapsed;
     private DateTimeOffset _agentSince;
     private string _agentElapsedPattern = "";
     private DispatcherTimer? _agentClock;
@@ -77,7 +77,7 @@ public partial class MainWindow
         // Every session's icon shows its own state: three working sessions turn three rings.
         IReadOnlyList<AgentSession> shown = single ? [stack.Front] : stack.Shown;
         var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates), CompactStacks.RingPad(s)))], s);
-        TextBlock? text = null;
+        CompactWords? text = null;
         string? reserve = null;
         bool waits = stack.Label is AgentLabel.Approval or AgentLabel.Question or AgentLabel.Waiting;
         if (words)
@@ -92,7 +92,6 @@ public partial class MainWindow
                 _ => Loc.T("已完成", "Done")
             };
             text = CompactStacks.Words(said, s, waits ? Look.Hex("caution") : Look.Secondary);
-            Typography.SetNumeralAlignment(text, FontNumeralAlignment.Tabular);
             if (stack.Label == AgentLabel.Elapsed)
             {
                 _agentElapsed = text; _agentSince = stack.Front.Since;

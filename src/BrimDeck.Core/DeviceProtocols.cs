@@ -1348,7 +1348,7 @@ public static class Dongles
     // the input report is given once per request, the answer (01 01 2C, 44 %) when got 50 ms to 1 s after it, busy when got
     // within about 30 ms, and every later get fails until the request is sent again.
     public static bool RapooQueryCollection(int product, int usagePage, int usage, int outputLength, IReadOnlySet<byte>? outputIds)
-        => !RapooGen1Products.Contains(product) && !Pushes.RapooProducts.Contains(product) && !Pushes.RapooKeyboards.Contains(product)
+        => !RapooGen1Products.Contains(product) && !Pushes.RapooProducts.Contains(product) && !Pushes.RapooListenedKeyboard(product)
         && UsagePages.Vendor(usagePage) && outputLength >= 8 && (outputIds is null ? usage == 0x000E : outputIds.Contains(RapooGen1Report));
     // The status of an input report got back: true OK, false busy, null another report.
     public static bool? RapooGen1Status(byte[] reply)
@@ -1969,18 +1969,45 @@ public static class SteelSeriesMice
 //   model list is needed): the listed products on 0xFF00 / usage 2 as before, and any other on the collection vigil-watt
 //   takes for it (measured on Windows): 0xFF00 as its usage page or its usage (Rapoo puts it in either), 19-byte input
 //   reports. Not the first generation (RapooGen1Products, asked with 0xBA).
-// - Rapoo V700DIY-98 keyboard (24AE:1924 on its receiver, 4824 on its cable): its receiver pushes BD 01 .. with the state at 7
-//   (1 on battery, 2 charging) and the level at 8, which Rapoo's own device layer reads (HaloBattery's rapoo.py, captured on
-//   the reporter's keyboard); report 0x07 is taken on it as well, as that layer does. Its vendor collections are listened to.
+// - Rapoo V700DIY-98 Long Battery Edition keyboard (24AE:1924 on its receiver, 4824 on its cable): its receiver pushes BD 01 ..
+//   with the state at 7 (1 on battery, 2 charging) and the level at 8, which Rapoo's own device layer reads (HaloBattery's
+//   rapoo.py, captured on the reporter's keyboard); report 0x07 is taken on it as well, as that layer does. Its vendor
+//   collections are listened to. Rapoo's web driver (hub.rapoo.cn, read 2026-12-02; facts only) has the same layout (its
+//   "V700" user data: config, effect, speed, brightness, colour, state, level after the 01) for the V700DIY-98, 87 and 75
+//   (1905, 1906, 1907 their receivers, 4805, 4806, 4807 their cables), and takes a state above 2 as no reading.
+// - Rapoo's other Telink keyboards in that driver, the A83 Air (1914, 4814) and the V700DIY-75 Long Battery Edition (7204, 6204;
+//   its entry there is the series' template, with the general layout): the same 01 user data in its general layout, the level
+//   at 7 after the 01 and the state in bits 14 and 15 of the little-endian word at 8 (bits 6 and 7 of byte 11 with the report
+//   id), at least 15 bytes after the 01 or the state is taken as none. The driver does not check the report id; 0xBD as on the
+//   captured V700DIY is assumed (same driver class, collection FF00:000E and receiver), so another id is missed, never misread.
+//   State, as the driver shows it for every Rapoo device: 1 on battery, 2 and 3 charging, 0 no reading. Not measured by us.
+// - Rapoo VT68 (24AE:4832, the GCOME_AP driver; collection 1:0): 64-byte frames without a report id, AA <command> <key>
+//   <checksum> <length> <address, 2> <reserved>, then up to 56 bytes of data; every byte from 3 on is XORed with the key, and
+//   the checksum is the sum of bytes 4 on through the data. The keyboard sends FA FB 07 .. <charging> <level> unasked
+//   (charging 0 not, 1 charging, 2 fast, 3 slow, 4 charged; the driver counts any but 0 as charging) and FA FB 06 <1 linked,
+//   0 not>; the driver also reads an unframed report so. It answers the keyboard's C1 probe by nothing (its reply is never
+//   called), so nothing is written here either. Not measured.
 public static class Pushes
 {
-    public enum Kind { Beken, Delux, InphicZhen, Rapoo, AulaG9, SteamPuck, Jbl, Pulse3D, CloudFlight2, RapooKeyboard }
+    public enum Kind { Beken, Delux, InphicZhen, Rapoo, AulaG9, SteamPuck, Jbl, Pulse3D, CloudFlight2, RapooKeyboard, RapooTelink, RapooGcome }
     // The listed ones also on a longer report; then VT0 Air Max (14A1, measured by pedro3z0) and VT3 PRO V2 (14A5) from
     // vigil-watt's rapoo.md, VT7 (1413 receiver, 4613 cable, measured) and VT9 Pro V2 (14A9) from HaloBattery's rapoo.py, and
     // VT9S V2 (1453, MouseDock's profile verified upstream). (The VT2 MAX's report 7 is 13 bytes, without the link byte at 18.)
     public static readonly int[] RapooProducts = [0x1412, 0x4612, 0x1B13, 0x4B13, 0x1460, 0x4660, 0x1406, 0x4606, 0x1410, 0x1411, 0x1417,
         0x14A1, 0x14A5, 0x1413, 0x4613, 0x14A9, 0x1453];
-    public static readonly int[] RapooKeyboards = [0x1924, 0x4824];
+    public static readonly int[] RapooKeyboards = [0x1924, 0x4824, 0x1905, 0x4805, 0x1906, 0x4806, 0x1907, 0x4807];
+    public static readonly int[] RapooTelinkKeyboards = [0x1914, 0x4814, 0x7204, 0x6204];
+    public const int RapooVt68 = 0x4832;
+    // The keyboards listened to, which are sent nothing (their 0xBA is the keyboard's control channel, not the mice's query).
+    public static bool RapooListenedKeyboard(int product) => RapooKeyboards.Contains(product) || RapooTelinkKeyboards.Contains(product) || product == RapooVt68;
+    private static readonly Dictionary<int, string> RapooKeyboardNames = new()
+    {
+        [0x1905] = "Rapoo V700DIY-98", [0x4805] = "Rapoo V700DIY-98", [0x1906] = "Rapoo V700DIY-87", [0x4806] = "Rapoo V700DIY-87",
+        [0x1907] = "Rapoo V700DIY-75", [0x4807] = "Rapoo V700DIY-75",
+        [0x1924] = "Rapoo V700DIY-98 Long Battery Edition", [0x4824] = "Rapoo V700DIY-98 Long Battery Edition",
+        [0x7204] = "Rapoo V700DIY-75 Long Battery Edition", [0x6204] = "Rapoo V700DIY-75 Long Battery Edition",
+        [0x1914] = "Rapoo A83 Air", [0x4814] = "Rapoo A83 Air", [RapooVt68] = "Rapoo VT68",
+    };
     // Rapoo's mice by the id they show up under: each model's receiver and the mouse itself on its cable (VT7: 1413, 4613), from
     // the device table of Rapoo's web driver (hub.rapoo.cn) as pedro3z0's rapoo-software-linux extracted it (MIT; MyFinder's
     // Rapoo list names the same receivers alike). Its keyboards, docks and wired-only mice are left out. Another id: "Rapoo Mouse".
@@ -2021,6 +2048,8 @@ public static class Pushes
         (0x1D57, 0xFA65) when usagePage == 0x000A => Kind.Delux,
         (0x1D57, 0xFA65) when usagePage == 0xFF00 && usage == 0x0001 => Kind.InphicZhen,
         (0x24AE, _) when RapooKeyboards.Contains(product) && (UsagePages.Vendor(usagePage) || usage == 0xFF00) && inputLength >= 9 => Kind.RapooKeyboard,
+        (0x24AE, _) when RapooTelinkKeyboards.Contains(product) && (UsagePages.Vendor(usagePage) || usage == 0xFF00) && inputLength >= 17 => Kind.RapooTelink,
+        (0x24AE, RapooVt68) when usagePage == 0x0001 && usage == 0x0000 && inputLength >= 65 => Kind.RapooGcome,
         (0x24AE, _) when RapooStatus(product, usagePage, usage, inputLength) => Kind.Rapoo,
         (0x38A6, 0x0030) when usagePage == 0xFFAB => Kind.AulaG9,
         (0x28DE, 0x1304 or 0x1305) when iface is >= 2 and <= 5 && usagePage >= 0xFF00 => Kind.SteamPuck,
@@ -2079,6 +2108,12 @@ public static class Pushes
                 return r[8] is >= 2 and <= 100 ? new(r[8], r[7] is 0x02 or 0x03) : null;
             case Kind.RapooKeyboard when r.Length >= 9 && r[0] == 0xBD && r[1] == 0x01 && r[7] is 1 or 2 && r[8] <= 100:
                 return new(r[8], r[7] == 2);
+            case Kind.RapooTelink when r.Length >= 17 && r[0] == 0xBD && r[1] == 0x01 && (r[11] >> 6) is >= 1 and <= 3 && r[9] <= 100:
+                return new(r[9], r[11] >> 6 >= 2);
+            case Kind.RapooGcome when GcomeData(r) is { Length: >= 4 } data && data[0] == 0xFA && data[1] == 0xFB:
+                if (data[2] == 0x07 && data.Length >= 6 && data[4] <= 4 && data[5] <= 100) return new(data[5], data[4] > 0);
+                if (data[2] == 0x06 && data[3] is 0 or 1) return last is { } linked ? linked with { Asleep = data[3] == 0 } : null;
+                return null;
             case Kind.AulaG9 when r.Length >= 8 && r[0] == 0xAB && r[1] == 0x47 && r[2] == 0x4D && r[3] == 0x86 && r[6] <= 100 && (r[6] != 0 || r[7] != 0):
                 return new(r[6], r[7] == 0x02);
             case Kind.SteamPuck when r.Length >= 15 && r[0] == 0x43 && r[1] is 1 or 2 or 4 && r[2] <= 100:
@@ -2108,6 +2143,21 @@ public static class Pushes
     }
     public static BatteryRead? Battery(Kind kind, byte[] r) => Apply(kind, null, r);
 
+    // A GCOME_AP report's data: the frame (after the 0 report id Windows puts first) unmasked and checked, else, as the driver
+    // falls back to, the report as it came.
+    public static byte[]? GcomeData(byte[] r)
+    {
+        var frame = r.Length == 65 && r[0] == 0x00 ? r[1..] : r;
+        if (frame.Length != 64) return null;
+        var s = (byte[])frame.Clone();
+        if (s[2] != 0) for (int i = 3; i < s.Length; i++) s[i] ^= s[2];
+        int length = s[4];
+        if (s[0] != 0xAA || length > 56) return frame;
+        int sum = 0;
+        for (int i = 4; i < 8 + length; i++) sum = (sum + s[i]) & 0xFF;
+        return sum == s[3] ? s[8..(8 + length)] : frame;
+    }
+
     // The device's name: a Beken report names its mouse, a Rapoo mouse is named by its product id (RapooMice); the rest are fixed.
     public static string Name(Kind kind, byte[]? report, int product = 0) => kind switch
     {
@@ -2117,14 +2167,14 @@ public static class Pushes
         Kind.InphicZhen => report is { Length: > 1 } && InphicFa65Names.TryGetValue(report[1], out var inphic) ? inphic : "Inphic ZHEN",
         Kind.AulaG9 => "AULA G9",
         Kind.Jbl => "JBL Quantum 910 Wireless", Kind.Pulse3D => "PULSE 3D Wireless Headset", Kind.CloudFlight2 => "HyperX Cloud Flight 2",
-        Kind.RapooKeyboard => "Rapoo V700DIY-98", _ => "Steam Controller"
+        Kind.RapooKeyboard or Kind.RapooTelink or Kind.RapooGcome => RapooKeyboardNames.GetValueOrDefault(product, "Rapoo Keyboard"), _ => "Steam Controller"
     };
     // Whether a report names the device (a Beken or Inphic report carries its mouse's id).
     public static bool Names(Kind kind) => kind is Kind.Beken or Kind.InphicZhen or Kind.Delux;
     public static DeviceKind KindOf(Kind kind) => kind switch
     {
         Kind.AulaG9 or Kind.Jbl or Kind.Pulse3D or Kind.CloudFlight2 => DeviceKind.Headphones, Kind.SteamPuck => DeviceKind.Controller,
-        Kind.RapooKeyboard => DeviceKind.Keyboard, _ => DeviceKind.Mouse
+        Kind.RapooKeyboard or Kind.RapooTelink or Kind.RapooGcome => DeviceKind.Keyboard, _ => DeviceKind.Mouse
     };
     public static DeviceSource Source(Kind kind) => kind switch { Kind.CloudFlight2 => DeviceSource.HyperX, Kind.Pulse3D => DeviceSource.Sony, _ => DeviceSource.Hid };
 }

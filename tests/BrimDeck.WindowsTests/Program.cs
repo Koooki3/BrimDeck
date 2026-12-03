@@ -21,16 +21,16 @@ internal static class Program
             if (args is ["--only", "cpu"]) { CpuProviderChecks.Run(Check); return Finish(); }
             if (args is ["--only", "disk-activity"])
             {
-                using var reader = new DiskActivityReader(() => new PdhQuery());
-                var disks = StorageReader.Volumes().Where(entry => entry.Disk.HasValue).GroupBy(entry => entry.Disk!.Value)
-                    .Select(group => new StorageDrive(group.Key, "", group.Select(entry => entry.Volume).ToArray())).ToArray();
-                Check("Disk activity: first sample is unavailable", ReferenceEquals(reader.Sample(disks, 0), disks));
+                using var pdh = new PdhQuery();
+                var reader = new DiskActivityReader(pdh);
+                var numbers = StorageReader.Volumes().Select(entry => entry.Disk).OfType<int>().ToHashSet();
+                Check("Disk activity: first sample is unavailable", reader.Sample(true) is null);
                 Thread.Sleep(1100);
-                var active = reader.Sample(disks, 1.1);
-                Check("Disk activity: Windows returns valid physical disk readings", active.Any(disk => disk.ActiveFraction is >= 0 and <= 1));
-                Check("Disk activity: reuses the formatted sample inside the interval", ReferenceEquals(active, reader.Sample(disks, 1.2)));
-                reader.Reset();
-                Check("Disk activity: restarting does not reuse a rate from the previous window", ReferenceEquals(reader.Sample(disks, 2), disks));
+                var active = reader.Sample(true);
+                Check("Disk activity: Windows returns physical disk activity and rates", active?.Any(item => numbers.Contains(item.Key)
+                    && item.Value is { Busy: >= 0 and <= 1, ReadBytesPerSecond: >= 0, WriteBytesPerSecond: >= 0 }) == true);
+                Check("Disk activity: hidden reader has no sample", reader.Sample(false) is null);
+                Check("Disk activity: restarting does not reuse a rate from the previous window", reader.Sample(true) is null);
                 return Finish();
             }
             if (args is ["--only", "gpu"]) { CheckGpus(); return Finish(); }
@@ -39,9 +39,10 @@ internal static class Program
             if (args is ["--only", "frames"]) { FrameRateChecks.Run(Check); return Finish(); }
             if (args is ["--only", "ringletter", ..]) { RingLetterChecks.Run(Check, args.Length > 2 ? args[2] : null); return Finish(); }
             if (args is ["--only", "audio"]) { AudioMeterChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "appicon"]) { AppIconChecks.Run(Check); return Finish(); }
             if (args is ["--only", "drawn"]) { DrawnAutomationTests.Run(Check); return Finish(); }
             if (args is ["--only", "paste"]) { PasteInputChecks.Run(Check); return Finish(); }
-            if (args is ["--only", "notices"]) { NoticePanelTests.Run(Check); NoticeRowBatchTests.Run(Check); return Finish(); }
+            if (args is ["--only", "notices"]) { NoticePanelTests.Run(Check); return Finish(); }
             if (args is ["--only", "settings"]) { SettingsFocusTests.Run(Check); BrimDeck.MainWindow.CheckPageCapsuleFit(Check); return Finish(); }
             if (args is ["--only", "maximize"]) { SettingsMaximizeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "popup"]) { PopupGhostChecks.Run(Check); return Finish(); }
@@ -87,6 +88,7 @@ internal static class Program
             NoticeProtectionTests.Run(Check);
             if (hosted) Console.WriteLine("EXCLUDED on a hosted runner: the notification banners' registry and Start menu.");
             CheckPageToolTips();
+            AppIconChecks.Run(Check);
             NoticeFlashWatchTests.Run(Check);
             NoticeChatRestoreWindowsTests.Run(Check);
             if (!hosted)

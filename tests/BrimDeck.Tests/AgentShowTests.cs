@@ -119,9 +119,9 @@ internal static class AgentShowTests
         })
         {
             var now = Show(notice, settings);
-            check($"AgentShows: the default style flashes {notice.ReplaceKey} ({notice.Category}) for three seconds with its own glow and sound",
+            check($"AgentShows: the default style flashes {notice.ReplaceKey} ({notice.Category}) for three seconds with its own glow, the liquid and its sound",
                 now.Level == NoticeLevel.Glow && !ReferenceEquals(now.Style, general) && now.Style.Seconds == NoticeStyle.DefaultSeconds
-                && now.Style.Color == color && now.Style.Light && !now.Style.Liquid && now.Style.Sound == sound
+                && now.Style.Color == color && now.Style.Light && now.Style.Liquid && now.Style.Sound == sound
                 && NoticeSounds.Of(now.Style.Sound, now.Level) == sound && now.OnIsland == TimeSpan.FromSeconds(3));
         }
         var start = Show(Start(), settings);
@@ -139,7 +139,7 @@ internal static class AgentShowTests
             && saved.NoticeStyles.Stay.Color == "#EC7B7B" && saved.NoticeStyles.Flash.Color == "#123456" && saved.AgentStyles[0].Done.Look.Color == "#6CC892"
             && new[] { "#EDA067", "#6FA0F2" }.All(NoticeStyle.Swatches.Contains));
         check("AgentMomentLook.Fresh: a moment given a look of its own starts from the default style's look for it while that shows the same way",
-            AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Flash) is { Color: "#EDA067", Sound: "request" }
+            AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Flash) is { Liquid: true, Light: true, Color: "#EDA067", Sound: "request" }
             && AgentMomentLook.Fresh(AgentMoment.Approval, AgentShow.Stay) is { Liquid: true, Color: "", Sound: null }
             && AgentMomentLook.Fresh(AgentMoment.Start, AgentShow.Flash) is { Liquid: false, Color: "", Sound: null });
         check("AgentShows: a style made in code shows a session's start as words alone too",

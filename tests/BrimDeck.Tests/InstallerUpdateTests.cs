@@ -120,10 +120,11 @@ internal static class InstallerUpdateTests
     private static async Task Resumes(ReleaseServer server, byte[] installer, Func<InstallerUpdateBackend> backend, string directory, string file,
         Action<string, bool> check)
     {
-        async Task<(Exception? Error, bool Saved)> Download()
+        async Task<(Exception? Error, bool Saved)> Download(Action? prepare = null)
         {
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
             var attempt = backend(); var found = await attempt.CheckAsync(CancellationToken.None);
+            prepare?.Invoke();
             server.Ranges.Clear(); server.Served = 0;
             try { await attempt.DownloadAsync(found!, _ => { }, CancellationToken.None); }
             catch (Exception ex) { return (ex, false); }
@@ -151,11 +152,41 @@ internal static class InstallerUpdateTests
         (error, _) = await Download();
         check("a missing package (404) is not asked for again", error is HttpRequestException && server.Ranges.Count == 1 && NoLeftovers());
 
-        for (int i = 0; i <= InstallerUpdateBackend.MaxResumes; i++) server.CutAfter.Enqueue(10_000);
+        for (int i = 0; i < 6; i++) server.CutAfter.Enqueue(10_000);
+        (error, saved) = await Download();
+        check("a download that breaks off again after each new part goes on until it is complete",
+            error is null && saved && server.Ranges.Count == 7 && server.Served == installer.Length);
+
+        for (int i = 0; i <= InstallerUpdateBackend.MaxIdle; i++) server.CutAfter.Enqueue(0);
         (error, _) = await Download();
-        check("a download that keeps breaking off gives up after the last resume and leaves nothing",
-            error is IOException && server.Ranges.Count == InstallerUpdateBackend.MaxResumes + 1 && NoLeftovers());
+        check("on the last address, requests that bring nothing are tried again a few times, then the download gives up and leaves nothing",
+            error is IOException && server.Ranges.Count == InstallerUpdateBackend.MaxIdle + 1 && NoLeftovers());
+
+        server.CutAfter.Enqueue(10_000);
+        for (int i = 0; i < InstallerUpdateBackend.MaxBreaks; i++) server.CutAfter.Enqueue(1_000);
+        (error, _) = await Download();
+        check("a download that keeps breaking off after a few bytes gives up after the last allowed break",
+            error is IOException && server.Ranges.Count == InstallerUpdateBackend.MaxBreaks + 1 && NoLeftovers());
         server.CutAfter.Clear();
+
+        server.CutAfter.Enqueue(50_000); server.Segment = 10_000;
+        (error, saved) = await Download();
+        server.Segment = null;
+        check("a server that sends the rest in parts of unknown total length (bytes 50000-59999/*) is asked for each next part, without counting them as breaks",
+            error is null && saved && server.Ranges.Count == 26 && server.Ranges[^1] == 290_000 && server.Served == installer.Length);
+
+        server.Statuses.Enqueue(HttpStatusCode.ServiceUnavailable); server.RetryAfter = TimeSpan.FromMinutes(2);
+        (error, _) = await Download();
+        check("a busy server that asks to wait longer than half a minute is not asked again", error is HttpRequestException && server.Ranges.Count == 1);
+        server.Statuses.Enqueue(HttpStatusCode.TooManyRequests); server.RetryAfter = TimeSpan.FromSeconds(1);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        (error, saved) = await Download();
+        server.RetryAfter = null;
+        check("a short Retry-After is waited for before asking again", error is null && saved && server.Ranges.Count == 2 && watch.Elapsed >= TimeSpan.FromSeconds(0.9));
+
+        (error, _) = await Download(() => Directory.CreateDirectory(Path.Combine(directory, file + ".partial")));
+        check("a package file that cannot be written ends the download at once, without asking the server",
+            error is UpdateWriteException && server.Ranges.Count == 0);
 
         var corrupt = (byte[])installer.Clone(); corrupt[250_000] ^= 0xFF;
         server.Installer = corrupt; server.CutAfter.Enqueue(100_000);
@@ -171,7 +202,7 @@ internal static class InstallerUpdateTests
     }
 
     // Serves a file from a given offset and breaks off (an IOException, as a dropped connection does) after limit bytes.
-    private sealed class BreakingStream(byte[] data, long from, int? limit) : Stream
+    internal sealed class BreakingStream(byte[] data, long from, int? limit) : Stream
     {
         private long _at = from;
         private int _sent;
@@ -201,6 +232,9 @@ internal static class InstallerUpdateTests
         public Queue<int> CutAfter { get; } = new();
         public Queue<HttpStatusCode> Statuses { get; } = new();
         public bool IgnoreRange { get; set; }
+        // The most bytes a ranged answer holds, with the total length left unknown ("*"); the Retry-After sent with a status.
+        public int? Segment { get; set; }
+        public TimeSpan? RetryAfter { get; set; }
         public List<long?> Ranges { get; } = [];
         public long Served { get; set; }
         public string Manifest { get; set; } = "";
@@ -223,14 +257,22 @@ internal static class InstallerUpdateTests
         {
             long? from = request.Headers.Range?.Ranges.Single().From;
             Ranges.Add(from);
-            if (Statuses.TryDequeue(out var status)) return new HttpResponseMessage(status) { Content = new StringContent("") };
+            if (Statuses.TryDequeue(out var status))
+            {
+                var refused = new HttpResponseMessage(status) { Content = new StringContent("") };
+                if (RetryAfter is { } wait) refused.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(wait);
+                return refused;
+            }
             long start = IgnoreRange ? 0 : from ?? 0;
             if (start >= Installer.Length) return new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable);
             int? limit = CutAfter.TryDequeue(out var cut) ? cut : null;
-            Served += Math.Min(Installer.Length - start, limit ?? int.MaxValue);
-            var content = new StreamContent(new BreakingStream(Installer, start, limit));
-            content.Headers.ContentLength = Installer.Length - start;
-            if (start > 0) content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(start, Installer.Length - 1, Installer.Length);
+            byte[] data = Installer; long length = Installer.Length - start;
+            if (start > 0 && Segment is { } most && most < length) { data = Installer[..(int)(start + most)]; length = most; }
+            Served += Math.Min(length, limit ?? int.MaxValue);
+            var content = new StreamContent(new BreakingStream(data, start, limit));
+            content.Headers.ContentLength = length;
+            if (start > 0) content.Headers.ContentRange = Segment is null ? new System.Net.Http.Headers.ContentRangeHeaderValue(start, Installer.Length - 1, Installer.Length)
+                : new System.Net.Http.Headers.ContentRangeHeaderValue(start, start + length - 1);
             return new HttpResponseMessage(start > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK) { Content = content };
         }
     }

@@ -40,7 +40,7 @@ Files are stored in `%LOCALAPPDATA%\BrimDeck`:
 | File | Contents |
 | --- | --- |
 | `settings.json` | Settings; no sign-in tokens or API keys |
-| `secrets.dat` | API keys, AK/SK pairs you entered and the WorkBuddy, Qianwen, QwenCloud, Volcengine Ark and BytePlus ModelArk sign-ins, encrypted by Windows for the current user |
+| `secrets.dat` | API keys, AK/SK pairs you entered and the WorkBuddy, Qianwen, QwenCloud, Volcengine Ark and BytePlus ModelArk sign-ins, encrypted by Windows for the current user. If the file is damaged and cannot be read, the next time a key is saved or removed it is copied unchanged (still encrypted) to `secrets.broken-<time>.dat` and kept, and the file starts empty; the keys it held have to be entered again |
 | `mimo-session.dat` | The Xiaomi account sign-in for Xiaomi MiMo, encrypted by Windows for the current user |
 | `doubao-quota-session.dat`, `dola-quota-session.dat` | The Doubao and Dola browser sign-ins, encrypted by Windows for the current user |
 | `model-prices.json`, `manual-model-prices.json` | Updated model prices, and prices you added |

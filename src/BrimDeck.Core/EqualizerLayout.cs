@@ -1,6 +1,6 @@
 namespace BrimDeck.Core;
 
-// Where the level bars stand (BrimDeck.MusicEqualizer), on half device pixels: a level that moves the bar by less than that
+// Where the level bars stand (BrimDeck.MusicEqualizer), their heights on half device pixels: a level that moves the bar by less than that
 // draws the same, so the window draws no new frame for it. Each frame the bars drew cost the layered island most of a
 // millisecond, about one percent of a core for every ten frames a second.
 public static class EqualizerLayout
@@ -17,6 +17,8 @@ public static class EqualizerLayout
         level = double.IsFinite(level) ? Math.Clamp(level, 0, 1) : 0;
         double tall = Snap(Math.Clamp(bar + level * Math.Max(0, box - bar), bar, Math.Max(bar, box)));
         double left = Snap(index * Math.Max(0, width - bar) / Math.Max(1, count - 1));
-        return (left, Snap((double.IsFinite(middle) ? middle : box / 2) - tall / 2), bar, tall);
+        // About a line given, the bar stands exactly about it, its middle on the line (a quarter pixel off once snapped); it still moves
+        // only when its height does.
+        return (left, double.IsFinite(middle) ? middle - tall / 2 : Snap(box / 2 - tall / 2), bar, tall);
     }
 }

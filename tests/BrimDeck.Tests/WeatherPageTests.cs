@@ -97,6 +97,14 @@ static class WeatherPageTests
         var fifteen = WeatherSummary.Outlook(quarters, Now);
         check("Rain outlook: Open-Meteo's fifteen-minute values make 8 bars, and the alert counts whole spans",
             fifteen is { Bars.Length: 8, StartsIn: 30, BarMinutes: 15 } && WeatherSummary.RainAlert(fifteen) == "30 分钟后有雨");
+        check("Rain outlook: a bar holds the millimetres of its own span", fifteen is { } f && Math.Abs(f.Bars[2] - .5) < 1e-9 && f.Bars[0] == 0);
+        // T/CMSA 0013—2019's 10-minute grades halved for five-minute bars; the AMS rates a quarter for fifteen-minute bars.
+        var china = RainLevels.For(true, 5);
+        check("Rain grades in China: five-minute bars start each grade at half the 10-minute figure",
+            new[] { .1, .25, .5, 1, 2.5, 7.5, 9 }.Select(amount => RainLevels.Of(china, amount)).SequenceEqual([0, 1, 2, 3, 4, 5, 5]));
+        var abroad = RainLevels.For(false, 15);
+        check("Rain grades elsewhere: fifteen-minute bars, a grade above a quarter of the hourly rate",
+            new[] { .1, .625, .63, 1.9, 1.91 }.Select(amount => RainLevels.Of(abroad, amount)).SequenceEqual([0, 0, 1, 1, 2]));
         var dry = Snapshot();
         dry.Minutes = Minutes(_ => 0, 15);
         check("Rain outlook: dry minutes give no precipitation", WeatherSummary.Outlook(dry, Now) is { Any: false });

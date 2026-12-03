@@ -36,7 +36,8 @@ internal static class ShellAppIcon
 
     private static byte[]? Read(string parsingName, int size)
     {
-        if (parsingName.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase) && TargetMissing(parsingName)) return null;
+        string? target = parsingName.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase) ? Target(parsingName) : null;
+        if (target is not null && TargetMissing(target)) return null;
         var factoryId = typeof(IShellItemImageFactory).GUID;
         if (SHCreateItemFromParsingName(parsingName, IntPtr.Zero, ref factoryId, out var factory) != 0 || factory is null) return null;
         IntPtr bitmap = IntPtr.Zero;
@@ -44,6 +45,13 @@ internal static class ShellAppIcon
         {
             if (factory.GetImage(new NativeSize { Width = size, Height = size }, IconOnly | BiggerSizeOk, out bitmap) != 0 || bitmap == IntPtr.Zero) return null;
             if (Pixels(bitmap) is not { } source) return null;
+            // A shortcut's icon the shell has not cached large yet (just after the application was updated) comes as its 48
+            // pixel icon in the middle of the square asked for (Cursor, 2026-12-02); the program the shortcut runs is read
+            // instead, and the shell's image kept when that gives none. Not for a packaged application: its logo may well be
+            // drawn small in its square (Claude's fills half of it).
+            if (target is not null && target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && SmallInMiddle(source)
+                && FromResources(target, size) is { } own)
+                return own;
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(source));
             using var stream = new MemoryStream();
@@ -57,21 +65,42 @@ internal static class ShellAppIcon
         }
     }
 
-    // Whether the Start menu entry is a shortcut whose program is gone (an application uninstalled without removing its
-    // entry): the shell then gives the default program icon, which is no icon of the application's (seen with Cursor's
-    // entry left behind, 2026-11-28). Only a target on a local drive is looked at; a packaged application has none.
-    private static bool TargetMissing(string parsingName)
+    // What the Start menu entry's shortcut runs, when that is on a local drive; null for a packaged application, which has none.
+    private static string? Target(string parsingName)
     {
         var itemId = typeof(IShellItem2).GUID;
-        if (SHCreateItemFromParsingName2(parsingName, IntPtr.Zero, ref itemId, out var item) != 0 || item is null) return false;
+        if (SHCreateItemFromParsingName2(parsingName, IntPtr.Zero, ref itemId, out var item) != 0 || item is null) return null;
         try
         {
             var key = new PropertyKey { Format = new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), Id = 2 };
-            if (item.GetString(ref key, out var target) != 0 || target is not { Length: > 3 }) return false;
-            bool local = char.IsAsciiLetter(target[0]) && target[1] == ':' && target[2] == '\\';
-            return local && !File.Exists(target) && !Directory.Exists(target);
+            if (item.GetString(ref key, out var target) != 0 || target is not { Length: > 3 }) return null;
+            return char.IsAsciiLetter(target[0]) && target[1] == ':' && target[2] == '\\' ? target : null;
         }
         finally { Marshal.ReleaseComObject(item); }
+    }
+
+    // Whether the entry's program is gone (an application uninstalled without removing its entry): the shell then gives the
+    // default program icon, which is no icon of the application's (seen with Cursor's entry left behind, 2026-11-28).
+    private static bool TargetMissing(string target) => !File.Exists(target) && !Directory.Exists(target);
+
+    // Whether what is drawn (pixels more than half opaque) fits in the middle half of the image both ways: the shell's square
+    // with a smaller icon in its middle (Cursor's: 48 of 128 pixels, a faint frame around it). An application's own icon fills
+    // more of its square.
+    internal static bool SmallInMiddle(BitmapSource source)
+    {
+        int width = source.PixelWidth, height = source.PixelHeight, stride = width * 4;
+        if (width < 8 || height < 8) return false;
+        var pixels = new byte[stride * height];
+        source.CopyPixels(pixels, stride, 0);
+        int left = width, right = -1, top = height, bottom = -1;
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+                if (pixels[y * stride + x * 4 + 3] > 128)
+                {
+                    left = Math.Min(left, x); right = Math.Max(right, x);
+                    top = Math.Min(top, y); bottom = Math.Max(bottom, y);
+                }
+        return right >= 0 && left >= width / 4 && right < width - width / 4 && top >= height / 4 && bottom < height - height / 4;
     }
 
     // The program's first icon at the size asked for, scaled by Windows from its nearest picture; null without one.

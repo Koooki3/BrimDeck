@@ -38,6 +38,7 @@ internal static class Checks
         if (args is ["codex-approval-windows", var dotnet, var fixture]) return WindowsApprovalCheck.Run(dotnet, fixture, new NoUpdates());
         if (args is ["theme-motion-editor"]) return ThemeMotionEditor();
         if (args is ["music-backdrop"]) return MusicBackdropChecks();
+        if (args is ["disk-segment-bounds"]) return DiskSegmentChecks.Run();
         try
         {
             int at = Array.IndexOf(args, "--rows");
@@ -154,10 +155,10 @@ internal static class Checks
         int failed = 0;
         foreach (double scale in new[] { 1d, 1.25, 1.5 })
         {
-            int Render(double cellLimit)
+            int Render(bool fill)
             {
                 var chart = new ColumnGraph(double.PositiveInfinity, 12, labels: false,
-                    display: CoreDisplay.Matrix, matrixCellLimit: cellLimit);
+                    display: CoreDisplay.Matrix, fill: fill);
                 VisualTreeHelper.SetRootDpi(chart, new DpiScale(scale, scale));
                 chart.Set(Enumerable.Repeat(new GraphColumn(1, null, "#FFFFFF", 0, "CPU"), 16).ToArray(), false);
                 chart.Measure(new Size(480, 45));
@@ -171,7 +172,7 @@ internal static class Checks
                 for (int i = 3; i < pixels.Length; i += 4) if (pixels[i] != 0) drawn++;
                 return drawn;
             }
-            int narrow = Render(ColumnGraph.DefaultMatrixCellLimit), wide = Render(22);
+            int narrow = Render(fill: false), wide = Render(fill: true);
             bool ok = narrow > 0 && wide > narrow;
             Console.WriteLine($"{(ok ? "PASS" : "FAIL")}: Monitor grid matrix pixels at {scale:P0} ({narrow} -> {wide})");
             if (!ok) failed++;

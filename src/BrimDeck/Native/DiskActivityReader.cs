@@ -2,52 +2,44 @@ using BrimDeck.Core;
 
 namespace BrimDeck.Native;
 
-// One rate query per sampler thread, collected only while storage is in use.
-internal sealed class DiskActivityReader(Func<PdhQuery?> open) : IDisposable
+// The drives' activity (DiskActivities): Windows' PhysicalDisk counters, the share of time each physical drive was busy and the
+// bytes it read and wrote per second. The counters are statistics Windows keeps for every request; reading them sends nothing to
+// a drive, so an idle drive stays asleep. They are in a query of their own, and only while something shows them: they leave it as
+// soon as nothing does, and while the sampler rests, so the first rate after a pause covers a fresh window and not the whole pause
+// (a rate needs two collections, the first reading after joining is none). Belongs to the sampling thread.
+internal sealed class DiskActivityReader(PdhQuery? pdh)
 {
-    private const string IdleTime = @"\PhysicalDisk(*)\% Idle Time";
-    private PdhQuery? _query;
-    private bool _attached, _primed;
-    private double _next;
-    private Dictionary<int, double> _activity = [];
-    private IReadOnlyList<StorageDrive>? _drives;
-    private IReadOnlyList<StorageDrive> _result = [];
+    private bool _added, _available;
+    private volatile SensorState _state = SensorState.Unknown;
+    // Whether the counters can be read on this machine: None where the query or the idle time counter is missing.
+    public SensorState State => _state;
 
-    public IReadOnlyList<StorageDrive> Sample(IReadOnlyList<StorageDrive> drives, double now)
+    // The activity by drive number from this tick's collection; null while not wanted, before the second collection, or when the
+    // collection failed.
+    public IReadOnlyDictionary<int, DiskActivity>? Sample(bool wanted)
     {
-        if (drives.Count == 0)
+        if (pdh is null || !pdh.IsOpen) { _state = SensorState.None; return null; }
+        if (!wanted) { Rest(); return null; }
+        if (!_added)
         {
-            Reset();
-            return drives;
+            _added = true;
+            // The idle time is what the drive's share comes from; the rates are read where they are found.
+            _available = pdh.Add(DiskActivities.IdlePath);
+            pdh.Add(DiskActivities.ReadPath); pdh.Add(DiskActivities.WritePath);
+            if (!_available) _state = SensorState.None;
         }
-
-        if (now >= _next)
-        {
-            _query ??= open();
-            _attached |= _query?.Add(IdleTime) == true;
-            _next = now + (_attached ? 1 : 10);
-            bool collected = _attached && _query!.Collect();
-            _activity = collected && _primed ? Storage.ActivityByDisk(_query!.Read(IdleTime)) : [];
-            _primed = collected;
-            _drives = null;
-        }
-        if (ReferenceEquals(_drives, drives)) return _result;
-        _drives = drives;
-        _result = _activity.Count == 0 ? drives : drives.Select(drive =>
-            _activity.TryGetValue(drive.Number, out var active) ? drive with { ActiveFraction = active } : drive).ToArray();
-        return _result;
+        if (!_available || !pdh.Collect()) return null;
+        var read = DiskActivities.FromCounters(pdh.Read(DiskActivities.IdlePath), pdh.Read(DiskActivities.ReadPath), pdh.Read(DiskActivities.WritePath));
+        if (read.Count == 0) return null;
+        _state = SensorState.Found;
+        return read;
     }
 
-    public void Reset()
+    // The counters leave the query; the state stays, so the row keeps knowing whether there is anything to read.
+    public void Rest()
     {
-        _query?.Dispose();
-        _query = null;
-        _attached = _primed = false;
-        _next = 0;
-        _activity.Clear();
-        _drives = null;
-        _result = [];
+        if (!_added || pdh is null) return;
+        pdh.Remove(DiskActivities.IdlePath); pdh.Remove(DiskActivities.ReadPath); pdh.Remove(DiskActivities.WritePath);
+        _added = false;
     }
-
-    public void Dispose() => Reset();
 }

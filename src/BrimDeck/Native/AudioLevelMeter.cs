@@ -16,6 +16,8 @@ internal sealed class AudioLevelMeter : IDisposable
     private readonly AutoResetEvent _wake = new(false);
     private readonly object _gate = new();
     private readonly List<AudioSessionControl> _sessions = [];
+    // The player's sessions held, for the checks (AudioMeterChecks).
+    internal List<AudioSessionControl> Sessions => _sessions;
     private readonly List<MMDevice> _devices = [];
     private Thread? _thread;
     private MediaAppOwner? _requested;
@@ -108,86 +110,97 @@ internal sealed class AudioLevelMeter : IDisposable
                     changed = revision != _revision;
                     if (changed) { revision = _revision; target = _requested; allowed = _standIn; }
                 }
-                // Starting a capture waits for the system; do it outside the lock SetSource takes on the UI thread.
-                if (changed) { Look(); retried = false; searchDelay = 1000; nextSearch = Now + 1; nextSilenceCheck = Now + 1.5; }
-                double now = Now;
-                // While the system's sound stands in, the player is looked for with the same growing pauses; the capture
-                // that runs is left alone until the player's sessions are there.
-                if (standsIn && now >= nextSearch)
+                try
                 {
-                    if (Sounds(target!)) Look();
-                    searchDelay = Math.Min(searchDelay * 2, 30_000); nextSearch = now + searchDelay / 1000d;
-                }
-                var capture = _capture;
-                if (capture is not null && !capture.Drain(now)) { StopCapture(); capture = null; }
-                if (capture is not null && target is not null && target != Everything && !standsIn && now >= nextSilenceCheck)
-                {
-                    nextSilenceCheck = now + 1.5;
-                    double silentSeconds = now - Math.Max(capture.StartedAt, capture.LastSound);
-                    if (silentSeconds >= 1.5)
+                    // Starting a capture waits for the system; do it outside the lock SetSource takes on the UI thread.
+                    if (changed) { Look(); retried = false; searchDelay = 1000; nextSearch = Now + 1; nextSilenceCheck = Now + 1.5; }
+                    double now = Now;
+                    // While the system's sound stands in, the player is looked for with the same growing pauses; the capture
+                    // that runs is left alone until the player's sessions are there.
+                    if (standsIn && now >= nextSearch)
                     {
-                        bool otherActive = false;
-                        float maxPeak = 0;
+                        if (Sounds(target!)) Look();
+                        searchDelay = Math.Min(searchDelay * 2, 30_000); nextSearch = now + searchDelay / 1000d;
+                    }
+                    var capture = _capture;
+                    if (capture is not null && !capture.Drain(now)) { StopCapture(); capture = null; }
+                    if (capture is not null && target is not null && target != Everything && !standsIn && now >= nextSilenceCheck)
+                    {
+                        nextSilenceCheck = now + 1.5;
+                        double silentSeconds = now - Math.Max(capture.StartedAt, capture.LastSound);
+                        if (silentSeconds >= 1.5)
+                        {
+                            bool otherActive = false;
+                            float maxPeak = 0;
+                            try
+                            {
+                                foreach (var s in _sessions)
+                                {
+                                    uint spid = s.GetProcessID;
+                                    if (spid != capture.ProcessId && s.State == AudioSessionState.AudioSessionStateActive) otherActive = true;
+                                    maxPeak = Math.Max(maxPeak, s.AudioMeterInformation.MasterPeakValue);
+                                }
+                            }
+                            catch { }
+                            var action = MediaRouting.EvaluateSilentCapture(silentSeconds, otherActive, maxPeak);
+                            if (action == MediaRouting.AudioCaptureAction.Reenumerate)
+                            {
+                                uint prevPid = capture.ProcessId;
+                                Look();
+                                capture = _capture;
+                                if (capture is null) nextCaptureRetry = now + 30;
+                                else if (capture.ProcessId == prevPid) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
+                            }
+                            else if (action == MediaRouting.AudioCaptureAction.FallbackToPeak) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
+                        }
+                    }
+                    else if (capture is null && target is not null && target != Everything && !standsIn && _sessions.Count > 0 && now >= nextCaptureRetry)
+                    {
+                        Look(); capture = _capture;
+                        if (capture is null) nextCaptureRetry = now + 30;
+                    }
+                    // Captured audio drives the bars whenever a capture runs, so session peaks are only read without one.
+                    if (capture is null && now >= nextPeak)
+                    {
+                        nextPeak = now + .033;
+                        float peak = 0;
                         try
                         {
-                            foreach (var s in _sessions)
-                            {
-                                uint spid = s.GetProcessID;
-                                if (spid != capture.ProcessId && s.State == AudioSessionState.AudioSessionStateActive) otherActive = true;
-                                maxPeak = Math.Max(maxPeak, s.AudioMeterInformation.MasterPeakValue);
-                            }
+                            if (target == Everything || standsIn) foreach (var device in _devices) peak = Math.Max(peak, device.AudioMeterInformation.MasterPeakValue);
+                            else foreach (var session in _sessions) peak = Math.Max(peak, session.AudioMeterInformation.MasterPeakValue);
                         }
-                        catch { }
-                        var action = MediaRouting.EvaluateSilentCapture(silentSeconds, otherActive, maxPeak);
-                        if (action == MediaRouting.AudioCaptureAction.Reenumerate)
+                        catch
                         {
-                            uint prevPid = capture.ProcessId;
-                            Look();
-                            capture = _capture;
-                            if (capture is null) nextCaptureRetry = now + 30;
-                            else if (capture.ProcessId == prevPid) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
+                            if (!retried && target is not null) { Look(); retried = true; } else { Clear(); standsIn = false; }
                         }
-                        else if (action == MediaRouting.AudioCaptureAction.FallbackToPeak) { StopCapture(); capture = null; nextCaptureRetry = now + 30; }
+                        Volatile.Write(ref _peak, peak);
                     }
-                }
-                else if (capture is null && target is not null && target != Everything && !standsIn && _sessions.Count > 0 && now >= nextCaptureRetry)
-                {
-                    Look(); capture = _capture;
-                    if (capture is null) nextCaptureRetry = now + 30;
-                }
-                // Captured audio drives the bars whenever a capture runs, so session peaks are only read without one.
-                if (capture is null && now >= nextPeak)
-                {
-                    nextPeak = now + .033;
-                    float peak = 0;
-                    try
+                    if (capture is not null)
                     {
-                        if (target == Everything || standsIn) foreach (var device in _devices) peak = Math.Max(peak, device.AudioMeterInformation.MasterPeakValue);
-                        else foreach (var session in _sessions) peak = Math.Max(peak, session.AudioMeterInformation.MasterPeakValue);
+                        if (waits?[1] != capture.Ready) waits = [_wake, capture.Ready];
+                        WaitHandle.WaitAny(waits, 20);
                     }
-                    catch
+                    else if (_sessions.Count > 0 || (target == Everything || standsIn) && _devices.Count > 0) _wake.WaitOne(33);
+                    else if (target is null) _wake.WaitOne();
+                    else if (!_wake.WaitOne(searchDelay))
                     {
-                        if (!retried && target is not null) { Look(); retried = true; } else { Clear(); standsIn = false; }
+                        searchDelay = Math.Min(searchDelay * 2, 30_000);
+                        Look();
                     }
-                    Volatile.Write(ref _peak, peak);
                 }
-                if (capture is not null)
+                // Audio devices can disappear during any COM call. Keep the worker alive and retry with backoff.
+                catch
                 {
-                    if (waits?[1] != capture.Ready) waits = [_wake, capture.Ready];
-                    WaitHandle.WaitAny(waits, 20);
-                }
-                else if (_sessions.Count > 0 || (target == Everything || standsIn) && _devices.Count > 0) _wake.WaitOne(33);
-                else if (target is null) _wake.WaitOne();
-                else if (!_wake.WaitOne(searchDelay))
-                {
+                    Clear(); standsIn = false;
+                    _wake.WaitOne(searchDelay);
                     searchDelay = Math.Min(searchDelay * 2, 30_000);
-                    Look();
                 }
             }
         }
         finally { Clear(); Volatile.Write(ref _peak, 0); _wake.Dispose(); }
     }
-    private void Enumerate(MediaAppOwner target)
+    // Internal for the checks (AudioMeterChecks); called on the meter's thread only.
+    internal void Enumerate(MediaAppOwner target)
     {
         if (target == Everything) { EnumerateEverything(); return; }
         try
@@ -212,7 +225,7 @@ internal sealed class AudioLevelMeter : IDisposable
         }
         catch { Clear(); return; }
         // Capture the process that owns the playing session; its child processes are included. A session asked after its device
-        // has gone throws; nothing thrown here may leave the meter's thread, where it would end the process, so the meter looks again.
+        // has gone throws; the meter lets go of the sessions, so the system's sound may stand in while the player is looked for again.
         try
         {
             var candidates = new List<MediaRouting.AudioSessionCandidate>(_sessions.Count);
@@ -267,7 +280,8 @@ internal sealed class AudioLevelMeter : IDisposable
     private void StopCapture()
     {
         var capture = _capture; _capture = null;
-        capture?.Dispose();
+        // Clear runs in the thread's own catch, so stopping a capture of a device that has gone must not throw.
+        try { capture?.Dispose(); } catch { }
     }
     private void Clear()
     {

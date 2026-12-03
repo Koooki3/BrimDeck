@@ -53,34 +53,137 @@ public static class DingTalkStore
     // pages therefore means writing the checksums again, or SQLite reads the log as damaged and misses the newest messages.
     // A frame whose own checksum does not hold ends the log, exactly as SQLite decides it: while DingTalk is writing, the
     // frame it is in the middle of is left out instead of being handed on as if it were whole.
-    public static byte[] DecryptLog(byte[] log, byte[] key)
+    //
+    // The log is not held in memory: Log goes through DingTalk's file once, a frame at a time, and keeps only the checksums
+    // written again (eight bytes a frame); SQLite's reads of it are then served from the file, each frame's page decrypted as
+    // it is handed over. SQLite does not shrink a log after copying it into the database, so one that a burst of messages made
+    // large stays that large, and reading it whole on every message took that much memory each time.
+    public delegate void FileReader(long offset, Span<byte> buffer);
+
+    public sealed class Log : IDisposable
     {
-        if (log.Length < 32) return log;
-        bool big = (ReadBE(log, 0) & 1) == 1;
-        int size = (int)ReadBE(log, 8);
-        if (size == 1) size = 65536;
-        if (size <= 0 || size % 16 != 0) return log[..32];
-        uint s0 = 0, s1 = 0;
-        Checksum(log.AsSpan(0, 24), big, ref s0, ref s1);
-        if (ReadBE(log, 24) != s0 || ReadBE(log, 28) != s1) return log[..32];
-        WriteBE(log, 24, s0); WriteBE(log, 28, s1);
-        using var aes = Aes.Create();
-        aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.None; aes.Key = key;
-        uint stored0 = s0, stored1 = s1;
-        int end = 32;
-        for (int at = 32; at + 24 + size <= log.Length; at += 24 + size)
+        private readonly byte[] _header;
+        private readonly uint[] _sums;
+        private readonly int _size;
+        private readonly byte[] _frame;
+        private readonly Aes _aes;
+        // The frame held decrypted in _frame; -1 for none.
+        private long _held = -1;
+
+        // Bytes of the log as SQLite should see it: the header and the whole frames that add up.
+        public long Length { get; }
+        // The first 32 bytes of DingTalk's file (fewer when it is shorter); a log that starts over gets new salts in them.
+        public ReadOnlySpan<byte> Header => _header;
+
+        private Log(byte[] header, uint[] sums, int size, long length, byte[] key)
         {
-            Checksum(log.AsSpan(at, 8), big, ref stored0, ref stored1);
-            Checksum(log.AsSpan(at + 24, size), big, ref stored0, ref stored1);
-            if (ReadBE(log, at + 16) != stored0 || ReadBE(log, at + 20) != stored1) break;
-            var page = log.AsSpan(at + 24, size);
-            aes.DecryptEcb(page, page, PaddingMode.None);
-            Checksum(log.AsSpan(at, 8), big, ref s0, ref s1);
-            Checksum(page, big, ref s0, ref s1);
-            WriteBE(log, at + 16, s0); WriteBE(log, at + 20, s1);
-            end = at + 24 + size;
+            (_header, _sums, _size, Length) = (header, sums, size, length);
+            _frame = new byte[24 + Math.Max(size, 0)];
+            _aes = Aes.Create();
+            _aes.Key = key;
         }
-        return end == log.Length ? log : log[..end];
+
+        // Goes through a log of length bytes, read through read.
+        public static Log Index(FileReader read, long length, byte[] key)
+        {
+            var header = new byte[(int)Math.Min(length, 32)];
+            read(0, header);
+            if (length < 32) return new(header, [], 0, length, key);
+            bool big = (ReadBE(header, 0) & 1) == 1;
+            int size = (int)ReadBE(header, 8);
+            if (size == 1) size = 65536;
+            if (size <= 0 || size % 16 != 0) return new(header, [], 0, 32, key);
+            uint s0 = 0, s1 = 0;
+            Checksum(header.AsSpan(0, 24), big, ref s0, ref s1);
+            if (ReadBE(header, 24) != s0 || ReadBE(header, 28) != s1) return new(header, [], 0, 32, key);
+            using var aes = Aes.Create();
+            aes.Key = key;
+            uint stored0 = s0, stored1 = s1;
+            var sums = new List<uint>();
+            var frame = new byte[24 + size];
+            try
+            {
+                for (long at = 32; at + 24 + size <= length; at += 24 + size)
+                {
+                    read(at, frame);
+                    Checksum(frame.AsSpan(0, 8), big, ref stored0, ref stored1);
+                    Checksum(frame.AsSpan(24, size), big, ref stored0, ref stored1);
+                    if (ReadBE(frame, 16) != stored0 || ReadBE(frame, 20) != stored1) break;
+                    var page = frame.AsSpan(24, size);
+                    aes.DecryptEcb(page, page, PaddingMode.None);
+                    Checksum(frame.AsSpan(0, 8), big, ref s0, ref s1);
+                    Checksum(page, big, ref s0, ref s1);
+                    sums.Add(s0); sums.Add(s1);
+                }
+            }
+            finally { CryptographicOperations.ZeroMemory(frame); }
+            return new(header, [.. sums], size, 32 + (long)(sums.Count / 2) * (24 + size), key);
+        }
+
+        // Fills destination with the decrypted log from offset on, reading DingTalk's file through read; past Length it is left
+        // zero. False when a frame read now is not the one gone through (the file changed meanwhile).
+        public bool Read(FileReader read, Span<byte> destination, long offset)
+        {
+            destination.Clear();
+            while (destination.Length > 0 && offset < Length)
+            {
+                int count;
+                if (offset < 32 || _size == 0)
+                {
+                    count = (int)Math.Min(destination.Length, _header.Length - offset);
+                    if (count <= 0) break;
+                    _header.AsSpan((int)offset, count).CopyTo(destination);
+                }
+                else
+                {
+                    long index = (offset - 32) / (24 + _size);
+                    int within = (int)((offset - 32) % (24 + _size));
+                    if (!Load(read, index)) return false;
+                    count = Math.Min(destination.Length, _frame.Length - within);
+                    _frame.AsSpan(within, count).CopyTo(destination);
+                }
+                destination = destination[count..];
+                offset += count;
+            }
+            return true;
+        }
+
+        private bool Load(FileReader read, long index)
+        {
+            if (_held == index) return true;
+            _held = -1;
+            read(32 + index * (24 + _size), _frame);
+            // A frame carries the salts of the header it was written under.
+            if (!_frame.AsSpan(8, 8).SequenceEqual(_header.AsSpan(16, 8))) return false;
+            var page = _frame.AsSpan(24, _size);
+            _aes.DecryptEcb(page, page, PaddingMode.None);
+            WriteBE(_frame, 16, _sums[index * 2]);
+            WriteBE(_frame, 20, _sums[index * 2 + 1]);
+            _held = index;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            CryptographicOperations.ZeroMemory(_frame);
+            _held = -1;
+            _aes.Dispose();
+        }
+    }
+
+    // Decrypts a log held whole in memory; used by tests.
+    internal static byte[] DecryptLog(byte[] log, byte[] key)
+    {
+        void FromBytes(long offset, Span<byte> buffer)
+        {
+            buffer.Clear();
+            if (offset < log.Length) log.AsSpan((int)offset, (int)Math.Min(buffer.Length, log.Length - offset)).CopyTo(buffer);
+        }
+        var index = Log.Index(FromBytes, log.Length, key);
+        var plain = new byte[index.Length];
+        index.Read(FromBytes, plain, 0);
+        index.Dispose();
+        return plain;
     }
 
     private static void Checksum(ReadOnlySpan<byte> data, bool big, ref uint s0, ref uint s1)
