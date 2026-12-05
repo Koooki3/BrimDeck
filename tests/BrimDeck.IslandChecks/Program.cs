@@ -19,6 +19,7 @@ internal static class Checks
         // "rings": the round marks' circles and faces at their middles (RoundMarkChecks).
         if (args is ["rings", ..]) return RoundMarkChecks.Run(args.Length > 1 ? args[1] : null);
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
+        if (args is ["theme-interaction"]) return ThemeInteractionChecks.Run();
         try
         {
             var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));

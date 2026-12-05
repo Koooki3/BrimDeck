@@ -19,6 +19,7 @@ internal static class InteractionFx
     {
         var surface = new FxSurface(input, content, interactive, animates, look);
         content.Children.Add(surface);
+        window.Deactivated += (_, _) => surface.ClearActionMarks();
         window.Closed += (_, _) => surface.Detach();
         return surface;
     }
@@ -59,6 +60,7 @@ internal sealed partial class FxSurface : FrameworkElement
         AddVisualChild(_visual);
         input.PreviewMouseMove += Moved;
         input.MouseLeave += Left;
+        AttachActionInput();
     }
 
     protected override int VisualChildrenCount => 1;
@@ -71,6 +73,7 @@ internal sealed partial class FxSurface : FrameworkElement
         _detached = true;
         _input.PreviewMouseMove -= Moved;
         _input.MouseLeave -= Left;
+        DetachActionInput();
         Reset();
     }
 
@@ -111,6 +114,8 @@ internal sealed partial class FxSurface : FrameworkElement
         if (_detached) return;
         EnsureDressed();
         if (!Active) { Release(); return; }
+        UpdatePointerPress(e);
+        if (!_motion.HasHover) return;
         // Touch and a pen stand in for the pointer only while they press: they leave no hover mark (as Feedback).
         var target = e.StylusDevice is not null ? null : TargetOf(e.OriginalSource as DependencyObject);
         if (ReferenceEquals(target, _hover?.Control))
@@ -122,10 +127,18 @@ internal sealed partial class FxSurface : FrameworkElement
         HoverOn(target);
     }
 
-    private void Left(object sender, MouseEventArgs e) => HoverOn(null);
+    private void Left(object sender, MouseEventArgs e)
+    {
+        HoverOn(null);
+        if (!_keyPress && _pressed is { } mark && !mark.Control.IsMouseCaptureWithin) EndPress(Eased.Now, released: false);
+    }
 
     // What is shown fades out: the pointer left, or the panel closed.
-    public void Release() => HoverOn(null);
+    public void Release()
+    {
+        HoverOn(null);
+        ClearActionMarks();
+    }
 
     // The panel opened or moved under a pointer that has not moved: the control under it is marked as if it had.
     public void Refresh()
@@ -244,10 +257,11 @@ internal sealed partial class FxSurface : FrameworkElement
         // Animations turned off or high contrast: nothing decorative, at once.
         if (!Allowed) { Reset(); return; }
         // The panel closing: what is shown fades with it.
-        if (!_interactive() && _hover is not null) Release();
+        if (!_interactive()) Release();
         var dpi = Dpi;
         _hover?.Update(_scope, dpi);
         foreach (var mark in _leaving) mark?.Update(_scope, dpi);
+        bool actionMoving = UpdateActionMarks(now, dpi);
 
         // A control that has gone (a page swapped, the panel closed) takes its mark with it at once; one disabled or hidden
         // while hovered fades.
@@ -257,7 +271,7 @@ internal sealed partial class FxSurface : FrameworkElement
 
         using (var dc = _visual.RenderOpen()) Draw(dc, now);
 
-        bool moving = AnyLeaving()
+        bool moving = actionMoving || AnyLeaving()
             || _hover is not null && (_hover.Timeline.Moving(now, _timing) || !double.IsNaN(_hover.GlideAt) && now - _hover.GlideAt < _timing.Glide / 1000.0);
         var box = _hover?.Box ?? Rect.Empty;
         if (moving || box != _lastBox) _stillFrames = 0; else _stillFrames++;
@@ -270,6 +284,8 @@ internal sealed partial class FxSurface : FrameworkElement
     {
         _hover = null;
         Array.Clear(_leaving);
+        _pressed = _focused = null;
+        _keyPress = false;
         _lastSource = null; _lastTarget = null;
         Sleep();
         _stillFrames = 0; _lastBox = Rect.Empty;

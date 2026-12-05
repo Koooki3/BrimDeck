@@ -19,6 +19,9 @@ internal static class ThemeLookChecks
         {
             ("hover style", Start.Replace("\"underline\"", "\"lift\"")),
             ("hover strength", Start.Replace("0.2", "0.25")),
+            ("press style", Start.Replace("\"pace\"", "\"press\": \"sink\", \"pace\"")),
+            ("press strength", Start.Replace("\"pace\"", "\"pressStrength\": 0.3, \"pace\"")),
+            ("focus style", Start.Replace("\"pace\"", "\"focus\": \"ring\", \"pace\"")),
             ("pace", Start.Replace("\"pace\": 1", "\"pace\": 1.4")),
             ("main color", Start.Replace("\"accent\"", "\"#336699\"")),
             ("second color", Start.Replace("\"rim\"", "\"#996633\""))
