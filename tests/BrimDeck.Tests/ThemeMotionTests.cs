@@ -49,8 +49,22 @@ internal static class ThemeMotionTests
         check("Colors are trimmed, and an empty one keeps the base's",
             Night("""{ "color": "  #112233 ", "secondary": "" }""") is { Color: "#112233", Secondary: "#8B949E" }
             && Night("""{ "color": "   " }""").Color == "accent");
-        check("Unknown members of the section are ignored (later versions add press and focus)",
-            Custom("""{ "motion": { "hover": "reveal", "press": "sink", "focus": "ring", "particles": "dust", "trail": 0.3 } }""").Motion.Hover == HoverFx.Reveal);
+        check("Press and focus styles load alongside hover; unknown motion members are ignored",
+            Custom("""{ "motion": { "hover": "reveal", "press": "sink", "focus": "ring", "particles": "dust", "trail": 0.3 } }""").Motion
+                is { Hover: HoverFx.Reveal, Press: PressFx.Sink, Focus: FocusFx.Ring });
+        const string Interaction = """
+            { "motion": { "press": " ripple ", "pressStrength": 0.8, "focus": "neon" },
+              "night": { "motion": { "press": "none", "focus": "ring, glow" } } }
+            """;
+        var interaction = PanelThemes.Parse(Interaction);
+        check("Press and focus preserve old aliases, clamp strengths and allow an explicit night-time override",
+            PanelThemes.Build("custom", interaction).Motion is
+                { Press: PressFx.Shade, PressStrength: MotionSafety.PressMax, Focus: FocusFx.Brackets, HasHover: false, AnyInteraction: true }
+            && PanelThemes.Build("custom", interaction, night: true).Motion is
+                { Press: PressFx.None, Focus: FocusFx.Brackets, HasPress: false }
+            && PanelThemes.Warnings(interaction) is { Count: 1 });
+        check("A press-only theme with zero strength subscribes to no motion",
+            !Custom("""{ "motion": { "press": "sink", "pressStrength": 0 } }""").Motion.AnyInteraction);
         check("A section that is null is no section", Night("null") == own && Custom("""{ "base": "github-dark", "motion": null }""").Motion == ThemeMotion.Default);
         check("The night look can change the motion; a day look without one is untouched",
             PanelThemes.Build("n", PanelThemes.Parse("""{ "base": "github-dark", "night": { "motion": { "hover": "reveal" } } }"""), night: true).Motion.Hover == HoverFx.Reveal
@@ -61,7 +75,7 @@ internal static class ThemeMotionTests
         check("Copying a theme keeps the night look's motion", nightCopy.Night?.Motion is { Hover: "reveal", HoverStrength: .2 }
             && PanelThemes.Build("c", nightCopy, night: true).Motion.Hover == HoverFx.Reveal);
         // A custom theme's copy is based on dark, so its day motion must be written out, not inherited.
-        var daySource = PanelThemes.Parse("""{ "id": "own", "motion": { "hover": "lift", "hoverStrength": 0.2, "pace": 1.3, "color": "#336699", "secondary": "rim" } }""");
+        var daySource = PanelThemes.Parse("""{ "id": "own", "motion": { "hover": "lift", "hoverStrength": 0.2, "press": "shade", "pressStrength": 0.25, "focus": "ring", "pace": 1.3, "color": "#336699", "secondary": "rim" } }""");
         var dayStart = PanelThemes.Build("own", daySource);
         var dayCopy = PanelThemes.Build("copy", PanelThemes.Parse(PanelThemes.FillTemplate("copy", dayStart, null, daySource)));
         check("New from a custom theme keeps the day look's motion", dayCopy.Motion == dayStart.Motion && dayCopy.Motion.Hover == HoverFx.Lift);

@@ -141,7 +141,7 @@ internal sealed partial class FxSurface : FrameworkElement
     // arrives on its own while the previous one fades.
     internal void HoverOn(FrameworkElement? target)
     {
-        if (!_motion.AnyInteraction) target = null;
+        if (!_motion.HasHover) target = null;
         if (ReferenceEquals(target, _hover?.Control)) return;
         double now = Eased.Now;
         FxMark? next = null;
