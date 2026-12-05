@@ -42,7 +42,7 @@ internal sealed partial class FxSurface
     {
         if (e.ChangedButton != MouseButton.Left) return;
         EnsureDressed();
-        if (!Active || !_motion.HasPress || TargetOf(e.OriginalSource as DependencyObject) is not { } target) return;
+        if (!Active || !_motion.HasPress || TargetOf(e.OriginalSource as DependencyObject, forHover: false) is not { } target) return;
         BeginPress(target, false, Eased.Now);
     }
 
@@ -65,7 +65,7 @@ internal sealed partial class FxSurface
     {
         if (e.IsRepeat || e.Key is not (Key.Space or Key.Enter) || Keyboard.Modifiers != ModifierKeys.None || PressHeld) return;
         EnsureDressed();
-        if (!Active || !_motion.HasPress || TargetOf(Keyboard.FocusedElement as DependencyObject) is not ButtonBase target) return;
+        if (!Active || !_motion.HasPress || TargetOf(Keyboard.FocusedElement as DependencyObject, forHover: false) is not ButtonBase target) return;
         double now = Eased.Now;
         BeginPress(target, true, now);
         if (e.Key == Key.Enter) EndPress(now);

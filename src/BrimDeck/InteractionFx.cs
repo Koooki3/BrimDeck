@@ -52,6 +52,7 @@ internal sealed partial class FxSurface : FrameworkElement
     private readonly FxMark?[] _leaving = new FxMark?[3];
     private DependencyObject? _lastSource;
     private FrameworkElement? _lastTarget;
+    private bool _lastTargetWasForHover;
 
     public FxSurface(UIElement input, UIElement scope, Func<bool> interactive, Func<bool> animates, Func<PanelLook> look)
     {
@@ -295,11 +296,12 @@ internal sealed partial class FxSurface : FrameworkElement
     // ----- Targets -----
 
     // Something that can be clicked: a button of any kind, a list or combo box item or a tab. Scroll bars, sliders, text fields
-    // and whole surfaces are not; neither is a disabled control, nor one that shows its own hover (HoverOwners.DrawsOwn).
-    private FrameworkElement? TargetOf(DependencyObject? source)
+    // and whole surfaces are not; neither is a disabled control. A control that draws its own hover is excluded only from hover.
+    private FrameworkElement? TargetOf(DependencyObject? source, bool forHover = true)
     {
         if (source is null) return null;
-        if (ReferenceEquals(source, _lastSource)) return _lastTarget is { IsEnabled: true, IsVisible: true } ? _lastTarget : null;
+        if (ReferenceEquals(source, _lastSource) && forHover == _lastTargetWasForHover)
+            return _lastTarget is { IsEnabled: true, IsVisible: true } ? _lastTarget : null;
         FrameworkElement? found = null;
         for (var node = source; node is not null && !ReferenceEquals(node, _scope); node = Up(node))
         {
@@ -307,8 +309,8 @@ internal sealed partial class FxSurface : FrameworkElement
             if (node is IslandBorder) break;
             if (found is null && node is ButtonBase or ListBoxItem or ComboBox or TabItem) found = (FrameworkElement)node;
         }
-        if (found is not null && (!found.IsEnabled || !found.IsVisible || HoverOwners.DrawsOwn(found))) found = null;
-        _lastSource = source; _lastTarget = found;
+        if (found is not null && (!found.IsEnabled || !found.IsVisible || forHover && HoverOwners.DrawsOwn(found))) found = null;
+        _lastSource = source; _lastTarget = found; _lastTargetWasForHover = forHover;
         return found;
     }
 

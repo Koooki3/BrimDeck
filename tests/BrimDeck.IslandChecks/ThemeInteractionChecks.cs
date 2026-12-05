@@ -119,6 +119,13 @@ internal static class ThemeInteractionChecks
                 { RoutedEvent = Mouse.PreviewMouseDownEvent });
             surface.Frame(Eased.Now + .15);
             Check("the routed left button event reaches the interaction layer", Paints());
+            surface.Reset();
+            Feedback.SetOwnHover(target, true);
+            target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            surface.Frame(Eased.Now + .15);
+            Check("a control with its own hover still receives theme press feedback", Paints());
+            Feedback.SetOwnHover(target, false);
             surface.ClearActionMarks();
             surface.Frame(Eased.Now + .15);
             Check("window deactivation clears both action marks", !Paints());
