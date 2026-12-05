@@ -17,9 +17,9 @@ public static class RainLevels
     private static readonly (string Zh, string En, double PerHour)[] Elsewhere =
         [("小雨", "Light", 0), ("中雨", "Moderate", 2.5), ("大雨", "Heavy", 7.6)];
 
-    // The grades in order, each from the amount in one span: in China a grade starts at its figure, elsewhere above it.
+    // The grades in order, each from the amount in one span: the highest Chinese grade and the grades elsewhere start above their boundary.
     public static Level[] For(bool china, int spanMinutes) => china
-        ? [.. China.Select(level => new Level(Loc.T(level.Zh, level.En), level.Per10 * spanMinutes / 10, false))]
+        ? [.. China.Select((level, i) => new Level(Loc.T(level.Zh, level.En), level.Per10 * spanMinutes / 10, i == China.Length - 1))]
         : [.. Elsewhere.Select(level => new Level(Loc.T(level.Zh, level.En), level.PerHour * spanMinutes / 60, true))];
 
     // The grade an amount above 0 is in.

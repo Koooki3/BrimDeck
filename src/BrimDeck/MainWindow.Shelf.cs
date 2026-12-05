@@ -128,7 +128,7 @@ public partial class MainWindow
     {
         if (_shelfDetail is not null || ShelfContent.Children.Count == 0) { ShelfChanged(); return; }
         foreach (var (_, aux) in _shelfRows.Values) if (aux.Tag is RowEnd { Refresh: { } refresh }) refresh();
-        if (_fileTotal is not null) _fileTotal.Text = Shelf.Size(FilesTotal());
+        ShowFilesTotal();
     }
 
     // ---- The collapsed count ----
@@ -473,16 +473,37 @@ public partial class MainWindow
         // The size of everything on the file transfer, where there is room for it beside the filters.
         if (side == ShelfSide.Files && fits && layout.FileColumn >= 260 && ShelfData.Files.Count > 0 && room - titleWidth - fixedWidth - ownWidth > 70)
         {
-            var size = Label(Shelf.Size(FilesTotal()), layout.Aux, Look.Tertiary, HorizontalAlignment.Right);
+            var size = Label("", layout.Aux, Look.Tertiary, HorizontalAlignment.Right);
             size.Margin = new Thickness(0, 0, 4, 0);
             buttons.Children.Insert(0, size);
             _fileTotal = size;
+            ShowFilesTotal();
         }
         return row;
     }
     // The header's total, set again as folder sizes arrive (FolderFiguresChanged).
     private TextBlock? _fileTotal;
-    private long FilesTotal() => ShelfData.Files.Sum(file => ShelfFiles.FileSize(file.Path) ?? (ShelfFiles.IsFolder(file.Path) ? ShelfFiles.Folder(file.Path).Size ?? 0 : 0));
+    // Adding up the files' sizes asks the file system about every file. Done on this thread at each build of the page and again as
+    // each icon arrived, it made the build longer by 30 to 45 ms with 300 files (ReadmeMedia shelf-many-perf, stacked). It is added
+    // up on a pool thread; the label shows the last total until the new one comes. A total asked for while one is being added up
+    // is added up once that one ends, with the files as they are then.
+    private long? _filesTotal;
+    private bool _filesTotalRunning, _filesTotalAgain;
+    private void ShowFilesTotal()
+    {
+        if (_fileTotal is not { } label) return;
+        if (_filesTotal is { } known) label.Text = Shelf.Size(known);
+        if (_filesTotalRunning) { _filesTotalAgain = true; return; }
+        _filesTotalRunning = true;
+        var paths = ShelfData.Files.Select(file => file.Path).ToList();
+        Task.Run(() => FilesTotal(paths)).ContinueWith(task => Dispatcher.BeginInvoke(() =>
+        {
+            _filesTotalRunning = false;
+            if (task.IsCompletedSuccessfully) { _filesTotal = task.Result; if (_fileTotal is { } shown) shown.Text = Shelf.Size(task.Result); }
+            if (_filesTotalAgain) { _filesTotalAgain = false; ShowFilesTotal(); }
+        }), TaskScheduler.Default);
+    }
+    private static long FilesTotal(List<string> paths) => paths.Sum(path => ShelfFiles.FileSize(path) ?? (ShelfFiles.IsFolder(path) ? ShelfFiles.Folder(path).Size ?? 0 : 0));
     // The divider between the column's name and its filters, with its margins; the buttons' own margin (4 at the left, -4 at the
     // right); and "⌄" with the picker's padding, what is left of "分类 ⌄" when its word has no room.
     private const double BarWidth = 13, ButtonsMargin = 0, PickerChrome = 25;
@@ -738,6 +759,8 @@ public partial class MainWindow
     }
     private FrameworkElement ClipContent(ClipEntry clip, ShelfLayout layout, bool two)
     {
+        // The text is given no more than the column's width holds (Shelf.Shown); the row's own room is less.
+        double room = layout.ClipColumn;
         switch (clip.Kind)
         {
             case ClipKind.Image:
@@ -762,8 +785,8 @@ public partial class MainWindow
             {
                 var (host, rest) = Shelf.SplitLink(clip.Text);
                 var block = new TextBlock { FontFamily = UI.PanelFont, FontSize = layout.Body, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
-                if (Searching) AddHighlighted(block.Inlines, clip.Text.Trim(), Look.Primary);
-                else { block.Inlines.Add(new Run(host) { Foreground = UI.Brush(Look.Primary) }); block.Inlines.Add(new Run(rest) { Foreground = UI.Brush(Look.Tertiary) }); }
+                if (Searching) AddHighlighted(block.Inlines, Shelf.Shown(clip.Text.Trim(), room, layout.Body), Look.Primary);
+                else { block.Inlines.Add(new Run(Shelf.Shown(host, room, layout.Body)) { Foreground = UI.Brush(Look.Primary) }); block.Inlines.Add(new Run(Shelf.Shown(rest, room, layout.Body)) { Foreground = UI.Brush(Look.Tertiary) }); }
                 return block;
             }
             default:
@@ -773,13 +796,13 @@ public partial class MainWindow
                 if (two)
                 {
                     var lines = clip.Text.Replace("\r\n", "\n").Split('\n').Select(line => line.TrimEnd()).Where(line => line.Trim().Length > 0).ToList();
-                    string shown = string.Join("\n", lines.Take(2).Select(line => code ? line.Replace("\t", "  ") : line.Trim()));
+                    string shown = string.Join("\n", lines.Take(2).Select(line => Shelf.Shown(code ? line.Replace("\t", "  ") : line.Trim(), room, layout.Body)));
                     var block = Highlighted(shown, layout.Body, Look.Primary, mono: code);
                     block.TextWrapping = TextWrapping.NoWrap;
                     if (lines.Count > 2) { block.Inlines.Add(new Run("  +" + (lines.Count - 2) + Loc.T(" 行", " lines")) { Foreground = UI.Brush(Look.Tertiary), FontSize = layout.Aux }); }
                     return block;
                 }
-                var line = Highlighted(code ? first : first, layout.Body, Look.Primary, mono: code);
+                var line = Highlighted(Shelf.Shown(first, room, layout.Body), layout.Body, Look.Primary, mono: code);
                 if (more > 0) line.Inlines.Add(new Run("  +" + more + Loc.T(" 行", more == 1 ? " line" : " lines")) { Foreground = UI.Brush(Look.Tertiary), FontSize = layout.Aux, FontFamily = UI.PanelFont });
                 return line;
             }
@@ -995,11 +1018,28 @@ public partial class MainWindow
                 DragOut(frame, data);
             };
     }
-    private void AttachFileDrag(FrameworkElement source, Func<List<TransferFile>> files)
+    private void AttachFileDrag(FrameworkElement source, Func<List<TransferFile>> files, TransferFile? rowFile = null)
     {
         Point? start = null;
         bool right = false, suppressMenu = false;
-        source.PreviewMouseLeftButtonDown += (_, e) => { if (_draggingOut) return; right = false; start = e.GetPosition(source); };
+        void LeftDown(object sender, MouseButtonEventArgs e)
+        {
+            if (_draggingOut) return;
+            right = false;
+            if (rowFile is not null && e.ClickCount == 2 && _fileClickPending?.Id == rowFile.Id
+                && !PasteInput.KeyDown(0x11) && !PasteInput.KeyDown(0x10))
+            {
+                start = null;
+                _fileClickWait!.Stop();
+                _fileClickPending = null;
+                e.Handled = true;
+                if (ShelfFiles.Exists(rowFile.Path)) OpenFile(rowFile.Path);
+                return;
+            }
+            start = e.GetPosition(source);
+        }
+        if (rowFile is null) source.PreviewMouseLeftButtonDown += LeftDown;
+        else source.MouseLeftButtonDown += LeftDown;
         source.PreviewMouseRightButtonDown += (_, e) => { if (_draggingOut) return; right = true; suppressMenu = false; start = e.GetPosition(source); };
         source.PreviewMouseRightButtonUp += (_, e) => { start = null; if (suppressMenu) { e.Handled = true; suppressMenu = false; } };
         source.PreviewMouseLeftButtonUp += (_, _) => start = null;
@@ -1150,13 +1190,6 @@ public partial class MainWindow
             }
             else if (!_picked.Remove(file.Id)) { _picked.Add(file.Id); _pickAnchor = file.Id; }
             RenderShelf();
-            return;
-        }
-        // A second click on the same file within the double-click time opens it, and the first click's paste is dropped.
-        if (_fileClickWait is { IsEnabled: true } && _fileClickPending?.Id == file.Id)
-        {
-            _fileClickWait.Stop(); _fileClickPending = null;
-            if (ShelfFiles.Exists(file.Path)) OpenFile(file.Path);
             return;
         }
         if (_picked.Count > 0) { _picked.Clear(); RenderShelf(); }

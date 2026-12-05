@@ -58,9 +58,11 @@ internal sealed class PowerProvider(PdhQuery? pdh, Action stuck) : IDisposable
     // hasBattery: the machine runs on a battery, so a missing source may only be for the moment.
     // collected: what Prepare returned this tick.
     // processorWatts, processorMemory: the package's and the memory's power from the sensor service (enhanced sensors), which come
-    // first; bridgeWatts: the package's from a hardware monitor the user runs, taken only where Windows gives none.
+    // first on a machine with one package; bridgeWatts: the package's from a hardware monitor the user runs, taken only where Windows
+    // gives none, and only on a one-package machine. packages: how many processor packages (sockets) the machine has (ProcessorPackages):
+    // both the service and a hardware monitor read one package's registers, so with more than one their figure is not the processor's.
     public Reading<PowerSample> Sample(bool collected, bool wanted, double now, IReadOnlyList<GpuSample> gpus, Reading<double> discharge, bool hasBattery,
-        double? processorWatts = null, double? processorMemory = null, double? bridgeWatts = null)
+        double? processorWatts = null, double? processorMemory = null, double? bridgeWatts = null, int packages = 1)
     {
         if (!wanted)
         {
@@ -70,11 +72,10 @@ internal sealed class PowerProvider(PdhQuery? pdh, Action stuck) : IDisposable
         }
         Reading<double> system = Reading<double>.Unavailable(""), cpu = system, memory = system;
         if (_available && collected && pdh is not null)
-            (system, cpu, memory) = PowerResolver.FromCounters(pdh.Read(EnergyPath), pdh.Read(MeterPath));
-        if (processorWatts is { } package) cpu = package;
-        else if (!cpu.HasValue && bridgeWatts is { } bridged) cpu = bridged;
-        if (!memory.HasValue && processorMemory is { } dram) memory = dram;
-        var inputs = new PowerInputs { SystemMeter = system, BatteryDischarge = discharge, Cpu = cpu, Memory = memory, Gpus = ReadGpus(gpus, now) };
+            (system, cpu, memory) = PowerResolver.FromCounters(pdh.Read(EnergyPath), pdh.Read(MeterPath), packages);
+        (cpu, memory) = PowerResolver.PackagePower(cpu, memory, packages, processorWatts, processorMemory);
+        if (!cpu.HasValue && packages <= 1 && bridgeWatts is { } bridged) cpu = bridged;
+        var inputs = new PowerInputs { SystemMeter = system, BatteryDischarge = discharge, Cpu = cpu, ProcessorPackages = packages, Memory = memory, Gpus = ReadGpus(gpus, now) };
         var power = PowerResolver.Resolve(inputs);
         if (power.HasValue) { _empty = 0; _everFound = true; _state = SensorState.Found; }
         // None only for a machine that has never given a reading and has no NVIDIA adapter that may yet be busy; a laptop that gives

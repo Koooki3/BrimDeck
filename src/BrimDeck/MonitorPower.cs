@@ -112,7 +112,7 @@ internal sealed class PowerBlock : FrameworkElement
     // is listed as not read, and can be chosen to see why).
     private bool Has(PowerView view) => view switch
     {
-        PowerView.Cpu => _cpu.History.Count > 0 || _power.OrDefault is { } s && PowerResolver.PartWatts(s, "cpu") is not null,
+        PowerView.Cpu => _cpu.History.Count > 0 || _power.OrDefault is { } s && (s.MissingCpuReason.Length > 0 || PowerResolver.PartWatts(s, "cpu") is not null),
         PowerView.Gpu => _gpu.History.Count > 0 || _power.OrDefault is { } g && (PowerResolver.PartWatts(g, "gpu") is not null || g.Missing.Count > 0),
         _ => true
     };

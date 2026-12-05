@@ -94,22 +94,24 @@ static class AgendaStripTests
     private static void Todos(Action<string, bool> check)
     {
         var book = new AgendaBook();
-        book.AddTodo("交报告", null, Now, due: D("2026-11-21"));
+        book.AddTodo("交报告", D("2026-11-21"), Now);
         book.AddTodo("交房租", Today, Now);
         book.AddTodo("给小林回邮件", Today, Now);
         var done = book.AddTodo("订周末的车票", Today, Now)!;
         book.SetDone(done.Id, true, Now);
         book.AddTodo("整理书架", null, Now);
-        book.AddTodo("准备周一的演示", null, Now, due: D("2026-11-30"));
-        book.AddTodo("昨天没做完的", D("2026-11-21"), Now);
+        book.AddTodo("准备周一的演示", D("2026-11-30"), Now);
+        var ticked = book.AddTodo("前天做完的", D("2026-11-20"), Now)!;
+        book.SetDone(ticked.Id, true, Now);
         var todos = AgendaStrip.TodosAt(book.Todos, Today);
-        check("Strip to-dos: today's unfinished ones and every one with a due day are counted; the ticked, the long-term and those left on an earlier day are not",
-            todos is { Open: 4, Overdue: 1, More: 3 });
-        check("Strip to-dos: the words are the first of today's own, though an overdue one stands before it", todos is { Text: "交房租", OverdueDays: 0 });
+        check("Strip to-dos: today's unfinished ones and those left unfinished on earlier days are counted; the ticked, the long-term and later ones are not",
+            todos is { Open: 3, Overdue: 1, More: 2 });
+        check("Strip to-dos: the words are the first of today's own, though one left earlier was made before it", todos is { Text: "交房租", OverdueDays: 0 });
         var late = new AgendaBook();
-        late.AddTodo("交报告", null, Now, due: D("2026-11-20"));
-        check("Strip to-dos: with only overdue ones left, the first of them and how long it is overdue",
-            AgendaStrip.TodosAt(late.Todos, Today) is { Open: 1, Overdue: 1, Text: "交报告", OverdueDays: 2, More: 0 });
+        late.AddTodo("写周报", D("2026-11-21"), Now);
+        late.AddTodo("交报告", D("2026-11-20"), Now.AddMinutes(1));
+        check("Strip to-dos: with only earlier ones left, the one of the oldest day and how many days ago it was",
+            AgendaStrip.TodosAt(late.Todos, Today) is { Open: 2, Overdue: 2, Text: "交报告", OverdueDays: 2, More: 1 });
         check("Strip to-dos: none unfinished, none shown", AgendaStrip.TodosAt([], Today) is null && AgendaStrip.TodosAt(book.Todos.Where(todo => todo.Done), Today) is null);
         check("Strip to-dos: the words of what follows them", AgendaStrip.Overdue(1) == "过期 1" && AgendaStrip.OverdueFor(2) == "过期 2 天");
     }
@@ -184,7 +186,7 @@ static class AgendaStripTests
         check("Planner settings: by default everything is as it was before there were settings",
             defaults.AgendaWeekStart == AgendaWeekStart.Monday && defaults.AgendaEventMinutes == 60 && defaults.AgendaRemindTimed == AgendaReminders.DefaultTimed
             && defaults.AgendaRemindAllDay == AgendaReminders.DefaultAllDay && defaults.AgendaRemind(false) == 15 && defaults.AgendaRemind(true) == -9 * 60
-            && defaults.AgendaSnoozeMinutes == 5 && defaults.AgendaLeftTodos == AgendaLeftTodos.Ask && defaults.AgendaDoneTodos == AgendaDoneTodos.Stay && defaults.AgendaFromNotices);
+            && defaults.AgendaSnoozeMinutes == 5 && defaults.AgendaLeftTodos == AgendaLeftTodos.Stay && defaults.AgendaDoneTodos == AgendaDoneTodos.Stay && defaults.AgendaFromNotices);
         check("Planner part: shown for the notch and the capsule, never for the line", new DeckSettings { NotchAgenda = true }.ShowsAgenda(CompactStyle.Notch) && new DeckSettings { CapsuleAgenda = true }.ShowsAgenda(CompactStyle.Capsule) && !new DeckSettings { NotchAgenda = true, CapsuleAgenda = true }.ShowsAgenda(CompactStyle.Line));
         check("Planner part: hides with the planner page, with its own switch, and with every kind switched off",
             !new DeckSettings { AgendaPage = false, NotchAgenda = true }.ShowsAgenda(CompactStyle.Notch) && !new DeckSettings { NotchAgenda = false }.ShowsAgenda(CompactStyle.Notch)
@@ -200,7 +202,7 @@ static class AgendaStripTests
         check("Planner settings: put in shape; a reminder out of range is none",
             odd.AgendaStripMode == AgendaStripMode.Auto && odd.AgendaStripEventForm == AgendaStripEventForm.Title && odd.AgendaStripTodoForm == AgendaStripTodoForm.Count
             && odd.AgendaWeekStart == AgendaWeekStart.Monday && odd.AgendaEventMinutes == 60 && odd.AgendaRemindTimed is null && odd.AgendaRemindAllDay is null && odd.AgendaSnoozeMinutes == 5
-            && odd.AgendaLeftTodos == AgendaLeftTodos.Ask && odd.AgendaDoneTodos == AgendaDoneTodos.Stay);
+            && odd.AgendaLeftTodos == AgendaLeftTodos.Stay && odd.AgendaDoneTodos == AgendaDoneTodos.Stay);
         var kept = new DeckSettings { AgendaEventMinutes = 90, AgendaSnoozeMinutes = 30, AgendaRemindTimed = 60, AgendaRemindAllDay = 24 * 60 - 9 * 60 };
         kept.Normalize();
         check("Planner settings: the offered choices stay", kept.AgendaEventMinutes == 90 && kept.AgendaSnoozeMinutes == 30 && kept.AgendaRemindTimed == 60 && kept.AgendaRemindAllDay == 900);

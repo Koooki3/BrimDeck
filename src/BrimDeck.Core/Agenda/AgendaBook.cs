@@ -202,11 +202,11 @@ public sealed class AgendaBook
 
     // ---- To-dos ----
 
-    // A to-do of day (null: "长期"), optionally due on a day. Null when the text is blank.
-    public AgendaTodo? AddTodo(string text, DateOnly? day, DateTime now, DateOnly? due = null, AgendaSource? source = null)
+    // A to-do of day (null: "长期"). Null when the text is blank.
+    public AgendaTodo? AddTodo(string text, DateOnly? day, DateTime now, AgendaSource? source = null)
     {
         if (Clean(text) is not { } words) return null;
-        var item = new AgendaTodo { Id = NewId(), Text = words, Day = day, Due = due, Source = source, Created = AgendaTime.Second(now) };
+        var item = new AgendaTodo { Id = NewId(), Text = words, Day = day, Source = source, Created = AgendaTime.Second(now) };
         _todos.Add(item); Raise();
         return item;
     }
@@ -228,8 +228,6 @@ public sealed class AgendaBook
     public AgendaTodo? SetTodoText(string id, string text)
         => Clean(text) is { } words ? ChangeTodo(id, item => item with { Text = words }) : null;
 
-    public AgendaTodo? SetDue(string id, DateOnly? due) => ChangeTodo(id, item => item with { Due = due });
-
     // Moves a to-do to another day, or to "长期" with null.
     public AgendaTodo? SetTodoDay(string id, DateOnly? day) => ChangeTodo(id, item => item with { Day = day });
 
@@ -242,13 +240,12 @@ public sealed class AgendaBook
         return item;
     }
 
-    // "移到今天": the to-dos AgendaQuery.CarriesOver counts (unfinished, of an earlier day, without a due day) now belong to today.
-    // Returns how many moved.
+    // AgendaLeftTodos.Move: the to-dos left on earlier days unfinished (AgendaQuery.Overdue) now belong to today. Returns how many moved.
     public int MoveToToday(DateOnly today)
     {
         int moved = 0;
         for (int i = 0; i < _todos.Count; i++)
-            if (AgendaQuery.CarriesOver(_todos[i], today)) { _todos[i] = _todos[i] with { Day = today }; moved++; }
+            if (AgendaQuery.Overdue(_todos[i], today)) { _todos[i] = _todos[i] with { Day = today }; moved++; }
         if (moved > 0) Raise();
         return moved;
     }
@@ -273,20 +270,20 @@ public sealed class AgendaBook
 
     // ---- Between to-dos and events ----
 
-    // Gives a to-do a time: it becomes an event with its text as the title, keeping its Id, source and creation, and the to-do
-    // is gone. Null (and the to-do stays) when there is no such to-do or the times are refused (see Shape).
-    public AgendaEvent? TodoToEvent(string todoId, DateTime start, DateTime? end, bool allDay, string? detail = null, AgendaRepeat repeat = AgendaRepeat.None, int? remind = null)
+    // "转为日程": the to-do becomes an event with the title and body given (null title: its text), keeping its Id, source and
+    // creation, and the to-do is gone. Null (and the to-do stays) when there is no such to-do or the values are refused (see Shape).
+    public AgendaEvent? TodoToEvent(string todoId, string? title, DateTime start, DateTime? end, bool allDay, string? detail = null, AgendaRepeat repeat = AgendaRepeat.None, int? remind = null)
     {
         int index = _todos.FindIndex(item => item.Id == todoId);
         if (index < 0) return null;
         var todo = _todos[index];
-        if (Shape(todo.Id, todo.Text, start, end, allDay, detail, todo.Source, todo.Created, repeat, remind: remind) is not { } item) return null;
+        if (Shape(todo.Id, title ?? todo.Text, start, end, allDay, detail, todo.Source, todo.Created, repeat, remind: remind) is not { } item) return null;
         _todos.RemoveAt(index); _events.Add(item); Raise();
         return item;
     }
 
     // Takes an event back to a to-do of day (null: "长期"), with its title as the text, keeping its Id, source and creation.
-    // The event's detail line, how it repeats and its reminder have no place in a to-do and are dropped.
+    // The event's body, how it repeats and its reminder have no place in a to-do and are dropped.
     public AgendaTodo? EventToTodo(string eventId, DateOnly? day)
     {
         int index = _events.FindIndex(item => item.Id == eventId);

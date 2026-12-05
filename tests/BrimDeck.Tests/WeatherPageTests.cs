@@ -101,7 +101,7 @@ static class WeatherPageTests
         // T/CMSA 0013—2019's 10-minute grades halved for five-minute bars; the AMS rates a quarter for fifteen-minute bars.
         var china = RainLevels.For(true, 5);
         check("Rain grades in China: five-minute bars start each grade at half the 10-minute figure",
-            new[] { .1, .25, .5, 1, 2.5, 7.5, 9 }.Select(amount => RainLevels.Of(china, amount)).SequenceEqual([0, 1, 2, 3, 4, 5, 5]));
+            new[] { .1, .25, .5, 1, 2.5, 7.5, 7.6 }.Select(amount => RainLevels.Of(china, amount)).SequenceEqual([0, 1, 2, 3, 4, 4, 5]));
         var abroad = RainLevels.For(false, 15);
         check("Rain grades elsewhere: fifteen-minute bars, a grade above a quarter of the hourly rate",
             new[] { .1, .625, .63, 1.9, 1.91 }.Select(amount => RainLevels.Of(abroad, amount)).SequenceEqual([0, 0, 1, 1, 2]));

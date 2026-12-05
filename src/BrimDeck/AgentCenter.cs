@@ -83,8 +83,11 @@ internal sealed class AgentCenter
             && !(Busy(before) && before!.Prompt == session.Prompt);
         if (session is null) _starting.Remove(harness + "\u0001" + id);
         else if (before is null && session.State == AgentState.Started) _starting.Add(session.Key);
-        else if (prompted || Busy(session) && _starting.Contains(session.Key))
-            _notices.PostAgentPrompt(session.Harness, session.Id, session.Name, session.Project, prompted ? session.Prompt : "", first: _starting.Remove(session.Key));
+        else if (Busy(session))
+        {
+            bool first = _starting.Remove(session.Key) || before is null;
+            if (first || prompted) _notices.PostAgentPrompt(session.Harness, session.Id, session.Name, session.Project, prompted ? session.Prompt : "", first: first);
+        }
         else if (session.State == AgentState.Done) _starting.Remove(session.Key);
         // The session no longer waits for the user (it ran the tool, took a new prompt, finished, ended): the notice of its
         // approval or question leaves the island, and a hook that still waits for an answer here is let go.

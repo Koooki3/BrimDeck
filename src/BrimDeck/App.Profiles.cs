@@ -194,6 +194,7 @@ public partial class App
     private void RuleChanged(ProfileRule? next)
     {
         var previous = _appliedRule;
+        PlannerTrace.Note($"profile rule {previous?.Name ?? "-"} -> {next?.Name ?? "-"}");
         _appliedRule = next; HoldingRule = next;
         Guid? to = null, back = null;
         if (next?.Profile is { } wanted)
@@ -254,6 +255,8 @@ public partial class App
         if (window != IntPtr.Zero && window == WindowsHost.KeyboardPanel) return _foreground;
         if (window == IntPtr.Zero) return ("", "");
         GetWindowThreadProcessId(window, out var pid);
+        // So is one that took it to be typed in (the planner's form, the clipboard's search): the profile does not change under it.
+        if (pid == Environment.ProcessId && Decks.Any(deck => new System.Windows.Interop.WindowInteropHelper(deck).Handle == window)) return _foreground;
         if (pid == 0 || pid == Environment.ProcessId) return ("", "");
         if (pid == _foregroundPid) return _foreground;
         _foregroundPid = pid; _foreground = AppIdentity.NameAndPath((int)pid);

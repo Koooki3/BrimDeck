@@ -104,7 +104,7 @@ internal sealed partial class PlannerPage : Grid
         bool timed = _view == AgendaView.Events && _day == Today;
         // Today's events follow the time by the minute; a finer key drew the whole page again on every step of a resize.
         return string.Join('|', Book.Revision, _day, _month, _view, _blocks, Today, timed ? now.Ticks / TimeSpan.TicksPerMinute : 0, Center.ReadState, Center.SaveFailed, _marked,
-            _formFor, _editingTodo, _todoLongTerm, habits.AgendaWeekStart, habits.AgendaDoneTodos);
+            _editorFor, _editingTodo, _addDayPicked, _addDay, _noteTyping, habits.AgendaWeekStart, habits.AgendaDoneTodos);
     }
 
     // Draws the contents again if anything they show changed.
@@ -136,7 +136,7 @@ internal sealed partial class PlannerPage : Grid
         _body = new Border { ClipToBounds = true };
         _footer = new Border { Margin = new Thickness(0, 6, 0, 0) };
         // The lists are made anew for the new frame; what is being typed is kept (the boxes move into it).
-        _eventScroll = null; _todoScroll = null; _blockScroll = null; _formScroll = null;
+        _eventScroll = null; _todoScroll = null; _blockScroll = null;
         DetachTyping();
         switch (_layout)
         {
@@ -215,7 +215,16 @@ internal sealed partial class PlannerPage : Grid
                 Head(_dayHead, DayTitle(), Switches(), false, null, null, 0, false);
                 ShowMonth();
                 break;
+            case AgendaLayout.Narrow when _noteTyping:
+                // Typing in the note: the week folds away and the head names the day, with "完成" to stop typing.
+                var label = AgendaDraw.Label(Loc.T("完成", "Done"), 11.5, Look.Primary, FontWeights.SemiBold);
+                var done = AgendaDraw.Face(Look, label, Loc.T("完成", "Done"), EndNote, 20, 6, new Thickness(8, 0, 8, 0), Look.Fill);
+                AgendaDraw.Fit(done, label, 20);
+                Head(_monthHead, DayTitle(), done, false, null, null, 0, false);
+                _week.Visibility = Visibility.Collapsed;
+                break;
             case AgendaLayout.Narrow:
+                _week.Visibility = Visibility.Visible;
                 var first = AgendaCenter.Habits.AgendaWeekStart;
                 Head(_monthHead, Title(AgendaText.Month(_day.Year, _day.Month)), null, AgendaCalendar.WeekStart(_day, first) != AgendaCalendar.WeekStart(today, first), Loc.T("上一周", "Previous week"), Loc.T("下一周", "Next week"), -7, true);
                 ShowWeek();
@@ -296,12 +305,13 @@ internal sealed partial class PlannerPage : Grid
             label.Children.Add(words);
             int count = view switch { AgendaView.Events => counts.Events, AgendaView.Todos => counts.OpenTodos, _ => 0 };
             string spoken = name;
-            InkCentredText? figure = null;
+            CompactWords? figure = null;
             Ellipse? dot = null;
             if (count > 0)
             {
-                figure = AgendaDraw.Label(count.ToString(CultureInfo.InvariantCulture), 12, on ? Look.Secondary : Look.Tertiary);
-                figure.Margin = new Thickness(5, 0, 0, 0);
+                // The figure's middle on the words' (CompactWords.ExactMiddle): placed on whole pixels as a label is, a figure 8
+                // pixels tall beside words 11 pixels tall stood half a pixel low at 100 %.
+                figure = new CompactWords(count.ToString(CultureInfo.InvariantCulture), 12, on ? Look.Secondary : Look.Tertiary) { ExactMiddle = true, Margin = new Thickness(5, 0, 0, 0) };
                 label.Children.Add(figure);
                 spoken += " " + count.ToString(CultureInfo.InvariantCulture);
             }
@@ -315,7 +325,7 @@ internal sealed partial class PlannerPage : Grid
             var button = AgendaDraw.Segment(Look, label, spoken, on, () => SetView(chosen), bright =>
             {
                 words.Text.Foreground = UI.Brush(bright ? Look.Primary : Look.Secondary);
-                if (figure is not null) figure.Text.Foreground = UI.Brush(bright ? Look.Secondary : Look.Tertiary);
+                figure?.Recolor(bright ? Look.Secondary : Look.Tertiary);
                 if (dot is not null) dot.Fill = UI.Brush(bright ? Look.Secondary : Look.Tertiary);
             }, SwitchHeight, new Thickness(10, 0, 10, 0));
             AgendaDraw.Fit(button, words, SwitchHeight, names);
@@ -348,9 +358,10 @@ internal sealed partial class PlannerPage : Grid
         if (day == _day && _month.Month == day.Month && _month.Year == day.Year) return;
         SaveNote();
         CommitTodo();
-        CloseForm();
+        DropEditor();
         _day = day;
         _month = new DateOnly(day.Year, day.Month, 1);
+        _addDayPicked = false;
         _eventOffset = _todoOffset = 0; _blockMinute = null;
         Show();
     }
@@ -360,7 +371,7 @@ internal sealed partial class PlannerPage : Grid
         if (view == _view) return;
         SaveNote();
         CommitTodo();
-        CloseForm();
+        DropEditor();
         _view = view;
         _eventOffset = _todoOffset = 0; _blockMinute = null;
         var settings = _deck.PanelSettings;
@@ -382,8 +393,9 @@ internal sealed partial class PlannerPage : Grid
     public void Reveal(AgendaReveal reveal)
     {
         if (!_started) { _started = true; _blocks = _deck.PanelSettings.AgendaBlocks; }
-        SaveNote(); CommitTodo(); CloseForm();
+        SaveNote(); CommitTodo(); DropEditor();
         _day = reveal.Day; _month = new DateOnly(reveal.Day.Year, reveal.Day.Month, 1);
+        _addDayPicked = false;
         _view = reveal.View;
         var settings = _deck.PanelSettings;
         if (settings.AgendaView != reveal.View) { settings.AgendaView = reveal.View; _deck.AgendaSettingsEdited(); }

@@ -22,6 +22,33 @@ internal static class NoticePanelTests
 
     private static Rect Box(UIElement element) => new(element.TranslatePoint(new Point(), (UIElement)System.Windows.Media.VisualTreeHelper.GetParent(element)), element.RenderSize);
 
+    // "未读" as the list's head draws it (MainWindow.NoticeHeadTools.cs): its words centred by their ink in a face the line's height,
+    // in the head's tools, laid out at a display scale. The face is laid out whole, on whole device pixels, and the middle of the
+    // letters' ink (InkCentredText's own measure) lies within half a device pixel of the face's.
+    private static void UnreadFace(Action<string, bool> check, double scale)
+    {
+        var text = new TextBlock { Text = "未读", FontSize = 11, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI") };
+        var words = new InkCentredText(text) { VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Center };
+        var face = new Border { Height = NoticeLines.HeadLine, Padding = new Thickness(8, 0, 8, 0), Child = words };
+        words.FitHeight(face, NoticeLines.HeadLine, "未读");
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { new Button { Content = face, Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } }, new Border { Width = 48, Height = NoticeLines.HeadLine } } };
+        var head = new NoticeHead { Children = { Text("通知", 15), Text("今天 8 条", 11.5), tools } };
+        var root = new Border { UseLayoutRounding = true, Padding = new Thickness(4, 3, 4, 3), Child = head, Width = 236 };
+        void Layout() { root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); root.Arrange(new Rect(root.DesiredSize)); root.UpdateLayout(); }
+        // The root's DPI reaches only the parts already in the tree: it is given once the button has put its face in its template.
+        Layout();
+        VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+        for (int pass = 0; pass < 3; pass++) Layout();
+        var faceBox = face.TransformToAncestor(root).TransformBounds(new Rect(face.RenderSize));
+        double textTop = text.TransformToAncestor(root).Transform(new Point()).Y;
+        var (inkTop, inkBottom) = InkCentredText.InkSpan(text, scale);
+        double off = ((textTop + (inkTop + inkBottom) / 2) - (faceBox.Top + faceBox.Bottom) / 2) * scale;
+        bool whole = Math.Abs(faceBox.Top * scale - Math.Round(faceBox.Top * scale)) < .01 && Math.Abs(faceBox.Height * scale - Math.Round(faceBox.Height * scale)) < .01;
+        Console.WriteLine($"  (未读 at {scale:0.##}x: face {faceBox.Height * scale:0.##} px, letters {off:0.##} px off its middle)");
+        check($"\"未读\" in the list's head at {scale * 100:0}% is laid out whole on device pixels with its letters in its middle",
+            VisualTreeHelper.GetDpi(words).PixelsPerDip == scale && whole && face.RenderSize.Height == face.Height && tools.RenderSize.Height >= face.Height && Math.Abs(off) <= .5);
+    }
+
     public static void Run(Action<string, bool> check)
     {
         // ----- The header: title, count, tools -----
@@ -48,6 +75,13 @@ internal static class NoticePanelTests
         var english = Head("8 today · paused until 17:46"); Lay(english, 150, out var englishSize);
         check("An English count that is too long for one line wraps under the tools, at most two lines",
             englishSize.Height > NoticeLines.HeadLine && englishSize.Height <= NoticeLines.HeadLine + NoticeLines.HeadGap + NoticeLines.CountLine * NoticeLines.CountLines + .5);
+        // The "未读" button's face can be one device pixel taller than the line (InkCentredText.FitHeight): the line grows with it,
+        // and the title stays in the line's middle. A line kept at 20 cut the face, which moved its words off its middle (the
+        // 2026-12-03 report: 4 pixels above the letters, 6 below).
+        var tall = Head("今天 8 条"); ((Border)tall.Children[2]).Height = 21; Lay(tall, 400, out var tallSize);
+        check("A tool taller than the header's line makes the line as tall, the tool whole and the title in the line's middle",
+            tallSize.Height == 21 && Box(tall.Children[2]).Top == 0 && tall.Children[2].RenderSize.Height == 21 && Math.Abs(Box(tall.Children[0]).Top - .5) < .01);
+        foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0 }) UnreadFace(check, scale);
 
         // ----- A row: title, time, preview -----
         NoticeRowTexts Row(string title, string time)

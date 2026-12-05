@@ -724,5 +724,21 @@ static class DeviceProtocolTests
             && AppleAdvert.Shown(" airpods pro ", "AirPods Pro 2 USB-C") == "AirPods Pro 2 USB-C" && AppleAdvert.Shown("AirPods Pro", "AirPods 4") == "AirPods Pro"
             && AppleAdvert.Shown("Koooki's AirPods", "AirPods 4") == "Koooki's AirPods" && AppleAdvert.Shown("AirPods", null) == "AirPods");
         check("AirPods: another advertisement is none", AppleAdvert.Parts([0x10, 0x05, 0, 0, 0, 0, 0, 0]) is null && AppleAdvert.Model([0x07, 0x19, 0x01, 0x99, 0x99]) is null);
+        // The connected device the advertisement is read for: by its name, or, renamed, by Apple's company id on an earbuds or
+        // headphones node (issue #415: "<name> - Find My"). Apple's trackpad, a phone, another vendor's headphones and a device
+        // without an address are not.
+        static DeviceBattery Connected(string name, DeviceKind kind, string? hardware, string? address = "AABBCCDDEEFF")
+            => new("bt:x", name, kind, DeviceSource.Bluetooth, null) { Address = address, Hardware = hardware };
+        check("AirPods: found by name, or renamed by Apple's id on earbuds or headphones",
+            AppleAdvert.Owns(Connected("Koooki's AirPods Pro", DeviceKind.Earbuds, null)) && AppleAdvert.Owns(Connected("Powerbeats Pro", DeviceKind.Other, null))
+            && AppleAdvert.Owns(Connected("我的耳机 - Find My", DeviceKind.Headphones, "004C:2027")) && AppleAdvert.Owns(Connected("我的耳机", DeviceKind.Earbuds, "004C:2014"))
+            && !AppleAdvert.Owns(Connected("Magic Trackpad", DeviceKind.Mouse, "004C:0265")) && !AppleAdvert.Owns(Connected("iPhone", DeviceKind.Phone, "004C:0000"))
+            && !AppleAdvert.Owns(Connected("WH-1000XM5", DeviceKind.Headphones, "054C:0CE0")) && !AppleAdvert.Owns(Connected("我的耳机", DeviceKind.Headphones, null))
+            && !AppleAdvert.Owns(Connected("AirPods", DeviceKind.Earbuds, "004C:2014", address: null)));
+        // A known model must be of the family the name tells; a renamed device, or a model not in the table, takes any.
+        check("AirPods: a model's family must be the one the name tells, a renamed device takes any",
+            AppleAdvert.Fits("AirPods Pro", "Koooki's AirPods Pro") && !AppleAdvert.Fits("AirPods Pro", "Powerbeats Pro") && !AppleAdvert.Fits("Beats Fit Pro", "AirPods 4")
+            && AppleAdvert.Fits("Powerbeats Pro", "Powerbeats Pro") && AppleAdvert.Fits("AirPods Pro", "我的耳机 - Find My") && AppleAdvert.Fits("Beats Fit Pro", "我的耳机")
+            && AppleAdvert.Fits(null, "Powerbeats Pro"));
     }
 }

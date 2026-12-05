@@ -76,6 +76,14 @@ internal static class DownloadRouteTests
             File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
 
         server.Reset();
+        server.Corrupt.Add("github.test");
+        server.Cuts["github.test"] = new([20_000, 0]);
+        await backend.DownloadAsync(release!, _ => { }, CancellationToken.None);
+        check("a mirror that resumed a corrupt prefix retries the whole package from the same address",
+            server.Starts.SequenceEqual([("github.test", 0L), ("github.test", 20_000L), ("v4.gh-proxy.org", 20_000L), ("v4.gh-proxy.org", 0L)]) &&
+            File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
+
+        server.Reset();
         using var cancel = new CancellationTokenSource();
         server.OnDownload = cancel.Cancel;
         server.Downloads.Clear(); bool cancelled = false;
@@ -112,7 +120,7 @@ internal static class DownloadRouteTests
             if (Delays.TryGetValue(host, out var delay)) await Task.Delay(delay, cancellationToken);
             if (Failing.Contains(host)) throw new HttpRequestException("unreachable");
             if (host != "github.test" && uri.PathAndQuery.TrimStart('/') != Direct.AbsoluteUri) return new HttpResponseMessage(HttpStatusCode.NotFound);
-            var body = Corrupt.Contains(host) ? [.. file.Take(file.Length - 1), (byte)(file[^1] ^ 0xFF)] : file;
+            var body = Corrupt.Contains(host) ? [(byte)(file[0] ^ 0xFF), .. file.AsSpan(1)] : file;
             var total = WrongSize.Contains(host) ? file.Length + 1 : file.Length;
             var range = request.Headers.Range?.Ranges.SingleOrDefault();
             // A probe asks for the first bytes; a download asks for the whole file, or the rest from where an earlier one stopped.

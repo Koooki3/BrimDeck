@@ -157,6 +157,7 @@ try
     DeviceReadTests.Run(Check);
     BrandFamilyTests.Run(Check);
     BrandsControllerTests.Run(Check);
+    AppleMagicTests.Run(Check);
     BrandsKeyboardTests.Run(Check);
     BrandsHeadsetTests.Run(Check);
     BrandsMouseTests.Run(Check);
@@ -171,6 +172,9 @@ try
     BrandsMoreTests.Run(Check);
     BrandsZhuaudioGravaStarTests.Run(Check);
     OfficialDriverTests.Run(Check);
+    XiberiaMouseTests.Run(Check);
+    NinjutsoTests.Run(Check);
+    NuPhyProtocolTests.Run(Check);
     PowerTests.Run(Check);
     DevicesPageTests.Run(Check);
     FrameRateTests.Run(Check);

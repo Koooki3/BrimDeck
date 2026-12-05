@@ -1168,7 +1168,7 @@ freely, subject to the following restrictions:
 Voltide
 https://github.com/sdparklab/Voltide
 
-The devices page's ATK N9 V2 Ultimate and XIBERIA T7 headset reads (Core/Brands) follow Voltide's providers.
+The devices page's ATK N9 V2 Ultimate, XIBERIA T7 headset and CROCIRIS / XIBERIA X7 mouse reads (Core/Brands) follow Voltide's providers.
 
 MIT License
 

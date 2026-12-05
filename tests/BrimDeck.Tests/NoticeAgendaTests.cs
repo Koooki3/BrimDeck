@@ -73,7 +73,7 @@ internal static class NoticeAgendaTests
         var both = NoticeAgenda.Read(two, China).Times;
         check("Notice agenda: two times are both offered", both.Count == 2);
         check("Notice agenda: nothing added, both are open", NoticeAgenda.NotAdded(both, book.FromNotice(two.Id)).Count == 2);
-        var added = book.AddEvent(NoticeAgenda.EventTitle(two, both[0]), both[0].Moment.Start, both[0].Moment.End, both[0].Moment.AllDay, Now, source: AgendaSource.From(two));
+        var added = book.AddEvent(NoticeAgenda.EventText(two, both[0]).Title, both[0].Moment.Start, both[0].Moment.End, both[0].Moment.AllDay, Now, source: AgendaSource.From(two));
         var from = book.FromNotice(two.Id);
         check("Notice agenda: the added time is found by its start", NoticeAgenda.Added(both[0].Moment, from)?.Id == added?.Id && NoticeAgenda.Added(both[1].Moment, from) is null);
         check("Notice agenda: the other time is still offered", NoticeAgenda.NotAdded(both, from) is [var left] && left == both[1]);
@@ -84,20 +84,45 @@ internal static class NoticeAgendaTests
         check("Notice agenda: the latest item is the to-do added last", NoticeAgenda.Latest(book.FromNotice(two.Id)) is { Event: null, Todo.Text: "记一下" });
         check("Notice agenda: nothing added has no latest", NoticeAgenda.Latest(book.FromNotice("none")) is { Event: null, Todo: null });
 
-        // Titles and words.
-        check("Notice agenda: a time from the title takes the title", NoticeAgenda.EventTitle(meeting, read.Times[0]) == "周会改到周四下午三点");
-        var inBody = Made("王敏", "周四下午三点开周会\n地点：5 楼");
-        check("Notice agenda: a time from the body takes the body's first line", NoticeAgenda.EventTitle(inBody, NoticeAgenda.Read(inBody, China).Times[0]) == "周四下午三点开周会");
+        // Titles and bodies, by the kind of application (NoticeAgenda.EventText).
+        check("Notice agenda: another application's title is the event's title and its body the body",
+            NoticeAgenda.EventText(meeting, read.Times[0]) == new NoticeEventText("周会改到周四下午三点", "王敏：会议室改到 5 楼，请确认能否参加。", false));
         var untitled = Made("", "周四下午三点开周会");
-        check("Notice agenda: a reminder without a title takes the body", NoticeAgenda.EventTitle(untitled, new NoticeAgendaTime(read.Times[0].Moment, true)) == "周四下午三点开周会");
-        var bare = Made("", "");
-        check("Notice agenda: without words an event takes the application's name", NoticeAgenda.EventTitle(bare, read.Times[0]) == "Outlook");
-        string longTitle = new('长', 60);
-        string clipped = NoticeAgenda.EventTitle(Made(longTitle + "周四下午三点", ""), new NoticeAgendaTime(read.Times[0].Moment with { InTitle = true }, false));
-        check("Notice agenda: a long title is cut with an ellipsis", clipped.Length == NoticeAgenda.TitleLimit && clipped.EndsWith('…'));
-        check("Notice agenda: a to-do takes the body's first line, its spaces collapsed", NoticeAgenda.TodoText(Made("产品群", "  小周：好的，   更新说明我来写\n第二行")) == "小周：好的， 更新说明我来写");
+        check("Notice agenda: without a title another application's words are read as a message",
+            NoticeAgenda.EventText(untitled, NoticeAgenda.Read(untitled, China).Times[0]) is { Title: "周四下午三点开周会", Body: null, Confirm: false });
+        check("Notice agenda: without words an event takes the application's name", NoticeAgenda.EventText(Made("", ""), read.Times[0]).Title == "Outlook");
+        var longTitle = NoticeAgenda.EventText(Made(new string('长', 60), ""), read.Times[0]);
+        check("Notice agenda: a long title of another application is cut at forty Chinese characters", longTitle.Title.EndsWith('…') && AgendaStrip.Units(longTitle.Title) <= NoticeAgenda.TitleUnits && !longTitle.Confirm);
+        var mail = new Notice { AppKey = "brimdeck:mail", AppName = "邮箱", Origin = NoticeOrigin.Internal, Title = "王敏", Body = "下周二 14:00 版本规划会\n议程：通知识别的进度、计划页的设计稿。",
+            CreatedAt = Sunday, ReceivedAt = Sunday, Timing = new NoticeTiming { Kind = NoticeTimeKind.Mail } };
+        check("Notice agenda: BrimDeck's mail takes the subject as the title and the preview as the body, the sender left for the source",
+            NoticeAgenda.EventText(mail, null) == new NoticeEventText("下周二 14:00 版本规划会", "议程：通知识别的进度、计划页的设计稿。", false) && NoticeAgenda.TodoText(mail) == "下周二 14:00 版本规划会");
+
+        // A chat message: the sentence the time stands in.
+        Notice Chat(string body, string app = "QQ") => new() { AppKey = "windows:" + app, AppName = app, Title = "小周", Body = body, CreatedAt = Sunday, ReceivedAt = Sunday };
+        NoticeEventText Read(Notice notice) => NoticeAgenda.EventText(notice, NoticeAgenda.Read(notice, China).Times[0]);
+        check("Notice agenda: a chat's title is the sentence with the time, the other sentences the body",
+            Read(Chat("明天下午 3 点评审会，地点 5 楼大会议室。记得带上上次的反馈记录，重点说竖排的最小宽度。"))
+                == new NoticeEventText("明天下午 3 点评审会，地点 5 楼大会议室", "记得带上上次的反馈记录，重点说竖排的最小宽度。", false));
+        check("Notice agenda: the thing first and the time last stays one title",
+            Read(Chat("下周的评审会大家都要参加，时间定在周四下午三点")) == new NoticeEventText("下周的评审会大家都要参加，时间定在周四下午三点", null, false));
+        check("Notice agenda: a time in the middle sentence takes that sentence; the others keep their order",
+            Read(Chat("稿子我改完了。周五上午 10 点发给小林确认。确认后我再上传。")) == new NoticeEventText("周五上午 10 点发给小林确认", "稿子我改完了。确认后我再上传。", false));
+        check("Notice agenda: a time that is a clause of its own is left out of the title",
+            Read(Chat("周六晚上，回家吃饭", "WeChat")) == new NoticeEventText("回家吃饭", null, false));
+        check("Notice agenda: an English message is read alike",
+            Read(Chat("Can we do lunch tomorrow at noon? I found a new place near the office.", "Teams")) == new NoticeEventText("Can we do lunch tomorrow at noon?", "I found a new place near the office.", false));
+        check("Notice agenda: an English sentence whose time is in its middle stays whole",
+            Read(Chat("Design review moved to Thursday 3pm, room 5F", "Teams")) == new NoticeEventText("Design review moved to Thursday 3pm, room 5F", null, false));
+        var longSentence = Read(Chat("小周：周四下午三点在 5 楼大会议室开评审会，请各位把各自负责部分的修改记录和还没有解决的问题整理好带过来"));
+        check("Notice agenda: a sentence longer than forty Chinese characters is offered for the user to confirm", longSentence.Confirm && longSentence.Body is null && longSentence.Title.StartsWith("小周：周四下午三点"));
+        check("Notice agenda: a sentence ends at a line's end, and a full stop only before a space",
+            NoticeAgenda.Sentence("v1.2 发布在 3 点\n记得看", 9, 3) == new NoticeEventText("v1.2 发布在 3 点", "记得看", false));
+        check("Notice agenda: a chat without a time is the title when short, else for the user to choose with the words whole as the body",
+            NoticeAgenda.EventText(Chat("好的，更新说明我来写"), null) == new NoticeEventText("好的，更新说明我来写", null, false)
+            && NoticeAgenda.Untitled(new string('字', 50)) is { Confirm: true, Body.Length: 50 } long50 && AgendaStrip.Units(long50.Title) <= NoticeAgenda.TitleUnits);
+        check("Notice agenda: a chat's to-do takes the message's first line, its spaces collapsed", NoticeAgenda.TodoText(Chat("  小周：好的，   更新说明我来写\n第二行")) == "小周：好的， 更新说明我来写");
+        check("Notice agenda: another application's to-do takes the title", NoticeAgenda.TodoText(meeting) == "周会改到周四下午三点");
         check("Notice agenda: a to-do without a body takes the title", NoticeAgenda.TodoText(Made("记得交周报", "")) == "记得交周报");
-        check("Notice agenda: a long to-do is cut", NoticeAgenda.TodoText(Made("", new string('字', 200))).Length == NoticeAgenda.TodoLimit);
-        check("Notice agenda: a cut never splits a surrogate pair", NoticeAgenda.Clip("ab😀cd", 4) == "ab…" && NoticeAgenda.Clip("abc", 3) == "abc");
     }
 }

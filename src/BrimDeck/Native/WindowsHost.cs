@@ -514,16 +514,22 @@ public sealed class WindowsHost : IDisposable
     { GetCursorPos(out var point); return new Point(point.X, point.Y); }
     // Clicking a capturable overlay can leave Windows with no foreground window, or with the overlay itself
     // in front. While the pointer is on that open panel, keep evaluating the window the user was working in.
+    // The panel itself in front is never the user's app either: it took the foreground to be typed in (the planner's form, the
+    // clipboard's search), and the window before it is still the one the user works in. Read as the panel, the context could turn
+    // to the desktop or a background full screen, and turn back once the typing ended and that window got the keyboard back; a
+    // change of context closes an open panel even under the pointer (issue 326).
     internal IntPtr ForegroundForRules(IntPtr foreground)
     {
-        if (foreground != IntPtr.Zero && foreground != _window())
+        var own = _window();
+        if (foreground != IntPtr.Zero && foreground != own)
         {
             GetWindowThreadProcessId(foreground, out var pid);
             _previousForeground = (foreground, pid);
             return foreground;
         }
         var (previous, previousPid) = _previousForeground;
-        if (previousPid != 0 && _interactingWithCapturePanel?.Invoke() == true && IsWindowVisible(previous) && !IsIconic(previous))
+        bool panelInFront = foreground != IntPtr.Zero && foreground == own;
+        if (previousPid != 0 && (panelInFront || _interactingWithCapturePanel?.Invoke() == true) && IsWindowVisible(previous) && !IsIconic(previous))
         {
             GetWindowThreadProcessId(previous, out var pid);
             if (pid == previousPid && (DwmGetWindowAttribute(previous, 14, out int cloaked, sizeof(int)) != 0 || cloaked == 0))

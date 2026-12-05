@@ -339,14 +339,16 @@ public partial class MainWindow
     {
         // A hook that waits for the answer hears that it was dismissed, and the tool asks in its own window.
         center.CloseAsk(AgentKeys.For(session.Harness, session.Id));
-        foreach (var notice in center.Hub.Notices.ToList())
-            if ((AgentKeys.Done(notice.ReplaceKey) ?? AgentKeys.Started(notice.ReplaceKey) ?? AgentKeys.Ask(notice.ReplaceKey)) is var (harness, id)
-                && harness == session.Harness && id == session.Id)
-                center.Delete(notice);
+        center.Delete(SessionHookNotices(session, center.Hub.Notices).ToList());
         _app.Agents?.Forget(session);
         _noticeFocus = null; _turnsOf = null; _turnShown = 0;
         RenderNotices();
     }
+
+    // The notices of a session's moments that the hub keeps (its approvals, questions, starts and finished turns).
+    private static IEnumerable<Notice> SessionHookNotices(AgentSession session, IEnumerable<Notice> notices)
+        => notices.Where(notice => (AgentKeys.Done(notice.ReplaceKey) ?? AgentKeys.Started(notice.ReplaceKey) ?? AgentKeys.Ask(notice.ReplaceKey)) is var (harness, id)
+            && harness == session.Harness && id == session.Id);
 
     // ----- The list's head and the turns -----
 

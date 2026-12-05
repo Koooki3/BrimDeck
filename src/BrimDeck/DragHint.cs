@@ -13,6 +13,7 @@ namespace BrimDeck;
 // the label of a music gesture does.
 internal sealed class DragHint : Window
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     private readonly Border _frame;
     private readonly TextBlock _text;
 

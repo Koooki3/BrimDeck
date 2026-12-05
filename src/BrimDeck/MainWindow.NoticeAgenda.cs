@@ -20,7 +20,7 @@ public partial class MainWindow
     // settings offers no way into it). The verification code does not depend on it.
     private bool AgendaOffered => _app.Agenda is not null && DeckPages.Shown(Settings, DeckPage.Agenda);
 
-    // Below this width the strip takes its short form: the time in a few words, "加入" for "加入日程", no second line.
+    // Below this width the strip puts its buttons under its words (StackStrip); the verification code's strip shortens its words.
     private const double CompactStripWidth = 300;
 
     // What NoticeAgenda read from each notice, by its revision and whether times were looked for (DeckSettings.AgendaFromNotices):
@@ -31,6 +31,8 @@ public partial class MainWindow
     private Dictionary<string, AgendaFromNotice>? _agendaAdded;
     private int _agendaAddedRevision = -1;
     private bool _agendaSubscribed, _agendaRenderQueued;
+    // The day button of the "已加入待办" strip drawn last: the panel stays open while its month is open.
+    private AgendaDayChip? _stripChip;
 
     // What the page offers for a notice at a moment: its read with the past times dropped, the times not added yet, what it added,
     // and its verification code to copy from the strip.
@@ -130,32 +132,26 @@ public partial class MainWindow
     private FrameworkElement TimesStrip(Notice notice, NoticeOffer offer, NoticeAgendaTime time, DateTime now)
     {
         var (frame, texts, actions) = StripFrame(StripGlyph(CalendarIcon, 16, UI.Accent));
-        string label = NoticeMoments.Label(time.Moment, now.Date), brief = NoticeMoments.Brief(time.Moment, now.Date);
+        string label = NoticeMoments.Label(time.Moment, now.Date);
         var (line, words) = StripTitle(label, offer.Open.Times.Count > 1 ? TimesMenuButton(notice, offer) : null);
         texts.Children.Add(line);
         var detail = StripDetail(time.DetailFor(AgendaCenter.Habits.AgendaEventMinutes));
         texts.Children.Add(detail);
-        string full = Loc.T("加入日程", "Add event"), shortName = Loc.T("加入", "Add");
-        var add = StripButton(full, Loc.T($"加入日程：{label}", $"Add event: {label}"), () => AddTime(notice, time));
+        var add = StripButton(Loc.T("加入日程", "Add event"), Loc.T($"加入日程：{label}", $"Add event: {label}"), () => AddTime(notice, time));
         // The pencil opens the form with this time, to correct it or to add the notice as a to-do instead (MainWindow.NoticeForm.cs).
         var edit = AgendaDraw.IconButton(Look, PencilIcon, Loc.T("修改日期和时间", "Change the date and time"), () => OpenNoticeForm(notice, time));
         edit.Margin = new Thickness(0, 0, 6, 0); edit.VerticalAlignment = VerticalAlignment.Center;
         actions.Children.Add(edit);
         actions.Children.Add(add);
         actions.Children.Add(StripClose(notice));
-        FitStrip(frame, compact =>
-        {
-            words.Text = compact ? brief : label;
-            // Narrow, as the design's narrowest page: the time and "加入" only.
-            edit.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            detail.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            SetStripButtonText(add, compact ? shortName : full, compact);
-        });
+        // Narrow, the buttons go under the words, so the time stays whole and "加入日程" is written in full.
+        FitStrip(frame, compact => StackStrip(actions, compact));
         return frame;
     }
 
-    // What the notice added last: "已加入日程" with its time and title, or "已加入今天的待办"; "查看" shows it in the planner,
-    // "撤销" removes it (and the strip then shows the one added before it, or the times again).
+    // What the notice added last: "已加入日程" with its time and title, or "已加入待办" with its day as a button that moves it
+    // (AgendaDayChip: another day or "长期" without opening the editor); "查看" shows it in the planner, "撤销" removes it (and the
+    // strip then shows the one added before it, or the times again).
     private FrameworkElement AddedStrip(Notice notice, NoticeOffer offer, AgendaFromNotice added, DateTime now)
     {
         var check = StripGlyph(CheckIcon, 16, CallColor);
@@ -164,6 +160,7 @@ public partial class MainWindow
         var (item, todo) = NoticeAgenda.Latest(added);
         string title;
         string? second = null;
+        AgendaDayChip? chip = null;
         DateOnly day;
         Action undo;
         if (item is not null)
@@ -179,14 +176,15 @@ public partial class MainWindow
         }
         else
         {
-            title = todo!.Day is not { } on ? Loc.T("已加入长期待办", "Added to someday to-dos")
-                : on == today ? Loc.T("已加入今天的待办", "Added to today's to-dos")
-                : Loc.T($"已加入{AgendaText.Date(on, today.Year)}的待办", $"Added to the to-dos of {AgendaText.Date(on, today.Year)}");
+            title = Loc.T("已加入待办", "Added as a to-do");
+            string todoId = todo!.Id;
+            chip = _stripChip = new AgendaDayChip(Look, () => DateOnly.FromDateTime(DateTime.Now), 20, Look.FillSelected, 11.5) { Day = todo.Day, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+            chip.Picked += picked => _app.Agenda.Book.SetTodoDay(todoId, picked);
             day = todo.Day ?? today;
             undo = () => _app.Agenda.Book.RemoveTodo(todo.Id);
         }
-        var (line, words) = StripTitle(title, offer.Open.Times.Count > 1 ? TimesMenuButton(notice, offer) : null);
-        texts.Children.Add(line);
+        var (line, _) = StripTitle(title, offer.Open.Times.Count > 1 ? TimesMenuButton(notice, offer) : null);
+        texts.Children.Add(chip is null ? line : new StackPanel { Orientation = Orientation.Horizontal, Children = { line, chip } });
         TextBlock? detail = null;
         if (second is not null) texts.Children.Add(detail = StripDetail(second));
         string id = item?.Id ?? todo!.Id;
@@ -200,14 +198,8 @@ public partial class MainWindow
         ];
         foreach (var link in links) actions.Children.Add(link);
         actions.Children.Add(StripClose(notice));
-        // Narrow, "已加入" alone, without the tick, and the three words closer together leave room for all three.
-        FitStrip(frame, compact =>
-        {
-            words.Text = compact ? Loc.T("已加入", "Added") : title;
-            detail?.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            check.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            foreach (var link in links) { ((Border)link.Content).Padding = new Thickness(compact ? 4 : 6, 2, compact ? 4 : 6, 2); link.Margin = new Thickness(compact ? 2 : 4, 0, 0, 0); }
-        });
+        // Narrow, the words keep their line and the links go under them, at the right.
+        FitStrip(frame, compact => StackStrip(actions, compact));
         return frame;
     }
 
@@ -273,32 +265,33 @@ public partial class MainWindow
         var moment = time.Moment;
         var habits = AgendaCenter.Habits;
         var end = moment.End ?? (moment.AllDay ? (DateTime?)null : AgendaCalendar.NewEventEnd(moment.Start, habits.AgendaEventMinutes));
-        _app.Agenda.Book.AddEvent(NoticeAgenda.EventTitle(notice, time), moment.Start, end, moment.AllDay, DateTime.Now, source: AgendaSource.From(notice),
-            remind: habits.AgendaRemind(moment.AllDay));
+        // A title too long to take as it is is for the user to confirm: the editor opens with it selected (NoticeAgenda.EventText).
+        var text = NoticeAgenda.EventText(notice, time);
+        if (text.Confirm) { OpenNoticeForm(notice, time, select: true); return; }
+        _app.Agenda.Book.AddEvent(text.Title, moment.Start, end, moment.AllDay, DateTime.Now, text.Body, AgendaSource.From(notice), remind: habits.AgendaRemind(moment.AllDay));
     }
 
     // ----- The event and to-do buttons -----
 
-    // After delete and copy in the button row, for a notice of plain words not added yet: "加入日程" opens the form as an event
+    // After delete and copy in the button row, for a notice of plain words not added yet: "加入日程" opens the editor as an event
     // starting at the next half hour, to set its time; "加入待办" makes it today's to-do at once.
     private Button[] NoticeAddButtons(Notice notice)
     {
-        // Not while the form is open for the notice: its own buttons add it then.
-        if (NoticeFormOpen(notice) || !OfferOf(notice, DateTime.Now).Todo || NoticeAgenda.TodoText(notice) is not { Length: > 0 } text) return [];
+        if (NoticeTodoOffer(notice) is not { } text) return [];
         return
         [
-            RoundGlyphButton(CalendarAddIcon, Loc.T("加入日程", "Add event"), () =>
-            {
-                var now = DateTime.Now;
-                var habits = AgendaCenter.Habits;
-                var start = AgendaCalendar.NewEventStart(DateOnly.FromDateTime(now), now);
-                ShowNoticeForm(notice, null, null, false, text, start, AgendaCalendar.NewEventEnd(start, habits.AgendaEventMinutes), false, DateOnly.FromDateTime(start), true,
-                    AgendaRepeat.None, habits.AgendaRemind(false));
-            }),
-            RoundGlyphButton(ListAddIcon, Loc.T("加入待办", "Add to to-dos"),
-                () => _app.Agenda.Book.AddTodo(text, DateOnly.FromDateTime(DateTime.Today), DateTime.Now, source: AgendaSource.From(notice)))
+            RoundGlyphButton(CalendarAddIcon, Loc.T("加入日程", "Add event"), () => OpenNoticeForm(notice)),
+            RoundGlyphButton(ListAddIcon, Loc.T("加入待办", "Add to to-dos"), () => AddNoticeTodo(notice, text))
         ];
     }
+
+    // The words of the to-do a notice offers to add, the event's being made of the same notice; null when it offers none, and
+    // while the form is open for it: its own buttons add it then.
+    private string? NoticeTodoOffer(Notice notice)
+        => !NoticeFormOpen(notice) && OfferOf(notice, DateTime.Now).Todo && NoticeAgenda.TodoText(notice) is { Length: > 0 } text ? text : null;
+
+    private void AddNoticeTodo(Notice notice, string text)
+        => _app.Agenda.Book.AddTodo(text, DateOnly.FromDateTime(DateTime.Today), DateTime.Now, source: AgendaSource.From(notice));
 
     private Button RoundGlyphButton(string icon, string name, Action click)
     {
@@ -345,6 +338,8 @@ public partial class MainWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         icon.VerticalAlignment = VerticalAlignment.Center; icon.Margin = new Thickness(0, 0, 10, 0);
         grid.Children.Add(icon);
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -382,6 +377,16 @@ public partial class MainWindow
         FontFamily = UI.PanelFont, FontSize = size, LineHeight = height, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = height, FontWeight = weight,
         Foreground = UI.Brush(color), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
     });
+
+    // On a narrow strip its buttons go on a line of their own under the words, at the right, so neither is cut.
+    private static void StackStrip(StackPanel actions, bool narrow)
+    {
+        Grid.SetRow(actions, narrow ? 1 : 0);
+        Grid.SetColumn(actions, narrow ? 0 : 2);
+        Grid.SetColumnSpan(actions, narrow ? 3 : 1);
+        actions.HorizontalAlignment = narrow ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+        actions.Margin = new Thickness(narrow ? 0 : 10, narrow ? 6 : 0, 0, 0);
+    }
 
     // fit(compact) whenever the strip's width crosses CompactStripWidth (the narrowest page, or a panel being made narrower).
     private static void FitStrip(FrameworkElement frame, Action<bool> fit)

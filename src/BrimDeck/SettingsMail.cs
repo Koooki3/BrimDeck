@@ -41,6 +41,7 @@ public sealed partial class SettingsWindow
     private void MailSettings()
     {
         _mailRows.Clear();
+        _noticeSourceRows.Clear();
         var intro = TextLine(Loc.T("连接邮箱后，新邮件显示在通知页和岛上，邮件里的验证码可以直接复制。邮件客户端或网页邮箱已经发出 Windows 通知的，不需要再连接。",
             "Once a mailbox is connected, its new mail shows on the notices page and the island, and a verification code in it can be copied at once. Where a mail app or webmail already sends Windows notifications, no connection is needed."), 12.5, TextSecondary);
         intro.TextWrapping = TextWrapping.Wrap; intro.Margin = new Thickness(0, 0, 0, 24);
@@ -241,6 +242,7 @@ public sealed partial class SettingsWindow
         var provider = MailProviders.Find(account.Provider);
         string address = account.Address, source = MailProviders.SourceName(provider, address);
         var row = MailGrid();
+        _noticeSourceRows[account.AppKey] = row;
         var icon = MailIcon(provider, 32); icon.Margin = new Thickness(0, 0, 12, 0); icon.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(icon);
 

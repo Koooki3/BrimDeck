@@ -59,6 +59,12 @@ internal static class NoticeDingTalkTests
             void FromRestarted(long offset, Span<byte> buffer) => restarted.AsSpan((int)offset, buffer.Length).CopyTo(buffer);
             check("DingTalk: a frame that is no longer the one gone through is not handed on", !index.Read(FromRestarted, new byte[size], 32 + 24));
         }
+        foreach (int pageSize in new[] { 256, 768, 65536, 65552 })
+        {
+            var sample = Build([new byte[pageSize]], pageSize, key);
+            check($"DingTalk: WAL page size {pageSize} is validated before reading frames",
+                DingTalkStore.DecryptLog(sample, key).Length == (pageSize == 65536 ? sample.Length : 32));
+        }
         var torn = (byte[])log.Clone();
         torn[32 + 24 + size + 24 + 10] ^= 0xFF; // a frame DingTalk is still writing
         var cut = DingTalkStore.DecryptLog(torn, key);

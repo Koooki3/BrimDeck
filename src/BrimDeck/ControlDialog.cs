@@ -13,6 +13,7 @@ namespace BrimDeck;
 // neutral surfaces, the accent only on the primary action. DialogResult is true once confirmed.
 internal abstract class ControlDialog : Window
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     protected readonly SettingsPalette Palette;
     protected readonly StackPanel Body = new();
 

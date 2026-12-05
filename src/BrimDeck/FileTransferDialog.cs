@@ -14,6 +14,7 @@ namespace BrimDeck;
 // the width, side by side, and appear only when the next step is the user's. Icons come from Windows' own icon font.
 internal abstract class FileTransferDialog : Window
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     internal enum Badge { None, Done, Failed }
 
     protected const string PhoneGlyph = "", LaptopGlyph = "", DesktopGlyph = "", QrGlyph = "",

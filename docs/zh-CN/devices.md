@@ -11,6 +11,7 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 | 蓝牙 | Windows 自己读取的电量，与“Windows 设置 › 蓝牙和其他设备”中显示的一致；蓝牙低功耗设备另外读取其电池服务 | 只列出已连接的设备 |
 | 手机 | 优先读取 Phone Link 在本机保存的“开始”面板卡片（电量与充电状态）；卡片 30 分钟内直接采信，30 分钟至 2 小时之间需 Phone Link 仍在运行，超过 2 小时或卡片报告手机已断开时，回退到蓝牙 | 只读该卡片，不通过 Phone Link 联网；只在手机报告了电量时列出 |
 | AirPods、Beats | 耳机出盒或开盖时发出的蓝牙广播 | 分别显示左右耳与充电盒 |
+| Apple 妙控板、妙控鼠标、妙控键盘 | 设备自己的电量报告，经蓝牙或数据线连接时都读取 | 适用于可充电的型号（含 USB-C 版）；尚未在实物上验证 |
 | 2.4G 接收器或数据线 | 各品牌设备自己的协议 | 见下方品牌表 |
 | 游戏手柄 | Windows 的游戏控制器接口，以及部分品牌自己的协议 | 见下方品牌表 |
 
@@ -24,9 +25,9 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 
 | 品牌 | 范围 |
 | --- | --- |
-| 罗技、迈从（MCHOSE）、ATK、Endgame Gear、VAXEE、雷柏（Rapoo）、Keychron、Finalmouse、狼蛛（AULA，含 X5、X6、X7、X9、L5、L9、V3、V5、V9、M9 Pro、SC800、SC880、SC900 V2、GT 系列） | 整个品牌 |
+| 罗技、迈从（MCHOSE）、ATK、Endgame Gear、VAXEE、雷柏（Rapoo）、Keychron、Finalmouse、LAMZU、西伯利亚（XIBERIA / CROCIRIS，含 X7、X7 Pro Max、X7 Ultra Max、X7S Ultra Max、Z7、M7、EX02、EX）、狼蛛（AULA，含 X5、X6、X7、X9、L5、L9、V3、V5、V9、M9 Pro、SC800、SC880、SC900 V2、GT 系列） | 整个品牌 |
 | 雷蛇、华硕 ROG、赛睿（SteelSeries）、海盗船（Corsair）、HyperX | 已知的无线型号 |
-| VXE、VGN、Pulsar、LAMZU、G-Wolves、WLmouse、Ninjutso、LINGBAO、NZXT、HECATE、达尔优（Dareu）、英菲克（Inphic）、黑爵（AJAZZ）、Attack Shark、多彩（DELUX）、Glorious、Darmoshark、前行者（EWEADN）、雷神 ML903、玄派 玄熊猫 P1、Scyrox、Cougar、红龙（Redragon）、Hitscan、iRocks、Vancer、Incott、Ryunix、京东京造 JZM5、RIDLAG、摩豹（Motospeed）X6、重力星球（GravaStar，含 Mercury 系列与 S1 Pro、R1）、IQUNIX Q101 | 已知型号 |
+| VXE、VGN、Pulsar、G-Wolves、WLmouse、Ninjutso、LINGBAO、NZXT、HECATE、达尔优（Dareu）、英菲克（Inphic）、黑爵（AJAZZ）、Attack Shark、多彩（DELUX）、Glorious、Darmoshark、前行者（EWEADN）、雷神 ML903、玄派 玄熊猫 P1、Scyrox、Cougar、红龙（Redragon）、Hitscan、iRocks、Vancer、Incott、Ryunix、京东京造 JZM5、RIDLAG、摩豹（Motospeed）X6、重力星球（GravaStar，含 Mercury 系列与 S1 Pro、R1）、IQUNIX Q101 | 已知型号 |
 
 **键盘**
 
@@ -34,7 +35,7 @@ BrimDeck 只读取电量：不配对、不断开，也不改动任何设备与 W
 | --- | --- |
 | 罗技（经接收器或数据线连接） | 整个品牌 |
 | 雷蛇、华硕 ROG | 已知的无线型号 |
-| 迈从（含 K87S、G87 V2、K99 V3、G75 V2、G98 V3、K87 V3）、狼蛛（含 F87、F87 Pro、F87 Pro V2、F99、F99 Pro、F75、F75 HE、F75 V2、F108 Pro、HERO 系列、MINI 60/68 HE 系列、NOVA 系列、Neos75）、凌豹 K98、珂芝（含 K75、I75、I98、Z75）、VGN（含 V108、V98 Pro V3、V87 V2、N75 V2 的有线与 2.4G，V98Pro V4、V87Pro V2、V108Pro，以及 N87、Neon75）、VXE V87pro、重力星球（含 Mercury K98 Pro、K1 系列、V75 Ultra）、WOBKEY（Rainy75 V2、Rainy98）、ATK（含 Z87 Pro、S87、S99、TV88、TV99、TV108、V100、A87 Pro、A98 Pro、A87 Ultra、YOGO 75）、CHERRY PIXIU75 与 MX 2.0S WL Pro、海盗船（K65 PLUS、K57）、Alienware Pro、URX Core75、Lofree Flow Lite84、MonsGeek、Akko、Epomaker（含部分 TH 系列、G84 PRO 与 HE80）、黑爵 AK870、CAROTMAS Mars68、GANSS、前行者 X87、Teevolution、RK R98Pro V2、雷柏（V700DIY-98、V700DIY-87、V700DIY-75，V700DIY-98 与 V700DIY-75 的长续航版，A83 Air，VT68），以及与 MonsGeek 采用同一平台的其他品牌接收器、与重力星球 K1 采用同一方案的其他品牌键盘、与狼蛛 HERO 采用同一方案的其他品牌有线键盘 | 已知型号 |
+| 迈从（含 K87S、G87 V2、K99 V3、G75 V2、G98 V3、K87 V3）、狼蛛（含 F87、F87 Pro、F87 Pro V2、F99、F99 Pro、F75、F75 HE、F75 V2、F108 Pro、HERO 系列、MINI 60/68 HE 系列、NOVA 系列、Neos75）、凌豹 K98、珂芝（含 K75、I75、I98、Z75）、VGN（含 V108、V98 Pro V3、V87 V2、N75 V2 的有线与 2.4G，V98Pro V4、V87Pro V2、V108Pro，以及 N87、Neon75）、VXE V87pro、重力星球（含 Mercury K98 Pro、K1 系列、V75 Ultra）、WOBKEY（Rainy75 V2、Rainy98）、ATK（含 Z87 Pro、S87、S99、TV88、TV99、TV108、V100、A87 Pro、A98 Pro、A87 Ultra、YOGO 75）、CHERRY PIXIU75 与 MX 2.0S WL Pro、海盗船（K65 PLUS、K57）、Alienware Pro、URX Core75、Lofree Flow Lite84、MonsGeek、Akko、Epomaker（含部分 TH 系列、G84 PRO 与 HE80）、黑爵 AK870、腹灵（FL·ESPORTS，含 MK870、MK870 Pro、MK750、MK980、CMK75、GP75、Geo65/75、FL750、FL980 V3、OG98R/104R、NX87/NX98 Pro、Q75、TX87/108、Air87/108 等容圆 2.4G 方案型号）、NuPhy（WH80 等采用 NuPhyIO G-COME 协议的无线型号；其他型号支持蓝牙模式）、CAROTMAS Mars68、GANSS、前行者 X87、Teevolution、RK R98Pro V2、雷柏（V700DIY-98、V700DIY-87、V700DIY-75，V700DIY-98 与 V700DIY-75 的长续航版，A83 Air，VT68），以及与 MonsGeek 采用同一平台的其他品牌接收器、与重力星球 K1 采用同一方案的其他品牌键盘、与狼蛛 HERO 采用同一方案的其他品牌有线键盘 | 已知型号 |
 
 **耳机**
 

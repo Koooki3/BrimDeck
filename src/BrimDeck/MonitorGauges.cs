@@ -1024,7 +1024,7 @@ internal sealed class StorageBlock : FrameworkElement
             drawing.DrawRoundedRectangle(UI.Brush(Look.Track), null, new Rect(x, r.Y, Math.Max(0, width), r.Height), radius, radius);
             var eased = index < _space.Length && _space[index] is { } shares && k < shares.Length ? shares[k].At(now) : _free ? 1 - parts[k].Used : parts[k].Used;
             double space = Math.Clamp(eased, 0, 1) * width;
-            if (space > .5) drawing.DrawRoundedRectangle(UI.Brush(_colors.Level(ReadingLevels.OfShare(parts[k].Used), _colors.Storage)), null, new Rect(x, r.Y, Math.Max(r.Height, space), r.Height), radius, radius);
+            if (space > .5) drawing.DrawRoundedRectangle(UI.Brush(_colors.Level(ReadingLevels.OfShare(parts[k].Used), _colors.Storage)), null, new Rect(x, r.Y, Math.Min(width, Math.Max(r.Height, space)), r.Height), radius, radius);
             x += width + gap;
         }
     }

@@ -3,6 +3,11 @@ using BrimDeck.Core;
 // 天气缓存：TTL 命中与过期、手动刷新的绕过层、同键并发只发一次、失败退回过期副本，以及历史用的 Cached 作用域。
 static class WeatherCacheTests
 {
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
     private sealed class HourlySource : IWeatherSource
     {
         public WeatherSourceInfo Info { get; } = new("test-hourly", "Test", [WeatherDomain.Hourly]);
@@ -32,30 +37,34 @@ static class WeatherCacheTests
         try
         {
             // TTL 内第二次读取直接命中，不再调用 fetch。
+            var now = new DateTimeOffset(2026, 1, 31, 23, 59, 59, TimeSpan.Zero);
+            var clock = new FixedClock(now);
+            Task<WeatherSnapshot> FetchWeather(City city, string sourceId) =>
+                WeatherAggregator.FetchAsync(city, new(), sourceId, CancellationToken.None, null, clock);
             var previousSource = WeatherSources.All[0];
             var source = new HourlySource();
             try
             {
                 WeatherSources.All[0] = source;
                 var city = new City("Wuhan", 30.5, 114.3, "station") { TimeZoneId = "UTC" };
-                var start = DateTime.UtcNow;
+                var start = now.UtcDateTime;
                 source.Hours = Enumerable.Range(0, 48).Select(i => new HourPoint
                 {
                     Time = start.AddHours(i).ToString("yyyy-MM-ddTHH:00", System.Globalization.CultureInfo.InvariantCulture),
                     Temperature = i
                 }).ToList();
-                var firstForecast = await WeatherAggregator.FetchAsync(city, new(), source.Info.Id, CancellationToken.None);
+                var firstForecast = await FetchWeather(city, source.Info.Id);
                 var moved = city with { Latitude = 30.50001 };
                 var saved = WeatherHourHistory.Read(WeatherHourHistory.Key(moved, source.Info.Id));
                 check("Hourly history persists all 48 forecast points, and the snapshot keeps the 48 hours the source gives",
                     firstForecast.Hours.Length == 48 && saved.Count == 48);
                 source.Hours = source.Hours.Skip(1).ToList();
-                var refreshed = await WeatherAggregator.FetchAsync(moved, new(), source.Info.Id, CancellationToken.None);
+                var refreshed = await FetchWeather(moved, source.Info.Id);
                 check("Relocating the same district recovers the missing first hour from disk",
                     refreshed.Hours[0].Temperature == firstForecast.Hours[0].Temperature && refreshed.Hours[0].Temperature.HasValue);
                 var laterNight = start.Date.AddDays(2).AddHours(21);
                 source.Hours = [new HourPoint { Time = laterNight.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture), Code = 61 }];
-                var extended = await WeatherAggregator.FetchAsync(city, new(), source.Info.Id, CancellationToken.None);
+                var extended = await FetchWeather(city, source.Info.Id);
                 check("Daily night code can come from a forecast beyond the 24 visible hours",
                     extended.Days.Single(day => day.Date == WeatherClock.DateKey(laterNight)).NightCode == 61);
             }
@@ -67,18 +76,18 @@ static class WeatherCacheTests
             {
                 WeatherSources.All[0] = sameSource;
                 var city = new City("Hangzhou", 30.3, 120.2, "station-now") { TimeZoneId = "UTC" };
-                var hourStart = DateTime.UtcNow.Date.AddHours(DateTime.UtcNow.Hour);
+                var hourStart = now.UtcDateTime.Date.AddHours(now.Hour);
                 string Key(DateTime time) => time.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture);
                 sameSource.Hours = Enumerable.Range(1, 48).Select(i => new HourPoint { Time = Key(hourStart.AddHours(i)), Temperature = i, Code = 1 }).ToList();
-                sameSource.Current = new CurrentPart { ObservedAt = DateTimeOffset.UtcNow, Temperature = 21, Code = 3 };
-                var snapshot = await WeatherAggregator.FetchAsync(city, new(), sameSource.Info.Id, CancellationToken.None);
+                sameSource.Current = new CurrentPart { ObservedAt = now, Temperature = 21, Code = 3 };
+                var snapshot = await FetchWeather(city, sameSource.Info.Id);
                 check("Current hour without a forecast takes the same source's current conditions",
                     snapshot.Hours[0].Time == Key(hourStart) && snapshot.Hours[0].Code == 3 && snapshot.Hours[0].Temperature == 21);
 
                 var historyKey = WeatherHourHistory.Key(city, sameSource.Info.Id);
                 var past = hourStart.AddHours(-5);
                 WeatherHourHistory.Record(historyKey, [new HourPoint { Time = Key(past), Temperature = 9, Code = 2 }], Key(past));
-                await WeatherAggregator.FetchAsync(city, new(), sameSource.Info.Id, CancellationToken.None);
+                await FetchWeather(city, sameSource.Info.Id);
                 var kept = WeatherHourHistory.Read(historyKey);
                 check("Hour history keeps a forecast hour after it has passed, although the source's forecast reaches 48 hours ahead",
                     kept.TryGetValue(Key(past), out var pastHour) && pastHour.Code == 2);
@@ -95,9 +104,9 @@ static class WeatherCacheTests
                 check("An observed hour fills an hour the history does not have",
                     WeatherHourHistory.Read(historyKey).TryGetValue(Key(gap), out var gapHour) && gapHour.Code == 7);
 
-                sameSource.Current = new CurrentPart { ObservedAt = DateTimeOffset.UtcNow.AddHours(-3), Temperature = 5, Code = 9 };
+                sameSource.Current = new CurrentPart { ObservedAt = now.AddHours(-3), Temperature = 5, Code = 9 };
                 var otherCity = city with { Name = "Ningbo", LocationId = "station-stale" };
-                var oldReading = await WeatherAggregator.FetchAsync(otherCity, new(), sameSource.Info.Id, CancellationToken.None);
+                var oldReading = await FetchWeather(otherCity, sameSource.Info.Id);
                 check("Current conditions older than an hour do not fill the current hour", !oldReading.Hours[0].HasData());
             }
             finally { WeatherSources.All[0] = previousSource; }

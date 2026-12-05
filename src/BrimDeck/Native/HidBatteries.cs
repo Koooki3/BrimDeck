@@ -12,7 +12,8 @@ namespace BrimDeck.Native;
 // keyboards and headsets (the ROG Omni receiver's paired devices too), SteelSeries mice, Rapoo's first generation, SteelSeries,
 // HyperX and MCHOSE headsets, Corsair's receivers (CorsairReader), the receivers that send their battery unasked (Attack Shark,
 // DELUX, Inphic ZHEN, Rapoo, AULA G9, the Steam Controller puck, JBL Quantum 910, PULSE 3D, Cloud Flight 2: only listened to,
-// PushEvents), PlayStation controllers, and any device that carries the standard HID battery usages. The protocols themselves
+// PushEvents), PlayStation controllers, Apple's Magic Trackpad, Magic Mouse and Magic Keyboard (on Bluetooth and their cable),
+// and any device that carries the standard HID battery usages. The protocols themselves
 // are in Core (DeviceProtocols.cs); this sends them. Every request only reads: nothing is set on any device (a Logitech
 // receiver's wireless notices aside, HidppEvents).
 // One worker thread at below normal priority does the I/O, so a slow device never holds the panel, while the page or the
@@ -448,6 +449,13 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                 continue;
             }
             if (!ask) continue;
+            // Apple's Magic devices: their battery input report fetched on the one collection that declares it, once a device.
+            if (AppleMagic.Find(info.Vendor, info.Product) is { } apple)
+            {
+                if (AppleMagic.Collection(info.Vendor, info.Product, info.InputIds, info.InputLength) && !answered.Contains(info.Group))
+                    Try(() => ReadApple(apple, info, claimed, answered));
+                continue;
+            }
             if (Headsets.Find(info.Vendor, info.Product) is { } headset)
             {
                 if (Headsets.Reads(headset, info.Interface, info.UsagePage, info.Usage)) Try(() => ReadHeadset(headset, info, claimed, infos));
@@ -663,10 +671,11 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         : KeyOwner(key);
 
     // Whether a reader here speaks to a vendor and product over Bluetooth (from the path, before it is opened): PlayStation
-    // controllers, the headsets and Razer's models. Logitech's Bluetooth collections carry HID++ on a page the receiver reader
+    // controllers, the headsets, Razer's models and Apple's Magic devices. Logitech's Bluetooth collections carry HID++ on a page the receiver reader
     // does not use, and the 2.4 GHz brands are read on their dongles only, so neither is opened over the air.
     internal static bool Spoken((int Vendor, int Product) ids) => ids.Vendor == PlayStation.Vendor
-        || ids.Vendor == Razer.Vendor && Razer.Find(ids.Product) is not null || Headsets.Find(ids.Vendor, ids.Product) is not null;
+        || ids.Vendor == Razer.Vendor && Razer.Find(ids.Product) is not null || Headsets.Find(ids.Vendor, ids.Product) is not null
+        || AppleMagic.Find(ids.Vendor, ids.Product) is not null;
 
     // A stable key for a device on a collection: its vendor and product, and its serial where it has one, else its Bluetooth
     // address where the path carries one (LE). Not the path, which names the USB port: a receiver moved to another port is the same
@@ -899,6 +908,37 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         return [new DeviceBattery(Key("ps", info), NameOf(info, "PlayStation Controller"), DeviceKind.Controller, DeviceSource.Sony, null)
             { Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) }];
     }
+
+    // ----- Apple's Magic Trackpad, Magic Mouse and Magic Keyboard (AppleMagic) -----
+
+    // Input report 0x90 fetched (HidD_GetInputReport's request, a GET_REPORT: it only reads), on the collection opened without
+    // access, as Windows keeps a mouse's or keyboard's to itself. A request that times out (a device asleep on Bluetooth)
+    // leaves the collection alone for AppleQuietMs; a device that gave no reading is left to the Bluetooth listing, which shows
+    // it without a level. Over Bluetooth the entry carries the device's address, so it is the one Bluetooth lists.
+    private IEnumerable<DeviceBattery> ReadApple(AppleMagic.Model model, HidInfo info, HashSet<string> claimed, HashSet<string> answered)
+    {
+        claimed.Add(info.Path);
+        long now = Environment.TickCount64;
+        if (_slow.TryGetValue(info.Path, out var until) && now < until) return [];
+        byte[]? report;
+        using (var device = new HidDevice(info, readWrite: false))
+        {
+            try { report = device.GetInput(AppleMagic.BatteryReport, Math.Max(info.InputLength, 3), timeoutMs: 800); }
+            catch (TimeoutException) { _slow[info.Path] = now + AppleQuietMs; return []; }
+        }
+        if (report is null || AppleMagic.Battery(report) is not { } battery) return [];
+        answered.Add(info.Group);
+        string? address = AddressOf(info);
+        if (address is null && info.Bluetooth)
+        {
+            if (!_parentAddresses.TryGetValue(info.Path, out address)) _parentAddresses[info.Path] = address = Hid.ParentAddress(info.Path);
+        }
+        return [new DeviceBattery(Key("apple", info), NameOf(info, model.Name), model.Kind, DeviceSource.Hid, battery.Percent)
+            { Charging = battery.Charging, Hardware = Devices.Hardware(info.Vendor, info.Product), Address = address }];
+    }
+    private const long AppleQuietMs = 2 * 60_000;
+    // The worker's own: each classic Bluetooth collection's address, from the device tree (Hid.ParentAddress).
+    private readonly Dictionary<string, string?> _parentAddresses = new(StringComparer.OrdinalIgnoreCase);
 
     // ----- The 2.4 GHz brands -----
 
@@ -1480,17 +1520,24 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     }
 
     // The 0x83 exchange (Dongles.F83): the request set once, the reply got back until it comes (HaloBattery's 34 ms, then up to
-    // fifteen reads 50 ms apart; WLmouse's web driver waits 100 ms and re-sends on 0xA2). A collection that refuses the request is not the one.
+    // fifteen reads 50 ms apart; WLmouse's web driver waits 100 ms and re-sends on 0xA2; LAMZU's Aurora web driver waits 100 ms
+    // and re-sends up to 5 times on any non-0xA1 reply). A collection that refuses the request is not the one.
     private static IEnumerable<DeviceBattery> F83(HidInfo info, HashSet<string> claimed)
     {
         if (Dongles.F83Find(info.Vendor, info.Product) is not { } model) return [];
-        using var device = new HidDevice(info);
+        bool wlmouse = Dongles.IsWlmouseF83(model), lamzu = Dongles.IsLamzuF83(model);
+        HidDevice Open()
+        {
+            if (wlmouse) return new HidDevice(info);
+            try { return new HidDevice(info); }
+            catch (System.ComponentModel.Win32Exception) { return new HidDevice(info, readWrite: false); }
+        }
+        using var device = Open();
         var request = Dongles.F83Request(model);
-        bool wlmouse = Dongles.IsWlmouseF83(model);
         BatteryRead? read = null;
         if (device.SetFeature(request))
         {
-            Thread.Sleep(wlmouse ? 100 : 34);
+            Thread.Sleep(wlmouse || lamzu ? 100 : 34);
             int resends = 0;
             for (int attempt = 0; attempt < 15 && read is null; attempt++)
             {
@@ -1502,6 +1549,12 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                 {
                     device.SetFeature(request);
                     Thread.Sleep(80);
+                    resends++;
+                }
+                else if (read is null && lamzu && resends < 5 && reply.Length > 1 && reply[0] != 0xA1 && reply[1] != 0xA1)
+                {
+                    device.SetFeature(request);
+                    Thread.Sleep(60);
                     resends++;
                 }
             }
@@ -1524,8 +1577,13 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     }
 
     private static IEnumerable<DeviceBattery> Nordic(HidInfo info, HashSet<string> claimed)
-        => Dongles.NinjutsoLegacy(info.Product, info.ProductName, info.Usage, info.FeatureLength, info.FeatureSizes) ? NinjutsoLegacy(info, claimed)
-        : Feature(info, claimed, "nordic", "Ninjutso Sora V2", Dongles.NordicRequest(32), 90, Dongles.NordicBattery);
+    {
+        if (Dongles.NinjutsoLegacy(info.Product, info.ProductName, info.Usage, info.FeatureLength, info.FeatureSizes)) return NinjutsoLegacy(info, claimed);
+        bool cable = Dongles.IsNordicCable(info.Product);
+        bool sprime = Dongles.IsSprime(info.Product);
+        return Feature(info, claimed, sprime ? "sprime" : "nordic", sprime ? "Sprime PM1" : "Ninjutso Sora V2",
+            Dongles.NordicRequest(32), 90, reply => Dongles.NordicBattery(reply, cable));
+    }
     // The Sora V2's legacy settings read (Dongles.NinjutsoLegacy): the profile from report 5, asked a second time only when a
     // well-formed reply names none, then that profile's settings from report 4. A failed request is not repeated.
     private static IEnumerable<DeviceBattery> NinjutsoLegacy(HidInfo info, HashSet<string> claimed)

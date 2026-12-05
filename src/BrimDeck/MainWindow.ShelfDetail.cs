@@ -198,7 +198,7 @@ public partial class MainWindow
                 System.Windows.Threading.DispatcherPriority.Input);
             return;
         }
-        if (IsActive && PasteInput.IsOther(_app.Shelf.TypingTarget)) PasteInput.Activate(_app.Shelf.TypingTarget);
+        if (IsActive && PasteInput.IsOther(_app.Shelf.TypingTarget)) { PlannerTrace.Note("keyboard given back", stack: true); PasteInput.Activate(_app.Shelf.TypingTarget); }
     }
     private void RefocusTyping()
     {
@@ -651,7 +651,8 @@ public partial class MainWindow
     // The menu's frame keeps 12 DIP around it for its shadow (ShelfResources.xaml); the offsets take that back.
     // 从按钮下方弹出时，偏移量按按钮的坐标计算，WPF 换算到屏幕时已经乘上面板的缩放；
     // 跟随鼠标弹出时，WPF 只按屏幕 DPI 换算偏移量，所以只在这种情况下乘 _scale。
-    private void OpenMenu(ContextMenu menu, FrameworkElement target, bool atPointer = false)
+    // alignRight: the menu's right edge under the button's (a button at the panel's right edge).
+    private void OpenMenu(ContextMenu menu, FrameworkElement target, bool atPointer = false, bool alignRight = false)
     {
         CloseMenu();
         _shelfMenu = menu;
@@ -660,6 +661,18 @@ public partial class MainWindow
         double scale = atPointer ? _scale : 1;
         menu.HorizontalOffset = -12 * scale;
         menu.VerticalOffset = (atPointer ? -12 : 4 - 12) * scale;
+        if (alignRight && !atPointer)
+        {
+            // The sizes come in screen units: k turns the button's DIP into them, the panel's scale and the display's together,
+            // which the menu's frame (scaled as the panel) takes too.
+            menu.Placement = PlacementMode.Custom;
+            menu.HorizontalOffset = menu.VerticalOffset = 0;
+            menu.CustomPopupPlacementCallback = (popup, button, _) =>
+            {
+                double k = target.ActualWidth > 0 ? button.Width / target.ActualWidth : 1;
+                return [new CustomPopupPlacement(new Point(button.Width - popup.Width + 12 * k, button.Height + (4 - 12) * k), PopupPrimaryAxis.Horizontal)];
+            };
+        }
         UI.Scale(menu, _scale);
         // The panel does not take the foreground, so a press in another app goes to that app and the menu never learns of it:
         // the menu would stay open, and hold the panel open with it. A press outside this app's windows closes it.

@@ -41,6 +41,7 @@ public partial class MainWindow
         // was typed.
         PreviewMouseLeftButtonDown += (_, e) =>
         {
+            PlannerTrace.Note($"press on {e.OriginalSource?.GetType().Name}, clicks {e.ClickCount}");
             if (PanelKeys.Holding) return;
             if (CurrentPage == DeckPage.Agenda) _agenda?.PressedAt(e.OriginalSource);
             else if (CurrentPage == DeckPage.Notices) NoticeFormPressedAt(e.OriginalSource);
@@ -49,7 +50,8 @@ public partial class MainWindow
         // release comes here wherever it happens; a press on nothing that holds it ends when the pointer leaves the panel.
         PreviewMouseLeftButtonUp += (_, _) => _agenda?.Released();
         MouseLeave += (_, _) => { if (Mouse.Captured is null) _agenda?.Released(); };
-        Deactivated += (_, _) => _agenda?.Flush();
+        Deactivated += (_, _) => { PlannerTrace.Note("panel deactivated"); _agenda?.Flush(); };
+        Activated += (_, _) => PlannerTrace.Note("panel activated");
         Closed += (_, _) =>
         {
             agenda.Changed -= AgendaChanged; agenda.RevealRequested -= AgendaRevealRequested;
@@ -146,7 +148,7 @@ public partial class MainWindow
 
     // The page holds the panel open while a month of it is open, and while the user types in it.
     // The notices page's form for adding to the planner holds it the same way (NoticeFormHolds).
-    private bool AgendaHolds => _agenda is { } page && page.Holds(IsActive) || NoticeFormHolds;
+    private bool AgendaHolds => _agenda is { } page && page.Holds(IsActive) || NoticeFormHolds || _stripChip?.Popup.IsOpen == true;
 
     // Esc on the planner page: a month, the form, a to-do's words and the typing go first (PlannerPage.Escape).
     private bool AgendaEscape() => _expanded && (CurrentPage == DeckPage.Agenda && _agenda?.Escape() == true || CurrentPage == DeckPage.Notices && NoticeFormEscape());
@@ -154,6 +156,8 @@ public partial class MainWindow
     // The page is left for another, or the panel closes.
     private void LeaveAgenda() => _agenda?.Flush();
     private void AgendaPanelClosed() { _agenda?.Closed(); CloseNoticeForm(); }
+    // The panel opens: the planner page, if shown, puts back what the closing took away (PlannerPage.Opening).
+    private void AgendaPanelOpening() { if (CurrentPage == DeckPage.Agenda) _agenda?.Opening(); }
 
     private void ReleaseAgenda()
     {

@@ -71,7 +71,7 @@ static class AgendaReminderTests
         check("Reminders: a change that sets no reminder removes it", none.Remind is null && none.RemindAt is null);
         check("Reminders: a reminder after a timed event's start is refused", book.AddEvent("会", T("2026-11-23 10:00"), null, false, Now, remind: -30)!.Remind is null);
         var todo = book.AddTodo("给小周回电话", D("2026-11-22"), Now)!;
-        var made = book.TodoToEvent(todo.Id, T("2026-11-22 19:00"), null, false, remind: 10)!;
+        var made = book.TodoToEvent(todo.Id, null, T("2026-11-22 19:00"), null, false, remind: 10)!;
         check("Reminders: a to-do given a time takes the form's reminder", made.Remind == 10);
         check("Reminders: an event taken back to a to-do loses its reminder", book.EventToTodo(made.Id, D("2026-11-22")) is not null && book.FindEvent(made.Id) is null);
 

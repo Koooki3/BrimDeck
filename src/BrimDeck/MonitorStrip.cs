@@ -85,16 +85,10 @@ internal sealed class MonitorStrip : FrameworkElement
         // Switched off, "显示数值" leaves the boxes alone.
         bool driveRates = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Speed), driveShares = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Usage);
         if (drives.FiguresInLine) _inline |= CompactMonitorItems.Storage;
-        var groups = new List<(int? Drive, List<string> Letters)>();
-        foreach (var letter in admission?.Letters(drives) ?? CompactSources.Of(drives))
-        {
-            int? drive = admission?.DriveOf(letter);
-            if (groups.Count > 0 && drive is not null && groups[^1].Drive == drive) groups[^1].Letters.Add(letter);
-            else groups.Add((drive, [letter]));
-        }
-        _driveGroups = [.. groups.Select(group => new DriveGroup([.. group.Letters],
-            driveRates && group.Letters.Any(letter => shows(CompactMonitorItems.Storage, letter + StripAdmission.Rates)),
-            !driveShares ? 0 : _gauge == DriveGauge.Space ? group.Letters.Count : 1))];
+        var groups = admission?.LetterGroups(drives) ?? CompactSources.Of(drives).Select(letter => new[] { letter });
+        _driveGroups = [.. groups.Select(letters => new DriveGroup(letters,
+            driveRates && letters.Any(letter => shows(CompactMonitorItems.Storage, letter + StripAdmission.Rates)),
+            !driveShares ? 0 : _gauge == DriveGauge.Space ? letters.Length : 1))];
         if (_driveGroups.Length == 0) unavailable |= CompactMonitorItems.Storage;
         var frames = readings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Frames) ?? new CompactReading { Item = CompactMonitorItems.Frames };
         _framesIcon = CompactFrames.Shows(frames, CompactFrames.Icon);

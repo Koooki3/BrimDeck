@@ -211,8 +211,10 @@ public sealed partial class SettingsWindow
                 try { ready = await PlaceFinder.Shared.ResolveAsync(place, stop); }
                 catch (OperationCanceledException) { return; }
                 finally { if (!stop.IsCancellationRequested) Searching(false); }
+                if (stop.IsCancellationRequested) return;
                 if (ready is null) { Message(Loc.T("暂时无法添加这个地点", "This place cannot be added for now")); return; }
             }
+            if (!Addable(ready) || state.Cities.Count >= DeckSettings.MaxWeatherCities) return;
             state.Cities.Add(ready.ToCity());
             if (_addCitySelects) state.Selected = state.Cities.Count - 1;
             _app.QueueSave();

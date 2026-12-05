@@ -22,7 +22,7 @@ internal static class NoticeLines
         => titleWidth + Gap + countWidth + Gap + toolsWidth <= width;
 }
 
-// The list's header: the title with its count and, at the right, the tools (pause, all / unread). On one line while they fit; when
+// The list's header: the title with its count and, at the right, the tools (unread, all read, more). On one line while they fit; when
 // they do not, the tools stay beside the title and the count, which carries the pause time, wraps under them instead of being cut.
 // Children in order: title, count, tools.
 internal sealed class NoticeHead : Panel
@@ -36,29 +36,35 @@ internal sealed class NoticeHead : Panel
         title.Measure(open); count.Measure(open); tools.Measure(open);
         double width = double.IsInfinity(available.Width) ? title.DesiredSize.Width + NoticeLines.Gap + count.DesiredSize.Width + NoticeLines.Gap + tools.DesiredSize.Width : available.Width;
         _stacked = !NoticeLines.HeadFits(width, title.DesiredSize.Width, count.DesiredSize.Width, tools.DesiredSize.Width);
-        if (!_stacked) return new Size(width, NoticeLines.HeadLine);
+        double line = Line(tools);
+        if (!_stacked) return new Size(width, line);
         // The title gives way to the tools; the count has the whole width and at most two lines.
         title.Measure(new Size(Math.Max(0, width - tools.DesiredSize.Width - NoticeLines.Gap), NoticeLines.HeadLine));
         count.Measure(new Size(width, NoticeLines.CountLine * NoticeLines.CountLines));
-        return new Size(width, NoticeLines.HeadLine + NoticeLines.HeadGap + count.DesiredSize.Height);
+        return new Size(width, line + NoticeLines.HeadGap + count.DesiredSize.Height);
     }
 
     protected override Size ArrangeOverride(Size final)
     {
         var (title, count, tools) = (Children[0], Children[1], Children[2]);
         double toolsX = Math.Max(0, final.Width - tools.DesiredSize.Width);
-        tools.Arrange(new Rect(toolsX, 0, tools.DesiredSize.Width, NoticeLines.HeadLine));
+        double line = Line(tools), top = (line - NoticeLines.HeadLine) / 2;
+        tools.Arrange(new Rect(toolsX, 0, tools.DesiredSize.Width, line));
         if (!_stacked)
         {
-            title.Arrange(new Rect(0, 0, title.DesiredSize.Width, NoticeLines.HeadLine));
+            title.Arrange(new Rect(0, top, title.DesiredSize.Width, NoticeLines.HeadLine));
             // The count sits a hair low, on the title's baseline as it did beside it.
-            count.Arrange(new Rect(title.DesiredSize.Width + NoticeLines.Gap, 1, count.DesiredSize.Width, NoticeLines.HeadLine - 1));
+            count.Arrange(new Rect(title.DesiredSize.Width + NoticeLines.Gap, top + 1, count.DesiredSize.Width, NoticeLines.HeadLine - 1));
             return final;
         }
-        title.Arrange(new Rect(0, 0, Math.Min(title.DesiredSize.Width, Math.Max(0, toolsX - NoticeLines.Gap)), NoticeLines.HeadLine));
-        count.Arrange(new Rect(0, NoticeLines.HeadLine + NoticeLines.HeadGap, final.Width, count.DesiredSize.Height));
+        title.Arrange(new Rect(0, top, Math.Min(title.DesiredSize.Width, Math.Max(0, toolsX - NoticeLines.Gap)), NoticeLines.HeadLine));
+        count.Arrange(new Rect(0, line + NoticeLines.HeadGap, final.Width, count.DesiredSize.Height));
         return final;
     }
+
+    // The first line is as tall as the tools, at least HeadLine: the unread button, whose words are centred by their ink, can be one
+    // device pixel taller (InkCentredText.FitHeight), and a shorter line cut it, which moved its words off its middle.
+    private static double Line(UIElement tools) => Math.Max(NoticeLines.HeadLine, tools.DesiredSize.Height);
 }
 
 // A few pieces side by side on one line, whose last piece is left out whole when the line is too narrow for it, rather than cut:

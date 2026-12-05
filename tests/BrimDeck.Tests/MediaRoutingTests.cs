@@ -94,6 +94,52 @@ internal static class MediaRoutingTests
             (measured!.Latest - measured.Earliest) <= TimeSpan.FromSeconds(0.28) && Math.Abs((estimate.Position(at124.AddSeconds(7)) - TimeSpan.FromSeconds(131)).TotalSeconds) < 0.15);
         check("A report outside the span is a seek and starts a new one",
             MediaRouting.FromWholeSeconds(measured, Report(known, 10, day.AddSeconds(39))).Start is { } seek && seek.Latest - seek.Earliest == TimeSpan.FromSeconds(1));
+        // A report just outside a narrowed span (within WholeSecondJitter) widens it instead of starting a new one.
+        var tight = new MediaRouting.WholeSecondStart(known, day.AddSeconds(32.490), day.AddSeconds(32.510));
+        var (earlyJitterTrack, earlyJitterSpan) = MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(162.450)));
+        var (lateJitterTrack, lateJitterSpan) = MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(163.550)));
+        check("Small whole-second timestamp jitter does not reset the narrowed window or jump by half a second",
+            earlyJitterSpan is not null && earlyJitterSpan.Latest - earlyJitterSpan.Earliest <= TimeSpan.FromMilliseconds(100)
+            && Math.Abs((earlyJitterTrack.Position(day.AddSeconds(162.500)) - TimeSpan.FromSeconds(130.020)).TotalMilliseconds) < 20
+            && lateJitterSpan is not null && lateJitterSpan.Latest - lateJitterSpan.Earliest <= TimeSpan.FromMilliseconds(100)
+            && Math.Abs((lateJitterTrack.Position(day.AddSeconds(163.550)) - TimeSpan.FromSeconds(131.030)).TotalMilliseconds) < 20);
+        check("A report further outside the span than the allowance still starts a new one",
+            MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(162.330))).Start is { } beyond && beyond.Latest - beyond.Earliest == TimeSpan.FromSeconds(1)
+            && MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(163.670))).Start is { } after && after.Latest - after.Earliest == TimeSpan.FromSeconds(1));
+
+        // The captured process: one that sounds, then an active one, then the process the player's sound is known to come from.
+        MediaRouting.AudioSessionCandidate[] bothActive = [new(100, "AppleMusic", true), new(200, "AMPLibraryAgent", true)];
+        check("The process the player's sound comes from is captured among active sessions",
+            MediaRouting.PickAudioSession(bothActive, "AMPLibraryAgent") == 200
+            && MediaRouting.PickAudioSession([new(100, "AppleMusic", false), new(200, "AMPLibraryAgent", false), new(300, "Other", true)], "AMPLibraryAgent") == 300
+            && MediaRouting.PickAudioSession([new(100, "AppleMusic", false), new(200, "AMPLibraryAgent", false)], "AMPLibraryAgent") == 200
+            && MediaRouting.PickAudioSession([], "AMPLibraryAgent") is null);
+        check("A session that sounds is captured before the known process, and a NaN peak is not sound",
+            MediaRouting.PickAudioSession([new(200, "AMPLibraryAgent", true), new(100, "AppleMusic", true, 0.3f)], "AMPLibraryAgent") == 100
+            && MediaRouting.PickAudioSession([new(200, "AMPLibraryAgent", true), new(100, "AppleMusic", true, float.NaN)], "AMPLibraryAgent") == 200);
+
+        HashSet<uint> none = [], gave200 = [200];
+        static bool Is(MediaRouting.SilentCaptureDecision d, MediaRouting.AudioCaptureAction action, uint? pid = null, bool unreadable = false) =>
+            d.Action == action && d.ProcessId == pid && d.Unreadable == unreadable;
+        // The captured process 200 is active and preferred but silent; 100 sounds: the capture moves to 100, not back to 200.
+        check("A silent capture moves to the process that sounds, even when the silent one is preferred",
+            Is(MediaRouting.EvaluateSilentCapture([new(200, "AMPLibraryAgent", true), new(100, "AppleMusic", true, 0.3f)], 200, none, "AMPLibraryAgent"),
+                MediaRouting.AudioCaptureAction.Switch, 100));
+        check("A silent capture stays while nothing sounds (paused, or between songs)",
+            Is(MediaRouting.EvaluateSilentCapture([new(200, "AMPLibraryAgent", true), new(100, "AppleMusic", true, float.NaN)], 200, none, "AMPLibraryAgent"),
+                MediaRouting.AudioCaptureAction.Keep));
+        check("A capture that hears nothing while its own session sounds is unreadable, and the session peaks drive the bars",
+            Is(MediaRouting.EvaluateSilentCapture([new(200, "AMPLibraryAgent", true, 0.3f), new(100, "AppleMusic", true)], 200, none, "AMPLibraryAgent"),
+                MediaRouting.AudioCaptureAction.FallbackToPeak, unreadable: true)
+            && Is(MediaRouting.EvaluateSilentCapture([new(100, "AppleMusic", true, 0.3f), new(200, "AMPLibraryAgent", true, 0.3f)], 100, gave200, "AMPLibraryAgent"),
+                MediaRouting.AudioCaptureAction.FallbackToPeak, unreadable: true));
+        // Without a capture (the session peaks drive the bars): a session found sounding later, or listed again, is captured;
+        // one found unreadable before is not tried again.
+        check("Without a capture, a process that sounds is captured unless it was found unreadable",
+            Is(MediaRouting.EvaluateSilentCapture([new(100, "AppleMusic", true), new(300, "AMPLibraryAgent", true, 0.3f)], null, none, "AMPLibraryAgent"),
+                MediaRouting.AudioCaptureAction.Switch, 300)
+            && Is(MediaRouting.EvaluateSilentCapture([new(200, "AMPLibraryAgent", true, 0.3f)], null, gave200, "AMPLibraryAgent"),
+                MediaRouting.AudioCaptureAction.Keep));
         check("A paused, different, untimed or fractional report is taken as reported",
             MediaRouting.FromWholeSeconds(measured, known with { State = MediaState.Paused }) is ({ } stopped, null) && stopped == known with { State = MediaState.Paused }
             && MediaRouting.FromWholeSeconds(measured, Report(known with { Title = "Other" }, 130, day.AddSeconds(39))).Start!.Latest - day.AddSeconds(39 - 130) == TimeSpan.Zero

@@ -209,6 +209,16 @@ static class StripAdmissionTests
             && admission.Shows(Storage_, "E:" + StripAdmission.Rates) && !admission.Shows(Storage_, "G:" + StripAdmission.Rates));
         check("Drive rates: the drive's activity for any of its letters", CompactSources.Activity("D:", Busy(true)) is { Busy: .3 } && CompactSources.Activity("G:", Busy(true)) is null
             && CompactSources.Gauge("D:", Busy(true), DriveGauge.Activity) is { Share: .3 });
+        var volumes = Busy(true).Storage.SelectMany(drive => drive.Volumes).ToDictionary(volume => volume.Letter);
+        var interleaved = Busy(true) with { Storage = [new(0, "SSD", [volumes["C:"], volumes["E:"]]), new(1, "HDD", [volumes["D:"]]), new(-1, "", [volumes["G:"]])] };
+        admission.Update(interleaved, readings, found);
+        check("Drive groups follow the first letter even when other disks have intervening letters",
+            admission.LetterGroups(drives).Select(group => string.Join(",", group)).SequenceEqual(["C:,E:", "D:", "G:"]));
+        var spanning = Busy(true) with { Storage = [new(-1, "", [volumes["C:"], volumes["G:"]]), new(0, "SSD", [volumes["D:"]]) { Activity = new(.3, 2_000_000, 1_000_000) }] };
+        admission.Update(spanning, readings, found);
+        check("A letter that loses its disk identity leaves the other disk's rates and group intact",
+            admission.DriveOf("C:") is null && admission.Shows(Storage_, "D:" + StripAdmission.Rates)
+            && admission.LetterGroups(drives).Select(group => string.Join(",", group)).SequenceEqual(["C:", "D:", "G:"]));
         drives.Gauge = DriveGauge.Activity;
         var busy = new StripAdmission();
         busy.Update(Busy(false), readings, found);

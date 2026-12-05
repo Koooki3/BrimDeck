@@ -55,6 +55,23 @@ internal static class DrawnAutomationTests
         host.Rows = [];
         DrawnPeer.Refresh(host);
         check("A list that empties lists nothing after a refresh", list.GetChildren().Count == 0);
+
+        // A window is named by its title, as WPF's own window peer names it from the window handle.
+        var window = new Window { Title = "BrimDeck name test", Width = 80, Height = 60, Left = -20000, Top = -20000,
+            WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            var titled = new TitledWindowPeer(window);
+            check("A window not shown yet has no name, as with WPF's own peer", titled.GetName() == "" && new WindowAutomationPeer(window).GetName() == "");
+            window.Show();
+            var own = new WindowAutomationPeer(window);
+            check("A shown window is named by its title, as with WPF's own peer", titled.GetName() == "BrimDeck name test" && own.GetName() == titled.GetName());
+            window.Title = "renamed";
+            check("A renamed window is read by its new title", titled.GetName() == "renamed" && own.GetName() == "renamed");
+            AutomationProperties.SetName(window, "set name");
+            check("A name set on the window comes before its title, as with WPF's own peer", titled.GetName() == "set name" && own.GetName() == "set name");
+        }
+        finally { window.Close(); }
     }
 
     private static bool Refreshes(UIElement element) { DrawnPeer.Refresh(element); return UIElementAutomationPeer.FromElement(element) is null; }

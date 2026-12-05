@@ -51,6 +51,17 @@ internal static class ShelfTests
         check("Shelf links: the host and the rest are split, www dropped",
             Shelf.SplitLink("https://www.example.com/a/b?c=1") == ("example.com", "/a/b?c=1") && Shelf.SplitLink("https://example.com/") == ("example.com", ""));
         check("Shelf rows: the first line with text and how many follow", Shelf.FirstLine("\n  first\nsecond\n\nthird\n") == ("first", 3) && Shelf.FirstLine("one") == ("one", 0));
+        // A row or block is given the start of a long text only: more than its lines could show in the narrowest letters, so that
+        // it is still cut with "…"; a short text, or one with no room known, is given whole.
+        string longText = new('字', 10_000);
+        string shown = Shelf.Shown(longText, 150, 12.5, 4);
+        check("Shelf rows: a long text is cut to what its lines can show", shown.Length < 600 && longText.StartsWith(shown, StringComparison.Ordinal));
+        check("Shelf rows: the cut text overruns the lines in the narrowest letters", shown.Length * 12.5 * .15 > 150 * 4 + 150);
+        check("Shelf rows: one line is given less than four", Shelf.Shown(longText, 150, 12.5).Length < shown.Length);
+        check("Shelf rows: a short text and a text with no room are given whole",
+            Shelf.Shown("short", 150, 12.5, 4) == "short" && Shelf.Shown(longText, 0, 12.5) == longText && Shelf.Shown(longText, double.PositiveInfinity, 12.5) == longText);
+        string emoji = string.Concat(Enumerable.Repeat("😀", 5_000));
+        check("Shelf rows: a long text is not cut inside an emoji", !char.IsHighSurrogate(Shelf.Shown(emoji, 150, 12.5)[^1]));
 
         // The same text copied again moves up and keeps its categories; pictures are always new entries.
         var data = new ShelfData();

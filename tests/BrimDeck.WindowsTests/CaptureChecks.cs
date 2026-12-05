@@ -49,7 +49,10 @@ internal static class CaptureChecks
             check("a hidden window cannot stand in for the foreground", host.ForegroundForRules(IntPtr.Zero) == IntPtr.Zero);
             host.ForegroundForRules(first);
             interacting = false;
-            check("outside the capturable open panel normal detection resumes", host.ForegroundForRules(panel) == panel);
+            // The panel took the foreground to be typed in: the window before it is still the user's (issue 326).
+            check("the panel in front keeps the previous window outside an interaction too", host.ForegroundForRules(panel) == first);
+            check("outside the capturable open panel an empty reading lets the window go", host.ForegroundForRules(IntPtr.Zero) == IntPtr.Zero);
+            check("with no window kept the panel in front reads as itself", host.ForegroundForRules(panel) == panel);
             interacting = true;
             check("a later interaction cannot reuse the discarded window", host.ForegroundForRules(IntPtr.Zero) == IntPtr.Zero);
         }

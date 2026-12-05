@@ -105,6 +105,20 @@ internal static class AuditCoreTests
         check("core-L2: the count limit keeps a reminder still to come", hub.Notices.Count == 3 && hub.Notices.Contains(later) && hub.Find(later.Id) == later);
         hub.ClearDone(T0.AddHours(1));
         check("core-L2: the scheduled clearing keeps it too", hub.Notices.SequenceEqual([later]));
+
+        // The notices page's clearing: a reminder to come and a notice whose sender waits for an answer stay; the rest go at once,
+        // with one save.
+        hub.MaxCount = 10;
+        var asked = hub.Receive(Cli("agent", "a1", "批准运行命令？") with { Awaited = true }, T0.AddHours(1)).Notice!;
+        var plain = hub.Receive(Cli("make", "m1", "构建完成"), T0.AddHours(1)).Notice!;
+        var other = hub.Receive(Cli("make", "m2", "测试通过"), T0.AddHours(1)).Notice!;
+        int saves = 0;
+        hub.Persist += _ => saves++;
+        var gone = hub.Notices.Where(n => !NoticeHub.KeptByClearing(n, T0.AddHours(1))).Select(n => n.Id).ToList();
+        check("Clearing the page keeps a reminder to come and a notice still waited on", gone.Count == 2 && gone.Contains(plain.Id) && gone.Contains(other.Id));
+        check("Deleting several notices at once deletes them with one save", hub.Delete([.. gone, "no-such-id"]) == 2 && saves == 1
+            && hub.Notices.Count == 2 && hub.Find(plain.Id) is null && hub.Find(asked.Id) == asked);
+        check("Deleting none saves nothing", hub.Delete(["no-such-id"]) == 0 && saves == 1);
         hub.Clear();
         check("Clearing by hand empties the list, and the index with it", hub.Notices.Count == 0 && hub.Find(later.Id) is null);
     }

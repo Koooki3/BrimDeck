@@ -46,6 +46,7 @@ namespace BrimDeck;
 // takes to run a frame, drawn or not: it evaluates every frame on this thread, whatever the graphics card does afterwards.
 internal sealed partial class IslandNotice : Window
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     private static readonly Color LineFlash = Color.FromRgb(0xF5, 0xF5, 0xF7), GlowColor = Color.FromRgb(0xF0, 0xF3, 0xF8);
     // The backlight's own color (white), as the settings show it for level 3.
     internal static Color DefaultLight => GlowColor;
@@ -361,11 +362,12 @@ internal sealed partial class IslandNotice : Window
     private void RestHover()
     {
         // With the panel set to open on a click (ClickToExpand), resting on the notice does not open it either; nor, with
-        // NoticeHoverStays, resting on a notice that shows its buttons. An agent's approval or question still opens the panel,
-        // where it is answered.
+        // NoticeHoverStays, resting on a notice that shows its buttons. An agent's approval or question shows its buttons
+        // however the panel opens; resting on it opens the panel only after a delay long enough to reach them.
         if (_item is null || _leaving || _arrivedUnderPointer || Settings.ClickToExpand) return;
-        if (_item.Kind == AttentionKind.Notice && AgentAsk(Notice) is null && NoticeActions.HoverStays(Settings.NoticeHoverStays, Form, _part is not null)) return;
-        _hoverOpen.Interval = TimeSpan.FromMilliseconds(Math.Max(1, Settings.OpenDelay));
+        if (_item.Kind == AttentionKind.Notice && NoticeActions.HoverStays(Settings.NoticeHoverStays, Form, _part is not null)) return;
+        bool ask = _item.Kind == AttentionKind.Notice && AgentAsk(Notice) is not null && _buttons.Children.Count > 0;
+        _hoverOpen.Interval = TimeSpan.FromMilliseconds(Math.Max(1, NoticeActions.HoverDelay(Settings.OpenDelay, ask)));
         _hoverOpen.Start();
     }
 
@@ -1217,32 +1219,63 @@ internal sealed partial class IslandNotice : Window
     }
 
     // The notice's buttons at the right of the island, when the island shows any (NoticeActions.OnIsland: the panel opens on a click,
-    // or on hover after a delay long enough to reach a button): its sender's, copying a verification code, opening the source
-    // application, as many of the first two as leave the words their room (NoticeActions.Fit). Returns the width they take with
-    // the gap before them. A click on a button does what it says; anywhere else on the notice opens the notices page as before.
+    // or on hover after a delay long enough to reach a button, or a coding agent waits): its sender's, copying a verification
+    // code, opening the source application, as many of the first two as leave the words their room (NoticeActions.Fit). An
+    // agent's approval shows "允许" and "拒绝"; its question the options of a single question when they all fit, else a button
+    // that opens the notices page. Returns the width they take with the gap before them. A click on a button does what it says;
+    // anywhere else on the notice opens the notices page as before.
     private double BuildButtons(double scale, double inset, double available)
     {
-        if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice || !NoticeActions.OnIsland(Settings.ClickToExpand, Settings.OpenDelay, Form, _part is not null, Settings.NoticeHoverStays)) return 0;
-        bool hasCode = NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null;
-        var picked = NoticeActions.Pick(Center.Buttons(notice), hasCode, Center.CanOpen(notice));
+        if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice) return 0;
+        bool ask = AgentAsk(notice) is not null;
+        if (!NoticeActions.OnIsland(Settings.ClickToExpand, Settings.OpenDelay, Form, _part is not null, Settings.NoticeHoverStays, ask)) return 0;
+        var picked = !ask ? NoticeActions.Pick(Center.Buttons(notice), NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null, Center.CanOpen(notice))
+            : notice.Questions.Count > 0 ? NoticeActions.ForQuestions(notice.Questions) : NoticeActions.ForApproval(Center.Buttons(notice));
         if (picked.Count == 0) return 0;
         double height = Math.Round(Math.Min(22 * scale, Math.Max(12, _island.Height - 8 * scale))), gap = Math.Round(6 * scale), side = Math.Round(9 * scale);
         // A label is cut so that one button always leaves the words their room, on a narrow island too.
         double labelRoom = Math.Clamp(available - NoticeActions.WordsRoom * scale - 2 * side - gap, 28 * scale, NoticeActions.LabelRoom * scale);
-        var faces = new List<Border>();
-        foreach (var button in picked)
+        // An option whose label would end in an ellipsis (Face): it could not be told from the others.
+        bool cut = false;
+        var faces = picked.Select(Face).ToList();
+        int shown = NoticeActions.Fit([.. faces.Select(face => face.DesiredSize.Width)], gap, available, NoticeActions.WordsRoom * scale);
+        // A question's options show all or none, and whole: with some left out or cut, the button that opens the notices page
+        // takes their place.
+        if (picked[0].Kind == NoticeActions.ButtonKind.Choice && (shown < faces.Count || cut))
+        {
+            faces = [Face(NoticeActions.AnswerOnPage)];
+            shown = NoticeActions.Fit([faces[0].DesiredSize.Width], gap, available, NoticeActions.WordsRoom * scale);
+        }
+        if (shown == 0) return 0;
+        double total = faces.Take(shown).Sum(face => face.DesiredSize.Width) + gap * (shown - 1);
+        // From the right edge of the content's room, the first button leftmost.
+        double x = inset + available - total;
+        foreach (var face in faces.Take(shown))
+        {
+            Canvas.SetLeft(face, x); Canvas.SetTop(face, CompactLine.Top(_island.Height, height, _dpi));
+            _buttons.Children.Add(face);
+            x += face.DesiredSize.Width + gap;
+        }
+        return total + gap;
+
+        Border Face(NoticeActions.Button button)
         {
             var label = new TextBlock
             {
-                Text = button.Label, FontFamily = UI.PanelFont, FontSize = 11.5 * scale, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+                // One line: the application's style for TextBlock wraps, which put a long label in two lines over the button's edges.
+                Text = button.Label, FontFamily = UI.PanelFont, FontSize = 11.5 * scale, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
                 MaxWidth = labelRoom, Foreground = button.Primary ? Freeze(new SolidColorBrush(Color.FromRgb(_look.Surface.R, _look.Surface.G, _look.Surface.B))) : UI.Brush(_look.Primary)
             };
             // Where the whole label has no room, its shorter form says it rather than an ellipsis.
-            if (button.Short is { } brief)
+            if (button.Short is { } brief || button.Kind == NoticeActions.ButtonKind.Choice)
             {
                 label.MaxWidth = double.PositiveInfinity;
                 label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                if (label.DesiredSize.Width > labelRoom) label.Text = brief;
+                if (label.DesiredSize.Width > labelRoom)
+                {
+                    if (button.Short is { } shorter) label.Text = shorter;
+                    else cut = true;
+                }
                 label.MaxWidth = labelRoom;
             }
             // The label is centred in the button by its ink as drawn (CompactLine.Centre), as the words beside it are on the island.
@@ -1269,20 +1302,8 @@ internal sealed partial class IslandNotice : Window
             face.MouseLeftButtonDown += (_, e) => e.Handled = true;
             face.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (_item is not null && !_leaving) Press(notice, button); };
             face.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            faces.Add(face);
+            return face;
         }
-        int shown = NoticeActions.Fit([.. faces.Select(face => face.DesiredSize.Width)], gap, available, NoticeActions.WordsRoom * scale);
-        if (shown == 0) return 0;
-        double total = faces.Take(shown).Sum(face => face.DesiredSize.Width) + gap * (shown - 1);
-        // From the right edge of the content's room, the first button leftmost.
-        double x = inset + available - total;
-        foreach (var face in faces.Take(shown))
-        {
-            Canvas.SetLeft(face, x); Canvas.SetTop(face, CompactLine.Top(_island.Height, height, _dpi));
-            _buttons.Children.Add(face);
-            x += face.DesiredSize.Width + gap;
-        }
-        return total + gap;
     }
 
     // What a button of the island does. One that could not do it (the clipboard was held, nothing opened) leaves the notice as it is.
@@ -1304,6 +1325,13 @@ internal sealed partial class IslandNotice : Window
                 case NoticeActions.ButtonKind.CopyCode:
                     // Only this click puts the code on the clipboard, as the notices page's button does.
                     if (NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is { } code && NoticeCodeClipboard.Copy(code.CopyText)) { Center.Hub.MarkViewed(notice.Id); Center.Withdraw(notice.Id); }
+                    break;
+                // An option of a coding agent's question answers it, as "提交" on the notices page does with that option picked.
+                case NoticeActions.ButtonKind.Choice when button.Answer is { } answer:
+                    Center.Answer(notice, [answer]);
+                    break;
+                case NoticeActions.ButtonKind.Page:
+                    OpenPage(byKey: false, acted: true);
                     break;
                 case NoticeActions.ButtonKind.OpenApp:
                     bool opened = await Center.OpenAsync(notice);

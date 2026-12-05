@@ -200,7 +200,7 @@ internal sealed class AgendaCenter : IDisposable
         MoveLeftTodos();
     }
 
-    // With AgendaLeftTodos.Move, once a day: the unfinished to-dos of earlier days without a due day become today's.
+    // With AgendaLeftTodos.Move, once a day: the unfinished to-dos of earlier days become today's.
     private void MoveLeftTodos()
     {
         if (_disposed || !_loaded || Habits.AgendaLeftTodos != AgendaLeftTodos.Move) return;

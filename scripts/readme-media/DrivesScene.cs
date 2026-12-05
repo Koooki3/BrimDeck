@@ -81,6 +81,8 @@ internal sealed partial class Renderer
             await Settle(); Feed(); await Settle(); Feed();
             await Save("drives-page-" + name, 2);
         }
+        bool cards = _settings.ExpandedCustomCards;
+        _settings.ExpandedCustomCards = false;
         foreach (bool heat in new[] { true, false })
         {
             _settings.MonitorTemperatures = heat;
@@ -94,7 +96,6 @@ internal sealed partial class Renderer
         await Page("unread-760", 760, 330, unread);
 
         // Grid tiles a quarter and half the page wide.
-        bool cards = _settings.ExpandedCustomCards;
         var tiles = _settings.ExpandedGridTiles;
         _settings.ExpandedCustomCards = true;
         _settings.ExpandedGridTiles = [new(ExpandedItem.Cpu, null, 0, 0, 2, 1), new(ExpandedItem.Memory, null, 2, 0, 2, 1),

@@ -111,27 +111,78 @@ static class BrandsKeyboardTests
     private static void Rongyuan(Action<string, bool> check)
     {
         var config = Shape(0x3151, 0x5026, 0xFFFF, 2, 2, input: 0, output: 0, feature: 65, featureIds: [0x00]);
-        var named = new (int Vendor, int Product, string Brand, string Way, string Model)[]
+        var named = new (int Vendor, int Product, string Brand, string[] Ways, string Model)[]
         {
-            (0x3151, 0x5026, "MonsGeek", "monsgeek.status", "MonsGeek FUN60 Pro"), (0x3151, 0x5038, "MonsGeek", "monsgeek.status", "MonsGeek M2 V5 HE"),
-            (0x3151, 0x4011, "AJAZZ", "ajazz.status", "AJAZZ AK870"), (0x391D, 0x2A05, "VGN", "vgn.status", "VGN Neon75 Air"),
-            (0x3151, 0x502B, "CAROTMAS", "carotmas.status", "CAROTMAS Mars68"),
+            (0x3151, 0x5026, "MonsGeek", ["monsgeek.status"], "MonsGeek FUN60 Pro"),
+            (0x3151, 0x5038, "MonsGeek", ["monsgeek.status"], "MonsGeek M2 V5 HE"),
+            (0x3151, 0x4011, "AJAZZ", ["ajazz.status", "ajazz.status-bare"], "AJAZZ AK870"),
+            (0x38A9, 0x0002, "FL·ESPORTS", ["flesports.status", "flesports.status-sum"], "FL·ESPORTS 2.4G receiver"),
+            (0x391D, 0x2A05, "VGN", ["vgn.status"], "VGN Neon75 Air"),
+            (0x3151, 0x502B, "CAROTMAS", ["carotmas.status"], "CAROTMAS Mars68"),
         };
         check("Rongyuan: each listed receiver's configuration collection takes its brand's status read",
             named.All(each => BrandFamilies.Find(config with { Vendor = each.Vendor, Product = each.Product }) is { } found
-                && found.Family.Brand == each.Brand && Names(found).SequenceEqual([each.Way])
+                && found.Family.Brand == each.Brand && Names(found).SequenceEqual(each.Ways)
                 && found.Family.DisplayName(config with { Vendor = each.Vendor, Product = each.Product }) == each.Model));
-        check("Rongyuan: not LINGBAO's 3151:402D, the cables (502F, 5030), another 3151 product, nor the receiver's other collections",
-            BrandFamilies.Find(config with { Product = 0x402D }) is null && BrandFamilies.Find(config with { Product = 0x502F }) is null
+        check("Rongyuan: not LINGBAO's 3151:402D, the cables (4015, 502F, 5030), another 3151 product, nor the receiver's other collections",
+            BrandFamilies.Find(config with { Product = 0x402D }) is null && BrandFamilies.Find(config with { Product = 0x4015 }) is null
+            && BrandFamilies.Find(config with { Product = 0x502F }) is null
             && BrandFamilies.Find(config with { Product = 0x5030 }) is null && BrandFamilies.Find(config with { Product = 0x4012 }) is null
             && BrandFamilies.Find(config with { Usage = 1 }) is null && BrandFamilies.Find(config with { FeatureLength = 64 }) is null);
         var bare = RongyuanStatus.Request(false);
         var summed = RongyuanStatus.Request(true);
-        check("Rongyuan: MonsGeek's bare F7, and F7 with Rongyuan's checksum (00 F7 00 00 00 00 00 00 08)",
+        check("Rongyuan: MonsGeek's bare F7, F7 with Rongyuan's checksum (00 F7 00 00 00 00 00 00 08), and 3151:4011 bare fallback",
             bare.Length == 65 && bare[1] == 0xF7 && bare.Where((b, i) => i != 1).All(b => b == 0)
             && summed.Length == 65 && summed.Take(9).SequenceEqual(Hex("00 F7 00 00 00 00 00 00 08")) && summed.Skip(9).All(b => b == 0)
             && BrandFamilies.Find(config) is { } monsgeek && monsgeek.Ways[0].Request.SequenceEqual(bare)
-            && BrandFamilies.Find(config with { Product = 0x4011 }) is { } ajazz && ajazz.Ways[0].Request.SequenceEqual(summed));
+            && BrandFamilies.Find(config with { Product = 0x4011 }) is { } ajazz
+            && ajazz.Ways[0].Request.SequenceEqual(summed) && ajazz.Ways[1].Request.SequenceEqual(bare)
+            && ajazz.Ways[1].Parse(Padded(65, "00 00 4C 00 00 01 01 01")) == new BatteryRead(76)
+            && ajazz.Ways[1].Parse(Padded(65, "00 00 4C 00 01 01 01 01")) == new BatteryRead(null, Asleep: true)
+            && ajazz.Ways[1].Parse(bare) is null
+            && ajazz.Family.DisplayName(config with { Product = 0x4011, Name = "FL-ESPORTS MK870 2.4G" }) is null
+            && ajazz.Family.DisplayName(config with { Product = 0x4011, Name = "   " }) == "AJAZZ AK870");
+        var flDongle = config with { Vendor = RongyuanStatus.FlEsportsVendor, Product = RongyuanStatus.FlEsportsReceiver };
+        check("Rongyuan FL·ESPORTS: 38A9:0002 takes bare F7 then checksummed F7 and preserves product string; wired 38A9 and 05AC:024F are excluded",
+            BrandFamilies.Find(flDongle) is { } fl && fl.Family.Brand == "FL·ESPORTS" && fl.Family.Prefix == "flesports"
+            && fl.Family.Kind(flDongle) == DeviceKind.Keyboard && Names(fl).SequenceEqual(["flesports.status", "flesports.status-sum"])
+            && fl.Ways[0].Request.SequenceEqual(bare) && fl.Ways[1].Request.SequenceEqual(summed)
+            && !fl.Ways[0].Undeclared && !fl.Ways[1].Undeclared
+            && fl.Ways[1].Parse(Padded(65, "00 00 4C 00 00 01 01 01")) == new BatteryRead(76)
+            && fl.Family.DisplayName(flDongle) == "FL·ESPORTS 2.4G receiver"
+            && fl.Family.DisplayName(flDongle with { Name = "FL-ESPORTS NX98PRO 2.4G" }) is null
+            && new[] { 0x0000, 0x0006, 0x0015, 0x0017, 0x0019, 0x0021, 0x0023, 0x0024, 0x0025, 0x0026, 0x9005 }
+                .All(pid => BrandFamilies.Find(flDongle with { Product = pid }) is null)
+            && BrandFamilies.Find(config with { Vendor = 0x05AC, Product = 0x024F }) is null
+            && BrandFamilies.Find(config with { Vendor = 0x3151, Product = 0x5031 }) is null);
+        var addedDongles = new (int Vendor, int Product)[]
+        {
+            (0x046A, 0x012F), (0x145F, 0x03B5), (0x145F, 0x03B6), (0x14A5, 0xC045), (0x3151, 0x5072),
+            (0x374A, 0xA355), (0x374A, 0xA364), (0x38EE, 0x0039), (0x391D, 0x1A34), (0x391D, 0x2017),
+            (0x39AB, 0x7000), (0x39AB, 0x7003), (0x39AB, 0x7004), (0x39AB, 0x7005), (0x39AB, 0x7006),
+            (0x39AB, 0x7007), (0x39AB, 0x7008), (0x39AB, 0x7009), (0x39AB, 0x9019),
+        };
+        check("Rongyuan: all 19 verified FL·ESPORTS / Rongyuan V2-V5 2.4G receivers take bare then checksummed F7 on 0xFFFF / 2 alone",
+            addedDongles.All(pair => BrandFamilies.Find(config with { Vendor = pair.Vendor, Product = pair.Product }) is { } found
+                && found.Family.Brand == "Rongyuan receiver" && Names(found).SequenceEqual(["rongyuan.status", "rongyuan.status-sum"])
+                && found.Ways[0].Request.SequenceEqual(bare) && found.Ways[1].Request.SequenceEqual(summed)
+                && !found.Ways[0].Undeclared && !found.Ways[1].Undeclared
+                && found.Family.DisplayName(config with { Vendor = pair.Vendor, Product = pair.Product, Name = "2.4G Wireless Receiver" }) is null
+                && BrandFamilies.Find(config with { Vendor = pair.Vendor, Product = pair.Product, UsagePage = 0xFF00 }) is null
+                && BrandFamilies.Find(config with { Vendor = pair.Vendor, Product = pair.Product, Usage = 1 }) is null));
+        check("Rongyuan: Shared gen2 receivers (MK870 PRO 4017, X820 Ultra 5006, 39AB:9019, mouse 5020) expose status-sum; 5007 stays report05 and VgnRyMs stays single-way",
+            new (int Vendor, int Product)[] { (0x3151, 0x4017), (0x3151, 0x5006), (0x39AB, 0x9019) }.All(pair =>
+                BrandFamilies.Find(config with { Vendor = pair.Vendor, Product = pair.Product }) is { } found
+                && Names(found).SequenceEqual(["rongyuan.status", "rongyuan.status-sum"])
+                && found.Ways[0].Request.SequenceEqual(bare) && found.Ways[1].Request.SequenceEqual(summed))
+            && BrandFamilies.Find(config with { Vendor = 0x3151, Product = 0x5020 }) is { } mouseRx
+            && Names(mouseRx).SequenceEqual(["rongyuan.status", "rongyuan.status-sum"])
+            && mouseRx.Ways[1].Parse(Padded(65, "00 00 70 37 01 00 01 03")) == new BatteryRead(55)
+            && mouseRx.Ways[1].Parse(Padded(65, "00 00 70 00 00 00 01 01")) is null
+            && BrandFamilies.Find(config with { Vendor = 0x3151, Product = 0x5007, FeatureIds = new HashSet<byte> { 0x00, 0x05 } }) is { } r05
+            && Names(r05).SequenceEqual(["rongyuan.report05"])
+            && BrandFamilies.Find(config with { Vendor = 0x391D, Product = 0x1A04, Interface = 1 }) is { } ryms
+            && Names(ryms).SequenceEqual(["vgn.status"]));
         check("Rongyuan: the measured statuses (AK870 41 %, Neon75 Air 82 %, Mars68 72 %), a keyboard away is asleep",
             RongyuanStatus.Battery(Padded(65, "00 00 29 00 00 01 01 01 60")) == new BatteryRead(41)
             && RongyuanStatus.Battery(Padded(65, "00 00 52 00 00 01 01 01")) == new BatteryRead(82)

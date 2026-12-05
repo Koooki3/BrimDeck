@@ -15,6 +15,7 @@ namespace BrimDeck;
 
 public sealed partial class SettingsWindow : Window, IKeepsAppFonts
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     private SettingsPalette _palette = new(false);
     private string Surface => _palette.Surface;
     private string Sidebar => _palette.Sidebar;

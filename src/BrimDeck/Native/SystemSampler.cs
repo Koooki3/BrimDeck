@@ -64,6 +64,9 @@ internal sealed class SystemSampler : IDisposable
     // The whole machine's power and the machine's battery (PowerProvider, BatteryProvider), made on the sampling thread.
     private PowerProvider? _power;
     private BatteryProvider? _battery;
+    // How many processor packages (sockets) the machine has: the sensor service reads one package's registers, so with more than one
+    // its processor power is one package's, not the processor's (PowerProvider.Sample).
+    private readonly int _packages = ProcessorPackages.Count;
     // The performance counters join their queries after the first snapshot (CpuProvider.Attach): the first one added takes half a second of
     // CPU, so the first readings are made without them, the processor's from the kernel's times.
     private readonly Queue<double> _powerHistory = new(HistoryLength);
@@ -426,9 +429,12 @@ internal sealed class SystemSampler : IDisposable
         // Asked on every tick, so the zones' counters leave the query once temperatures are no longer wanted or a better source gives them.
         if (_zones!.Sample(temperatures && !_processorHeat && counters, now) is { } zone) cpu = cpu.Map(sample => sample with { Temperature = zone.Celsius, TemperatureZone = zone.Zone });
         // The processor's own sensors through the sensor service where enhanced sensors are set up, else a hardware monitor the user
-        // runs; either stands in front of the zones. A hardware monitor is asked only for what the service did not give.
-        var report = _sensors!.Read(temperatures || _powerWanted, now) is { Status: SensorStatus.Ok } ok ? ok : null;
-        var bridge = temperatures && report?.Package is null || _powerWanted && report?.PackageWatts is null ? _bridges.Read(now) : default;
+        // runs; either stands in front of the zones. A hardware monitor is asked only for what the service did not give. With more than
+        // one package the service's power is one package's (PowerProvider.Sample), so there it is read for temperatures alone: a machine
+        // that shows only the power does not start it.
+        bool servicePower = _powerWanted && _packages <= 1;
+        var report = _sensors!.Read(temperatures || servicePower, now) is { Status: SensorStatus.Ok } ok ? ok : null;
+        var bridge = temperatures && report?.Package is null || servicePower && report?.PackageWatts is null ? _bridges.Read(now) : default;
         if (temperatures && report?.Package is { } package)
             cpu = cpu.Map(sample => sample with
             {
@@ -465,7 +471,7 @@ internal sealed class SystemSampler : IDisposable
                 if (powerWanted && counters)
                 {
                     power = _power!.Sample(meter, true, now, adapters, BatteryModel.Discharge(batteryInputs, batterySample), _battery.Present,
-                        report?.PackageWatts, report?.MemoryWatts, bridge.Watts);
+                        report?.PackageWatts, report?.MemoryWatts, bridge.Watts, packages: _packages);
                     if (power.TryGet(out var drawn))
                     {
                         if (_powerHistory.Count == HistoryLength) _powerHistory.Dequeue();

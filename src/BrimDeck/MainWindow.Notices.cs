@@ -528,8 +528,15 @@ public partial class MainWindow
             });
         }
         finally { _noticeSyncing = false; }
+        HoldNoticeSaid();
+    }
+
+    // What the page says in place of the count (a sync's or a clearing's result) stays for NoticeSyncSaidFor, then the count returns.
+    private void HoldNoticeSaid()
+    {
         _noticeSyncTimer ??= new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal, Dispatcher) { Interval = NoticeSyncSaidFor };
         _noticeSyncTimer.Tick -= NoticeSyncSaidEnded; _noticeSyncTimer.Tick += NoticeSyncSaidEnded;
+        _noticeSyncTimer.Stop();
         _noticeSyncTimer.Start();
     }
 
@@ -653,6 +660,7 @@ public partial class MainWindow
         else RetimeFocus(now);
         UpdateLiveLines(now);
         WatchPageLive();
+        _refreshAllRead?.Invoke();
         return true;
     }
 
@@ -904,9 +912,14 @@ public partial class MainWindow
         NoticesContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(452, GridUnitType.Star), MinWidth = FocusMinimum });
         NoticesContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(308, GridUnitType.Star), MinWidth = ListMinimum });
         var left = FocusColumn(focus, center, now);
+        // The planner's editor on a focus column too narrow for it takes the list's place as well (MainWindow.NoticeForm.cs); the
+        // list stays built, hidden, so its rows and scroll are there again when the editor closes.
+        bool covered = NoticeFormOpen(focus) && FocusColumnWidth() < EditorColumn;
+        if (covered) { Grid.SetColumnSpan(left, 2); Panel.SetZIndex(left, 5); }
         NoticesContent.Children.Add(left);
         var right = ListColumn(center, focus, now, refocus, offset > 0, holdHeight);
         Grid.SetColumn(right, 1);
+        if (covered) right.Visibility = Visibility.Hidden;
         NoticesContent.Children.Add(right);
         if (offset > 0 && _pageScroll is { } scroll) { scroll.UpdateLayout(); scroll.ScrollToVerticalOffset(offset); }
         if (refocus is not null && _pageRows.FirstOrDefault(r => r.Notice.Id == refocus).Row is { } focused)
@@ -928,6 +941,8 @@ public partial class MainWindow
     private void MarkReadOnPage(NoticeCenter center, Notice? focus, bool onScreen = false)
     {
         if (focus is null || _freshNotices.Count == 0 && center.Hub.UnviewedCount == 0) return;
+        // Marked unread from its menu while in the focus: it stays so until picked again or another notice takes the focus.
+        if (_keptUnread is { } kept) { if (Conversation(focus) == kept) return; _keptUnread = null; }
         onScreen |= _expanded && !_preview && CurrentPage == DeckPage.Notices;
         string conversation = Conversation(focus);
         // A session in front: its agent's notices, every turn's, and no other session's.
@@ -978,6 +993,8 @@ public partial class MainWindow
         if (asSession is null) _focusTimes.Clear();
         if (asSession is null && IsSession(notice) && SessionOf(notice) is { } session) return SessionColumn(notice, session, center, now, allWords);
         _focusScroll = null;
+        // The editor adding the notice to the planner, or changing what it added, takes the column's place.
+        if (asSession is null && NoticeFormColumn(notice, out _) is { } editor) return editor;
         var accent = PanelTheme.Readable(center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
         _focusWords.Clear();
         var column = new Grid { Margin = new Thickness(0, 4, 20, 0), ClipToBounds = false };
@@ -1044,7 +1061,7 @@ public partial class MainWindow
         if (asSession is null && shown.HasCode && notice.Title.Length > 0) AutomationProperties.SetName(title, shown.SpokenTitle);
         who.Children.Add(TrimmedLine(title));
         string context = asSession is not null ? shown.Title
-            : NoticeFormOpen(notice) && NoticeText.Summary(shown.Body) is { Length: > 0 } summary ? summary : ShownPresent(notice) ? NoticeText.CategoryName(notice.Category) : Loc.T("来源已关闭这条通知", "Closed at the source");
+            : ShownPresent(notice) ? NoticeText.CategoryName(notice.Category) : Loc.T("来源已关闭这条通知", "Closed at the source");
         Grid? contextLine = null;
         if (context.Length > 0) { var ctx = SelectableWords(context, 12, 17, UI.Tertiary, line: true); ctx.Margin = new Thickness(0, 2, 0, 0); contextLine = TrimmedLine(ctx); who.Children.Add(contextLine); }
         // On a narrow column the cover is smaller, and the third line is left out where it does not fit whole: cut, it says too
@@ -1066,8 +1083,6 @@ public partial class MainWindow
         // The buttons, at the foot of the column.
         var buttons = FocusButtons(notice, center, asSession);
         DockPanel.SetDock(buttons, System.Windows.Controls.Dock.Bottom); stack.Children.Add(buttons);
-        // The form adding the notice to the planner, or changing what it added, takes the place of the strip and the words.
-        if (NoticeFormFor(notice, meta, hero) is { } form) { stack.Children.Add(form); return column; }
         // A sender's questions take the place of the strip and the words: the questions are the words.
         if (QuestionFormFor(notice, center) is { } questions) { stack.Children.Add(questions); return column; }
         // Above them, what BrimDeck read from the notice: a time to add to the planner, what was added, a verification code.
@@ -1620,14 +1635,7 @@ public partial class MainWindow
         var countText = UI.Centered(count, 11.5, UI.Tertiary);
         countText.TextWrapping = TextWrapping.Wrap; countText.LineHeight = NoticeLines.CountLine; countText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         head.Children.Add(countText);
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (center.WindowsState != NoticeSourceState.Off && !sessionsHead)
-            tools.Children.Add(IconToggle("", Loc.T("同步 Windows 通知", "Sync Windows notifications"), () => _ = SyncWindowsNotices()));
-        var pause = IconToggle(center.Paused ? "" : "", center.Paused ? Loc.T("恢复提醒", "Resume") : Loc.T("暂停提醒 1 小时", "Pause for 1 h"),
-            () => { center.Pause(center.Paused ? null : TimeSpan.FromHours(1)); RenderNotices(); });
-        tools.Children.Add(pause);
-        if (!sessionsHead) tools.Children.Add(UnreadToggle());
-        head.Children.Add(tools);
+        head.Children.Add(HeadTools(center, sessionsHead));
         if (sessionsHead && sessions.Count > 0) column.Children.Add(SessionSummary(sessions.Values));
 
         // The rows out of view are not laid out again for every width of a drag (ViewportStack).
@@ -1660,7 +1668,7 @@ public partial class MainWindow
         if (holdHeight > 0 && batches.Pending) list.MinHeight = holdHeight;
         if (listed.Count == 0)
         {
-            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? Loc.T("没有未读的通知", "No unread notices") : NothingListed(family), 12, 18, UI.Tertiary);
+            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? (family == NoticeFamily.Agents ? Loc.T("没有未读的会话", "No unread sessions") : Loc.T("没有未读的通知", "No unread notices")) : NothingListed(family), 12, 18, UI.Tertiary);
             none.TextTrimming = TextTrimming.CharacterEllipsis;
             none.Margin = new Thickness(8, 6, 0, 0); list.Children.Add(none);
             // Nothing in one family: the same words looked for in every notice, the query kept.
@@ -1720,6 +1728,14 @@ public partial class MainWindow
     {
         var center = _app.Notices;
         var before = FocusedNotice(center);
+        // The conversation marked unread in the focus, picked: it is read now.
+        if (_keptUnread is { } kept && Conversation(notice) == kept)
+        {
+            _keptUnread = null;
+            _noticeFocus = notice.Id;
+            RenderNotices();
+            return;
+        }
         bool inPlace = NoticesContent.Visibility == Visibility.Visible && _pageScroll is not null && NoticesContent.Children.Count == 2
             && _pageKey == NoticePageKey(center) && FitNoticeLayout();
         _noticeFocus = notice.Id;
@@ -1743,31 +1759,8 @@ public partial class MainWindow
         }
         _pageKey = NoticePageKey(center);
         WatchPageLive();
+        _refreshAllRead?.Invoke();
     }
-
-    // "未读": one button that lists only the unread notices while on (the selected fill and the primary text), all of them while
-    // off (the switch's track fill and the secondary text, which brightens under the pointer).
-    private Button UnreadToggle()
-    {
-        bool on = _noticeUnread;
-        string name = Loc.T("未读", "Unread");
-        string rest = Look.Hex(on ? "fillSelected" : "switchFill");
-        var words = AgendaDraw.Label(name, 11, on ? Look.Primary : Look.Secondary);
-        words.HorizontalAlignment = HorizontalAlignment.Center;
-        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(8)), Background = UI.Brush(rest), Padding = new Thickness(9, 0, 9, 0), Height = UnreadHeight, Child = words, Margin = new Thickness(6, 0, 0, 0) };
-        words.FitHeight(face, UnreadHeight, name);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
-        Feel(button, (over, down) =>
-        {
-            face.Background = UI.Brush(down ? Look.Hex("pressed") : rest);
-            words.Text.Foreground = UI.Brush(on || over ? Look.Primary : Look.Secondary);
-        });
-        button.Click += (_, _) => { if (on) { _noticeUnread = false; RenderNotices(); } else ShowUnreadOnly(); };
-        AutomationProperties.SetName(button, name);
-        if (on) AutomationProperties.SetItemStatus(button, Loc.T("已打开", "On"));
-        return button;
-    }
-    private const double UnreadHeight = 22;
 
     // An empty list under the source filter: what the family has none of.
     private static string NothingListed(NoticeFamily family) => family switch
@@ -1901,6 +1894,8 @@ public partial class MainWindow
         // The row's states: the chosen one has the selected fill, one under the pointer the hover fill, one being pressed the pressed
         // fill. Its time is drawn in the secondary text on any of them (the tertiary text is not held to 4.5:1 on those fills).
         bool over = false, down = false;
+        // While the row's menu is open the row stays lit, though the pointer is on the menu (as a shelf row does, AttachRow).
+        ContextMenu? heldBy = null;
         void Paint()
         {
             string? fill = down ? "pressed" : selected ? "fillSelected" : over ? "hover" : null;
@@ -1910,16 +1905,32 @@ public partial class MainWindow
         }
         Paint();
         row.MouseEnter += (_, _) => { over = true; Paint(); };
-        row.MouseLeave += (_, _) => { over = false; down = false; Paint(); };
+        row.MouseLeave += (_, _) => { over = heldBy is not null; down = false; Paint(); };
         row.PreviewMouseLeftButtonDown += (_, _) => { down = true; Paint(); };
         row.MouseLeftButtonUp += (_, e) => { down = false; Paint(); PickNotice(notice); e.Handled = true; };
         // From the keyboard, once a hotkey gave the panel the keyboard (MainWindow.Hotkeys.cs): Enter or Space puts the notice in front.
         row.Focusable = true;
         row.FocusVisualStyle = (Style)Application.Current.FindResource("PanelRowKeyboardFocus");
         row.GotKeyboardFocus += (_, e) => { if (e.NewFocus == row) _focusedNotice = notice.Id; };
+        void OpenRowMenu(bool atPointer)
+        {
+            if (RowMenu(notice) is not { } menu) return;
+            heldBy = menu; over = true; Paint();
+            menu.Closed += (_, _) =>
+            {
+                if (!ReferenceEquals(heldBy, menu)) return;
+                heldBy = null; over = row.IsMouseOver; Paint();
+            };
+            OpenMenu(menu, row, atPointer);
+        }
+        row.MouseRightButtonUp += (_, e) => { e.Handled = true; OpenRowMenu(atPointer: true); };
         row.KeyDown += (_, e) =>
         {
-            if (e.Key is not (Key.Enter or Key.Space) || e.OriginalSource != row) return;
+            if (e.OriginalSource != row) return;
+            // The menu key, or Shift+F10, opens the row's menu under it.
+            if (e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift || e.Key == Key.System && e.SystemKey == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
+            { OpenRowMenu(atPointer: false); e.Handled = true; return; }
+            if (e.Key is not (Key.Enter or Key.Space)) return;
             PickNotice(notice); e.Handled = true;
         };
         void Name(DateTimeOffset at) => AutomationProperties.SetName(row, notice.AppName + ", " + codeWords.SpokenTitle + ", " + NoticeText.Relative(notice.ReceivedAt, at));

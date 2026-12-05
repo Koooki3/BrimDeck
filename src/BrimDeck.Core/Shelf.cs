@@ -210,6 +210,26 @@ public static class Shelf
 
     public static int LineCount(string text) => text.Length == 0 ? 0 : text.Count(c => c == '\n') + 1;
 
+    // The start of a text that a list's row or block shows in `lines` lines `width` wide at the type size given: a line more than
+    // the narrowest letters could fill, so that the text still overruns its room and is cut with "…" where it was. A text control
+    // lays out all of its text, not only the lines it shows (measured on Windows 11: a block of four lines took 55 ms for 10,000
+    // characters and 1.5 ms for 240, one line 11 ms and 0.2 ms), and a few long entries held up every scroll and every opening of
+    // the clipboard page.
+    public static string Shown(string text, double width, double size, int lines = 1)
+    {
+        if (!(width > 0) || !(size > 0) || !double.IsFinite(width)) return text;
+        double perLine = Math.Ceiling(width / (size * NarrowestLetter)) + 1;
+        double room = perLine * (Math.Max(1, lines) + 1);
+        if (text.Length <= room) return text;
+        int end = (int)room;
+        // Not between the two halves of a character outside the basic plane (an emoji).
+        if (char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end];
+    }
+    // The advance of the narrowest letters as a share of the type size, with room to spare: "," "." ":" are 0.217 in Segoe UI and
+    // 0.241 in Microsoft YaHei UI (read from the fonts on Windows 11); the panel's font can be another of the user's choosing.
+    private const double NarrowestLetter = .15;
+
     // What a text holds, for the row with room to say it (ClipView.Three): its characters, line breaks apart, and its lines when
     // it has more than one.
     public static string Count(string text)

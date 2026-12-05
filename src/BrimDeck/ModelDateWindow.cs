@@ -10,6 +10,7 @@ namespace BrimDeck;
 // (ModelDetails.ShowModelPopup).
 internal sealed class ModelDateWindow : Window
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     internal ModelDatePicker Picker { get; }
     internal event Action<UsageDateRange>? Applied;
     internal event Action? Cancelled;

@@ -290,6 +290,24 @@ internal static class BrimCliTests
             && NoticeActions.Pick([], false, false).Count == 0 && NoticeActions.Pick([allow, deny, copy], false, false, limit: 4).Count == 3);
         check("Buttons: all show while the words keep their room, else the first alone, else none", NoticeActions.Fit([50, 40], 6, 300, 96) == 2 && NoticeActions.Fit([50, 40], 6, 190, 96) == 1
             && NoticeActions.Fit([50, 40], 6, 140, 96) == 0 && NoticeActions.Fit([], 6, 300, 96) == 0 && NoticeActions.Fit([50, 40], 6, 198, 96) == 2);
+        check("Buttons: an agent's approval or question shows them however the panel opens, still not on the indicator or in a part",
+            NoticeActions.OnIsland(false, 0, IslandForm.Capsule, false, ask: true) && NoticeActions.OnIsland(false, 0, IslandForm.Notch, false, ask: true)
+            && !NoticeActions.OnIsland(false, 0, IslandForm.Line, false, ask: true) && !NoticeActions.OnIsland(true, 0, IslandForm.Capsule, true, ask: true));
+        check("Buttons: resting on an agent's approval or question opens the panel only after a delay long enough to reach them; other notices keep the setting's",
+            NoticeActions.HoverDelay(0, ask: true) == NoticeActions.HoverDelayForButtons && NoticeActions.HoverDelay(900, ask: true) == 900 && NoticeActions.HoverDelay(0, ask: false) == 0);
+        NoticeAction always = new("always", "Always allow"), terminal = new("terminal", "Handle in Codex");
+        check("Buttons: an agent's approval shows allow and deny; its other choices stay on the notices page",
+            NoticeActions.ForApproval([allow, deny, always, terminal]) is [{ Kind: NoticeActions.ButtonKind.Sender, Action.Key: "allow", Primary: true }, { Action.Key: "deny", Primary: false }]);
+        NoticeOption Option(string key) => new() { Key = key, Label = "Option " + key };
+        NoticeQuestion Question(string id, bool multi, params string[] keys) => new() { Id = id, Question = "Which?", MultiSelect = multi, AllowOther = true, Options = [.. keys.Select(Option)] };
+        var choices = NoticeActions.ForQuestions([Question("0", false, "0", "1", "2")]);
+        check("Buttons: a single question that takes one option shows each option, which answers it alone",
+            choices.Count == 3 && choices.All(c => c is { Kind: NoticeActions.ButtonKind.Choice, Primary: false, Answer.Id: "0" }) && choices[1].Label == "Option 1" && choices[1].Answer!.Keys is ["1"]);
+        check("Buttons: several questions, several picks, more options than the island takes, or none: one button that opens the notices page",
+            NoticeActions.ForQuestions([Question("0", false, "0", "1"), Question("1", false, "0", "1")]) is [{ Kind: NoticeActions.ButtonKind.Page, Primary: true }]
+            && NoticeActions.ForQuestions([Question("0", true, "0", "1")]) is [{ Kind: NoticeActions.ButtonKind.Page }]
+            && NoticeActions.ForQuestions([Question("0", false, "0", "1", "2", "3")]) is [{ Kind: NoticeActions.ButtonKind.Page }]
+            && NoticeActions.ForQuestions([Question("0", false)]) is [{ Kind: NoticeActions.ButtonKind.Page }]);
         check("Tones: a notice's own color comes first, then the one of a warning, an error or a success; else none",
             NoticeTones.Glow(new Notice { Glow = "#112233", Category = NoticeCategory.Error }) == "#112233" && NoticeTones.Glow(new Notice { Category = NoticeCategory.Warning }) == NoticeTones.Warning
             && NoticeTones.Glow(new Notice { Category = NoticeCategory.Error }) == NoticeTones.Error && NoticeTones.Glow(new Notice { Category = NoticeCategory.Success }) == NoticeTones.Success

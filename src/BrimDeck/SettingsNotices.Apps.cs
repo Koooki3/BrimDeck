@@ -24,6 +24,7 @@ public sealed partial class SettingsWindow
         var center = _app.Notices;
         _noticeStatusLines.Clear();
         _bannerSwitches.Clear();
+        _noticeSourceRows.Clear();
         NoticesOffRow();
         WindowsAccessSection(center);
         CommonAppsSection(center);
@@ -56,6 +57,19 @@ public sealed partial class SettingsWindow
     ];
 
     private static bool IsCommonApp(string key) => CommonApps().Any(app => app.Key == key);
+
+    // Each source's row on the page shown ("应用" or "邮箱"), by its key, for a notice's menu to open the settings on it.
+    private readonly Dictionary<string, FrameworkElement> _noticeSourceRows = new(StringComparer.Ordinal);
+
+    // A notice's menu on the notices page opened the source's settings: its row is brought into view.
+    internal void RevealNoticeSource(string key)
+    {
+        if (!_noticeSourceRows.TryGetValue(key, out var row)) return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (row.IsLoaded) row.BringIntoView(); });
+    }
+
+    // A notice's menu changed a source's switches: the page that shows them is built again with them.
+    internal void NoticeSourcesChanged() { if (IsLoaded && _page is NoticeAppsSettingsPage or MailSettingsPage) ShowPage(_page); }
 
     // Whether an application is installed, by its Start menu entry. The rendering of this page for checking puts its own in its place.
     internal Func<string, bool> AppInstalled = appId => AppIdentity.RegisteredName(appId) is not null;
@@ -155,6 +169,7 @@ public sealed partial class SettingsWindow
         var known = center.Hub.KnownApps.FirstOrDefault(app => app.Key == key);
         bool receives = S.NoticeReceives(key);
         var row = AppGrid();
+        _noticeSourceRows[key] = row;
         var icon = NoticeAppIcon(name, known?.IconRef ?? AppBrandIcons.Fallback(key), 20, center); icon.Margin = new Thickness(0, 0, 12, 0); icon.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(icon);
         bool open = _noticeAppsOpen.Contains(key);

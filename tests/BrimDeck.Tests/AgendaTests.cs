@@ -151,55 +151,42 @@ static class AgendaTests
     {
         var book = new AgendaBook();
         int minute = 0;
-        AgendaTodo Add(string text, string? day, string? due = null) => book.AddTodo(text, day is null ? null : D(day), Now.AddMinutes(minute++), due is null ? null : D(due))!;
+        AgendaTodo Add(string text, string? day) => book.AddTodo(text, day is null ? null : D(day), Now.AddMinutes(minute++))!;
         var mine = Add("今天的", "2026-11-22");
         var leftYesterday = Add("昨天没做完", "2026-11-21");
         var leftEarlier = Add("前天没做完", "2026-11-20");
         var doneYesterday = Add("昨天做完", "2026-11-21");
         book.SetDone(doneYesterday.Id, true, T("2026-11-21 18:00"));
-        var dueLater = Add("长期但有截止", null, "2026-11-30");
-        var oldDue = Add("早先的有截止", "2026-11-15", "2026-11-25");
+        var later = Add("下周的", "2026-11-30");
         var someday = Add("换显示器支架", null);
         var somedayDone = Add("今天做完的长期", null);
         book.SetDone(somedayDone.Id, true, T("2026-11-22 09:00"));
         var somedayOld = Add("前天做完的长期", null);
         book.SetDone(somedayOld.Id, true, T("2026-11-20 09:00"));
-        var dueTicked = Add("今天勾掉的截止", null, "2026-11-28");
-        book.SetDone(dueTicked.Id, true, T("2026-11-22 10:00"));
-        var datedDueTicked = Add("有日期也有截止，今天勾掉", "2026-11-18", "2026-11-26");
-        book.SetDone(datedDueTicked.Id, true, T("2026-11-22 11:00"));
+        var earlierTicked = Add("前天的，今天勾掉", "2026-11-20");
+        book.SetDone(earlierTicked.Id, true, T("2026-11-22 10:00"));
 
         var today = book.TodosOf(Today, Today);
-        check("Agenda: today's list has its own, every unfinished one with a due day, and those with a due day ticked today, in the order made",
-            today.Main.SequenceEqual([mine, book.FindTodo(dueLater.Id)!, oldDue, book.FindTodo(dueTicked.Id)!, book.FindTodo(datedDueTicked.Id)!]));
-        check("Agenda: today's switch counts its unfinished to-dos", today.Open == 3 && book.Counts(Today, Today).OpenTodos == 3);
+        check("Agenda: today's list has its own only, in the order made", today.Main.SequenceEqual([mine]));
+        check("Agenda: today's switch counts its unfinished to-dos", today.Open == 1 && book.Counts(Today, Today).OpenTodos == 1);
         check("Agenda: the long-term group has the open ones and those ticked that day",
             today.LongTerm.SequenceEqual([someday, book.FindTodo(somedayDone.Id)!]));
         check("Agenda: a long-term to-do ticked on another day shows on that day only",
             book.TodosOf(D("2026-11-20"), Today).LongTerm.Contains(book.FindTodo(somedayOld.Id)!) && !book.TodosOf(D("2026-11-21"), Today).LongTerm.Any(t => t.Id == somedayOld.Id));
-        check("Agenda: today's prompt counts unfinished earlier to-dos without a due day",
-            today.CarryOver == new AgendaCarryOver(2, false) && AgendaText.CarryOver(today.CarryOver!) == "之前有 2 项未完成");
-        check("Agenda: another day has no prompt", book.TodosOf(D("2026-11-23"), Today).CarryOver is null);
-        var due25 = book.TodosOf(D("2026-11-25"), Today);
-        check("Agenda: a day that is an unfinished to-do's due day shows it; a later day does not show other due to-dos",
-            due25.Main.SequenceEqual([oldDue]) && due25.Open == 1);
-        check("Agenda: its own day still shows a to-do with a due day", book.TodosOf(D("2026-11-15"), Today).Main.SequenceEqual([oldDue]));
+        check("Agenda: an unfinished to-do stays on its day after it has passed",
+            book.TodosOf(D("2026-11-20"), Today).Main.SequenceEqual([leftEarlier, book.FindTodo(earlierTicked.Id)!]) && book.TodosOf(D("2026-11-20"), Today).Open == 1);
+        check("Agenda: a later day shows its own", book.TodosOf(D("2026-11-30"), Today).Main.SequenceEqual([later]));
         var past = book.TodosOf(D("2026-11-21"), Today);
         check("Agenda: a ticked to-do stays in place in its day's list", past.Main.SequenceEqual([leftYesterday, book.FindTodo(doneYesterday.Id)!]) && past.Open == 1);
-        check("Agenda: a due day does not show a ticked to-do", !book.TodosOf(D("2026-11-28"), Today).Main.Any());
-        check("Agenda: an overdue to-do is told apart", AgendaQuery.Overdue(oldDue, D("2026-11-26")) && !AgendaQuery.Overdue(oldDue, Today));
+        check("Agenda: one left on an earlier day is told apart; a ticked one, today's and a long-term one are not",
+            AgendaQuery.Overdue(leftEarlier, Today) && !AgendaQuery.Overdue(book.FindTodo(earlierTicked.Id)!, Today) && !AgendaQuery.Overdue(mine, Today) && !AgendaQuery.Overdue(someday, Today));
 
-        book.RemoveTodo(leftEarlier.Id);
-        var onlyYesterday = book.TodosOf(Today, Today).CarryOver;
-        check("Agenda: the prompt says yesterday when every one left is yesterday's",
-            onlyYesterday == new AgendaCarryOver(1, true) && AgendaText.CarryOver(onlyYesterday!) == "昨天有 1 项未完成");
-        book.Restore(leftEarlier);
         int changes = 0;
         book.Changed += () => changes++;
-        check("Agenda: moving to today moves the ones counted", book.MoveToToday(Today) == 2 && changes == 1
-            && book.FindTodo(leftYesterday.Id)!.Day == Today && book.FindTodo(leftEarlier.Id)!.Day == Today && book.TodosOf(Today, Today).CarryOver is null);
+        check("Agenda: moving to today moves those left on earlier days", book.MoveToToday(Today) == 2 && changes == 1
+            && book.FindTodo(leftYesterday.Id)!.Day == Today && book.FindTodo(leftEarlier.Id)!.Day == Today && book.FindTodo(earlierTicked.Id)!.Day == D("2026-11-20"));
         check("Agenda: moving again moves nothing and changes nothing", book.MoveToToday(Today) == 0 && changes == 1);
-        check("Agenda: today's count follows the move", book.Counts(Today, Today).OpenTodos == 5);
+        check("Agenda: today's count follows the move", book.Counts(Today, Today).OpenTodos == 3);
     }
 
     private static void Marks(Action<string, bool> check)
@@ -212,7 +199,7 @@ static class AgendaTests
         Event(book, "跨月", "2026-11-30 20:00", "2026-12-01 08:00");
         Event(book, "上旬", "2026-11-03 10:00", "2026-11-03 11:00");
         book.AddTodo("五号的", D("2026-11-05"), Now);
-        book.AddTodo("十二号截止", null, Now, D("2026-11-12"));
+        book.AddTodo("十二号的", D("2026-11-12"), Now);
         var done = book.AddTodo("十三号做完", D("2026-11-13"), Now)!;
         book.SetDone(done.Id, true, Now);
         book.SetNote(D("2026-11-12"), "便签");
@@ -221,7 +208,7 @@ static class AgendaTests
         check("Agenda: the month view gets one mark per day asked for", marks.Count == 42 && marks[0].Day == D("2026-10-26") && marks[^1].Day == D("2026-12-06"));
         check("Agenda: days with events are marked; a day of a longer event only has the line, not its own event",
             M("2026-11-03").Events && M("2026-11-03").DayEvents && M("2026-11-23").Events && !M("2026-11-23").DayEvents && M("2026-11-26").DayEvents && !M("2026-11-27").Events);
-        check("Agenda: unfinished to-dos mark their day and their due day, ticked ones nothing",
+        check("Agenda: unfinished to-dos mark their day, ticked ones nothing",
             M("2026-11-05").OpenTodos && M("2026-11-12").OpenTodos && !M("2026-11-13").OpenTodos && !M("2026-11-22").OpenTodos);
         check("Agenda: a note marks its day", M("2026-11-12").Note && !M("2026-11-05").Note);
         check("Agenda: overlapping events over several days share one line",
@@ -271,7 +258,6 @@ static class AgendaTests
         check("Agenda: unticking clears it", !unticked.Done && unticked.DoneAt is null && unticked.DoneDay is null);
         check("Agenda: a to-do's text changes, a blank text is refused",
             book.SetTodoText(todo.Id, " 回复邮件 ")!.Text == "回复邮件" && book.SetTodoText(todo.Id, " ") is null && book.FindTodo(todo.Id)!.Text == "回复邮件");
-        check("Agenda: a due day is set and cleared", book.SetDue(todo.Id, D("2026-11-30"))!.Due == D("2026-11-30") && book.SetDue(todo.Id, null)!.Due is null);
         check("Agenda: a to-do moves to long-term and back", book.SetTodoDay(todo.Id, null)!.Day is null && book.SetTodoDay(todo.Id, Today)!.Day == Today);
         check("Agenda: a blank to-do is refused", book.AddTodo(" \n ", Today, Now) is null);
 
@@ -362,7 +348,7 @@ static class AgendaTests
         book.SkipOccurrence(two.Id, D("2026-11-23"));
         check("Agenda: deleting the last time left of an ended series removes it", book.SkipOccurrence(two.Id, D("2026-11-24")) is null && book.FindEvent(two.Id) is null);
         var todo = book.AddTodo("周报", Today, Now)!;
-        check("Agenda: a to-do given a time may repeat", book.TodoToEvent(todo.Id, T("2026-11-27 17:00"), null, false, repeat: AgendaRepeat.Weekly) is { Repeat: AgendaRepeat.Weekly });
+        check("Agenda: a to-do given a time may repeat", book.TodoToEvent(todo.Id, null, T("2026-11-27 17:00"), null, false, repeat: AgendaRepeat.Weekly) is { Repeat: AgendaRepeat.Weekly });
 
         Directory.CreateDirectory(folder);
         var store = new AgendaStore(folder);
@@ -394,8 +380,8 @@ static class AgendaTests
         var source = new AgendaSource { NoticeId = "n9", AppName = "QQ", Sender = "产品群" };
         var todo = book.AddTodo("给小周回更新说明", Today, Now, source: source)!;
         check("Agenda: a to-do given times that are refused stays a to-do",
-            book.TodoToEvent(todo.Id, T("2026-11-22 15:00"), T("2026-11-22 14:00"), false) is null && book.FindTodo(todo.Id) is not null && book.Events.Count == 0);
-        var item = book.TodoToEvent(todo.Id, T("2026-11-22 15:00"), null, false)!;
+            book.TodoToEvent(todo.Id, null, T("2026-11-22 15:00"), T("2026-11-22 14:00"), false) is null && book.FindTodo(todo.Id) is not null && book.Events.Count == 0);
+        var item = book.TodoToEvent(todo.Id, null, T("2026-11-22 15:00"), null, false)!;
         check("Agenda: a to-do given a time becomes an event and is gone from the to-dos",
             book.FindTodo(todo.Id) is null && book.Todos.Count == 0 && item.Id == todo.Id && item.Title == todo.Text && item.Source == source
             && item.Start == T("2026-11-22 15:00") && item.End == T("2026-11-22 16:00") && item.Created == todo.Created);
@@ -403,10 +389,10 @@ static class AgendaTests
         var back = book.EventToTodo(item.Id, Today)!;
         check("Agenda: an event goes back to a to-do of a day, with its title, id and source",
             book.Events.Count == 0 && back.Id == item.Id && back.Text == item.Title && back.Day == Today && back.Source == source && !back.Done);
-        var allDay = book.TodoToEvent(back.Id, T("2026-11-24 00:00"), T("2026-11-25 00:00"), true)!;
+        var allDay = book.TodoToEvent(back.Id, null, T("2026-11-24 00:00"), T("2026-11-25 00:00"), true)!;
         check("Agenda: a to-do can become an all-day event over days", allDay.AllDay && allDay.DayCount == 2);
         check("Agenda: an event can go back to long-term", book.EventToTodo(allDay.Id, null)!.Day is null);
-        check("Agenda: turning what is not there gives null", book.TodoToEvent("none", Now, null, false) is null && book.EventToTodo("none", Today) is null);
+        check("Agenda: turning what is not there gives null", book.TodoToEvent("none", null, Now, null, false) is null && book.EventToTodo("none", Today) is null);
     }
 
     private static void Files(string folder, Action<string, bool> check)
@@ -419,7 +405,7 @@ static class AgendaTests
         var source = new AgendaSource { NoticeId = "n1", AppKey = "windows:Outlook", AppName = "Outlook", Sender = "王敏", Icon = "aumid:x" };
         book.AddEvent("出差上海", T("2026-11-23 20:00"), T("2026-11-25 12:00"), false, Now, "虹桥", source);
         book.AddEvent("小周生日", T("2026-11-24 00:00"), null, true, Now);
-        var todo = book.AddTodo("整理宣传视频素材", null, Now, D("2026-11-30"))!;
+        var todo = book.AddTodo("整理宣传视频素材", D("2026-11-30"), Now)!;
         book.SetDone(book.AddTodo("订会议室", Today, Now)!.Id, true, T("2026-11-22 09:15").AddSeconds(7));
         book.SetNote(Today, "第一行\n第二行 \"引号\"");
         store.Write(book.Snapshot());
@@ -463,6 +449,18 @@ static class AgendaTests
             parsed.Events.Select(e => e.Id).SequenceEqual(["e1", parsed.Events[^1].Id]) && parsed.Events.Count == 2 && parsed.Events[^1] is { Title: "没有 id", AllDay: true }
             && parsed.Todos.Select(t => t.Id).SequenceEqual(["t1", "t4"]) && parsed.Notes.Count == 1 && parsed.Notes[Today] == "便签");
         check("Agenda: a ticked to-do without a time takes its creation", parsed.Todos[1] is { Done: true, DoneAt: not null });
+        // A to-do written with a due day by an earlier version: unfinished, it moves to the due day; ticked, to the day it was ticked.
+        var older = AgendaStore.Parse("""
+            { "format": 1, "todos": [
+              { "id": "a", "text": "长期但有截止", "day": null, "due": "2026-11-30" },
+              { "id": "b", "text": "有日期也有截止", "day": "2026-11-18", "due": "2026-11-26" },
+              { "id": "c", "text": "已经勾掉", "day": "2026-11-18", "due": "2026-11-26", "done": true, "doneAt": "2026-11-22T10:00" },
+              { "id": "d", "text": "没有截止", "day": "2026-11-18" }
+            ] }
+            """);
+        check("Agenda: a due day of an earlier version becomes the to-do's day, or the day it was ticked",
+            older.Todos.Select(t => t.Day).SequenceEqual([D("2026-11-30"), D("2026-11-26"), Today, D("2026-11-18")]));
+        check("Agenda: the due day is not written back", !AgendaStore.Serialize(older).Contains("\"due\""));
         var written = AgendaStore.Serialize(parsed);
         check("Agenda: fields this version does not know are written back",
             written.Contains("\"reminders\"") && written.Contains("\"color\": \"#FF0000\"") && written.Contains("\"avatar\": \"x.png\"") && written.Contains("\"priority\": 2")
@@ -539,10 +537,13 @@ static class AgendaTests
         check("Agenda: a range over a year's end writes both years; an all-day range only dates",
             S(newYear, "2027-01-01", Now) == "第 2 天，共 3 天 · 2026年12月31日 20:00 – 2027年1月2日 10:00" && S(camping, "2026-11-29", Now) == "第 2 天，共 2 天 · 11月28日 – 11月29日");
 
-        check("Agenda: due days",
-            AgendaText.Due(D("2026-11-30"), Today) == "11月30日截止 · 还有 8 天" && AgendaText.Due(Today, Today) == "今天截止"
-            && AgendaText.Due(D("2026-11-23"), Today) == "明天截止" && AgendaText.Due(D("2026-11-20"), Today) == "11月20日截止 · 已过期 2 天"
-            && AgendaText.Due(D("2026-11-30"), Today, done: true) == "11月30日截止" && AgendaText.Due(D("2027-01-03"), Today) == "2027年1月3日截止 · 还有 42 天");
+        check("Agenda: a to-do's day button names today, tomorrow, another day with its weekday, and no day",
+            AgendaText.TodoDay(Today, Today) == "今天" && AgendaText.TodoDay(D("2026-11-23"), Today) == "明天"
+            && AgendaText.TodoDay(D("2026-11-28"), Today) == "11月28日 周六" && AgendaText.TodoDay(null, Today) == "长期");
+        check("Agenda: the to-do editor writes its day out, with how near it is from yesterday to the day after tomorrow",
+            AgendaText.TodoDayFull(Today, Today) == "11月22日 周日 · 今天" && AgendaText.TodoDayFull(D("2026-11-21"), Today) == "11月21日 周六 · 昨天"
+            && AgendaText.TodoDayFull(D("2026-11-24"), Today) == "11月24日 周二 · 后天" && AgendaText.TodoDayFull(D("2026-11-25"), Today) == "11月25日 周三"
+            && AgendaText.TodoDayFull(null, Today) == "长期");
         check("Agenda: a source without a sender shows the application alone, one without a name says notice",
             AgendaText.Source(new AgendaSource { NoticeId = "x", AppName = "QQ" }) == "QQ" && AgendaText.Source(new AgendaSource { NoticeId = "x", Sender = "王敏" }) == "通知 · 王敏");
     }
@@ -627,10 +628,8 @@ static class AgendaTests
             S(trip, "2026-11-24", Now) == "Day 2 of 3 · Nov 23 20:00 – Nov 25 12:00" && S(duty, "2026-11-24", Now) == "Started the day before at 22:00"
             && S(duty, "2026-11-24", T("2026-11-24 00:30")) == "In progress · 1 hour left · Started yesterday at 22:00"
             && S(duty, "2026-11-23", T("2026-11-23 12:00")) == "In 10 hours · Until tomorrow at 02:00" && S(duty, "2026-11-23", Now) == "Until the next day at 02:00");
-        check("Agenda (English): due days and the prompt",
-            AgendaText.Due(D("2026-11-30"), Today) == "Due Nov 30 · 8 days left" && AgendaText.Due(D("2026-11-21"), Today) == "Due Nov 21 · 1 day overdue"
-            && AgendaText.Due(Today, Today) == "Due today" && AgendaText.CarryOver(new AgendaCarryOver(2, true)) == "2 unfinished to-dos from yesterday"
-            && AgendaText.CarryOver(new AgendaCarryOver(1, false)) == "1 unfinished to-do from earlier days");
+        check("Agenda (English): a to-do's day button",
+            AgendaText.TodoDay(Today, Today) == "Today" && AgendaText.TodoDay(D("2026-11-23"), Today) == "Tomorrow" && AgendaText.TodoDay(null, Today) == "Anytime");
         check("Agenda (English): a block's time left and a chip's day", AgendaText.Left(AgendaQuery.Segment(now, Today)!, Now) == "40 minutes left"
             && AgendaText.DayOf(AgendaQuery.Segment(trip, D("2026-11-24"))!) == "Day 2 of 3");
         check("Agenda (English): a source without a name", AgendaText.Source(new AgendaSource { NoticeId = "x" }) == "Notice");

@@ -136,10 +136,45 @@ static class OfficialDriverTests
             Dongles.Find(0x3710, 0x9604, 0xFF05, "", 64) == Dongles.Protocol.Vaxee && Dongles.Find(0x3710, 0x5602, 0xFF05, "", 64) == Dongles.Protocol.Vaxee
             && Dongles.Find(0x3710, 0x9604, 0xFF02, "", 64) is null && Dongles.Find(0x3710, 0x9604, 0xFF05, "", 0) is null
             && Dongles.Find(0x3710, 0x9606, 0xFF05, "", 64) is null);
-        check("LAMZU: the web driver's other receivers take the 0x83 exchange on interface 2, named by their product string",
-            Dongles.F83Find(0x37B0, 0x0036) is { BrandOnly: true, Interface: 2 } lamzu && Dongles.F83Find(0x37B0, 0x0048) is null && Dongles.F83Find(0x37B0, 0x0054) is null && Dongles.F83Find(0x37B0, 0x000C) is null && Dongles.F83Collection(lamzu, 2, 0xFFFF, 65)
-            && !Dongles.F83Collection(lamzu, 1, 0xFFFF, 65) && Dongles.F83Find(0x373E, 0x0016) is not null && Dongles.F83Find(0x37B0, 0x0005) is null
-            && Dongles.F83Find(0x37B0, 0x0010) is { BrandOnly: false, Name: "LAMZU Inca" });
+        check("LAMZU: 0x37B0 brand-wide (including Orbital 8K 0048, Mini LM20 0054, Tachi 000C, cables and future PIDs) on MI_01/MI_02 65B vendor page; MI_00, bootloaders, DFU/Boot names and unlisted 373E rejected",
+            Dongles.F83Find(0x37B0, 0x0036) is { BrandOnly: true, Interface: 2 } lamzu
+            && Dongles.F83Find(0x37B0, 0x0048) is { BrandOnly: true, Interface: 2 } orbital
+            && Dongles.F83Find(0x37B0, 0x0054) is { BrandOnly: true, Interface: 2 }
+            && Dongles.F83Find(0x37B0, 0x000C) is { BrandOnly: true, Interface: 2 }
+            && Dongles.F83Find(0x37B0, 0x0005) is { Cable: true, Receiver: 0x000C, Interface: 2 }
+            && Dongles.F83Find(0x37B0, 0x0044) is { Cable: true, Receiver: 0x0048, Interface: 2 }
+            && Dongles.F83Find(0x37B0, 0x0099) is { BrandOnly: true, Interface: 2 }
+            && Dongles.F83Find(0x37B0, 0x0010) is { BrandOnly: false, Name: "LAMZU Inca" }
+            && Dongles.F83Collection(lamzu, 2, 0xFFFF, 65) && Dongles.F83Collection(lamzu, 1, 0xFFFF, 65)
+            && Dongles.F83Collection(orbital, 2, 0xFF00, 65, "LAMZU Orbital 8K Dongle")
+            && Dongles.F83Collection(orbital, 1, 0xFF00, 65, "LAMZU Orbital 8K Dongle")
+            && !Dongles.F83Collection(lamzu, 0, 0xFFFF, 65) && !Dongles.F83Collection(orbital, 0, 0xFF00, 65)
+            && !Dongles.F83Collection(orbital, 2, 0xFFFF, 513)
+            && !Dongles.F83Collection(orbital, 2, 0x0001, 65)
+            && !Dongles.F83Collection(orbital, 2, 0xFFFF, 65, "LAMZU DFU")
+            && !Dongles.F83Collection(orbital, 2, 0xFFFF, 65, "LAMZU Bootloader")
+            && Dongles.F83Battery(orbital, Bytes("00 A1 00 02 02 02 83 01 55")) == new BatteryRead(85, true)
+            && Dongles.F83Battery(orbital, Bytes("A1 00 02 02 02 83 00 4B")) == new BatteryRead(75)
+            && Dongles.F83Battery(orbital, Dongles.F83Request(orbital)) is null
+            && new[] { 0x0002, 0x0004, 0x0006, 0x0008, 0x000A, 0x0012, 0x0018, 0x002F, 0x0033, 0x0037, 0x0041, 0x0043 }
+                .All(pid => Dongles.F83Find(0x37B0, pid) is null)
+            && Dongles.F83Find(0x373E, 0x0016) is not null && Dongles.F83Find(0x373E, 0x001D) is not null
+            && Dongles.F83Find(0x373E, 0x001F) is null
+            && Dongles.Twins.Contains(("37B0:0048", "37B0:0044")) && Dongles.Twins.Contains(("37B0:0054", "37B0:0046"))
+            && Dongles.Twins.Contains(("37B0:000C", "37B0:0005")) && Dongles.Twins.Contains(("373E:0016", "37B0:001F")));
+        check("Cross-brand shared tables: Xiberia EX CompxOfficial & Twins, NuPhy WH80 alt cable 6139 CableWins",
+            Dongles.Find(0x3554, 0xFB1E, 0xFF02, "", 0, 1, 2, 17, 17) == Dongles.Protocol.CompxFramed
+            && Dongles.Find(0x3554, 0xFB1D, 0xFF02, "", 0, 1, 2, 17, 17) == Dongles.Protocol.CompxFramed
+            && Dongles.Twins.Contains(("36F9:AA20", "36F9:AA10")) && Dongles.Twins.Contains(("36F9:AA22", "36F9:AA21"))
+            && Dongles.Twins.Contains(("36F9:AA06", "36F9:AA05")) && Dongles.Twins.Contains(("3554:1112", "3554:1111"))
+            && Dongles.Twins.Contains(("3554:FB1E", "3554:FB1D"))
+            && Dongles.CableWins.Contains(("19F5:8F01", "19F5:6139"))
+            && Dongles.Shadowed(
+                new("nuphy:19F5:8F01", "NuPhy WH80", DeviceKind.Keyboard, DeviceSource.Hid, 80) { Hardware = "19F5:8F01" },
+                [
+                    new("nuphy:19F5:8F01", "NuPhy WH80", DeviceKind.Keyboard, DeviceSource.Hid, 80) { Hardware = "19F5:8F01" },
+                    new("nuphy:19F5:6139", "NuPhy WH80", DeviceKind.Keyboard, DeviceSource.Hid, 80) { Hardware = "19F5:6139", Charging = true },
+                ]));
     }
 
     private static void AtkAndVgn(Action<string, bool> check)

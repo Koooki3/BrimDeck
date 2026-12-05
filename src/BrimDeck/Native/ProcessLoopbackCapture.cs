@@ -24,6 +24,12 @@ internal sealed class ProcessLoopbackCapture : IDisposable
     public AutoResetEvent Ready { get; } = new(false);
     public EqualizerSignal Signal { get; } = new(Format.SampleRate);
     public uint ProcessId { get; }
+    public double StartedAt { get; } = AudioLevelMeter.Now;
+    // When a sample last stood above silence (AudioLevelMeter.Now); read on the UI thread too (Heard).
+    private double _lastSound = double.NegativeInfinity;
+    public double LastSound => Volatile.Read(ref _lastSound);
+    // Whether anything has been heard since the capture started; until then the session peaks drive the bars (AudioLevelMeter).
+    public bool Heard => LastSound > double.NegativeInfinity;
 
     private ProcessLoopbackCapture(uint processId, AudioClient client)
     {
@@ -86,7 +92,14 @@ internal sealed class ProcessLoopbackCapture : IDisposable
                 {
                     // One block copy per packet instead of a marshalled read per sample.
                     Marshal.Copy(data, _pcm, 0, count);
-                    for (int i = 0; i < count; i++) _buffer[i] = _pcm[i] / 32768f;
+                    bool audible = false;
+                    for (int i = 0; i < count; i++)
+                    {
+                        float sample = _pcm[i] / 32768f;
+                        _buffer[i] = sample;
+                        if (!audible && MathF.Abs(sample) > 1e-4f) audible = true;
+                    }
+                    if (audible) Volatile.Write(ref _lastSound, now);
                 }
                 _capture.ReleaseBuffer(frames);
                 Signal.Push(_buffer.AsSpan(0, count), Format.Channels, now);

@@ -13,9 +13,9 @@ public enum AgendaStripEventForm { Title, Time }
 public enum AgendaStripTodoForm { Count, Text }
 // The first day of the planner's weeks.
 public enum AgendaWeekStart { Monday, Sunday }
-// Unfinished to-dos of earlier days without a due day. Ask: today's list offers "移到今天" (AgendaCarryOver). Move: they move to
-// today by themselves.
-public enum AgendaLeftTodos { Ask, Move }
+// Unfinished to-dos of earlier days. Stay: they stay on their day, each moved by hand ("改日期"). Move: they move to today by
+// themselves. Saved as numbers: Stay is what was Ask, the "移到今天" row it offered being gone.
+public enum AgendaLeftTodos { Stay, Move }
 // A day's ticked to-dos: where they were, after the unfinished ones, or not shown.
 public enum AgendaDoneTodos { Stay, Last, Hidden }
 
@@ -29,8 +29,8 @@ public enum AgendaStripState { Later, Soon, Running, AllDay }
 // is, 0 to 1.
 public sealed record AgendaStripEvent(AgendaEvent Event, AgendaStripState State, double Progress);
 
-// The collapsed to-dos. Open: today's unfinished ones, those past their due day among them (Overdue of them). Text: the first
-// of today's own; when only overdue ones are left, the first of those, and OverdueDays is how long it is overdue (0 otherwise).
+// The collapsed to-dos. Open: today's unfinished ones and those left unfinished on earlier days (Overdue of them). Text: the first
+// of today's; when only earlier ones are left, the first of those, and OverdueDays is how many days ago its day was (0 otherwise).
 public sealed record AgendaStripTodos(int Open, int Overdue, string Text, int OverdueDays)
 {
     public int More => Open - 1;
@@ -71,16 +71,17 @@ public static class AgendaStrip
         return segments.FirstOrDefault(segment => segment.AllDay) is { } allDay ? new(allDay.Event, AgendaStripState.AllDay, 0) : null;
     }
 
-    // Today's unfinished to-dos as the planner page lists them for today (AgendaQuery.Todos): those of the day and every one
-    // with a due day. Null when none is left.
+    // Today's unfinished to-dos as the planner page lists them for today (AgendaQuery.Todos), and those left unfinished on earlier
+    // days (AgendaQuery.Overdue), the oldest day first. Null when none is left.
     public static AgendaStripTodos? TodosAt(IEnumerable<AgendaTodo> todos, DateOnly today)
     {
-        var open = AgendaQuery.Todos(todos, today, today).Main.Where(todo => !todo.Done).ToList();
-        if (open.Count == 0) return null;
-        int overdue = open.Count(todo => AgendaQuery.Overdue(todo, today));
-        if (open.FirstOrDefault(todo => !AgendaQuery.Overdue(todo, today)) is { } first) return new(open.Count, overdue, OneLine(first.Text), 0);
-        var late = open[0];
-        return new(open.Count, overdue, OneLine(late.Text), today.DayNumber - late.Due!.Value.DayNumber);
+        var all = todos.ToList();
+        var open = AgendaQuery.Todos(all, today, today).Main.Where(todo => !todo.Done).ToList();
+        var late = all.Where(todo => AgendaQuery.Overdue(todo, today)).Select((todo, order) => (Todo: todo, Order: order))
+            .OrderBy(pair => pair.Todo.Day).ThenBy(pair => pair.Todo.Created).ThenBy(pair => pair.Order).Select(pair => pair.Todo).ToList();
+        if (open.Count + late.Count == 0) return null;
+        if (open.Count > 0) return new(open.Count + late.Count, late.Count, OneLine(open[0].Text), 0);
+        return new(late.Count, late.Count, OneLine(late[0].Text), today.DayNumber - late[0].Day!.Value.DayNumber);
     }
 
     // A day's note as one line: its lines joined by a space; null when it says nothing.

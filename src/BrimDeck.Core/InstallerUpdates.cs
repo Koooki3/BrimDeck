@@ -179,13 +179,19 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
         {
             await using var download = new PackageDownload(partial, package, progress);
             ExceptionDispatchInfo? failure = null;
-            for (int i = 0; i < routes.Count; i++)
+            for (int i = 0; i < routes.Count;)
             {
                 try { await DownloadFromAsync(routes[i], download, i == routes.Count - 1, cancellation).ConfigureAwait(false); failure = null; break; }
                 catch (Exception ex) when (ex is not UpdateWriteException && (ex is not OperationCanceledException || !cancellation.IsCancellationRequested))
                 {
                     failure = ExceptionDispatchInfo.Capture(ex);
-                    if (ex is InvalidDataException) download.Restart();
+                    if (ex is InvalidDataException)
+                    {
+                        bool inheritedPrefix = download.FirstSource is { } first && first != routes[i];
+                        download.Restart();
+                        if (inheritedPrefix) continue; // Try this address alone before moving on.
+                    }
+                    i++;
                 }
             }
             failure?.Throw();
@@ -268,7 +274,7 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
         {
             stall.CancelAfter(StallTimeout);
             if (download.Total + read > end) throw new InvalidDataException("Package size mismatch.");
-            await download.AppendAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
+            await download.AppendAsync(uri, buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
         }
         // A body that ends early, as a dropped connection can, is resumed as well.
         if (download.Total < end) throw new IOException("The package ended early.");
@@ -309,21 +315,23 @@ public sealed class InstallerUpdateBackend : IAppUpdateBackend
 
         public UpdatePackage Package { get; }
         public long Total { get; private set; }
+        public Uri? FirstSource { get; private set; }
 
         // What a broken write may have left past the bytes counted is cut off.
         public void Trim() => Writing(() => { _file.SetLength(Total); _file.Position = Total; return 0; });
 
         public void Restart()
         {
-            Total = 0; _hash.Dispose(); _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            FirstSource = null; Total = 0; _hash.Dispose(); _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             Trim();
         }
 
-        public async Task AppendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellation)
+        public async Task AppendAsync(Uri source, ReadOnlyMemory<byte> data, CancellationToken cancellation)
         {
             try { await _file.WriteAsync(data, cancellation).ConfigureAwait(false); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new UpdateWriteException(ex); }
             _hash.AppendData(data.Span);
+            FirstSource ??= source;
             Total += data.Length;
             var percent = (int)(Total * 100 / Package.Size);
             if (percent != _reported) { _reported = percent; _progress(percent); }

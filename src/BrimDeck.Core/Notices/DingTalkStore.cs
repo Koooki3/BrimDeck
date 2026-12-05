@@ -91,8 +91,7 @@ public static class DingTalkStore
             if (length < 32) return new(header, [], 0, length, key);
             bool big = (ReadBE(header, 0) & 1) == 1;
             int size = (int)ReadBE(header, 8);
-            if (size == 1) size = 65536;
-            if (size <= 0 || size % 16 != 0) return new(header, [], 0, 32, key);
+            if (size is < 512 or > 65536 || !int.IsPow2(size)) return new(header, [], 0, 32, key);
             uint s0 = 0, s1 = 0;
             Checksum(header.AsSpan(0, 24), big, ref s0, ref s1);
             if (ReadBE(header, 24) != s0 || ReadBE(header, 28) != s1) return new(header, [], 0, 32, key);

@@ -610,17 +610,8 @@ public sealed partial class SettingsWindow
         return toggle;
     }
 
-    // Changes an application's rule, adding it for a source that had none; a source's rule that no longer differs from having none
-    // goes, so the list holds only what the user chose. A rule is what lists a Windows application or a command-line source on
-    // the "应用" page, so theirs stays.
-    private void EditRule(string key, string name, Action<NoticeAppRule> edit) => Change(s =>
-    {
-        var rule = s.NoticeRule(key);
-        if (rule is null) { rule = new NoticeAppRule { Key = key, Name = name }; s.NoticeApps.Add(rule); }
-        edit(rule);
-        if (!NoticeKeys.OnAppList(key) && !ProgramSource(key) && rule.Enabled && rule.Level == NoticeLevel.Auto && rule.Styles is null && rule.SavedStyles is null && rule.Calls)
-            s.NoticeApps.Remove(rule);
-    });
+    // Changes an application's rule as a notice's menu on the notices page does (NoticeSourceRules.Edit).
+    private void EditRule(string key, string name, Action<NoticeAppRule> edit) => Change(s => NoticeSourceRules.Edit(s, key, name, edit));
 
     // One kind of an application's notices that its own looks set apart: its name, what it is, the level it shows at, and its look
     // in NoticeLevelStyles. Shown reads the look; Pick does too, making the calls' own look on their first change.
@@ -659,7 +650,7 @@ public sealed partial class SettingsWindow
     }
 
     // A source of the command line or WSL, whose messages may ask for any level.
-    private static bool ProgramSource(string key) => key.StartsWith("cli:", StringComparison.Ordinal) || key.StartsWith("wsl:", StringComparison.Ordinal);
+    private static bool ProgramSource(string key) => NoticeSourceRules.ProgramSource(key);
 
     // A chat whose ringing calls BrimDeck reads, from the windows it shows for them (CallWindowWatch): WeChat, DingTalk and Feishu
     // while their message content is read. QQ's calls are not read.
@@ -814,8 +805,7 @@ public sealed partial class SettingsWindow
 
     // A source a coding agent's hook sends under: its tool is set on the "AI 编程工具" page, not among the command line's sources.
     // Known by its notices (NoticeKnownApp.Agent), and a built-in tool by its name before it has sent.
-    private static bool AgentSource(NoticeCenter center, string key)
-        => center.Hub.KnownApps.Any(app => app.Key == key && app.Agent) || BrimDeck.Core.Agents.AgentHarnesses.All.Any(harness => key == NoticeKeys.Cli(null, harness.Name));
+    private static bool AgentSource(NoticeCenter center, string key) => NoticeSourceRules.AgentSource(center.Hub.KnownApps, key);
 
     // A WSL source is named with its distribution, as the same name may send from Windows and from each distribution.
     private static string SourceName(string key, string name)

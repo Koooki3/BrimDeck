@@ -903,6 +903,12 @@ internal sealed partial class NoticeCenter : IDisposable
     // Deleting and clearing touch BrimDeck's own records only: no source is told, so no application stops reminding because
     // its notice left BrimDeck's list (Windows' notification center and WSL applications keep theirs).
     public void Delete(Notice notice) { Withdraw(notice.Id); Hub.Delete(notice.Id); }
+    // Several at once (the clearing of the notices page), saved once.
+    public void Delete(IReadOnlyCollection<Notice> notices)
+    {
+        foreach (var notice in notices) Withdraw(notice.Id);
+        Hub.Delete(notices.Select(notice => notice.Id).ToList());
+    }
     // Clears the recent notices together with everything shown or waiting, so nothing deleted shows afterwards.
     public void Clear()
     {

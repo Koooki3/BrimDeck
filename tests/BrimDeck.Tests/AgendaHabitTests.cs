@@ -61,12 +61,11 @@ static class AgendaHabitTests
         allDone.SetDone(only.Id, true, Now);
         check("Planner habits: a day whose to-dos are all ticked lists none when they are hidden",
             AgendaQuery.Arranged(allDone.TodosOf(Today, Today), AgendaDoneTodos.Hidden) is { Main.Count: 0, LongTerm.Count: 0, Open: 0 });
-        // The row of to-dos left on earlier days is kept as it was.
+        // A to-do left on an earlier day stays there until it is moved (AgendaLeftTodos.Move moves it to today).
         var left = new AgendaBook();
-        left.AddTodo("昨天的事", Today.AddDays(-1), Now.AddDays(-1));
-        check("Planner habits: the row of to-dos left on earlier days stays whatever the choice",
-            AgendaQuery.Arranged(left.TodosOf(Today, Today), AgendaDoneTodos.Hidden).CarryOver is { Count: 1, AllYesterday: true });
-        check("Planner habits: moving to today leaves nothing for the row", left.MoveToToday(Today) == 1 && left.TodosOf(Today, Today).CarryOver is null);
+        var yesterday = left.AddTodo("昨天的事", Today.AddDays(-1), Now.AddDays(-1))!;
+        check("Planner habits: a to-do left on an earlier day is not in today's list", left.TodosOf(Today, Today).Main.Count == 0 && left.TodosOf(Today.AddDays(-1), Today).Open == 1);
+        check("Planner habits: moving to today takes it there", left.MoveToToday(Today) == 1 && left.FindTodo(yesterday.Id)!.Day == Today && left.TodosOf(Today, Today).Open == 1);
     }
 
     private static void Reminders(Action<string, bool> check)

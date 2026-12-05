@@ -187,6 +187,26 @@ internal static class Hid
         return sizes.Values.Max() == maximum ? sizes : null;
     }
 
+    // The Bluetooth address of a classic Bluetooth collection, whose path carries none: its device's parent in Windows' device
+    // tree is the Bluetooth device ("BTHENUM\{...}_VID&...\...&<address>_C00000000"). Only the device tree is read, nothing is
+    // sent to the device. Null when the parent is not a Bluetooth device or names no address.
+    public static string? ParentAddress(string path)
+    {
+        if (CM_Locate_DevNodeW(out uint node, InstanceId(path), 0) != 0 || CM_Get_Parent(out uint parent, node, 0) != 0) return null;
+        var buffer = new char[512];
+        if (CM_Get_Device_IDW(parent, buffer, buffer.Length, 0) != 0) return null;
+        string id = new string(buffer).TrimEnd('\0');
+        return id.StartsWith(@"BTHENUM\", StringComparison.OrdinalIgnoreCase) ? Core.Devices.AddressIn(id) : null;
+    }
+    // A collection's device instance id from its interface path: "\\?\hid#a#b#{class}" is "hid\a\b".
+    internal static string InstanceId(string path)
+    {
+        string id = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+        int tail = id.LastIndexOf("#{", StringComparison.Ordinal);
+        if (tail > 0) id = id[..tail];
+        return id.Replace('#', '\\');
+    }
+
     // A battery usage's value from a feature report read on the collection.
     public static int? FeatureValue(HidDevice device, (byte ReportId, ushort Page, ushort Usage, ushort Link, int Min, int Max) battery, int length)
     {
@@ -264,6 +284,10 @@ internal static class Hid
     [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "SetupDiGetDeviceInterfaceDetailW")]
     private static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, int size, out int need, IntPtr info);
     [DllImport("setupapi.dll")] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Locate_DevNodeW(out uint node, string id, uint flags);
+    [DllImport("cfgmgr32.dll")] private static extern int CM_Get_Parent(out uint parent, uint node, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Get_Device_IDW(uint node, [Out] char[] buffer, int length, uint flags);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "CreateFileW")]
     internal static extern IntPtr CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);

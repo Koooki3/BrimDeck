@@ -603,7 +603,7 @@ public sealed partial class SettingsWindow
                 var gauge = reading.Gauge ?? DriveGauge.Space;
                 foreach (var (choice, help) in new[]
                 {
-                    (DriveGauge.Space, Loc.T("框线表示盘符已用空间的比例。", "The outline shows the share of the letter's space in use.")),
+                    (DriveGauge.Space, Loc.T("框线按“内存与硬盘”的设置显示已用或剩余空间的比例。", "The outline shows the percentage of used or free space selected under Memory and drives.")),
                     (DriveGauge.Activity, Loc.T("框线表示硬盘忙于读写的时间比例，与任务管理器的“活动时间”相同。", "The outline shows the share of time the drive is busy, as Task Manager's active time."))
                 })
                     Entry(GaugeName(choice), gauge == choice, false, help, () => edit(s => Reading(s, item).Gauge = choice));

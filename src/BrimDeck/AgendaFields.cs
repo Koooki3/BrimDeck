@@ -214,6 +214,9 @@ internal static class AgendaDraw
     private const double SegmentRadius = 6, SegmentInset = 2;
 
     public const string Chevron = "m6 9 6 6 6-6", Left = "m15 18-6-6 6-6", Right = "m9 18 6-6-6-6", Plus = "M5 12h14M12 5v14";
+    // A calendar, and a calendar with a clock ("转为日程").
+    public const string Calendar = "M8 2v4M16 2v4M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18";
+    public const string CalendarClock = "M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5M16 2v4M8 2v4M3 10h5M17.5 17.5 16 16.3V14M22 16a6 6 0 1 1-12 0 6 6 0 0 1 12 0z";
 }
 
 // The fields of the planner's forms, made to be used on any page of the panel: the planner's event form and to-do rows, and the
@@ -263,9 +266,6 @@ internal static class AgendaFields
         };
         return hint;
     }
-
-    // A one-line field with a grey hint (28 high, the fill over the form's own fill): the event's title.
-    public static AgendaTextField Text(PanelLook look, Action<TextBox> keyboard, string hint) => new(look, keyboard, hint);
 
     // A time ("17:30"), typed or stepped by a quarter hour with the arrow keys or the wheel.
     public static AgendaTimeField Time(PanelLook look, Action<TextBox> keyboard, string name, bool endOfDay = false) => new(look, keyboard, name, endOfDay);
@@ -427,29 +427,6 @@ internal sealed class InkLineAligned : Decorator
     }
 }
 
-// A one-line text field with a hint: AgendaFields.Text.
-internal sealed class AgendaTextField : Grid
-{
-    public TextBox Box { get; }
-    private readonly TextBox _hint;
-    public event Action? Changed;
-    public string Text { get => Box.Text; set => Box.Text = value; }
-
-    public AgendaTextField(PanelLook look, Action<TextBox> keyboard, string hint)
-    {
-        Height = 28;
-        Box = AgendaFields.Box(look, keyboard);
-        Box.Background = UI.Brush(look.Fill);
-        // The typed words centred by their letters (LetterBox); the hint drawn in a box like it, so it is where they go.
-        Box.Padding = new Thickness(7, 0, 7, 0);
-        ((LetterBox)Box).Sample = "中";
-        AutomationProperties.SetName(Box, hint);
-        _hint = AgendaFields.Hint(Box, hint, look.Tertiary);
-        Children.Add(Box); Children.Add(_hint);
-        Box.TextChanged += (_, _) => { _hint.Visibility = Box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Changed?.Invoke(); };
-    }
-}
-
 // A time field: AgendaFields.Time. Value is the time of day, null while the text is not a time; with endOfDay, "24:00" is a day.
 internal sealed class AgendaTimeField : Grid
 {
@@ -573,14 +550,15 @@ internal sealed class AgendaDateField : ContentControl
     public bool IsEnabledField { set { IsEnabled = value; Opacity = value ? 1 : .4; } }
 }
 
-// A month to pick a day on, in a pop-up under (or above) what opened it: the field of a form, a to-do's due-day button.
-// clear: a line under the month that takes the choice away ("不设截止日").
+// A month to pick a day on, in a pop-up under (or above) what opened it: the field of a form, a to-do's day button. clear: a line
+// under the month that picks no day ("长期"), marked while no day is chosen.
 internal sealed class AgendaDatePopup
 {
     private readonly PanelLook _look;
     private readonly OpenerPopup _popup;
     private readonly Border _frame;
-    private DateOnly _month, _chosen, _today;
+    private DateOnly _month, _today;
+    private DateOnly? _chosen;
     private Action<DateOnly?>? _picked;
     private string? _clear;
     // Open and not leaving: what holds the panel open, and what Esc closes first.
@@ -596,14 +574,19 @@ internal sealed class AgendaDatePopup
         _popup.Closed += (_, _) => Closed?.Invoke();
     }
 
-    public void Show(FrameworkElement target, DateOnly chosen, DateOnly today, Action<DateOnly> picked) => Show(target, chosen, today, day => { if (day is { } d) picked(d); }, null);
+    public void Show(FrameworkElement target, DateOnly chosen, DateOnly today, Action<DateOnly> picked) => Show(target, chosen, chosen, today, day => { if (day is { } d) picked(d); }, null);
+
+    // A to-do's day: a day of the month, or "长期" (null) on the line under it. The month opens on the chosen day's; on today's where
+    // that day has passed or there is none, so moving a to-do left on an earlier day to today takes one click.
+    public void ShowTodoDay(FrameworkElement target, DateOnly? chosen, DateOnly today, Action<DateOnly?> picked)
+        => Show(target, chosen, chosen is { } day && day >= today ? day : today, today, picked, Loc.T("长期", "Anytime"));
 
     // Shown from target, or closed when it is already open from there (a second click on the field).
-    public void Show(FrameworkElement target, DateOnly chosen, DateOnly today, Action<DateOnly?> picked, string? clear)
+    private void Show(FrameworkElement target, DateOnly? chosen, DateOnly month, DateOnly today, Action<DateOnly?> picked, string? clear)
     {
         if (_popup.Showing && ReferenceEquals(_popup.PlacementTarget, target)) { _popup.Close(); return; }
         _chosen = chosen; _today = today; _picked = picked; _clear = clear;
-        _month = new DateOnly(chosen.Year, chosen.Month, 1);
+        _month = new DateOnly(month.Year, month.Month, 1);
         PanelTheme.Text(_frame, target);
         Build();
         _popup.Open(target);
@@ -649,7 +632,8 @@ internal sealed class AgendaDatePopup
         stack.Children.Add(days);
         if (_clear is not null)
         {
-            var clear = AgendaDraw.Label(_clear, 12, look.Secondary);
+            bool none = _chosen is null;
+            var clear = AgendaDraw.Label(_clear, 12, none ? look.Accent : look.Secondary, none ? FontWeights.SemiBold : null);
             var button = AgendaDraw.Face(look, clear, _clear, () => Pick(null), 26, 6, new Thickness(6, 0, 6, 0));
             AgendaDraw.Fit(button, clear, 26);
             button.Margin = new Thickness(0, 4, 0, 0); button.HorizontalAlignment = HorizontalAlignment.Left;
@@ -1045,332 +1029,5 @@ internal sealed class AgendaRemindField : ContentControl
     public const string BellIcon = "M12 3C8.7 3 6.5 5.6 6.5 8.8v3.8l-1.7 3h14.4l-1.7-3V8.8C17.5 5.6 15.3 3 12 3zM9.6 17.6a2.4 2.4 0 0 0 4.8 0";
 }
 
-// Lays its children out left to right, Gap apart, starting a new line LineGap below where the next does not fit: the forms' "重复"
-// and "提醒", which go one under the other on a narrow column.
-internal sealed class AgendaWrapRow : Panel
-{
-    public double Gap { get; set; } = 6;
-    public double LineGap { get; set; } = 6;
-
-    protected override Size MeasureOverride(Size available)
-    {
-        double x = 0, y = 0, line = 0, widest = 0;
-        foreach (UIElement child in InternalChildren)
-        {
-            child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            if (child.Visibility == Visibility.Collapsed) continue;
-            var size = child.DesiredSize;
-            if (x > 0 && x + Gap + size.Width > available.Width) { y += line + LineGap; x = 0; line = 0; }
-            x += (x > 0 ? Gap : 0) + size.Width;
-            line = Math.Max(line, size.Height);
-            widest = Math.Max(widest, x);
-        }
-        return new Size(widest, y + line);
-    }
-
-    protected override Size ArrangeOverride(Size final)
-    {
-        double x = 0, y = 0, line = 0;
-        foreach (UIElement child in InternalChildren)
-        {
-            if (child.Visibility == Visibility.Collapsed) continue;
-            var size = child.DesiredSize;
-            if (x > 0 && x + Gap + size.Width > final.Width) { y += line + LineGap; x = 0; line = 0; }
-            if (x > 0) x += Gap;
-            child.Arrange(new Rect(x, y, size.Width, size.Height));
-            x += size.Width;
-            line = Math.Max(line, size.Height);
-        }
-        return final;
-    }
-}
-
 // Which times of a repeating event "删除" takes: the one opened, that one and the later ones, or all of them.
 internal enum AgendaDeleteScope { All, This, Later }
-
-// Lays out two parts on one line, the second at its right end; where they do not fit side by side, the second goes on a line of its
-// own under the first, still at the right. The forms' rows: the times on the left, the buttons on the right.
-internal sealed class AgendaSplitRow : Panel
-{
-    public double Gap { get; set; } = 8;
-    public double LineGap { get; set; } = 6;
-    private bool _split;
-
-    protected override Size MeasureOverride(Size available)
-    {
-        if (Children.Count < 2) return new Size();
-        var infinite = new Size(double.PositiveInfinity, double.PositiveInfinity);
-        Children[0].Measure(infinite); Children[1].Measure(infinite);
-        Size left = Children[0].DesiredSize, right = Children[1].DesiredSize;
-        _split = double.IsFinite(available.Width) && left.Width + Gap + right.Width > available.Width;
-        double width = double.IsFinite(available.Width) ? available.Width : left.Width + Gap + right.Width;
-        // On lines of their own, the first part has the whole width: one that wraps (AgendaWrapRow) is as tall as its lines.
-        if (_split) { Children[0].Measure(new Size(width, double.PositiveInfinity)); left = Children[0].DesiredSize; }
-        return _split ? new Size(width, left.Height + LineGap + right.Height) : new Size(width, Math.Max(left.Height, right.Height));
-    }
-
-    protected override Size ArrangeOverride(Size final)
-    {
-        if (Children.Count < 2) return final;
-        Size left = Children[0].DesiredSize, right = Children[1].DesiredSize;
-        if (_split)
-        {
-            Children[0].Arrange(new Rect(0, 0, Math.Min(left.Width, final.Width), left.Height));
-            Children[1].Arrange(new Rect(Math.Max(0, final.Width - right.Width), left.Height + LineGap, right.Width, right.Height));
-        }
-        else
-        {
-            double height = Math.Max(left.Height, right.Height);
-            Children[0].Arrange(new Rect(0, (height - left.Height) / 2, left.Width, left.Height));
-            Children[1].Arrange(new Rect(final.Width - right.Width, (height - right.Height) / 2, right.Width, right.Height));
-        }
-        return final;
-    }
-}
-
-// The last child fills the line; the one before it, where there is one, goes before it at its own width. Where that would leave
-// the last child narrower than MinFill, the first goes on a line of its own above it. The notices page's form: "待办"/"日程" before
-// the title or the to-do's words.
-internal sealed class AgendaLeadRow : Panel
-{
-    public double Gap { get; set; } = 8;
-    public double LineGap { get; set; } = 6;
-    public double MinFill { get; set; } = 160;
-    private bool _split;
-
-    protected override Size MeasureOverride(Size available)
-    {
-        if (Children.Count == 0) return new Size();
-        var fill = Children[^1];
-        if (Children.Count == 1) { fill.Measure(available); return fill.DesiredSize; }
-        var lead = Children[0];
-        lead.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double width = double.IsFinite(available.Width) ? available.Width : lead.DesiredSize.Width + Gap + MinFill;
-        _split = width - lead.DesiredSize.Width - Gap < MinFill;
-        fill.Measure(new Size(_split ? width : width - lead.DesiredSize.Width - Gap, available.Height));
-        return _split ? new Size(width, lead.DesiredSize.Height + LineGap + fill.DesiredSize.Height)
-            : new Size(width, Math.Max(lead.DesiredSize.Height, fill.DesiredSize.Height));
-    }
-
-    protected override Size ArrangeOverride(Size final)
-    {
-        if (Children.Count == 0) return final;
-        var fill = Children[^1];
-        if (Children.Count == 1) { fill.Arrange(new Rect(final)); return final; }
-        var lead = Children[0];
-        Size l = lead.DesiredSize, f = fill.DesiredSize;
-        if (_split)
-        {
-            lead.Arrange(new Rect(0, 0, Math.Min(l.Width, final.Width), l.Height));
-            fill.Arrange(new Rect(0, l.Height + LineGap, final.Width, f.Height));
-        }
-        else
-        {
-            double height = Math.Max(l.Height, f.Height);
-            lead.Arrange(new Rect(0, (height - l.Height) / 2, l.Width, l.Height));
-            double x = l.Width + Gap;
-            fill.Arrange(new Rect(x, (height - f.Height) / 2, Math.Max(0, final.Width - x), f.Height));
-        }
-        return final;
-    }
-}
-
-// The form for an event (the planner's "添加日程", changing an event, giving a to-do a time; the notices page's "加入日程"): its title
-// on one line, then its times, "全天" and the buttons. The start's day is shown only when ShowStartDay (the notices page, an event
-// that began on an earlier day than the one shown); otherwise it is StartDay as given. The end's day starts as the start's: another
-// day makes the event run over several days. Under the times, how it repeats (for a series, the times are its first time's) and the
-// buttons. The main button is available only while the values make an event (AgendaBook.Shape): a title, and an end after the
-// start. Enter in the title presses it. "删除" on a form opened from a time of a repeating event (Series) asks which times go.
-//
-// Compact (the notices page, whose column is about 150 wide on its narrowest panel): drawn on the page rather than as a card, the
-// main button on the gray fill as "取消" is ("打开应用" is the page's main button), and the end's day shown only for an event that
-// runs over several days; another start day then moves the end by as many days, so the event keeps its length. The times go onto
-// further lines where the column is too narrow for them, each field whole.
-internal sealed class AgendaEventForm : Border
-{
-    private readonly PanelLook _look;
-    private readonly bool _compact;
-    private readonly AgendaLeadRow _titleRow;
-    private DateOnly _startWas;
-    public AgendaTextField Title { get; }
-    public AgendaDateField StartDay { get; }
-    public AgendaTimeField StartTime { get; }
-    public AgendaDateField EndDay { get; }
-    public AgendaTimeField EndTime { get; }
-    public ToggleButton AllDay { get; }
-    public AgendaRepeatField Repeat { get; }
-    public AgendaRemindField Remind { get; }
-    private readonly Button _submit, _cancel, _delete;
-    private readonly AgendaChoicePopup _deleteChoices;
-    private readonly FrameworkElement _dash;
-    public event Action? Submitted, Cancelled;
-    public event Action<AgendaDeleteScope>? Deleted;
-    // Set by the page for a form opened from a time of a repeating event: "删除" then asks whether only that time goes, that time
-    // and the later ones (offered when the series has a time before it), or all of them.
-    public bool Series { get; set; }
-    public bool SeriesHasEarlier { get; set; }
-
-    // submit: the main button's words ("添加", "保存", "加入日程"); delete: offer "删除"; compact: the notices page's form.
-    public AgendaEventForm(PanelLook look, Action<TextBox> keyboard, string submit, bool delete = false, bool showStartDay = false, bool compact = false)
-    {
-        _look = look; _compact = compact;
-        VerticalAlignment = VerticalAlignment.Top;
-        if (!compact) { Background = UI.Brush(look.Fill); CornerRadius = new CornerRadius(look.Corner(8)); Padding = new Thickness(8); }
-        Title = AgendaFields.Text(look, keyboard, Loc.T("标题", "Title"));
-        StartDay = AgendaFields.Date(look, Loc.T("开始日期", "Start date"));
-        StartTime = AgendaFields.Time(look, keyboard, Loc.T("开始时间", "Start time"));
-        EndDay = AgendaFields.Date(look, Loc.T("结束日期", "End date"));
-        EndTime = AgendaFields.Time(look, keyboard, Loc.T("结束时间", "End time"), endOfDay: true);
-        AllDay = AgendaFields.Check(look, false, Loc.T("全天", "All day"));
-        AllDay.VerticalAlignment = VerticalAlignment.Center;
-        // The dash between the times, drawn as a short line in the middle of the fields' height, where their figures' middle is.
-        _dash = new Rectangle { Width = 6, Height = 1.25, Fill = UI.Brush(look.Tertiary), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
-
-        // The start's day, the times from start to end and "全天" wrap where the column is too narrow for them; the times break
-        // only where they must too (an end on another day), each field whole. The lines are as far apart as the form's rows.
-        var times = new WrapPanel();
-        if (showStartDay) { StartDay.Margin = new Thickness(0, 0, 6, 6); times.Children.Add(StartDay); }
-        EndDay.Margin = new Thickness(0, 0, 6, 6); EndTime.Margin = new Thickness(0, 0, 0, 6);
-        times.Children.Add(new WrapPanel { Children = { new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6), Children = { StartTime, _dash } }, EndDay, EndTime } });
-        // As tall as the fields, the box and "全天" in its middle: the box by its own, the words by their letters as drawn.
-        var allDayLabel = AgendaDraw.Label(Loc.T("全天", "All day"), 11.5, look.Secondary);
-        allDayLabel.Margin = new Thickness(6, 0, 0, 0);
-        var allDayRow = new StackPanel { Orientation = Orientation.Horizontal, Height = 28, Margin = new Thickness(12, 0, 0, 6), Background = Brushes.Transparent, Cursor = Cursors.Hand, Children = { AllDay, allDayLabel } };
-        allDayRow.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject source && IsWithin(source, AllDay)) return; AllDay.IsChecked = AllDay.IsChecked != true; e.Handled = true; };
-        times.Children.Add(allDayRow);
-
-        _deleteChoices = new AgendaChoicePopup(look);
-        _delete = AgendaDraw.Pill(look, Loc.T("删除", "Delete"), Delete, danger: true);
-        _cancel = AgendaDraw.Pill(look, Loc.T("取消", "Cancel"), () => Cancelled?.Invoke());
-        _submit = AgendaDraw.Pill(look, submit, Submit, main: !compact);
-        _delete.Margin = new Thickness(0, 0, 6, 0); _cancel.Margin = new Thickness(0, 0, 6, 0);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (delete) buttons.Children.Add(_delete);
-        buttons.Children.Add(_cancel); buttons.Children.Add(_submit);
-
-        Repeat = new AgendaRepeatField(look) { VerticalAlignment = VerticalAlignment.Center };
-        Remind = new AgendaRemindField(look, keyboard) { VerticalAlignment = VerticalAlignment.Center };
-        times.Margin = new Thickness(0, 6, 0, -6);
-        // How it repeats and its reminder side by side, one under the other where the column is too narrow; the buttons at the right,
-        // on a line of their own under them where they do not fit beside them.
-        var foot = new AgendaSplitRow { Margin = new Thickness(0, 6, 0, 0), Children = { new AgendaWrapRow { Children = { Repeat, Remind } }, buttons } };
-        _titleRow = new AgendaLeadRow { Children = { Title } };
-        Child = new StackPanel { Children = { _titleRow, times, foot } };
-
-        Title.Changed += Check; StartTime.Changed += Check; EndTime.Changed += Check; EndDay.Changed += Check; Remind.Changed += Check;
-        Remind.Entered += Submit;
-        StartDay.Changed += () =>
-        {
-            if (_compact) EndDay.Date = EndDay.Date.AddDays(StartDay.Date.DayNumber - _startWas.DayNumber);
-            _startWas = StartDay.Date;
-            Repeat.First = StartDay.Date;
-            Check();
-        };
-        AllDay.Checked += (_, _) => AllDayChanged(); AllDay.Unchecked += (_, _) => AllDayChanged();
-        Title.Box.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Submit(); } };
-        StartTime.Box.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Submit(); } };
-        EndTime.Box.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Submit(); } };
-    }
-
-    private static bool IsWithin(DependencyObject node, DependencyObject ancestor)
-    {
-        for (var at = node; at is not null; at = at is Visual ? VisualTreeHelper.GetParent(at) : LogicalTreeHelper.GetParent(at))
-            if (ReferenceEquals(at, ancestor)) return true;
-        return false;
-    }
-
-    // The day "today" is, for the years the day fields write and their months' marks.
-    public Func<DateOnly> Today { set { StartDay.Today = value; EndDay.Today = value; } }
-
-    // Something on the title's line before it (the notices page's "待办"/"日程"), above it where the line is too short for both.
-    public FrameworkElement? Lead
-    {
-        set
-        {
-            if (_titleRow.Children.Count > 1) _titleRow.Children.RemoveAt(0);
-            if (value is not null) _titleRow.Children.Insert(0, value);
-        }
-    }
-
-    // Whether a pop-up of the form is open (a month, the repeat rules, the delete choices): the panel stays open while it is.
-    public bool PopupOpen => StartDay.Popup.IsOpen || EndDay.Popup.IsOpen || Repeat.Popup.IsOpen || Remind.PopupOpen || _deleteChoices.IsOpen;
-    public void ClosePopups() { StartDay.Popup.Close(); EndDay.Popup.Close(); Repeat.Popup.Close(); Remind.ClosePopups(); _deleteChoices.Close(); }
-
-    private void Delete()
-    {
-        if (!Series) { Deleted?.Invoke(AgendaDeleteScope.All); return; }
-        var choices = new List<AgendaChoicePopup.Choice> { new(Loc.T("只删除这一次", "This one only"), () => Deleted?.Invoke(AgendaDeleteScope.This)) };
-        if (SeriesHasEarlier) choices.Add(new(Loc.T("删除这一次及以后", "This one and later ones"), () => Deleted?.Invoke(AgendaDeleteScope.Later)));
-        choices.Add(new(Loc.T("删除全部", "All of them"), () => Deleted?.Invoke(AgendaDeleteScope.All)));
-        _deleteChoices.Show(_delete, choices);
-    }
-
-    // Puts the values in: an all-day event's end is its last day; a timed one ending at 00:00 ends at 24:00 of the day before. For a
-    // series, its first time and how it repeats. remind: its reminder (AgendaEvent.Remind), null for none; a new event is given
-    // the settings' (DeckSettings.AgendaRemind). An all-day event's hidden times, shown when it is made timed, are a new event's.
-    public void Fill(string title, DateTime start, DateTime end, bool allDay, AgendaRepeat repeat, int? remind)
-    {
-        Title.Text = title;
-        StartDay.Date = DateOnly.FromDateTime(start);
-        Repeat.First = StartDay.Date;
-        Repeat.Repeat = repeat;
-        StartTime.Set(start.TimeOfDay);
-        if (allDay)
-        {
-            EndDay.Date = DateOnly.FromDateTime(end);
-            var timedEnd = AgendaCalendar.NewEventEnd(start, AgendaCenter.Habits.AgendaEventMinutes);
-            EndTime.Set(timedEnd.Date > start.Date ? TimeSpan.FromHours(24) : timedEnd.TimeOfDay);
-        }
-        else if (end.TimeOfDay == TimeSpan.Zero && end > start)
-        {
-            EndDay.Date = DateOnly.FromDateTime(end.AddDays(-1));
-            EndTime.Set(TimeSpan.FromHours(24));
-        }
-        else
-        {
-            EndDay.Date = DateOnly.FromDateTime(end);
-            EndTime.Set(end.TimeOfDay);
-        }
-        _startWas = StartDay.Date;
-        if (_compact) EndDay.Visibility = EndDay.Date != StartDay.Date ? Visibility.Visible : Visibility.Collapsed;
-        AllDay.IsChecked = allDay;
-        AllDayChanged();
-        Remind.Remind = remind;
-        Check();
-    }
-
-    // The event the form describes, or null while it cannot be one.
-    public (string Title, DateTime Start, DateTime End, bool AllDay)? Value
-    {
-        get
-        {
-            string title = Title.Text.Trim();
-            if (title.Length == 0) return null;
-            bool allDay = AllDay.IsChecked == true;
-            if (allDay)
-            {
-                if (EndDay.Date < StartDay.Date) return null;
-                return (title, AgendaTime.Midnight(StartDay.Date), AgendaTime.Midnight(EndDay.Date), true);
-            }
-            if (StartTime.Value is not { } from || EndTime.Value is not { } to || from >= TimeSpan.FromHours(24)) return null;
-            var start = AgendaTime.Midnight(StartDay.Date) + from;
-            var end = AgendaTime.Midnight(EndDay.Date) + to;
-            return end > start ? (title, start, end, false) : null;
-        }
-    }
-
-    private void AllDayChanged()
-    {
-        bool allDay = AllDay.IsChecked == true;
-        StartTime.IsEnabledField = !allDay; EndTime.IsEnabledField = !allDay;
-        Remind.AllDay = allDay;
-        Check();
-    }
-
-    private void Check() => _submit.IsEnabled = Value is not null && Remind.Valid;
-
-    private void Submit() { if (Value is not null && Remind.Valid) Submitted?.Invoke(); }
-
-    // The title takes the keyboard with its text selected (a new form, or one opened to change an event).
-    public void FocusTitle(Action<Control> begin) { begin(Title.Box); Title.Box.Dispatcher.BeginInvoke(() => Title.Box.SelectAll(), System.Windows.Threading.DispatcherPriority.Input); }
-}

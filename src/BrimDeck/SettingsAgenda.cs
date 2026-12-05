@@ -52,9 +52,9 @@ public sealed partial class SettingsWindow
 
         SectionTitle(Loc.T("待办", "To-dos"));
         Group(MusicChoice(Loc.T("以前未完成的待办", "Unfinished to-dos of earlier days"), S.AgendaLeftTodos,
-                [(AgendaLeftTodos.Ask, Loc.T("提示后移动", "Ask, then move")), (AgendaLeftTodos.Move, Loc.T("自动移到今天", "Move to today"))],
-                value => Change(s => s.AgendaLeftTodos = value), width: 260,
-                help: Loc.T("提示：今天的待办顶部出现“移到今天”。", "Ask: \"Move to today\" shows at the top of today's to-dos.")),
+                [(AgendaLeftTodos.Stay, Loc.T("留在原来那天", "Stay on their day")), (AgendaLeftTodos.Move, Loc.T("自动移到今天", "Move to today"))],
+                value => Change(s => s.AgendaLeftTodos = value), width: 280,
+                help: Loc.T("留在原来那天：月历上那天显示空心圈，在那一条上点“改日期”移动。", "Stay on their day: the day shows a ring in the month; move one with \"Change date\" on it.")),
             MusicChoice(Loc.T("已完成的待办", "Ticked to-dos"), S.AgendaDoneTodos,
                 [(AgendaDoneTodos.Stay, Loc.T("留在原处", "Stay in place")), (AgendaDoneTodos.Last, Loc.T("移到末尾", "Move to the end")), (AgendaDoneTodos.Hidden, Loc.T("不显示", "Hide"))],
                 value => Change(s => s.AgendaDoneTodos = value), width: 324));
