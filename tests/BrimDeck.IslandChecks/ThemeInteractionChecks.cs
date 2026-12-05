@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,6 +10,62 @@ using BrimDeck.Core;
 
 internal static class ThemeInteractionChecks
 {
+    public static int Editor()
+    {
+        var data = Directory.CreateTempSubdirectory("BrimDeck-InteractionEditor");
+        var app = new App();
+        app.InitializeComponent();
+        var settings = new DeckSettings { Language = Loc.English, Animations = false };
+        settings.Normalize();
+        SetApp(nameof(App.Settings), settings);
+        SetApp(nameof(App.Store), new SettingsStore(data.FullName));
+        SetApp(nameof(App.Prices), new Pricing(data.FullName));
+        SetApp(nameof(App.Exiting), true); // Closing this isolated window skips normal shutdown writes.
+        app.Updates = new AppUpdates(new NoUpdates(), data.FullName);
+        var theme = PanelTheme.ShownTheme;
+        var original = PanelTheme.Current.Motion;
+        var window = new SettingsWindow(app);
+        try
+        {
+            var makeRow = typeof(SettingsWindow).GetMethod("MotionStyleRow", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            foreach (var (key, style) in new[] { ("hover", "lift"), ("press", "jelly"), ("focus", "caret") })
+            {
+                var row = (FrameworkElement)makeRow.Invoke(window, [theme, null, key, key, "none"])!;
+                var choice = LogicalTreeHelper.GetChildren(row).OfType<ComboBox>().Single();
+                choice.SelectedIndex = Array.IndexOf(MotionStyles.Names(key)!, style);
+            }
+            bool drafted = PanelTheme.DraftOf(theme.Id) is { Count: 3 } && Matches(PanelTheme.PaletteOf(theme).Motion)
+                && PanelTheme.Current.Motion == original;
+            if (!drafted) { Console.Error.WriteLine("FAIL: the selectors must edit only the draft"); return 1; }
+            Console.WriteLine("PASS: the three real settings selectors edit only the draft");
+            string themes = Path.Combine(data.FullName, "themes");
+            PanelThemes.SaveDraftAsNew(themes, theme, PanelTheme.DraftOf(theme.Id)!);
+            var saved = PanelThemes.LoadFolder(themes).Single(entry => entry.Usable);
+            bool persisted = Matches(PanelThemes.Resolve(saved).Motion);
+            Console.WriteLine($"{(persisted ? "PASS" : "FAIL")}: all three styles survive saving and reloading an isolated theme");
+            return persisted ? 0 : 1;
+        }
+        finally
+        {
+            PanelTheme.Discard(theme.Id);
+            window.Close();
+            data.Delete(true);
+        }
+
+        void SetApp(string name, object value) => typeof(App).GetProperty(name)!.SetValue(app, value);
+        static bool Matches(ThemeMotion motion) => motion is { Hover: HoverFx.Lift, Press: PressFx.Jelly, Focus: FocusFx.Caret };
+    }
+
+    private sealed class NoUpdates : IAppUpdateBackend
+    {
+        public string CurrentVersion => "1.4.0";
+        public bool CanInstall => false;
+        public AppRelease? PendingRelease => null;
+        public Task<AppRelease?> CheckAsync(CancellationToken cancellation) => Task.FromResult<AppRelease?>(null);
+        public Task DownloadAsync(AppRelease release, Action<int> progress, CancellationToken cancellation) => Task.CompletedTask;
+        public void PrepareRestart() { }
+    }
+
     public static int Run()
     {
         const int Width = 200, Height = 120;
