@@ -2,7 +2,7 @@ using BrimDeck.Core;
 using static BrandFamilyTests;
 
 // Keyboard brand families: NuPhy (unified G-COME + wired HE/upgrader exclusions + WH80 converse), WOBKEY (BE & PMO RDR),
-// Rongyuan (MonsGeek/AJAZZ/FL·ESPORTS/VGN ryMs/Veekos Page83/AJ159 Report05), Sonix/Huafenda (incl. NUT75 & Apple 05AC:024F guard),
+// Rongyuan (MonsGeek/AJAZZ/FL·ESPORTS/VGN ryMs/Veekos Page83/AJ159 F7), Sonix/Huafenda (incl. NUT75 & Apple 05AC:024F guard),
 // Lofree (Apple 05AC:024F guard), RK, 3554:FA09, Rapoo keyboards, Alienware, URX, CHERRY MX 2.0S, ATK HFD/Bytech/YOGO 75.
 static class BrandsKeyboardTests
 {
@@ -152,7 +152,7 @@ static class BrandsKeyboardTests
         var rymsWay = BrandFamilies.Find(rymsShape)!.Value.Ways.Single();
         var veekos = config with { FeatureIds = new HashSet<byte> { 0x83 }, Name = "Veekos 2.4G Wireless Keyboard" };
         var aj159 = config with { Product = 0x5007, FeatureIds = new HashSet<byte> { 0x00, 0x05 } };
-        check("Rongyuan parsers: F7 keyboard/mouse/asleep, VGN ryMs (60ms, iface 1 vs 2), Veekos Page83 and AJ159 Report05",
+        check("Rongyuan parsers: F7 keyboard/mouse/asleep, VGN ryMs (60ms, iface 1 vs 2), Veekos Page83, AJ159 F7 and VGN cable",
             RongyuanStatus.Battery(F7(54, 0, 0, 1, 1)) == new BatteryRead(54)
             && RongyuanStatus.Battery(F7(0, 77, 1, 0, 2)) == new BatteryRead(77)
             && RongyuanStatus.Battery(F7(0, 77, 1, 1, 2)) == new BatteryRead(null, Asleep: true)
@@ -163,9 +163,11 @@ static class BrandsKeyboardTests
             && rymsWay.Parse(Padded(65, "00 01 00 5C 00 00 00 02")) is null
             && rymsWay.Parse(Padded(65, "00 00 00 5C 00 01 00 02")) == new BatteryRead(null, Asleep: true)
             && BrandFamilies.Find(veekos) is { Ways: [{ Name: "monsgeek.page83", Transport: WayTransport.FeatureGet }] }
-            && RongyuanStatus.Page83(Padded(65, "83 00 30 64")) == new BatteryRead(48) && RongyuanStatus.Page83(Padded(65, "83 00 30 32")) is null
-            && BrandFamilies.Find(aj159) is { Ways: [{ Name: "rongyuan.report05", Transport: WayTransport.FeatureGet, Before.Count: 1 }] }
-            && RongyuanStatus.Report05(Hex("05 00 00 64 01 01 01 02")) == new BatteryRead(100) && RongyuanStatus.Report05(Hex("05 00 01 64 01 01 01 02")) is null);
+            && RongyuanStatus.Page83(Padded(65, "83 00 30 64 01 01 01 01")) == new BatteryRead(48) && RongyuanStatus.Page83(Padded(65, "83 00 30 32 01 01 01 01")) is null
+            && RongyuanStatus.Page83(Padded(65, "83 00 30 64 01 01 01 02")) is null && RongyuanStatus.Page83(Padded(65, "83 00 30 64")) is null
+            && BrandFamilies.Find(aj159) is { Ways: [{ Name: "rongyuan.status", Transport: WayTransport.Feature } aj159Way] } && aj159Way.Request.SequenceEqual(bare)
+            && aj159Way.Parse(F7(0, 100, 1, 1, 2)) == new BatteryRead(null, Asleep: true) && aj159Way.Parse(F7(0, 64, 1, 0, 2)) == new BatteryRead(64)
+            && BrandFamilies.Find(config with { Vendor = 0x391D, Product = 0x1004 }) is null && !Dongles.Twins.Contains(("391D:1A04", "391D:1004")));
     }
 
     private static void SonixAndHuafenda(Action<string, bool> check)

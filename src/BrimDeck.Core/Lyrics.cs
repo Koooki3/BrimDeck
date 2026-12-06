@@ -410,17 +410,20 @@ public sealed partial class LyricsService : IDisposable
     private readonly LinkedList<string> _order = new();
     private readonly object _cacheGate = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
-    // The requests of the lookup under way (FindAsync holds _gate) that got an answer, and those that got none (Offline).
+    // The requests of the lookup under way (FindAsync holds _gate) that got an answer, and those that got none (Offline). The
+    // providers are asked at once (FindAll), so they are counted with Interlocked.
     private int _answered, _unanswered;
     // A lyric reply is a few kilobytes; a larger one is given up rather than read into memory.
     public const int MaxResponseBytes = 2 * 1024 * 1024;
     private const int MaxRedirects = 2;
     // appleLyricsFile keeps which Apple Music lyrics each song was matched to; none keeps it only in memory.
     // kugouLyricFolder: KuGou's lyric folder (KugouLyricFolder); none reads no lyrics KuGou keeps.
+    // sodaQueueFile: Soda Music's queue file (SodaQueueFile by default).
     public LyricsService(HttpClient? http = null, Func<IEnumerable<string>>? appleCacheRoots = null, string? appleLyricsFile = null,
-        Func<string>? queMusicSettings = null, Func<string?>? kugouLyricFolder = null)
+        Func<string>? queMusicSettings = null, Func<string?>? kugouLyricFolder = null, Func<string?>? sodaQueueFile = null)
     {
         _kugouLyricFolder = kugouLyricFolder ?? (() => null);
+        _sodaQueueFile = sodaQueueFile ?? SodaQueueFile;
         _appleCacheRoots = appleCacheRoots ?? AppleCacheRoots;
         _queMusicSettings = queMusicSettings ?? QueMusicSettingsFile;
         _appleLyricsFile = appleLyricsFile;
@@ -457,46 +460,93 @@ public sealed partial class LyricsService : IDisposable
                 lock (_cacheGate) { _order.Remove(cacheKey); _order.AddLast(cacheKey); }
                 return cached!;
             }
-            // First the player's own lyrics: Apple Music's cache, and the lyrics KuGou, NetEase and QQ Music keep for the song's ID.
-            // A player without an ID (or without its own lyrics) has none of these.
+            // First the player's own lyrics: Apple Music's cache, and the lyrics KuGou, NetEase, QQ Music and Soda Music keep for the
+            // song. A player without an ID (or without its own lyrics) has none of these.
             bool kugou = false, qq = false, netease = false;
-            if (track.IsAppleMusic) lyrics = await FindApple(track, token);
-            else if (track.IsQqMusic) { lyrics = await FindQq(track, token); qq = true; }
-            else if (track.SongId.StartsWith("netease:", StringComparison.Ordinal)) { lyrics = await FindNeteaseId(track.SongId[8..], track.Duration.TotalSeconds, token); netease = true; }
-            else if (track.SongId.StartsWith("kugou:", StringComparison.Ordinal)) { lyrics = await FindKugou(track, token); kugou = true; }
-            // A third-party result kept for Apple Music stays until Apple Music caches its own lyrics. A QQ preview keeps QQ's
-            // lyrics, which follow the clip by QQ's current line. A QQ song without its length is not matched elsewhere yet: a
-            // preview reports the clip's length, which keeps other providers from taking the whole song's lyrics for it.
-            bool done = Timed(lyrics) || lyrics.QqPreview || track.IsQqMusic && track.Duration <= TimeSpan.Zero;
-            if (!done && track.IsAppleMusic && hit) lyrics = cached!;
-            else if (!done) lyrics = await FindShared(track, lyrics, kugou, qq, netease, token);
+            Func<CancellationToken, Task<Lyrics>>? own = null;
+            if (track.IsAppleMusic) own = stop => FindApple(track, stop);
+            else if (track.IsQqMusic) { own = stop => FindQq(track, stop); qq = true; }
+            else if (track.SongId.StartsWith("netease:", StringComparison.Ordinal)) { own = stop => FindNeteaseId(track.SongId[8..], track.Duration.TotalSeconds, stop); netease = true; }
+            else if (track.SongId.StartsWith("kugou:", StringComparison.Ordinal)) { own = stop => FindKugou(track, stop); kugou = true; }
+            else if (track.IsSodaMusic) own = stop => FindSoda(track, stop);
+            // A third-party result kept for Apple Music stays until Apple Music caches its own lyrics. A QQ song without its length
+            // is not matched elsewhere yet: a preview reports the clip's length, which keeps other providers from taking the whole
+            // song's lyrics for it.
+            bool shared = !(track.IsAppleMusic && hit) && !(track.IsQqMusic && track.Duration <= TimeSpan.Zero);
+            (lyrics, bool expired) = await FindAll(track, own, shared, kugou, qq, netease, token);
+            if (track.IsAppleMusic && hit && !Timed(lyrics)) lyrics = cached!;
             token.ThrowIfCancellationRequested();
-            // An empty result can be a temporary provider failure. Do not keep it for the entire app session.
+            // An empty result can be a temporary provider failure. Do not keep it for the entire app session. No lyrics site
+            // answering at all, by failing or within the lookup's limit, is told as offline, which is looked up again.
+            int answered = Volatile.Read(ref _answered);
             if (lyrics.Lines.Count > 0 || lyrics.Instrumental) Remember(cacheKey, lyrics);
-            else if (_unanswered > 0 && _answered == 0) return lyrics with { Offline = true };
+            else if (answered == 0 && (expired || Volatile.Read(ref _unanswered) > 0)) return lyrics with { Offline = true };
             return lyrics;
         }
         finally { _gate.Release(); }
     }
     // Lyrics that need no further search: timed ones, or a song known to have no words.
     private static bool Timed(Lyrics lyrics) => lyrics.Instrumental || lyrics.Synced && lyrics.Lines.Count > 0;
-    // Every player then asks the same providers in the same order, leaving out one it has already asked by the song's ID:
-    // KuGou, QQ Music and NetEase, whose catalogs hold most Chinese songs and many others, then LRCLIB. The first timed lyrics are taken;
-    // untimed ones (the player's own first) only when no provider has timed ones.
-    private async Task<Lyrics> FindShared(MediaTrack track, Lyrics untimed, bool kugou, bool qq, bool netease, CancellationToken token)
+    // How long lyrics found by a provider wait for the providers before it in the order that have not answered yet. Providers
+    // answer within about a second (measured); one that is down (QQ's search answered 500 after five seconds for over 40 minutes
+    // on 2026-12-05, asked again on failure) holds the others no longer than this.
+    internal static readonly TimeSpan PreferredWait = TimeSpan.FromSeconds(2);
+    // The longest a whole lookup takes. A request waits 8 seconds and is asked once more, and a provider may ask a few in turn
+    // (KuGou: its search, then each recording's lyric search and download), so a provider that does not answer is not waited for
+    // past this: what the others found by then is taken.
+    internal static readonly TimeSpan LookupLimit = TimeSpan.FromSeconds(10);
+    // The player's own lyrics first, then the same providers in the same order for every player, leaving out one it has already
+    // asked by the song's ID: KuGou, QQ Music and NetEase, whose catalogs hold most Chinese songs and many others, then LRCLIB.
+    // All are asked at once, so a slow or failing provider does not hold up the others. The first in the order with timed lyrics
+    // (or the player's QQ preview) is taken once every provider before it has answered, or once it has waited PreferredWait for
+    // them; untimed lyrics (the player's own first) only when no provider has timed ones. Expired: LookupLimit passed first.
+    private async Task<(Lyrics Lyrics, bool Expired)> FindAll(MediaTrack track, Func<CancellationToken, Task<Lyrics>>? own, bool shared, bool kugou, bool qq, bool netease, CancellationToken token)
     {
-        var providers = new List<Func<Task<Lyrics>>>();
-        if (!kugou) providers.Add(() => FindKugouSearch(track, token));
-        if (!qq) providers.Add(() => FindQq(track, token));
-        if (!netease) providers.Add(() => FindNetease(track, token));
-        providers.Add(() => FindLrclib(track, token));
-        foreach (var find in providers)
+        var lookups = new List<(Func<CancellationToken, Task<Lyrics>> Find, bool Own)>();
+        if (own is not null) lookups.Add((own, true));
+        if (shared)
         {
-            var lyrics = await find();
-            if (Timed(lyrics)) return lyrics;
-            if (untimed.Lines.Count == 0) untimed = lyrics;
+            if (!kugou) lookups.Add((stop => FindKugouSearch(track, stop), false));
+            if (!qq) lookups.Add((stop => FindQq(track, stop), false));
+            if (!netease) lookups.Add((stop => FindNetease(track, stop), false));
+            lookups.Add((stop => FindLrclib(track, stop), false));
         }
-        return untimed;
+        if (lookups.Count == 0) return (Lyrics.Empty, false);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // A provider that fails in a way of its own gives no lyrics, the others still do.
+        async Task<Lyrics> Ask(Func<CancellationToken, Task<Lyrics>> find)
+        {
+            try { return await find(stop.Token); }
+            catch (Exception) { return Lyrics.Empty; }
+        }
+        var asked = lookups.Select(lookup => Ask(lookup.Find)).ToArray();
+        static bool Taken(Lyrics lyrics, bool own) => Timed(lyrics) || own && lyrics.QqPreview;
+        // The untimed lyrics of those that have answered, the player's own first.
+        Lyrics Untimed() => asked.Where(task => task.IsCompleted).Select(task => task.Result).FirstOrDefault(lyrics => lyrics.Lines.Count > 0) ?? Lyrics.Empty;
+        var limit = Task.Delay(LookupLimit, stop.Token);
+        Task? patience = null;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int found = -1;
+                bool earlierPending = false;
+                for (int i = 0; i < asked.Length && found < 0; i++)
+                {
+                    if (!asked[i].IsCompleted) earlierPending = true;
+                    else if (Taken(asked[i].Result, lookups[i].Own)) found = i;
+                }
+                if (found >= 0 && (!earlierPending || patience?.IsCompleted == true || limit.IsCompleted)) return (asked[found].Result, false);
+                var pending = asked.Where(task => !task.IsCompleted).ToList<Task>();
+                if (pending.Count == 0) return (Untimed(), false);
+                if (limit.IsCompleted) return (Untimed(), true);
+                if (found >= 0) pending.Add(patience ??= Task.Delay(PreferredWait, stop.Token));
+                pending.Add(limit);
+                await Task.WhenAny(pending);
+            }
+        }
+        finally { stop.Cancel(); }
     }
     private void Remember(string cacheKey, Lyrics lyrics)
     {
@@ -541,9 +591,9 @@ public sealed partial class LyricsService : IDisposable
                     using var request = new HttpRequestMessage(HttpMethod.Get, address);
                     request.Headers.UserAgent.ParseAdd("BrimDeck/0.1.0");
                     if (address.Host == "music.163.com") request.Headers.Referrer = new Uri("https://music.163.com/");
-                    if (address.Host is "u.y.qq.com" or "c.y.qq.com") request.Headers.Referrer = new Uri("https://y.qq.com/");
+                    if (address.Host is "u.y.qq.com" or "c.y.qq.com" or "shc.y.qq.com") request.Headers.Referrer = new Uri("https://y.qq.com/");
                     using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                    _answered++;
+                    Interlocked.Increment(ref _answered);
                     if ((int)response.StatusCode is >= 300 and < 400)
                     {
                         // Only to HTTPS on the same host, and only a few times: a lookup never ends up somewhere else.
@@ -569,12 +619,37 @@ public sealed partial class LyricsService : IDisposable
                 bool temporary = ex is JsonException or OperationCanceledException || ex is HttpRequestException http &&
                     (http.StatusCode is null or HttpStatusCode.RequestTimeout || (int)http.StatusCode >= 500);
                 // A request that got no answer at all, the second time too: the site could not be reached.
-                if (attempt != 0 && ex is OperationCanceledException or HttpRequestException { StatusCode: null }) _unanswered++;
+                if (attempt != 0 && ex is OperationCanceledException or HttpRequestException { StatusCode: null }) Interlocked.Increment(ref _unanswered);
                 if (attempt != 0 || !temporary) return null;
                 await Task.Delay(200, token);
             }
         }
         return null;
+    }
+    // Asks every address at once: the first reply that is good, else the first reply, else null. The others are cancelled.
+    private async Task<JsonElement?> GetFirst(IEnumerable<string> urls, Func<JsonElement, bool> good, CancellationToken token)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        async Task<JsonElement?> Ask(string url)
+        {
+            try { return await Get(url, stop.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        }
+        var pending = urls.Select(Ask).ToList();
+        JsonElement? first = null;
+        try
+        {
+            while (pending.Count > 0)
+            {
+                var done = await Task.WhenAny(pending);
+                pending.Remove(done);
+                var reply = await done;
+                if (reply is { } value && good(value)) return value;
+                first ??= reply;
+            }
+            return first;
+        }
+        finally { stop.Cancel(); }
     }
     // The reply, or null once it is larger than MaxResponseBytes, whatever its declared length said.
     private static async Task<byte[]?> ReadLimitedAsync(Stream stream, CancellationToken token)

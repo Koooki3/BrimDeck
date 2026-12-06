@@ -558,12 +558,17 @@ public partial class MainWindow
     {
         Height = 2, CornerRadius = new CornerRadius(1), Background = UI.Brush(Look.Accent), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(left, 0, right, 0)
     };
-    // A category's dot with the space after it. It is moved from the middle of the line box to the middle of the strokes
-    // (Fonts.InkRise), which lie lower in the panel's font.
+    // A category's dot with the space after it, its middle on the middle of the letters of its name (CentreOnInk); before the
+    // name is laid out, or without one, moved from the middle of the line box by the font's own figure (InkShift).
     // DotReach: how far the underline of a filter with a dot runs past the end of its name.
     private const double DotWidth = 11, DotReach = 2;
-    private Ellipse CategoryDot(string color, ShelfLayout layout) =>
-        new() { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, DotWidth - 6, 0), VerticalAlignment = VerticalAlignment.Center, RenderTransform = new TranslateTransform(0, InkShift(layout.Body)) };
+    private Ellipse CategoryDot(string color, ShelfLayout layout, TextBlock? name = null)
+    {
+        var shift = new TranslateTransform(0, InkShift(layout.Body));
+        var dot = new Ellipse { Width = 6, Height = 6, Fill = UI.Brush(color), Margin = new Thickness(0, 0, DotWidth - 6, 0), VerticalAlignment = VerticalAlignment.Center, RenderTransform = shift };
+        if (name is not null) CentreOnInk(dot, name, shift, ownWords: true);
+        return dot;
+    }
     // How far below the middle of a line of the panel's text at this size the middle of its strokes lies: what a mark centred
     // on the line beside the text is moved by.
     private static readonly Dictionary<(string Font, double Size, double Dpi), double> InkShiftCache = [];
@@ -585,18 +590,18 @@ public partial class MainWindow
     {
         // The dot at the left, "⌄" at the right, the word between them, trimmed when the header is short of room.
         var content = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
+        string text = shown?.Name ?? Loc.T("分类", "Categories");
+        // In the narrowest file column only "⌄" (and the dot of the category shown) is left.
+        var label = Label(text, layout.Body, shown is null ? Look.Tertiary : Look.Primary, HorizontalAlignment.Left); label.MaxWidth = 110;
         if (shown is not null)
         {
-            var dot = CategoryDot(shown.Color, layout);
+            var dot = CategoryDot(shown.Color, layout, labelRoom >= 16 ? label : null);
             DockPanel.SetDock(dot, System.Windows.Controls.Dock.Left); content.Children.Add(dot);
         }
         // Without the settings' 1 DIP drop: beside the panel's filters that put the arrow below their middle (measured on screen).
         var chevron = SettingsWindow.Chevron(); chevron.FontSize = 11; chevron.Foreground = UI.Brush(Look.Secondary);
         chevron.Margin = new Thickness(4, 0, 0, 0);
         DockPanel.SetDock(chevron, System.Windows.Controls.Dock.Right); content.Children.Add(chevron);
-        string text = shown?.Name ?? Loc.T("分类", "Categories");
-        // In the narrowest file column only "⌄" (and the dot of the category shown) is left.
-        var label = Label(text, layout.Body, shown is null ? Look.Tertiary : Look.Primary, HorizontalAlignment.Left); label.MaxWidth = 110;
         if (labelRoom >= 16) content.Children.Add(label);
         // "分类" shows whole or not at all (never "分…"); a category's own long name is trimmed.
         if (shown is null)
@@ -682,9 +687,9 @@ public partial class MainWindow
     private Border Tab(ShelfSide side, Guid? id, string text, ShelfLayout layout, bool selected, string? color = null)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
-        if (color is not null) content.Children.Add(CategoryDot(color, layout));
         var label = new BrowserLabel { Text = text, FontFamily = UI.PanelFont, FontSize = layout.Body, Foreground = UI.Brush(selected ? Look.Primary : Look.Tertiary),
             VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 140 };
+        if (color is not null) content.Children.Add(CategoryDot(color, layout, label));
         content.Children.Add(label);
         var face = new Grid();
         face.Children.Add(content);

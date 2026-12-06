@@ -123,18 +123,22 @@ internal static class KugouTests
         using (var http = new HttpClient(new Handler(Reply))) using (var service = new LyricsService(http))
         {
             var lyrics = await service.FindAsync(song, true, default);
+            var asked = KugouRequests();
             byHash = lyrics.Source == "酷狗音乐" && lyrics.At(2).Current == "我们之间的回忆"
-                && requested[0].Host == "krcs.kugou.com" && requested[0].Query.Contains("hash=" + Hash) && requested[0].Query.Contains("duration=181000")
-                && requested.All(u => u.Host.EndsWith(".kugou.com", StringComparison.Ordinal) && u.Scheme == "https");
+                && asked[0].Host == "krcs.kugou.com" && asked[0].Query.Contains("hash=" + Hash) && asked[0].Query.Contains("duration=181000")
+                && asked.All(u => u.Scheme == "https") && asked.All(u => u.Host != "mobiles.kugou.com");
         }
+        // The other providers are asked at the same time (LyricsService.FindAll); only KuGou's requests are looked at.
+        List<Uri> KugouRequests() { lock (requested) return [.. requested.Where(u => u.Host.EndsWith(".kugou.com", StringComparison.Ordinal))]; }
         requested.Clear();
         using (var http = new HttpClient(new Handler(Reply))) using (var service = new LyricsService(http))
         {
             var lyrics = await service.FindAsync(song with { Source = "Spotify", SongId = "" }, true, default);
-            bySearch = lyrics.Source == "酷狗音乐" && requested[0].Host == "mobiles.kugou.com"
-                && requested[0].Query.Contains("keyword=" + Uri.EscapeDataString("把回忆拼好给你 张妙格"))
-                && requested.Where(u => u.Host == "krcs.kugou.com").All(u => u.Query.Contains("hash=" + Hash))
-                && lyrics.At(2).Current == "我们之间的回忆" && requested.All(u => u.Host.EndsWith(".kugou.com", StringComparison.Ordinal));
+            var asked = KugouRequests();
+            bySearch = lyrics.Source == "酷狗音乐" && asked[0].Host == "mobiles.kugou.com"
+                && asked[0].Query.Contains("keyword=" + Uri.EscapeDataString("把回忆拼好给你 张妙格"))
+                && asked.Where(u => u.Host == "krcs.kugou.com").All(u => u.Query.Contains("hash=" + Hash))
+                && lyrics.At(2).Current == "我们之间的回忆";
         }
         check("KuGou lyrics resolve by hash for KuGou tracks, by search for other players, and IsKugou detects source/id",
             byHash && bySearch && new MediaTrack { Source = "酷狗音乐" }.IsKugou && new MediaTrack { SongId = "kugou:" + new string('a', 32) }.IsKugou

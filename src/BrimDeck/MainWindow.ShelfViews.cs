@@ -600,22 +600,30 @@ public partial class MainWindow
             if (marks.Children.Count > 0) glyph.Margin = new Thickness(3, 0, 0, 0);
             marks.Children.Add(glyph);
         }
-        // The middle of the letters as the screen draws them in the time's font, size and scale (InkCentredText.InkSpan): of the
-        // capitals, which stand as high as the time's digits. Not of the time's own words, whose measured ink differs a little
-        // from word to word and would put each row's marks at a slightly different height. Below the top of the time's line as
-        // laid out, without the shift given before.
+        CentreOnInk(marks, when, shift);
+        return marks;
+    }
+    // Puts the middle of a mark (a category's dot, the marks before a time) on the middle of the letters beside it, as the screen
+    // draws them in the text's font, size and scale (InkCentredText.InkSpan). The marks before a time take the middle of the
+    // capitals, which stand as high as the time's figures, not of the time's own words, whose measured ink differs a little from
+    // word to word and would put each row's marks at a slightly different height. A category's dot (ownWords) takes its name's:
+    // a Chinese name by its own ink, which stands higher than the capitals, others by the capitals. Measured below the top of the
+    // text's line as laid out, without the shift given before: the line is rounded to whole pixels on its own, so the font's own
+    // figure alone (InkShift, which shift starts from) missed by up to two pixels, and the dots of the clipboard's filters sat
+    // 2 DIP below their names.
+    private static void CentreOnInk(FrameworkElement mark, TextBlock text, TranslateTransform shift, bool ownWords = false)
+    {
         void Align()
         {
-            if (PresentationSource.FromVisual(marks) is null || PresentationSource.FromVisual(when) is null || marks.ActualHeight <= 0) return;
-            var (inkTop, inkBottom) = InkCentredText.InkSpan(when, "0", UI.PixelsPerDip(when));
-            double top = when.TranslatePoint(new Point(0, 0), marks).Y + shift.Y;
-            double y = top + (inkTop + inkBottom) / 2 - marks.ActualHeight / 2;
+            if (PresentationSource.FromVisual(mark) is null || PresentationSource.FromVisual(text) is null || mark.ActualHeight <= 0 || !text.IsVisible) return;
+            var (inkTop, inkBottom) = InkCentredText.InkSpan(text, ownWords ? text.Text : "0", UI.PixelsPerDip(text));
+            double top = text.TranslatePoint(new Point(0, 0), mark).Y + shift.Y;
+            double y = top + (inkTop + inkBottom) / 2 - mark.ActualHeight / 2;
             if (Math.Abs(y - shift.Y) > .01) shift.Y = y;
         }
-        marks.Loaded += (_, _) => Align();
-        marks.SizeChanged += (_, _) => Align();
-        when.SizeChanged += (_, _) => Align();
-        return marks;
+        mark.Loaded += (_, _) => Align();
+        mark.SizeChanged += (_, _) => Align();
+        text.SizeChanged += (_, _) => Align();
     }
     // At the left the text, on one line when it is one line and on up to three when it is longer, or the picture, or the color;
     // at the right three lines of facts: when it was copied, with the time of day (Shelf.WhenExact), and before it the marks of

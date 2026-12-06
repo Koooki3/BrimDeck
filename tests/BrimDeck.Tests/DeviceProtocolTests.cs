@@ -59,7 +59,7 @@ static class DeviceProtocolTests
             && Hidpp.Unified([0, 0, 0]) is null && Hidpp.Unified([0, 0x0C, 0]) is null && Hidpp.Unified([0, 0x10, 0]) is null
             && new byte[] { 1, 2, 3, 4 }.All(s => Hidpp.Unified([60, 0, s]) is { Charging: true } && Hidpp.Status([40, 0, s]) is { Charging: true })
             && Hidpp.Unified([60, 0, 5]) is { Charging: false } && Hidpp.Status([70, 50, 0]) == new BatteryRead(70)
-            && Hidpp.Status([95, 0, 3]) == new BatteryRead(95, true) && Hidpp.Status([0, 0, 3]) is null && Hidpp.Status([101, 0, 3]) is null);
+            && Hidpp.Status([95, 0, 3]) == new BatteryRead(100, true) && Hidpp.Status([0, 0, 3]) == new BatteryRead(100, true) && Hidpp.Status([0, 0, 1]) is null && Hidpp.Status([101, 0, 0]) is null);
 
         byte[] plugged = [0x11, 0x01, 0x06, 0x00, 0x5A, 0x08, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         check("HID++ events, 0x41 connection notices, receiver flags and GATT BatteryService charging",
@@ -85,7 +85,9 @@ static class DeviceProtocolTests
             && Hidpp.Mileage([80, 0, 0x50]) == new BatteryRead(80, true) && Hidpp.Mileage([100, 0, 0x9A]) == new BatteryRead(100, true)
             && Hidpp.Mileage([50, 0, 0x40]) == new BatteryRead(50) && Hidpp.Mileage([0, 0, 0x50]) is null && Hidpp.Mileage([101, 0, 0x30]) is null
             && Hidpp.Level([7, 0]) == new BatteryRead(90, false, BatteryAccuracy.Steps) && Hidpp.Level([3, 0x22]) == new BatteryRead(20, true, BatteryAccuracy.Steps)
-            && Hidpp.Level([5, 0x20]) is { Charging: false } && Hidpp.Level([4, 0x21]) is null
+            && Hidpp.Level([5, 0x20]) is { Charging: false } && Hidpp.Level([4, 0x21]) == new BatteryRead(20, true, BatteryAccuracy.Steps)
+            && Hidpp.Level([6, 0x24]) == new BatteryRead(50, true, BatteryAccuracy.Steps) && Hidpp.Level([2, 0x23]) == new BatteryRead(5, false, BatteryAccuracy.Steps)
+            && Hidpp.Level([0, 0]) is null && Hidpp.Level([8, 0]) is null
             && Hidpp.RegisterRequest(2, 0x0D).SequenceEqual(new byte[] { 0x10, 2, 0x81, 0x0D, 0, 0, 0 }));
 
         var long11 = new HashSet<byte> { 0x10, 0x11 };
@@ -111,13 +113,14 @@ static class DeviceProtocolTests
         var reply = (byte[])request.Clone(); reply[0] = Razer.Success; reply[9] = 0xFF; reply[88] = Razer.Checksum(reply);
         var garbled = (byte[])reply.Clone(); garbled[10] ^= 1;
         var chargeReq = Razer.Request(0x1F, Razer.ChargingState);
-        check("Razer protocol: 90-byte battery/charging requests, checksum, reply parsing, rounding and unique catalog",
+        check("Razer protocol: 90-byte battery/charging requests, checksum, reply parsing, floor scaling, no-charging list and unique catalog",
             request.Length == 90 && request.Take(8).SequenceEqual(new byte[] { 0x00, 0x1F, 0x00, 0x00, 0x00, 0x02, 0x07, 0x80 })
             && request[88] == (0x02 ^ 0x07 ^ 0x80) && request[89] == 0 && request.Skip(8).Take(80).All(b => b == 0)
             && chargeReq[7] == 0x84 && chargeReq[88] == 0x81
             && Razer.Reply(reply, Razer.Battery) == (Razer.Success, 0xFF)
             && Razer.Reply(garbled, Razer.Battery) is null && Razer.Reply(reply, Razer.ChargingState) is null && Razer.Reply(reply[..89], Razer.Battery) is null
-            && Razer.Percent(0) == 0 && Razer.Percent(127) == 50 && Razer.Percent(152) == 60 && Razer.Percent(255) == 100
+            && Razer.Percent(0) == 0 && Razer.Percent(127) == 49 && Razer.Percent(152) == 59 && Razer.Percent(255) == 100
+            && Razer.NoCharging.Contains(0x0094) && Razer.NoCharging.Contains(0x00B8) && !Razer.NoCharging.Contains(0x00C1)
             && Razer.Find(0x00C1) is { Transaction: 0x1F, Kind: DeviceKind.Mouse, Name: "Razer Viper V3 Pro" }
             && Razer.Find(0x0296) is { Transaction: 0x9F, Interface: 2, Kind: DeviceKind.Keyboard }
             && Razer.Find(0x0557) is { Transaction: 0x3F, Kind: DeviceKind.Headphones }
@@ -157,11 +160,11 @@ static class DeviceProtocolTests
 
     private static void DongleFrames(Action<string, bool> check)
     {
-        // Compx 17-byte framed, official-driver safety allowlist, Pulsar dropped IDs, and CompxSplit (iRocks/DAREU/XM2we).
+        // Compx 17-byte framed, official-driver safety allowlist, Pulsar receivers, and CompxSplit (iRocks/DAREU/XM2we).
         var compx = Dongles.CompxRequest(0x04);
         int[] otherPages = [0xFF00, 0xFF01, 0xFF04, 0xFF0B, 0xFF1C, 0xFFA0, 0x0001, 0x000C];
-        int[] pulsarDropped = [0x5502, 0x5504, 0x5407, 0x5601, 0x5603];
-        check("Compx framed & official allowlist: 17B checksum/parsing, all CompxOfficial pairs restricted to 0xFF02/2, Pulsar dropped IDs excluded",
+        int[] pulsarReceivers = [0x5502, 0x5504, 0x5407, 0x5601, 0x5603];
+        check("Compx framed & official allowlist: 17B checksum/parsing, all CompxOfficial pairs restricted to 0xFF02/2, Pulsar receivers listed, status byte 0 required",
             compx.Length == 17 && compx[0] == 0x08 && compx[1] == 0x04 && compx[16] == 0x49 && compx.Sum(b => b) % 256 == 0x55
             && Dongles.CompxFrame(Bytes("08 04 00 00 00 02 5F 00 10 01 00 00 00 00 00 00 D7")) == new BatteryRead(95)
             && Dongles.CompxFrame(Bytes("08 04 00 00 00 02 5F 01 10 61 00 00 00 00 00 00 76")) == new BatteryRead(95, true)
@@ -174,7 +177,9 @@ static class DeviceProtocolTests
             && Dongles.CompxOfficial.All(p => Dongles.Find(p.Vendor, p.Product, 0xFF02, "", 0, 1, 2, 17, 17) == Dongles.Protocol.CompxFramed
                 && Dongles.Find(p.Vendor, p.Product, 0xFF02, "", 65, 1, 2, 64, 64) is null
                 && otherPages.All(page => Dongles.Find(p.Vendor, p.Product, page, "", 65, 1, 1, 64, 64) is null))
-            && pulsarDropped.All(p => !Dongles.IsCompxOfficial(0x3710, p) && Dongles.Find(0x3710, p, 0xFF02, "", 0, 1, 2, 17, 17) is null)
+            && pulsarReceivers.All(p => Dongles.IsCompxOfficial(0x3710, p) && Dongles.Find(0x3710, p, 0xFF02, "", 0, 1, 2, 17, 17) == Dongles.Protocol.CompxFramed)
+            && Dongles.CompxFrame(Bytes("08 04 01 00 00 02 5F 00 10 01 00 00 00 00 00 00 D6"), pulsar: true) is null
+            && Dongles.CompxFrame(Bytes("08 04 01 00 00 02 5F 00 10 01 00 00 00 00 00 00 D6")) == new BatteryRead(95)
             && Dongles.CompxKind(0x3554, 0xF523) == DeviceKind.Keyboard && Dongles.CompxKind(0x3554, 0xF505) == DeviceKind.Mouse
             && Dongles.CompxName(0x3554, 0xFB44) == "ATTACK SHARK R11 Ultra" && Dongles.CompxName(0x3554, 0xF508) == "Compx");
 
@@ -421,6 +426,10 @@ static class DeviceProtocolTests
             && Pushes.Battery(Pushes.Kind.Rapoo, RapooReport(2, 1)) is null && Pushes.Battery(Pushes.Kind.Rapoo, RapooReport(1, 0)) is null
             && Pushes.Apply(Pushes.Kind.Rapoo, new BatteryRead(95), RapooReport(1, 95, radio: 0x7F)) == new BatteryRead(95, Asleep: true)
             && Pushes.Battery(Pushes.Kind.Rapoo, vt7) == new BatteryRead(44)
+            && Pushes.Battery(Pushes.Kind.Rapoo, RapooReport(0, 80)) is null && Pushes.Battery(Pushes.Kind.Rapoo, RapooReport(4, 80)) is null
+            && Pushes.Battery(Pushes.Kind.Rapoo, RapooReport(2, 70)[..13]) == new BatteryRead(70, true) && Pushes.Battery(Pushes.Kind.Rapoo, RapooReport(1, 70)[..8]) is null
+            && Pushes.Battery(Pushes.Kind.RapooKeyboard, RapooReport(0, 80)) == new BatteryRead(80) && Pushes.Battery(Pushes.Kind.RapooKeyboard, RapooReport(1, 70)[..13]) is null
+            && Pushes.RapooStatus(0x1423, 0xFF00, 0x0002, 13) && !Pushes.RapooStatus(0x1999, 0xFF00, 0x0002, 13) && Pushes.RapooStatus(0x1999, 0xFF00, 0x0002, 19)
             && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1413) == "Rapoo VT7" && Pushes.Name(Pushes.Kind.Rapoo, null, 0x4613) == "Rapoo VT7"
             && Pushes.Name(Pushes.Kind.Rapoo, null, 0x1406) == "Rapoo Mouse"
             && !Pushes.RapooMice.Keys.Intersect(Pushes.RapooKeyboards).Any() && !Pushes.RapooMice.Keys.Intersect(Pushes.RapooTelinkKeyboards).Any()

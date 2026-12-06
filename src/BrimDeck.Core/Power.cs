@@ -265,4 +265,13 @@ public static class PowerFormat
         int hours = minutes / 60, rest = minutes % 60;
         return rest == 0 ? Loc.T($"{hours} 小时", $"{hours} h") : Loc.T($"{hours} 小时 {rest} 分", $"{hours} h {rest} min");
     }
+
+    // Hours of use for a device estimate: as Duration under a day, then whole hours, never days, so it is not read as calendar
+    // time: "3 小时 12 分", "81 小时".
+    public static string UseHours(TimeSpan time)
+    {
+        if (time < TimeSpan.FromDays(1)) return Duration(time);
+        int hours = (int)Math.Round(time.TotalHours, MidpointRounding.AwayFromZero);
+        return Loc.T($"{hours} 小时", $"{hours} h");
+    }
 }

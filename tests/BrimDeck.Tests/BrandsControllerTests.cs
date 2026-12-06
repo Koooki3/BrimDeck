@@ -116,11 +116,11 @@ static class BrandsControllerTests
             && BrimDeck.Core.NvidiaShield.Battery([0x03, 0x07, 0x05, .. reply[3..]]) is null
             && BrimDeck.Core.NvidiaShield.Battery([.. reply[..14], 101]) is null
             && XInputBattery.Receiver360Slot(0, 0x0002) && !XInputBattery.Receiver360Slot(0, 0x0000) && !XInputBattery.Receiver360Slot(0x0B13, 0x0002)
-            && XInputBattery.Battery(0x02, 0) == new BatteryRead(5, Accuracy: BatteryAccuracy.Steps)
-            && XInputBattery.Battery(0x03, 1) == new BatteryRead(30, Accuracy: BatteryAccuracy.Steps)
-            && XInputBattery.Battery(0x03, 2) == new BatteryRead(65, Accuracy: BatteryAccuracy.Steps)
+            && XInputBattery.Battery(0x02, 0) == new BatteryRead(10, Accuracy: BatteryAccuracy.Steps)
+            && XInputBattery.Battery(0x03, 1) == new BatteryRead(40, Accuracy: BatteryAccuracy.Steps)
+            && XInputBattery.Battery(0x03, 2) == new BatteryRead(70, Accuracy: BatteryAccuracy.Steps)
             && XInputBattery.Battery(0x02, 3) == new BatteryRead(100, Accuracy: BatteryAccuracy.Steps)
-            && XInputBattery.Battery(0x01, 3) == new BatteryRead(null) && XInputBattery.Battery(0xFF, 1) == new BatteryRead(null)
+            && XInputBattery.Battery(0x01, 3) == new BatteryRead(null, Charging: true) && XInputBattery.Battery(0xFF, 1) == new BatteryRead(null)
             && XInputBattery.Battery(0x03, 4) == new BatteryRead(null) && XInputBattery.Battery(0x00, 3) is null);
     }
 }

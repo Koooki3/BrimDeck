@@ -158,8 +158,11 @@ internal static class MusicTests
         check("NetEase v1 lyrics fetch word timing in one request and fall back to plain LRC when absent",
             firstVersion.Lines.Select(l => l.Text).SequenceEqual(["逐字歌词"]) && firstVersion.Lines[0].Words is { Count: 3 }
             && Math.Abs(firstVersion.Karaoke(0.8).Sweep.Sung - 1.17) < .01
-            && versioned.Requested.Count == 1 && versioned.Requested.All(u => !u.Contains("lv=1") && !u.Contains("yv=1") && u.Contains("yv=-1"))
-            && lineOnlyLyrics.At(1.5).Current == "first" && lineOnlyLyrics.Lines[0].Words is null && lineOnly.Requested.Count == 1);
+            && NeteaseLyricRequests(versioned).Count == 1 && NeteaseLyricRequests(versioned).All(u => !u.Contains("lv=1") && !u.Contains("yv=1") && u.Contains("yv=-1"))
+            && lineOnlyLyrics.At(1.5).Current == "first" && lineOnlyLyrics.Lines[0].Words is null && NeteaseLyricRequests(lineOnly).Count == 1);
+        // The other providers are asked at the same time (LyricsService.FindAll); only NetEase's lyric requests are counted.
+        static List<string> NeteaseLyricRequests(NeteaseLyricHandler handler) =>
+            [.. handler.Requested.Where(u => u.StartsWith("https://music.163.com/api/song/lyric?", StringComparison.Ordinal))];
 
         async Task<(Lyrics Lyrics, List<Uri> Requested)> Served(Func<Uri, HttpResponseMessage> reply)
         {

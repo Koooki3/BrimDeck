@@ -30,6 +30,7 @@ internal static class NoticeCodeTests
             ("验证码 K7Q2-9XMP", "", "K7Q2-9XMP"),
             ("", "G-583920 is your Google verification code.", "583920"),
             ("", "認証コードは 592013 です。", "592013"),
+            ("和风天气用户中心", "我们需要验证你的电子邮件地址，请将下列6位数字输入到验证页面。\n580620 上述6位数字的有效期为30分钟。", "580620"),
             ("", "您的账号 ID：10293847 已完成实名认证。", null),
             ("", "Your verification code is 4821.50", null),
             ("", "Error code: 403921. Please try again later.", null),
