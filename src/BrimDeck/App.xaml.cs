@@ -12,6 +12,8 @@ namespace BrimDeck;
 
 public partial class App : Application
 {
+    public App() => InputInk.Register();
+
     private Mutex? _mutex;
     private EventWaitHandle? _settingsEvent, _exitEvent;
     private RegisteredWaitHandle? _exitListener;
@@ -74,8 +76,9 @@ public partial class App : Application
     internal event Action? DevicesChanged;
     private readonly HashSet<MainWindow> _devicePages = [], _deviceStrips = [];
     private readonly LowBatteryWatch _lowBattery = new();
-    // The panels whose collapsed row shows readings or is only hidden for now (the panel open, a notice in it, PresentMonitor): the
-    // temperatures the row shows are read for these, so a row shown again has them in its first readings and not a dash.
+    // The panels whose collapsed row shows readings or is only hidden for now (the panel open, PresentMonitor; a notice over the
+    // row counts as shown): the temperatures the row shows are read for these, so a row shown again has them in its first
+    // readings and not a dash.
     private readonly HashSet<MainWindow> _heldStrip = [];
     public CancellationTokenSource Lifetime { get; } = new();
     public bool Exiting { get; private set; }
@@ -140,9 +143,9 @@ public partial class App : Application
         DeviceReadStore.Start(folder);
         DeviceReadSwitches.Use(Settings.DeviceChoices);
         // Recent charge readings for time estimates, kept across runs and shared by every profile (DeviceBatteryPaceStore). Loaded
-        // with the setting off too, so turning it back on goes on from what was kept.
+        // lazily when estimates or devices are actually used so startup stays free of disk I/O while the setting is off.
         DeviceBatteryPaceStore.Start(folder);
-        DevicePace.Load(DeviceBatteryPaceStore.Read(), DateTimeOffset.UtcNow);
+        if (Settings.DeviceBatteryEstimates) EnsureDevicePaceLoaded();
         UseLanguage(); UseFont();
         PanelTheme.Use(Settings);
         ScheduleDaylight();
@@ -197,8 +200,8 @@ public partial class App : Application
         Step(() => _dataKey = DataKey());
         Step(ApplyProfileRules);
         Step(StartBackgroundUpdates);
-        // Only for a user who has the monitor page with its power line: the rest never open it.
-        Step(() => { if (Settings.MonitorPage && Settings.ShowsExpanded(ExpandedItem.Power)) PowerWarm.Start(Dispatcher); });
+        // Only in smooth mode (WarmAtStart) for a user who has the monitor page with its power line.
+        Step(WarmPowerIfNeeded);
         Step(WarmSettingsWriter);
         Step(ApplyMemoryMode);
         Step(() =>
@@ -206,6 +209,13 @@ public partial class App : Application
             DisplayPower.Install(Dispatcher);
             DisplayPower.Changed += UpdateDeviceDemand;
             DisplayPower.Changed += UpdateMonitorSettingsDemand;
+            DisplayPower.Changed += DisplayPowerTrim;
+            DisplayPower.Changed += UpdateRuleTimerForDisplay;
+            DisplayPower.Changed += UpdateDisplayPowerForDecks;
+            InstallMemorySessionWatch();
+#if MEM_BENCH
+            MemBench.Install(this);
+#endif
         });
         _save.Tick += (_, _) => FlushSettings();
         Step(ApplyTray);
@@ -300,6 +310,9 @@ public partial class App : Application
     // A window open over the settings (adding a city) is brought forward with them, and the page under it is left as it is.
     internal void OpenSettingsPage(int page) { ShowSettings(false); if (_settingsWindow?.FrontDialog() != true) _settingsWindow?.ShowPage(page); }
     // The weather settings with the window for adding a city open (the weather page's "选择城市").
+    // The settings of a notice's source, on its row (NoticeSourceRules.PageOf).
+    internal void OpenNoticeSource(string key, int page) { OpenSettingsPage(page); _settingsWindow?.RevealNoticeSource(key); }
+    internal void NoticeSourcesChanged() => _settingsWindow?.NoticeSourcesChanged();
     internal void OpenWeatherAddCity() { OpenSettingsPage(SettingsWindow.WeatherSettingsPage); _settingsWindow?.OpenWeatherAddCity(); }
     // Starting BrimDeck while it runs shows the hidden panels as well as the settings, so the panels come back even without
     // the tray icon.
@@ -331,7 +344,7 @@ public partial class App : Application
         {
             _settingsWindow = new SettingsWindow(this);
             // What the window built is garbage once it closes: given back like a panel's after it collapses.
-            _settingsWindow.Closed += (_, _) => { _settingsWindow = null; RequestTrim(); };
+            _settingsWindow.Closed += (_, _) => { _settingsWindow = null; DirectTextRenderer.ReleaseImages(); RequestTrim(); };
             _settingsWindow.Show();
             if (Store.LoadWarning is { } warning) _settingsWindow.SaveStatus(warning, true);
         }
@@ -396,8 +409,10 @@ public partial class App : Application
         _profileSettings.Clear();
         RefreshHoldingRule();
         if (memoryChanged) ApplyMemoryMode();
-        // A monitor page switched on in the smooth mode has its counters set up ahead, as at start.
-        else if (MemoryPlan.WarmAtStart) WarmMonitor();
+        // A monitor page switched on in the smooth mode has its counters set up ahead, as at start, and a planner or weather page
+        // or the island's notices switched on their code (PageWarm).
+        else if (MemoryPlan.WarmAtStart) { WarmMonitor(); WarmPowerIfNeeded(); PageWarm.Start(Dispatcher, Settings); }
+        if (Settings.DeviceBatteryEstimates) EnsureDevicePaceLoaded();
         // What a page switched off leaves behind is let go once the settings have rested a while.
         RequestRelease();
         // A different interface font is published at once and reaches every window already made (Fonts.Use); the panels below lay out again with it.
@@ -617,7 +632,7 @@ public partial class App : Application
         Monitor ??= CreateMonitor();
         // What is read besides the usage is set before the sampler starts, so its first collection already holds it.
         UpdateMonitorExtras();
-        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(Settings.MonitorInterval, listing), listing, immediate: lingered);
+        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(Settings.MonitorInterval, _presentingMonitor.Count > 0), listing, immediate: lingered);
     }
     private SystemSampler CreateMonitor()
     {
@@ -643,8 +658,20 @@ public partial class App : Application
         var demand = _devicePages.Count + _deviceStrips.Count > 0 || _deviceSettings && !DisplayPower.Off ? DeviceDemand.Watch
             : Settings.DeviceLowNotice && Settings.NoticesEnabled ? DeviceDemand.Listen : DeviceDemand.None;
         if (Exiting || Devices is null && demand == DeviceDemand.None) return;
-        if (Devices is null) { Devices = new DeviceBatteries(Dispatcher); Devices.UsePlan(MemoryPlan); Devices.Changed += DeviceBatteriesChanged; _deviceNotices = new DeviceNotices(this); }
+        if (Devices is null) { EnsureDevicePaceLoaded(); Devices = new DeviceBatteries(Dispatcher); Devices.UsePlan(MemoryPlan); Devices.Changed += DeviceBatteriesChanged; _deviceNotices = new DeviceNotices(this); }
         Devices.SetDemand(demand);
+    }
+    private bool _devicePaceLoaded;
+    private void EnsureDevicePaceLoaded()
+    {
+        if (_devicePaceLoaded) return;
+        _devicePaceLoaded = true;
+        DevicePace.Load(DeviceBatteryPaceStore.Read(), DateTimeOffset.UtcNow);
+    }
+    private void UpdateDisplayPowerForDecks()
+    {
+        if (Exiting) return;
+        foreach (var deck in Decks.ToList()) deck.OnDisplayPowerChanged();
     }
     // The settings' devices page lists what is connected, so it reads the devices while it is open.
     private bool _deviceSettings;
@@ -673,6 +700,7 @@ public partial class App : Application
     // Clear readings in the settings: the only way the kept readings go, for every profile at once.
     internal void ClearDevicePace()
     {
+        _devicePaceLoaded = true;
         DevicePace.Clear();
         DeviceBatteryPaceStore.Erase();
     }
@@ -717,14 +745,15 @@ public partial class App : Application
             && reading.ShowValue && CompactFigures.Shows(reading, CompactFigures.Temperature));
         bool stripDrives = (shown & CompactMonitorItems.Storage) != 0;
         // The drives' activity for a row that shows their rates or whose boxes trace their busy share.
-        bool stripActivity = stripDrives && rows.Any(settings => settings.CompactReadings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Storage) is { } reading
-            && (reading.ShowValue && CompactFigures.Shows(reading, CompactFigures.Speed) || reading.Gauge == DriveGauge.Activity));
+        bool stripActivity = _stripMonitor.Any(deck => deck.PanelSettings.CompactReadings.Any(reading => reading.Item == CompactMonitorItems.Storage && reading.Visible
+            && (reading.ShowValue && CompactFigures.Shows(reading, CompactFigures.Speed) || reading.Gauge == DriveGauge.Activity)));
         if (Monitor is not null) { Monitor.GpuUsage = Settings.MonitorGpuUsage; Monitor.TrafficPeriod = Settings.MonitorTrafficPeriod; }
         var pageDemand = PageDemand();
         bool Page(ExpandedDemand what) => page && (pageDemand & what) != 0;
-        // The cpu, memory and network are read for what an open page shows and for a collapsed row; with a row, all as before.
-        bool stripActive = _stripMonitor.Count > 0 || _heldStrip.Count > 0;
-        Monitor?.SetReads(stripActive || Page(ExpandedDemand.Cpu), stripActive || Page(ExpandedDemand.Memory), stripActive || Page(ExpandedDemand.Network));
+        // The cpu, memory and network are read only when shown by an open page or by the collapsed row's chosen items.
+        Monitor?.SetReads((held & (CompactMonitorItems.Columns | CompactMonitorItems.Cpu)) != 0 || Page(ExpandedDemand.Cpu),
+            (held & CompactMonitorItems.Memory) != 0 || Page(ExpandedDemand.Memory),
+            (held & (CompactMonitorItems.Download | CompactMonitorItems.Upload | CompactMonitorItems.DownloadTotal | CompactMonitorItems.UploadTotal)) != 0 || Page(ExpandedDemand.Network));
         Monitor?.SetExtras(Page(ExpandedDemand.Temperatures) || Heat(CompactMonitorItems.Cpu, held) || Heat(CompactMonitorItems.Gpu, held),
             Page(ExpandedDemand.Storage) || stripDrives || FindDrivesForLayout,
             Page(ExpandedDemand.Storage) && Page(ExpandedDemand.Temperatures),
@@ -789,7 +818,8 @@ public partial class App : Application
             string? error = null;
             try { Store.Write(text); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = Loc.T("保存失败，请检查设置目录权限。", "Saving failed. Check the permissions of the settings folder."); }
-            Dispatcher.BeginInvoke(() => { if (error is null) _settingsWindow?.SaveStatus(""); else _settingsWindow?.SaveStatus(error, true); });
+            if (error is not null || _settingsWindow is not null)
+                Dispatcher.BeginInvoke(() => { if (error is null) _settingsWindow?.SaveStatus(""); else _settingsWindow?.SaveStatus(error, true); });
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
     // The last usage readings (UsageLastSeen) are saved and cleared the same way, one after another in the order they were asked for:
@@ -828,8 +858,12 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         // The notices save their last state before the settings are written for the last time.
-        // A settings change still waiting for its timer (made during the exit animation or sign-out) is written before the last wait.
-        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); Activity?.Dispose(); if (_save.IsEnabled) FlushSettings(); _save.Stop(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates(); DisplayPower.Uninstall(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; InteractionFx.Uninstall(); UnwatchSurface(); _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _exitListener?.Unregister(null); _exitEvent?.Dispose();
+        // A change still waiting for its timer is written too: signing out ends the app here, without ExitApplication.
+        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); Activity?.Dispose(); if (_save.IsEnabled) FlushSettings(); _save.Stop(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates();
+#if MEM_BENCH
+        MemBench.Uninstall();
+#endif
+        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; InteractionFx.Uninstall(); UnwatchSurface(); _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _exitListener?.Unregister(null); _exitEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();

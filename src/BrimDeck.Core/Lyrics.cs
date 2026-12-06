@@ -24,7 +24,7 @@ public sealed record LyricWindow(IReadOnlyList<string> Before, string Current, I
     public static LyricWindow Empty { get; } = new([], "", []);
     public static LyricWindow Only(string current) => new([], current, []);
 }
-public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string Source, bool Instrumental = false)
+public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string Source, bool Instrumental = false)
 {
     public static Lyrics Empty { get; } = new([], true, "");
     // Apple Music's lines are shown this many seconds before they are sung, so that a line can be read as it starts.
@@ -36,8 +36,21 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     // name that does not resolve, or a timeout). The page then says the PC is offline rather than that the song has none.
     public bool Offline { get; init; }
     public bool CanSynchronize(MediaTrack track) => Synced && track.HasTimeline;
-    public (string Previous, string Current, string Next) At(MediaTrack track, DateTimeOffset now, LyricHold? hold = null) => Nearest(Around(track, now, 1, 1, hold));
-    public (string Previous, string Current, string Next) At(double seconds, LyricHold? hold = null) => Nearest(Around(seconds, 1, 1, hold));
+    public (string Previous, string Current, string Next) At(MediaTrack track, DateTimeOffset now, LyricHold? hold = null)
+    {
+        if (!CanSynchronize(track)) return ("", "", "");
+        if (!QqPreview || !track.IsQqMusic) return At(track.Position(now).TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), hold);
+        return Nearest(Around(track, now, 1, 1, hold));
+    }
+    public (string Previous, string Current, string Next) At(double seconds, LyricHold? hold = null)
+    {
+        if (Lines.Count == 0) return ("", Instrumental ? "♪" : "", "");
+        if (!Synced) return ("", "", "");
+        int index = FindIndex(seconds, hold);
+        if (index < 0) return ("", "♪", Lines[0].Text);
+        string text = string.IsNullOrWhiteSpace(Lines[index].Text) ? "♪" : Lines[index].Text;
+        return (index > 0 ? Lines[index - 1].Text : "", text, index + 1 < Lines.Count ? Lines[index + 1].Text : "");
+    }
     private static (string Previous, string Current, string Next) Nearest(LyricWindow window)
         => (window.Before.Count > 0 ? window.Before[^1] : "", window.Current, window.After.Count > 0 ? window.After[0] : "");
     // The current line with up to before lines above it and after lines below it, in the order they are sung.
@@ -69,7 +82,14 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
         if (Lines.Count == 0) return LyricWindow.Only(Instrumental ? "♪" : "");
         if (!Synced) return LyricWindow.Empty;
         int index = FindIndex(seconds, hold);
-        string[] Texts(int from, int count) => [.. Lines.Skip(from).Take(count).Select(line => line.Text)];
+        string[] Texts(int from, int count)
+        {
+            int take = Math.Min(count, Lines.Count - from);
+            if (take <= 0) return [];
+            var result = new string[take];
+            for (int i = 0; i < take; i++) result[i] = Lines[from + i].Text;
+            return result;
+        }
         if (index < 0) return new([], "♪", Texts(0, after));
         // LRC timestamps start a line; they do not specify how long it is sung.
         // Only an explicit blank line marks a gap before the next timestamp (Parse keeps only those of Gap or longer).
@@ -81,8 +101,13 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     // step back of the position (LyricHold), as the line the position fell in when it stepped back.
     internal int FindIndex(double seconds, LyricHold? hold)
     {
-        int index = -1;
-        for (int i = 0; i < Lines.Count && Lines[i].Seconds <= seconds; i++) index = i;
+        int lo = 0, hi = Lines.Count - 1, index = -1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (Lines[mid].Seconds <= seconds) { index = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
         return hold is null ? index : hold.Index(this, index, seconds);
     }
     // The current line and how far it is sung, word by word (Karaoke): the words whose time has passed and the part of the
@@ -106,7 +131,7 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
         if (index < 0 || Instrumental || string.IsNullOrWhiteSpace(Lines[index].Text)) return (null, default);
         var line = Lines[index];
         double end = index + 1 < Lines.Count ? Lines[index + 1].Seconds : duration > line.Seconds ? duration : line.Seconds + 4.8;
-        double span = Math.Clamp(line.Text.Trim().Length * CharacterSeconds(), .75, Math.Max(.75, end - line.Seconds));
+        double span = Math.Clamp(TrimmedLength(line.Text) * CharacterSeconds(), .75, Math.Max(.75, end - line.Seconds));
         double progress = Math.Clamp((seconds - line.Seconds) / span, 0, 1);
         // Words made for a line are kept, so the lyric area sees the same line from one frame to the next; a copy of these
         // lyrics with other lines (with) makes them again.
@@ -124,7 +149,7 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
         var paces = new List<double>();
         for (int i = 0; i + 1 < Lines.Count; i++)
         {
-            int length = Lines[i].Text.Trim().Length;
+            int length = TrimmedLength(Lines[i].Text);
             double gap = Lines[i + 1].Seconds - Lines[i].Seconds;
             if (length > 0 && gap > 0) paces.Add(gap / length);
         }
@@ -158,12 +183,12 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     {
         var result = new List<LyricLine>();
         double offset = 0;
-        var offsetMatch = Regex.Match(lrc ?? "", @"\[offset:([+-]?\d+)\]", RegexOptions.IgnoreCase);
+        var offsetMatch = OffsetRegex().Match(lrc ?? "");
         if (offsetMatch.Success && double.TryParse(offsetMatch.Groups[1].Value, CultureInfo.InvariantCulture, out var ms)) offset = ms / 1000;
         foreach (var row in (lrc ?? "").Split('\n'))
         {
             if (ParseCredit(row, offset) is { } credit) { result.Add(credit); continue; }
-            var stamps = Regex.Matches(row, @"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]");
+            var stamps = StampRegex().Matches(row);
             if (stamps.Count == 0) continue;
             // Word-timed LRC puts a <mm:ss.xx> tag before each word; the tags are dropped, and the words are
             // kept so the line can light up as it is sung (Karaoke). The same words are kept with every line a row stamps.
@@ -226,7 +251,7 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     // the whole line is returned as its text and no words.
     private static IReadOnlyList<LyricWord>? WordTimedRows(string seed, double offset, out string text)
     {
-        var matches = Regex.Matches(seed, @"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>");
+        var matches = WordTagRegex().Matches(seed);
         if (matches.Count == 0) { text = seed.Trim(); return null; }
         var words = new List<LyricWord>();
         var builder = new StringBuilder();
@@ -274,7 +299,7 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     {
         if (string.IsNullOrWhiteSpace(yrc)) return new([], true, source, instrumental);
         double offset = 0;
-        var offsetMatch = Regex.Match(yrc, @"\[offset:([+-]?\d+)\]", RegexOptions.IgnoreCase);
+        var offsetMatch = OffsetRegex().Match(yrc);
         if (offsetMatch.Success && double.TryParse(offsetMatch.Groups[1].Value, CultureInfo.InvariantCulture, out var ms)) offset = ms / 1000;
         static bool Milliseconds(string value, out double seconds)
         {
@@ -293,7 +318,7 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
             // A row without a comma holds an ordinary LRC line, kept without word timings.
             if (header.IndexOf(',') < 0)
             {
-                var stamp = Regex.Match(line, @"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]");
+                var stamp = StampRegex().Match(line);
                 if (!stamp.Success) continue;
                 double time = int.Parse(stamp.Groups[1].Value) * 60 + int.Parse(stamp.Groups[2].Value);
                 if (stamp.Groups[3].Success) time += double.Parse("0." + stamp.Groups[3].Value, CultureInfo.InvariantCulture);
@@ -341,8 +366,19 @@ public sealed record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced, string 
     {
         var texts = lines.Select(text => text.Trim()).Where(text => text.Length > 0).ToArray();
         static bool Notice(string text) => text.Contains("纯音乐", StringComparison.Ordinal) && text.Contains("欣赏", StringComparison.Ordinal);
-        return texts.Any(Notice) && texts.All(text => Notice(text) || Regex.IsMatch(text, @"\A[^:：]{1,16}[:：]"));
+        return texts.Any(Notice) && texts.All(text => Notice(text) || CreditRegex().IsMatch(text));
     }
+    private static int TrimmedLength(string text)
+    {
+        int start = 0, end = text.Length;
+        while (start < end && char.IsWhiteSpace(text[start])) start++;
+        while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+        return end - start;
+    }
+    [GeneratedRegex(@"\[offset:([+-]?\d+)\]", RegexOptions.IgnoreCase)] private static partial Regex OffsetRegex();
+    [GeneratedRegex(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")] private static partial Regex StampRegex();
+    [GeneratedRegex(@"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>")] private static partial Regex WordTagRegex();
+    [GeneratedRegex(@"\A[^:：]{1,16}[:：]")] private static partial Regex CreditRegex();
 }
 
 // The line on show does not go back for a small step back of the position. A player's new report often puts the position a
@@ -372,6 +408,7 @@ public sealed partial class LyricsService : IDisposable
     private readonly bool _ownsHttp;
     private readonly Dictionary<string, Lyrics> _cache = new();
     private readonly LinkedList<string> _order = new();
+    private readonly object _cacheGate = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     // The requests of the lookup under way (FindAsync holds _gate) that got an answer, and those that got none (Offline).
     private int _answered, _unanswered;
@@ -386,7 +423,7 @@ public sealed partial class LyricsService : IDisposable
         _kugouLyricFolder = kugouLyricFolder ?? (() => null);
         _appleCacheRoots = appleCacheRoots ?? AppleCacheRoots;
         _queMusicSettings = queMusicSettings ?? QueMusicSettingsFile;
-        _appleLyricsFile = appleLyricsFile; _appleLyricsIds = LoadAppleLyricsIds(appleLyricsFile);
+        _appleLyricsFile = appleLyricsFile;
         _ownsHttp = http is null;
         // Redirects are followed by Get, only to HTTPS on the same host.
         _http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
@@ -410,11 +447,16 @@ public sealed partial class LyricsService : IDisposable
             string cacheKey = string.Join("\n", track.Source, track.SongId, track.SongKey);
             // A third-party result for Apple Music is kept only until Apple Music caches its own lyrics, and one for KuGou until
             // KuGou keeps its own; those are looked for first.
-            bool hit = _cache.TryGetValue(cacheKey, out var cached);
+            bool hit;
+            Lyrics? cached;
+            lock (_cacheGate) hit = _cache.TryGetValue(cacheKey, out cached);
             var lyrics = track.IsKugou && (!hit || cached!.Source != KugouLocalSource) ? FindKugouLocal(track) : Lyrics.Empty;
             if (lyrics.Lines.Count > 0 || lyrics.Instrumental) { Remember(cacheKey, lyrics); return lyrics; }
             if (hit && (!track.IsAppleMusic || cached!.Source == AppleSource))
-            { _order.Remove(cacheKey); _order.AddLast(cacheKey); return cached!; }
+            {
+                lock (_cacheGate) { _order.Remove(cacheKey); _order.AddLast(cacheKey); }
+                return cached!;
+            }
             // First the player's own lyrics: Apple Music's cache, and the lyrics KuGou, NetEase and QQ Music keep for the song's ID.
             // A player without an ID (or without its own lyrics) has none of these.
             bool kugou = false, qq = false, netease = false;
@@ -458,8 +500,32 @@ public sealed partial class LyricsService : IDisposable
     }
     private void Remember(string cacheKey, Lyrics lyrics)
     {
-        _cache[cacheKey] = lyrics; _order.Remove(cacheKey); _order.AddLast(cacheKey);
-        while (_order.Count > 80) { _cache.Remove(_order.First!.Value); _order.RemoveFirst(); }
+        lock (_cacheGate)
+        {
+            _cache[cacheKey] = lyrics; _order.Remove(cacheKey); _order.AddLast(cacheKey);
+            while (_order.Count > 80) { _cache.Remove(_order.First!.Value); _order.RemoveFirst(); }
+        }
+    }
+    // Trims the lyrics cache down to maxCount entries (called by App.Memory.Trim); never blocks on in-flight HTTP lookups.
+    public void TrimCache(int maxCount)
+    {
+        int cap = Math.Max(0, maxCount);
+        lock (_cacheGate)
+        {
+            while (_order.Count > cap) { _cache.Remove(_order.First!.Value); _order.RemoveFirst(); }
+            if (cap <= 16) _appleFileCache.Clear();
+        }
+    }
+    // Releases lyric caches and folder watchers when Music/Lyrics are disabled (called by App.ReleaseUnused).
+    public void Rest()
+    {
+        lock (_cacheGate)
+        {
+            _cache.Clear(); _order.Clear(); _appleFileCache.Clear();
+            foreach (var watcher in _appleWatchers.Values) watcher.Dispose();
+            _appleWatchers.Clear();
+            _kugouWatcher?.Dispose(); _kugouWatcher = null;
+        }
     }
     private async Task<JsonElement?> Get(string url, CancellationToken token)
     {
@@ -537,7 +603,7 @@ public sealed partial class LyricsService : IDisposable
         return LCMapStringEx("zh-CN", SimplifiedChinese, value, -1, result, result.Capacity, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) > 0 ? result.ToString() : value;
     }
 
-    private static string Normalize(string value) => Regex.Replace(value, @"[\s\p{P}\p{S}]", "").ToUpperInvariant();
+    private static string Normalize(string value) => NormalizeRegex().Replace(value, "").ToUpperInvariant();
     // Players and providers write one name in either script (李耀陽, 李耀阳); names are compared in simplified Chinese.
     private static string MatchText(string value) => Normalize(Simplify(value));
 
@@ -547,22 +613,25 @@ public sealed partial class LyricsService : IDisposable
     private readonly record struct Fit(int Title, int Artists, double Gap);
     // A song whose title marks it as without words ("(伴奏)", "Instrumental") is not the sung track (measured: an accompaniment
     // lasts as long as the song to the second, so the length does not tell them apart).
-    private static readonly Regex Wordless = new(@"伴奏|纯音乐|instrumental|karaoke|off\s*vocal", RegexOptions.IgnoreCase);
-    private static readonly Regex TrailingNote = new(@"\s*(?:\([^()]*\)|（[^（）]*）|\[[^\[\]]*\]|【[^【】]*】)\s*$");
-    private static readonly Regex FeaturedNote = new(@"\s+(?:feat\.?|ft\.|featuring)\s.*$", RegexOptions.IgnoreCase);
-    private static readonly Regex VersionNote = new(@"\s[-–—]\s.*(?:remaster|live|version|edit|mix|mono|stereo|acoustic|版|现场|重制)[^-–—]*$", RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"[\s\p{P}\p{S}]")] private static partial Regex NormalizeRegex();
+    [GeneratedRegex(@"伴奏|纯音乐|instrumental|karaoke|off\s*vocal", RegexOptions.IgnoreCase)] private static partial Regex WordlessRegex();
+    [GeneratedRegex(@"\s*(?:\([^()]*\)|（[^（）]*）|\[[^\[\]]*\]|【[^【】]*】)\s*$")] private static partial Regex TrailingNoteRegex();
+    [GeneratedRegex(@"\s+(?:feat\.?|ft\.|featuring)\s.*$", RegexOptions.IgnoreCase)] private static partial Regex FeaturedNoteRegex();
+    [GeneratedRegex(@"\s[-–—]\s.*(?:remaster|live|version|edit|mix|mono|stereo|acoustic|版|现场|重制)[^-–—]*$", RegexOptions.IgnoreCase)] private static partial Regex VersionNoteRegex();
+    [GeneratedRegex(@"\s*(?:[/、,，&;；]|\s(?:feat\.?|ft\.|featuring)\s)\s*", RegexOptions.IgnoreCase)] private static partial Regex ArtistSplitRegex();
+    [GeneratedRegex(@"\A[0-9]{1,16}\z")] private static partial Regex NumericIdRegex();
     private static string BareTitle(string title)
     {
         string text = title.Trim();
         while (true)
         {
-            string next = VersionNote.Replace(FeaturedNote.Replace(TrailingNote.Replace(text, ""), ""), "").Trim();
+            string next = VersionNoteRegex().Replace(FeaturedNoteRegex().Replace(TrailingNoteRegex().Replace(text, ""), ""), "").Trim();
             // A title that is all note ("(Untitled)") stays as it is.
             if (next == text || next.Length == 0) return text;
             text = next;
         }
     }
-    private static string[] ArtistNames(string artist) => [.. Regex.Split(artist, @"\s*(?:[/、,，&;；]|\s(?:feat\.?|ft\.|featuring)\s)\s*", RegexOptions.IgnoreCase)
+    private static string[] ArtistNames(string artist) => [.. ArtistSplitRegex().Split(artist)
         .Select(MatchText).Where(name => name.Length > 0).Distinct()];
     // seconds: the song's length at the provider. A track with no artist (some players report none) is told by its title and
     // length alone; FindAsync asks for none without a length.
@@ -570,7 +639,7 @@ public sealed partial class LyricsService : IDisposable
     {
         double gap = 0;
         if (track.Duration.TotalSeconds > 0 && (gap = Math.Abs(seconds - track.Duration.TotalSeconds)) > 2) return null;
-        if (Wordless.IsMatch(title) && !Wordless.IsMatch(track.Title)) return null;
+        if (WordlessRegex().IsMatch(title) && !WordlessRegex().IsMatch(track.Title)) return null;
         string expected = MatchText(track.Title), found = MatchText(title);
         int titleFit = expected.Length > 0 && expected == found ? 0 : MatchText(BareTitle(track.Title)) is { Length: > 0 } bare && bare == MatchText(BareTitle(title)) ? 1 : -1;
         if (titleFit < 0) return null;
@@ -589,7 +658,7 @@ public sealed partial class LyricsService : IDisposable
     private static string SearchWords(MediaTrack track) => (track.Title + " " + track.Artist).Trim();
     private async Task<Lyrics> FindNeteaseId(string id, double duration, CancellationToken token)
     {
-        if (!Regex.IsMatch(id, @"\A[0-9]{1,16}\z")) return Lyrics.Empty;
+        if (!NumericIdRegex().IsMatch(id)) return Lyrics.Empty;
         // lv, kv, tv and yv name the lyric versions the caller already holds; the reply leaves out a version that is
         // not newer. lv=1 therefore received an empty lyric for every song still at its first version (measured), and
         // yv asks for the word-timed yrc the same way.
@@ -645,7 +714,6 @@ public sealed partial class LyricsService : IDisposable
     public void Dispose()
     {
         if (_ownsHttp) _http.Dispose();
-        foreach (var watcher in _appleWatchers.Values) watcher.Dispose();
-        _kugouWatcher?.Dispose();
+        Rest();
     }
 }

@@ -118,6 +118,13 @@ internal sealed partial class Renderer
         await Shot("sessions-all");
         Set("_noticeFamily", NoticeFamily.Agents);
         await Shot("sessions-agents-520", 520, 300);
+        // The narrowest page: "未读" off, on, and on with every session read.
+        await Shot("sessions-agents-440", 440, 300);
+        Set("_noticeUnread", true);
+        await Shot("sessions-agents-440-unread", 440, 300);
+        Program.Call(_deck, "MarkScopeRead", [Type.GetType("BrimDeck.NoticeCenter, BrimDeck")!], Program.GetProperty(app, "Notices"));
+        await Shot("sessions-agents-440-unread-none", 440, 300);
+        Set("_noticeUnread", false);
 
         // Many sessions, one with a long name and a long folder.
         Make();
@@ -150,6 +157,7 @@ internal sealed partial class Renderer
         Set("_noticeFamily", NoticeFamily.Agents);
         Focus(null);
         await Shot("sessions-en");
+        await Shot("sessions-en-440", 440, 300);
         Focus("agent-session:claude:d1");
         Set("_turnsOf", "agent-session:claude:d1");
         await Shot("sessions-turns-en");

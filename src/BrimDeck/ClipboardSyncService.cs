@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -30,14 +31,21 @@ internal sealed partial class ClipboardSyncService : IDisposable
     private readonly string _file;
     private ClipboardWatch? _watch;
     private readonly Dictionary<bool, CancellationTokenSource> _workers = [];
-    private readonly Dictionary<bool, ClipCopy> _pending = [];
+    private readonly ConcurrentDictionary<bool, ClipCopy> _pending = new();
     private readonly Queue<(string Hash, DateTime Time)> _received = [];
     private readonly Dictionary<bool, (string Text, SyncLevel Level)> _status = [];
     // What was last sent to each service, as a hash: its own application on this computer may hand the same thing back.
-    private readonly Dictionary<bool, string> _lastSent = [];
+    private readonly ConcurrentDictionary<bool, string> _lastSent = new();
+    private readonly object _saveGate = new();
+    private readonly ConcurrentQueue<string> _logQueue = new();
+    private int _logWorker;
     private bool _disposed;
-    // Cancelled when this computer's network addresses change: a connection waiting to retry tries again at once.
-    private CancellationTokenSource _wake = new();
+    // Signalled when network addresses change (cuts retry backoff) or a new local copy is queued (wakes outgoing send immediately).
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _networkWake = NewSignal();
+    private TaskCompletionSource _sendWake = NewSignal();
+    private void SignalNetworkWake() => Interlocked.Exchange(ref _networkWake, NewSignal()).TrySetResult();
+    private void SignalSendWake() => Interlocked.Exchange(ref _sendWake, NewSignal()).TrySetResult();
     public string Folder { get; }
     public ClipboardSyncAccounts Accounts { get; private set; } = new();
     // Whether Doubao lets this device sync, as last read; null before the first reading.
@@ -68,14 +76,17 @@ internal sealed partial class ClipboardSyncService : IDisposable
     }
     public void Save()
     {
-        Directory.CreateDirectory(Folder);
-        var plain = JsonSerializer.SerializeToUtf8Bytes(Accounts);
-        try
+        lock (_saveGate)
         {
-            File.WriteAllBytes(_file + ".tmp", ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser));
-            File.Move(_file + ".tmp", _file, true);
+            Directory.CreateDirectory(Folder);
+            var plain = JsonSerializer.SerializeToUtf8Bytes(Accounts);
+            try
+            {
+                File.WriteAllBytes(_file + ".tmp", ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser));
+                File.Move(_file + ".tmp", _file, true);
+            }
+            finally { CryptographicOperations.ZeroMemory(plain); }
         }
-        finally { CryptographicOperations.ZeroMemory(plain); }
     }
     // The names WeType shows: another device may have renamed this one, or joined or left. The worker reads them itself while it runs.
     public async Task RefreshWeTypeNamesAsync()
@@ -93,19 +104,21 @@ internal sealed partial class ClipboardSyncService : IDisposable
         Save(); Changed?.Invoke();
     }
     // A laptop back on a network, or awake again: the wait between retries, up to a minute by then, is cut short.
-    private void NetworkChanged(object? sender, EventArgs e) => _app.Dispatcher.BeginInvoke(() =>
+    private void NetworkChanged(object? sender, EventArgs e)
     {
-        if (_disposed) return;
-        var waiting = _wake;
-        _wake = new();
-        waiting.Cancel();
-    });
+        if (!_disposed) SignalNetworkWake();
+    }
     public bool Connected(bool doubao) => doubao ? Accounts.Doubao is not null : Accounts.WeType.Paired;
     public string Status(bool doubao) => _status.TryGetValue(doubao, out var status) ? status.Text : "";
     public SyncLevel Level(bool doubao) => _status.TryGetValue(doubao, out var status) ? status.Level : SyncLevel.Idle;
     private void Report(bool doubao, string message, SyncLevel level)
     {
         if (_disposed) return;
+        if (!_app.Dispatcher.CheckAccess())
+        {
+            _ = _app.Dispatcher.BeginInvoke(() => Report(doubao, message, level));
+            return;
+        }
         if (Status(doubao) != message) Log((doubao ? "doubao" : "wetype") + " status [" + level + "] " + message);
         _status[doubao] = (message, level);
         Changed?.Invoke();
@@ -114,18 +127,50 @@ internal sealed partial class ClipboardSyncService : IDisposable
     // codes. Kept in the sync folder to tell afterwards why something was not synced; the older half goes at 256 KB.
     internal void Log(string line)
     {
+        _logQueue.Enqueue(DateTime.Now.ToString("MM-dd HH:mm:ss.fff") + " " + line);
+        StartLogWorker();
+    }
+    private void StartLogWorker()
+    {
+        if (Interlocked.CompareExchange(ref _logWorker, 1, 0) != 0) return;
+        _ = Task.Run(DrainLogQueue);
+    }
+    private void DrainLogQueue()
+    {
         try
         {
-            Directory.CreateDirectory(Folder);
-            string file = Path.Combine(Folder, "events.log");
-            if (new FileInfo(file) is { Exists: true, Length: > 256 * 1024 })
+            while (true)
             {
-                var lines = File.ReadAllLines(file);
-                File.WriteAllLines(file, lines[(lines.Length / 2)..]);
+                List<string>? batch = null;
+                while (_logQueue.TryDequeue(out var entry))
+                {
+                    batch ??= [];
+                    batch.Add(entry);
+                }
+                if (batch is not null)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(Folder);
+                        string file = Path.Combine(Folder, "events.log");
+                        if (new FileInfo(file) is { Exists: true, Length: > 256 * 1024 })
+                        {
+                            var lines = File.ReadAllLines(file);
+                            File.WriteAllLines(file, lines[(lines.Length / 2)..]);
+                        }
+                        File.AppendAllLines(file, batch);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+                Volatile.Write(ref _logWorker, 0);
+                if (_logQueue.IsEmpty || Interlocked.CompareExchange(ref _logWorker, 1, 0) != 0) return;
             }
-            File.AppendAllText(file, DateTime.Now.ToString("MM-dd HH:mm:ss.fff") + " " + line + Environment.NewLine);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch
+        {
+            Volatile.Write(ref _logWorker, 0);
+            if (!_logQueue.IsEmpty) StartLogWorker();
+        }
     }
     private static string Describe(Exception ex) => ex.GetType().Name + ": " + ex.Message + (ex.InnerException is { } inner ? " <- " + inner.GetType().Name + ": " + inner.Message : "");
     public async Task PairWeTypeAsync(string code, CancellationToken ct)
@@ -241,7 +286,7 @@ internal sealed partial class ClipboardSyncService : IDisposable
             if (enabled && Connected(doubao) && !_workers.ContainsKey(doubao))
             {
                 var stop = CancellationTokenSource.CreateLinkedTokenSource(_app.Lifetime.Token);
-                _workers[doubao] = stop; _ = RunAsync(doubao, stop);
+                _workers[doubao] = stop; _ = Task.Run(() => RunAsync(doubao, stop));
             }
             else if ((!enabled || !Connected(doubao)) && _workers.ContainsKey(doubao)) Stop(doubao);
         }
@@ -265,15 +310,16 @@ internal sealed partial class ClipboardSyncService : IDisposable
     private void Stop(bool doubao)
     {
         if (_workers.Remove(doubao, out var source)) source.Cancel();
-        _pending.Remove(doubao);
+        _pending.TryRemove(doubao, out _);
         _status.Remove(doubao);
-        _lastSent.Remove(doubao);
+        _lastSent.TryRemove(doubao, out _);
     }
     // Which services a copy goes to. Not to the one whose own application put it on the clipboard: an input method installed
     // here and syncing by itself writes there what it received, and sends by itself what is copied here. And not what was
     // last sent to a service, which its application would hand back in the same way. Either would go round without end.
     private void Queue(ClipCopy copy, string hash)
     {
+        bool queued = false;
         foreach (bool doubao in _workers.Keys)
         {
             bool own = copy.SourcePath.Contains(doubao ? "\\DoubaoIME\\" : "\\WeType\\", StringComparison.OrdinalIgnoreCase);
@@ -283,7 +329,9 @@ internal sealed partial class ClipboardSyncService : IDisposable
                 continue;
             }
             _pending[doubao] = copy;
+            queued = true;
         }
+        if (queued) SignalSendWake();
     }
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     private void Copied(ClipCopy copy)
@@ -330,7 +378,7 @@ internal sealed partial class ClipboardSyncService : IDisposable
     private async Task RunAsync(bool doubao, CancellationTokenSource stop)
     {
         using IClipboardSyncClient client = doubao ? new DoubaoSyncClient(Accounts.Doubao!) { Trace = Log } :
-            new WeTypeSyncClient(Accounts.WeType, Save) { Trace = Log, FileInviteChanged = ObserveFileOffer };
+            new WeTypeSyncClient(Accounts.WeType, Save) { Trace = Log, FileInviteChanged = invite => _ = _app.Dispatcher.BeginInvoke(() => ObserveFileOffer(invite)) };
         string source = doubao ? Loc.T("豆包输入法", "Doubao IME") : Loc.T("微信输入法", "WeType");
         bool initialized = false, sending = false; string? lastId = null, lastSignature = null; int failures = 0;
         static string Signature(RemoteClip clip) => clip.Image is { } bytes ? HashImage(bytes) : Hash(clip.Text);
@@ -346,38 +394,42 @@ internal sealed partial class ClipboardSyncService : IDisposable
                     {
                         if (client is DoubaoSyncClient account)
                         {
-                            var capability = await account.ReadCurrentDeviceAsync(stop.Token);
+                            var capability = await account.ReadCurrentDeviceAsync(stop.Token).ConfigureAwait(false);
                             stop.Token.ThrowIfCancellationRequested();
                             if (DoubaoCapability != capability) Log("doubao device: sync_enabled=" + capability.SyncState + " is_support_copy=" + capability.SupportsCopy);
                             DoubaoCapability = capability;
                             if (!capability.CanSync) throw new DoubaoDeviceUnavailableException(capability.SyncState, capability.SupportsCopy);
                         }
-                        else await client.ConnectAsync(stop.Token);
+                        else await client.ConnectAsync(stop.Token).ConfigureAwait(false);
                         // What was on the service before connecting is not pasted here: only later copies are.
-                        lastId = await client.PeekAsync(stop.Token);
+                        lastId = await client.PeekAsync(stop.Token).ConfigureAwait(false);
                         stop.Token.ThrowIfCancellationRequested();
                         initialized = true; failures = 0;
                         Report(doubao, Loc.T("已连接", "Connected"), SyncLevel.Active);
                     }
-                    if (_pending.Remove(doubao, out var copy))
+                    if (_pending.TryRemove(doubao, out var copy))
                     {
                         sending = true;
-                        await SendAsync(client, doubao, copy, stop.Token);
+                        await SendAsync(client, doubao, copy, stop.Token).ConfigureAwait(false);
                         sending = false;
                     }
                     uint sequence = ClipboardWatch.GetClipboardSequenceNumber();
-                    var remote = await client.ReceiveAsync(lastId, stop.Token);
+                    var remote = await client.ReceiveAsync(lastId, stop.Token).ConfigureAwait(false);
                     stop.Token.ThrowIfCancellationRequested();
                     // The same thing again from the same service is already on the clipboard.
-                    if (remote is not null && Signature(remote) is var signature && signature == lastSignature) { lastId = remote.Id; remote = null; }
-                    else if (remote is not null) lastSignature = Signature(remote);
+                    if (remote is not null)
+                    {
+                        string signature = Signature(remote);
+                        if (signature == lastSignature) { lastId = remote.Id; remote = null; }
+                        else lastSignature = signature;
+                    }
                     if (remote is not null)
                     {
                         Log((doubao ? "doubao" : "wetype") + " received " + (remote.Image is { } bytes ? "image " + bytes.Length + " bytes" : "text " + remote.Text.Length + " chars") + " id=" + remote.Id);
                         lastId = remote.Id;
                         // Another device's copy is now the latest there: what was sent before may be sent again.
-                        _lastSent.Remove(doubao);
-                        await AcceptAsync(remote, source, doubao, sequence, stop.Token);
+                        _lastSent.TryRemove(doubao, out _);
+                        await AcceptAsync(remote, source, doubao, sequence, stop.Token).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
@@ -410,26 +462,38 @@ internal sealed partial class ClipboardSyncService : IDisposable
                         : Loc.T("连接中断，正在重试…", "Connection lost. Retrying…"), SyncLevel.Attention);
                 }
                 sending = false;
-                using var pause = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, _wake.Token);
-                try { await Task.Delay(TimeSpan.FromSeconds(wait), pause.Token); }
-                catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+                var networkWake = Volatile.Read(ref _networkWake).Task;
+                var sendWake = Volatile.Read(ref _sendWake).Task;
+                if (initialized && _pending.ContainsKey(doubao)) continue;
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                var delayTask = Task.Delay(TimeSpan.FromSeconds(wait), delayCts.Token);
+                var finished = initialized
+                    ? await Task.WhenAny(delayTask, networkWake, sendWake).ConfigureAwait(false)
+                    : await Task.WhenAny(delayTask, networkWake).ConfigureAwait(false);
+                delayCts.Cancel();
+                stop.Token.ThrowIfCancellationRequested();
+                if (ReferenceEquals(finished, networkWake))
                 {
                     // The addresses change several times as a network comes up; the retry follows the last of them.
                     failures = 0;
-                    await Task.Delay(TimeSpan.FromSeconds(2), stop.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(2), stop.Token).ConfigureAwait(false);
                 }
             }
         }
         catch (OperationCanceledException) { }
         finally
         {
-            if (_workers.TryGetValue(doubao, out var current) && ReferenceEquals(current, stop))
+            _ = _app.Dispatcher.BeginInvoke(() =>
             {
-                _workers.Remove(doubao);
-                _pending.Remove(doubao);
-                ReleaseIdleWatcher();
-            }
-            stop.Dispose();
+                if (_workers.TryGetValue(doubao, out var current) && ReferenceEquals(current, stop))
+                {
+                    _workers.Remove(doubao);
+                    _pending.TryRemove(doubao, out _);
+                    if (!doubao) ApplyFileOffers();
+                    ReleaseIdleWatcher();
+                }
+                stop.Dispose();
+            });
         }
     }
 
@@ -441,10 +505,10 @@ internal sealed partial class ClipboardSyncService : IDisposable
             bool rich = false;
             if (client is DoubaoSyncClient account && copy.Html.Length > 0 && ClipboardHtml.Fragment(copy.Html) is { Length: > 0 and <= DoubaoSyncClient.MaxHtmlChars } fragment)
             {
-                try { await account.SendRichAsync(copy.Text, fragment, ct); rich = true; }
+                try { await account.SendRichAsync(copy.Text, fragment, ct).ConfigureAwait(false); rich = true; }
                 catch (Exception ex) when (ex is DoubaoRequestException or InvalidDataException) { Log("doubao formatted text refused: " + Describe(ex)); }
             }
-            if (!rich) await client.SendAsync(copy.Text, ct);
+            if (!rich) await client.SendAsync(copy.Text, ct).ConfigureAwait(false);
             _lastSent[doubao] = Hash(copy.Text);
             Report(doubao, At(Loc.T("已发送文字", "Text sent")), SyncLevel.Active);
             return;
@@ -453,8 +517,8 @@ internal sealed partial class ClipboardSyncService : IDisposable
         try
         {
             int limit = doubao ? DoubaoSyncClient.MaxImageBytes : SyncTransport.MaxImageBytes;
-            var picture = await Task.Run(() => ShelfService.EncodeForSync(png, limit), ct) ?? throw new SyncImageTooLargeException();
-            await client.SendImageAsync(picture, copy.PixelWidth, copy.PixelHeight, ct);
+            var picture = ShelfService.EncodeForSync(png, limit) ?? throw new SyncImageTooLargeException();
+            await client.SendImageAsync(picture, copy.PixelWidth, copy.PixelHeight, ct).ConfigureAwait(false);
             _lastSent[doubao] = HashImage(png);
             Report(doubao, At(Loc.T("已发送图片", "Image sent")), SyncLevel.Active);
         }
@@ -472,17 +536,22 @@ internal sealed partial class ClipboardSyncService : IDisposable
         {
             if (remote.Image is { } encoded)
             {
-                var (png, image) = await Task.Run(() => ShelfService.DecodeRemotePicture(encoded), ct);
+                var (png, image) = ShelfService.DecodeRemotePicture(encoded);
                 ct.ThrowIfCancellationRequested();
                 // A copy made here while the picture was on its way stays on the clipboard.
-                if (sequence != ClipboardWatch.GetClipboardSequenceNumber() || _pending.ContainsKey(doubao) || !AcceptImage(png, image, source)) return;
-                Report(doubao, At(Loc.T("已接收图片", "Image received")), SyncLevel.Active);
+                bool accepted = await _app.Dispatcher.InvokeAsync(() =>
+                    !_disposed && sequence == ClipboardWatch.GetClipboardSequenceNumber() && !_pending.ContainsKey(doubao) && AcceptImage(png, image, source)).Task.ConfigureAwait(false);
+                if (accepted) Report(doubao, At(Loc.T("已接收图片", "Image received")), SyncLevel.Active);
             }
             else
             {
-                if (sequence != ClipboardWatch.GetClipboardSequenceNumber() || _pending.ContainsKey(doubao)) return;
-                AcceptText(remote.Text, source, remote.Html);
-                Report(doubao, At(Loc.T("已接收文字", "Text received")), SyncLevel.Active);
+                bool accepted = await _app.Dispatcher.InvokeAsync(() =>
+                {
+                    if (_disposed || sequence != ClipboardWatch.GetClipboardSequenceNumber() || _pending.ContainsKey(doubao)) return false;
+                    AcceptText(remote.Text, source, remote.Html);
+                    return true;
+                }).Task.ConfigureAwait(false);
+                if (accepted) Report(doubao, At(Loc.T("已接收文字", "Text received")), SyncLevel.Active);
             }
         }
         // The clipboard is held by another application, or the picture cannot be read: this one copy is skipped.
@@ -496,7 +565,8 @@ internal sealed partial class ClipboardSyncService : IDisposable
         CloseRelay();
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkChanged;
         StopLan();
-        _fileOffersStop?.Cancel();
+        _fileOffersPollStop?.Cancel();
+        _fileOffersLife?.Cancel();
         foreach (var source in _workers.Values) source.Cancel();
         _workers.Clear(); _pending.Clear(); _watch?.Dispose(); _watch = null;
     }

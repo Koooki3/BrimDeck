@@ -7,6 +7,9 @@ namespace BrimDeck.Core;
 
 public sealed partial class LyricsService
 {
+    [GeneratedRegex(@"\A[a-zA-Z0-9]{8,32}\z")] private static partial Regex QqMidRegex();
+    [GeneratedRegex(@"\A[1-9][0-9]{0,15}\z")] private static partial Regex QqIdRegex();
+
     private static bool QqSucceeded(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
         value.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out int number) && number == 0;
 
@@ -18,12 +21,12 @@ public sealed partial class LyricsService
         if (track.SongId.StartsWith("qq:", StringComparison.Ordinal))
         {
             mid = track.SongId[3..];
-            if (!Regex.IsMatch(mid, @"\A[a-zA-Z0-9]{8,32}\z")) return Lyrics.Empty;
+            if (!QqMidRegex().IsMatch(mid)) return Lyrics.Empty;
         }
         else if (track.SongId.StartsWith("qqid:", StringComparison.Ordinal))
         {
             string value = track.SongId[5..];
-            if (!Regex.IsMatch(value, @"\A[1-9][0-9]{0,15}\z") || !long.TryParse(value, out long number)) return Lyrics.Empty;
+            if (!QqIdRegex().IsMatch(value) || !long.TryParse(value, out long number)) return Lyrics.Empty;
             id = number;
         }
         else
@@ -45,7 +48,7 @@ public sealed partial class LyricsService
                 string artist = string.Join(" / ", singers.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object).Select(s => Str(s, "name")));
                 string candidateMid = Str(item, "songmid");
                 // The track's own length here: a VIP preview reports the clip's, and lengths are compared below.
-                if (!Regex.IsMatch(candidateMid, @"\A[a-zA-Z0-9]{8,32}\z") ||
+                if (!QqMidRegex().IsMatch(candidateMid) ||
                     FitOf(track, WebUtility.HtmlDecode(Str(item, "songname")), WebUtility.HtmlDecode(artist), track.Duration.TotalSeconds) is not { } fit ||
                     track.IsQqMusic && !string.IsNullOrWhiteSpace(track.Album) && Normalize(track.Album) != Normalize(WebUtility.HtmlDecode(Str(item, "albumname")))) continue;
                 var expectedArtists = ArtistNames(track.Artist).ToHashSet();

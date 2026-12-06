@@ -12,17 +12,13 @@ public sealed record AgendaSegment(AgendaEvent Event, DateOnly Day, DateTime Sta
 public sealed record AgendaPlacement(AgendaSegment Segment, int Column, int Columns);
 
 // The to-dos one day shows: Main, the day's list, and LongTerm, the "长期" group. Open counts the unfinished ones in Main.
-// CarryOver is set on today only, when to-dos of earlier days were left unfinished.
-public sealed record AgendaTodoDay(IReadOnlyList<AgendaTodo> Main, IReadOnlyList<AgendaTodo> LongTerm, int Open, AgendaCarryOver? CarryOver);
-
-// Unfinished to-dos of days before today without a due day; AllYesterday: every one of them belongs to yesterday.
-public sealed record AgendaCarryOver(int Count, bool AllYesterday);
+public sealed record AgendaTodoDay(IReadOnlyList<AgendaTodo> Main, IReadOnlyList<AgendaTodo> LongTerm, int Open);
 
 // The numbers on the three switches: the day's segments, its unfinished to-dos (Main), and whether it has a note.
 public sealed record AgendaCounts(int Events, int OpenTodos, bool Note);
 
 // One day of the month view. Events: any event shows on the day; DayEvents: an event that starts and ends on this day (the
-// days of a longer one are marked by the line instead). OpenTodos: an unfinished to-do belongs to the day or is due on it.
+// days of a longer one are marked by the line instead). OpenTodos: an unfinished to-do belongs to the day.
 // InSpan: the day lies under a line joining the days of events that run over several days (overlapping ones share one line);
 // SpanStart and SpanEnd: the line begins or ends on this day, wherever the range asked for begins or ends.
 public sealed record AgendaDayMark(DateOnly Day, bool Events, bool DayEvents, bool OpenTodos, bool Note, bool InSpan, bool SpanStart, bool SpanEnd);
@@ -89,27 +85,20 @@ public static class AgendaQuery
         return timed.Select((segment, i) => new AgendaPlacement(segment, column[i], columns[i])).ToList();
     }
 
-    // The to-dos of a day, in the order they were made; a ticked one stays where it was.
-    // Main: those of the day; on today, every unfinished one with a due day as well; on a due day, the unfinished ones due then;
-    // a ticked one with a due day also shows on the day it was ticked, so ticking it today does not take it out of today's list.
-    // LongTerm: those without a day or a due day, unfinished ones on every day, ticked ones on the day they were ticked.
+    // The to-dos of a day, in the order they were made; a ticked one stays where it was. Main: those of the day, an unfinished
+    // one staying on its day after it has passed. LongTerm: those without a day, unfinished ones on every day, ticked ones on the
+    // day they were ticked.
     public static AgendaTodoDay Todos(IEnumerable<AgendaTodo> todos, DateOnly day, DateOnly today)
     {
         var all = todos.Select((todo, order) => (Todo: todo, Order: order)).OrderBy(pair => pair.Todo.Created).ThenBy(pair => pair.Order).Select(pair => pair.Todo).ToList();
-        var main = all.Where(todo => InMain(todo, day, today)).ToList();
-        var longTerm = all.Where(todo => todo.Day is null && todo.Due is null && (!todo.Done || todo.DoneDay == day)).ToList();
-        AgendaCarryOver? carry = null;
-        if (day == today)
-        {
-            var left = all.Where(todo => CarriesOver(todo, today)).ToList();
-            if (left.Count > 0) carry = new(left.Count, left.All(todo => todo.Day == today.AddDays(-1)));
-        }
-        return new(main, longTerm, main.Count(todo => !todo.Done), carry);
+        var main = all.Where(todo => todo.Day == day).ToList();
+        var longTerm = all.Where(todo => todo.Day is null && (!todo.Done || todo.DoneDay == day)).ToList();
+        return new(main, longTerm, main.Count(todo => !todo.Done));
     }
 
     // The to-dos of a day as the list shows them, after where ticked ones go (DeckSettings.AgendaDoneTodos): Stay, where they were;
     // Last, after the unfinished ones of their list (the day's, and "长期" on its own), each keeping its order; Hidden, not listed.
-    // Open and CarryOver stay as they are, so the switches' counts do not change.
+    // Open stays as it is, so the switches' counts do not change.
     public static AgendaTodoDay Arranged(AgendaTodoDay todos, AgendaDoneTodos done)
     {
         IReadOnlyList<AgendaTodo> Arrange(IReadOnlyList<AgendaTodo> list) => done switch
@@ -121,48 +110,57 @@ public static class AgendaQuery
         return done == AgendaDoneTodos.Stay ? todos : todos with { Main = Arrange(todos.Main), LongTerm = Arrange(todos.LongTerm) };
     }
 
-    private static bool InMain(AgendaTodo todo, DateOnly day, DateOnly today)
-        => todo.Day == day
-        || todo.Due is not null && (todo.Done ? todo.DoneDay == day : day == today || todo.Due == day);
-
-    // Left behind: an unfinished to-do of a day before today without a due day (one with a due day shows today already).
-    public static bool CarriesOver(AgendaTodo todo, DateOnly today) => !todo.Done && todo.Due is null && todo.Day is { } day && day < today;
-
-    public static bool Overdue(AgendaTodo todo, DateOnly today) => !todo.Done && todo.Due is { } due && due < today;
+    // Left behind: an unfinished to-do of a day before today. It stays there (the month marks the day) until it is moved, by hand or
+    // with AgendaLeftTodos.Move.
+    public static bool Overdue(AgendaTodo todo, DateOnly today) => !todo.Done && todo.Day is { } day && day < today;
 
     public static AgendaCounts Counts(AgendaData data, DateOnly day, DateOnly today)
-        => new(Segments(data.Events, day).Count, Todos(data.Todos, day, today).Open, data.Notes.ContainsKey(day));
+    {
+        int events = 0;
+        foreach (var item in data.Events)
+        {
+            if (item.Repeat != AgendaRepeat.None) events += item.Occurrences(day, day).Count();
+            else if (item.Covers(day)) events++;
+        }
+        return new(events, data.Todos.Count(todo => todo.Day == day && !todo.Done), data.Notes.ContainsKey(day));
+    }
 
     // The marks of the days from first on, count of them (42 for a month of six rows, 7 for a week).
     public static IReadOnlyList<AgendaDayMark> Marks(AgendaData data, DateOnly first, int count)
     {
         var last = first.AddDays(Math.Max(count, 1) - 1);
-        // Each time of a repeating event that shows in the range counts as an event of its own.
-        var shown = data.Events.SelectMany(item => item.Occurrences(first, last)).ToList();
-        // The lines: the day ranges of events over several days, overlapping ones merged. Taken from every event that does not
-        // repeat, not only those in range, so a line's ends are its own and not the range's; a repeating one's times in the range
-        // are whole, ends included.
+        var singleDays = new HashSet<DateOnly>();
+        var spans = new List<(DateOnly First, DateOnly Last)>();
+        foreach (var item in data.Events)
+        {
+            if (item.DayCount == 1)
+            {
+                if (count > 0 && singleDays.Count == count) continue;
+                foreach (var time in item.Occurrences(first, last)) singleDays.Add(time.FirstDay);
+            }
+            else
+            {
+                foreach (var time in item.Occurrences(first, last)) spans.Add((time.FirstDay, time.LastDay));
+            }
+        }
+        // Merge overlapping lines with their actual endpoints, including spans that start or end outside the calendar.
         var lines = new List<(DateOnly First, DateOnly Last)>();
-        var spanning = data.Events.Where(item => item.Repeat == AgendaRepeat.None).Concat(shown.Where(item => item.Repeat != AgendaRepeat.None)).Where(item => item.DayCount > 1);
-        foreach (var item in spanning.OrderBy(item => item.FirstDay))
+        spans.Sort((a, b) => a.First.CompareTo(b.First));
+        foreach (var span in spans)
         {
-            if (lines.Count > 0 && item.FirstDay <= lines[^1].Last)
-            { if (item.LastDay > lines[^1].Last) lines[^1] = (lines[^1].First, item.LastDay); }
-            else lines.Add((item.FirstDay, item.LastDay));
+            if (lines.Count == 0 || span.First > lines[^1].Last) lines.Add(span);
+            else if (span.Last > lines[^1].Last) lines[^1] = (lines[^1].First, span.Last);
         }
-        var open = new HashSet<DateOnly>();
-        foreach (var todo in data.Todos.Where(todo => !todo.Done))
-        {
-            if (todo.Day is { } day) open.Add(day);
-            if (todo.Due is { } due) open.Add(due);
-        }
+        var open = data.Todos.Where(todo => !todo.Done && todo.Day is not null).Select(todo => todo.Day!.Value).ToHashSet();
         var marks = new List<AgendaDayMark>(count);
+        int lineIndex = 0;
         for (var day = first; day <= last; day = day.AddDays(1))
         {
-            var current = day;
-            var line = lines.FirstOrDefault(range => range.First <= current && range.Last >= current);
-            bool inSpan = line != default;
-            marks.Add(new(day, shown.Any(item => item.Covers(current)), shown.Any(item => item.DayCount == 1 && item.FirstDay == current),
+            while (lineIndex < lines.Count && lines[lineIndex].Last < day) lineIndex++;
+            var line = lineIndex < lines.Count ? lines[lineIndex] : default;
+            bool inSpan = lineIndex < lines.Count && line.First <= day;
+            bool single = singleDays.Contains(day);
+            marks.Add(new(day, single || inSpan, single,
                 open.Contains(day), data.Notes.ContainsKey(day), inSpan, inSpan && line.First == day, inSpan && line.Last == day));
         }
         return marks;

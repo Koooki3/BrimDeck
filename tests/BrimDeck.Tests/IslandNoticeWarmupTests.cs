@@ -17,7 +17,7 @@ internal static class IslandNoticeWarmupTests
             Regex.IsMatch(code, @"layer\.Ready\s*=\s*\(\)\s*=>\s*_shape is not null")
             // Drawn in OnRender itself, or (since the layers keep their drawings) in DrawNow, which OnRender calls.
             && (Regex.IsMatch(code, @"OnRender\([^)]*\)\s*\{\s*if \(Ready\?\.Invoke\(\) != false\) Draw\?\.Invoke")
-                || Regex.IsMatch(code, @"void DrawNow\(\)\s*\{[^}]*if \(Ready\?\.Invoke\(\) != false\) Draw\?\.Invoke") && Regex.IsMatch(code, @"OnRender\([^)]*\)\s*=>\s*DrawNow\(\)")));
+                || Regex.IsMatch(code, @"void DrawNow\(\)\s*\{[\s\S]*?if \(Ready\?\.Invoke\(\) != false\) Draw\?\.Invoke") && Regex.IsMatch(code, @"OnRender\([^)]*\)\s*=>\s*DrawNow\(\)")));
         check("Island notice warm-up: a warm-up that fails half way does not leave the window shown",
             Regex.IsMatch(code, @"finally\s*\{[^}]*if \(IsVisible && _item is null\) Hide\(\);"));
     }

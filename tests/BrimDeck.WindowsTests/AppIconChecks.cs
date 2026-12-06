@@ -2,24 +2,19 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BrimDeck.Native;
 
-// How a Start menu entry's icon from the shell is told apart from the small icon the shell puts in the middle of a square
-// when it has not cached the large one (ShellAppIcon.SmallInMiddle). Images made here; the shell is not called.
+// Regression (8c599687): distinguishes a shell-centered small icon inside a 128px square from a real app icon.
 internal static class AppIconChecks
 {
     public static void Run(Action<string, bool> check)
     {
-        // Cursor's as the shell gave it on 2026-12-02: 48 opaque pixels in the middle of 128, a faint frame around them.
-        check("app icon: a 48 pixel icon in the middle of a 128 pixel square is the shell's small icon",
+        check("app icon: a 48px icon centered in a 128px square with faint frame is detected as small-in-middle",
             ShellAppIcon.SmallInMiddle(Square(128, 40, 48, frameAlpha: 38)));
-        // Antigravity's as the shell gives it: drawn from 12 to 115 of 128.
-        check("app icon: an icon that fills most of its square is the application's own",
-            !ShellAppIcon.SmallInMiddle(Square(128, 12, 104, frameAlpha: 0)));
-        check("app icon: an icon that reaches past the middle half on one side is the application's own",
-            !ShellAppIcon.SmallInMiddle(Square(128, 30, 48, frameAlpha: 0)));
-        check("app icon: an image with nothing drawn is not taken for the small icon", !ShellAppIcon.SmallInMiddle(Square(128, 0, 0, frameAlpha: 0)));
+        check("app icon: full-bleed, off-center, and empty icons are not misclassified as small-in-middle",
+            !ShellAppIcon.SmallInMiddle(Square(128, 12, 104, frameAlpha: 0))
+            && !ShellAppIcon.SmallInMiddle(Square(128, 30, 48, frameAlpha: 0))
+            && !ShellAppIcon.SmallInMiddle(Square(128, 0, 0, frameAlpha: 0)));
     }
 
-    // A square of the given size with an opaque block from start, length pixels each way, and a ring of the given alpha on its edge.
     private static BitmapSource Square(int size, int start, int length, byte frameAlpha)
     {
         int stride = size * 4;

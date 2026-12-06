@@ -185,19 +185,8 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
         if (value is null || !value.StartsWith(CursorSafeStorage, StringComparison.Ordinal)) return value;
         // database is %APPDATA%\Cursor\User\globalStorage\state.vscdb.
         var folder = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(database)))!;
-        byte[]? key = null, plain = null;
-        try
-        {
-            key = ChromiumSecrets.Key(Path.Combine(folder, "Local State"));
-            plain = ChromiumSecrets.Decrypt(key, value[CursorSafeStorage.Length..]);
-            return System.Text.Encoding.UTF8.GetString(plain).Trim();
-        }
+        try { return ChromiumSecrets.DecryptUtf8(Path.Combine(folder, "Local State"), value[CursorSafeStorage.Length..]).Trim(); }
         catch (CryptographicException ex) { throw new IOException("The Cursor sign-in cannot be decrypted.", ex); }
-        finally
-        {
-            if (key is not null) CryptographicOperations.ZeroMemory(key);
-            if (plain is not null) CryptographicOperations.ZeroMemory(plain);
-        }
     }
 
     public IReadOnlyList<string?[]>? QueryDatabase(string database, string sql)
@@ -216,23 +205,45 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
         }
     }
 
-    // The last result of each Trae query, with the version of the files it was read from (TraeUsage.Database.Version).
-    private readonly ConcurrentDictionary<(string Database, string Sql), (byte[] Version, IReadOnlyList<string?[]> Rows)> _trae = new();
+    // The last result of each Trae query, with its fast pre-open stamp and full version (TraeUsage.Database.Version).
+    private static readonly ConcurrentDictionary<(string Database, string Sql), (TraeUsage.Database.FastStamp Stamp, byte[] Version, IReadOnlyList<string?[]> Rows)> _trae = new();
+
+    internal static void ClearTraeCache()
+    {
+        _trae.Clear();
+        TraeUsage.ClearParsedCache();
+    }
 
     // Queries Trae's SQLCipher 4 database (plus committed WAL frames) through TraeSqliteFiles, which decrypts only the pages
     // SQLite reads, one at a time; no plaintext database is held whole or written to disk. While the files stay as they were,
-    // the last result is returned without reading them again.
+    // the last result is returned without opening, hashing, or decrypting them again.
     public IReadOnlyList<string?[]>? QueryTraeDatabase(string database, string sql)
     {
+        var key = (database, sql);
+        var fast = TraeUsage.Database.ReadFastStamp(database);
+        if (fast is { } stamp && _trae.TryGetValue(key, out var cached) && cached.Stamp.Matches(stamp))
+            return cached.Rows;
         for (int attempt = 0; attempt < 3; attempt++)
         {
+            fast = TraeUsage.Database.ReadFastStamp(database);
             using var data = TraeUsage.Database.Open(database);
             if (data is null) return null;
-            if (_trae.TryGetValue((database, sql), out var kept) && kept.Version.AsSpan().SequenceEqual(data.Version)) return kept.Rows;
+            if (_trae.TryGetValue(key, out var kept) && kept.Version.AsSpan().SequenceEqual(data.Version))
+            {
+                if (fast is { } s) _trae[key] = (s, kept.Version, kept.Rows);
+                return kept.Rows;
+            }
             var rows = TraeSqliteFiles.Query(data, sql, ExecuteQuery);
             // Trae writing meanwhile can leave pages from two moments in what was read; read it again.
             if (!data.Unchanged()) continue;
-            if (rows is not null) _trae[(database, sql)] = (data.Version, rows);
+            if (rows is not null)
+            {
+                var post = TraeUsage.Database.ReadFastStamp(database);
+                if (fast is { } before && post is { } after && before.Matches(after))
+                    _trae[key] = (before, data.Version, rows);
+                else if (post is { } afterOnly)
+                    _trae[key] = (afterOnly, data.Version, rows);
+            }
             return rows;
         }
         return null;

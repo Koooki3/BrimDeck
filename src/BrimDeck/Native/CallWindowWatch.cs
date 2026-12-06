@@ -17,24 +17,108 @@ internal enum CallAnswer { Decline, Accept, Voice }
 // Nothing is sent to the program and nothing in it is changed, except when the user answers or declines a call from the
 // notices page (Press): then the call window's own button is pressed, as the user would.
 // No timer reads anything while no call window shows.
-internal sealed class CallWindowWatch : IDisposable
+internal interface INoticeWindowListener
+{
+    bool MatchesClass(ReadOnlySpan<char> className);
+    bool HandleKnownShow(nint window) => false;
+    void OnWindowShow(nint window, string processFile);
+    void OnWindowGone(uint kind, nint window);
+}
+
+// Single shared UI-thread WinEvent hook for all chat call/banner watchers (CallWindowWatch, FeishuWatch),
+// avoiding duplicate OS hooks, per-event StringBuilder allocations, and redundant PID->exe lookups.
+internal static class NoticeWindowEvents
+{
+    public const uint ObjectDestroy = 0x8001, ObjectShow = 0x8002, ObjectHide = 0x8003;
+    private const uint OutOfContext = 0, SkipOwnProcess = 2;
+    private static readonly List<INoticeWindowListener> s_listeners = [];
+    private static readonly WinEventDelegate s_callback = OnEvent;
+    private static readonly char[] s_classBuf = new char[64];
+    private static readonly Dictionary<uint, string> s_processFiles = [];
+    private static nint s_hook;
+
+    public static bool Subscribe(INoticeWindowListener listener)
+    {
+        if (!s_listeners.Contains(listener)) s_listeners.Add(listener);
+        if (s_hook == 0)
+            s_hook = SetWinEventHook(ObjectDestroy, ObjectHide, 0, s_callback, 0, 0, OutOfContext | SkipOwnProcess);
+        return s_hook != 0;
+    }
+
+    public static void Unsubscribe(INoticeWindowListener listener)
+    {
+        s_listeners.Remove(listener);
+        if (s_listeners.Count == 0)
+        {
+            if (s_hook != 0) { UnhookWinEvent(s_hook); s_hook = 0; }
+            s_processFiles.Clear();
+        }
+    }
+
+    private static void OnEvent(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)
+    {
+        if (window == 0 || objectId != 0 || childId != 0 || s_listeners.Count == 0) return;
+        if (kind != ObjectShow)
+        {
+            for (int i = s_listeners.Count - 1; i >= 0; i--)
+                if (i < s_listeners.Count) s_listeners[i].OnWindowGone(kind, window);
+            return;
+        }
+        bool handled = false;
+        for (int i = s_listeners.Count - 1; i >= 0; i--)
+            if (i < s_listeners.Count && s_listeners[i].HandleKnownShow(window)) handled = true;
+        if (handled) return;
+        if (GetAncestor(window, 2) != window) return;
+        int len = GetClassName(window, s_classBuf, s_classBuf.Length);
+        if (len <= 0) return;
+        var className = s_classBuf.AsSpan(0, len);
+        bool anyMatch = false;
+        for (int i = 0; i < s_listeners.Count; i++)
+            if (s_listeners[i].MatchesClass(className)) { anyMatch = true; break; }
+        if (!anyMatch) return;
+        if (GetWindowThreadProcessId(window, out uint pid) == 0) return;
+        string file = ProcessFile(pid);
+        if (file.Length == 0) return;
+        for (int i = s_listeners.Count - 1; i >= 0; i--)
+            if (i < s_listeners.Count && s_listeners[i].MatchesClass(className))
+                s_listeners[i].OnWindowShow(window, file);
+    }
+
+    private static string ProcessFile(uint pid)
+    {
+        if (!s_processFiles.TryGetValue(pid, out var file))
+        {
+            file = System.IO.Path.GetFileName(AppIdentity.ImagePath((int)pid));
+            if (s_processFiles.Count > 256) s_processFiles.Clear();
+            s_processFiles[pid] = file;
+        }
+        return file;
+    }
+
+    private delegate void WinEventDelegate(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time);
+    [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventDelegate callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")] private static extern int GetClassName(nint window, [Out] char[] name, int capacity);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+}
+
+internal sealed class CallWindowWatch : INoticeWindowListener, IDisposable
 {
     // Which programs' windows are watched and of which Windows class, which of them are calls, what a call window's texts and
     // buttons say (null while it says nothing yet), and the names of its buttons that answer, that answer with voice only and
     // that decline; a call's notices are keyed KeyPrefix and a count. InvokeFirst: the buttons are pressed through UI
     // Automation first, and clicked only where that did nothing.
-    public sealed record Kind(string[] Programs, Func<string, bool> Shell, Func<string, string, bool> Watched,
+    public sealed record Kind(string[] Programs, string ShellClass, bool ShellPrefix, Func<string, string, bool> Watched,
         Func<string, string, IReadOnlyList<PopupText>, string, NoticeInput?> Read, string KeyPrefix,
         string[] Accept, string[] Voice, string[] Decline, bool InvokeFirst);
-    private static bool Qt(string shell) => shell.StartsWith("Qt", StringComparison.Ordinal);
-    public static readonly Kind DingTalk = new([DingTalkPopups.CallProgram], Qt, DingTalkPopups.Watched, DingTalkPopups.Read, "dingtalk:call:",
+    public static readonly Kind DingTalk = new([DingTalkPopups.CallProgram], "Qt", true, DingTalkPopups.Watched, DingTalkPopups.Read, "dingtalk:call:",
         DingTalkPopups.Accept, [], DingTalkPopups.Decline, false);
-    public static readonly Kind WeChat = new([WeChatCalls.Program], Qt, WeChatCalls.Watched, WeChatCalls.Read, WeChatCalls.KeyPrefix,
+    public static readonly Kind WeChat = new([WeChatCalls.Program], "Qt", true, WeChatCalls.Watched, WeChatCalls.Read, WeChatCalls.KeyPrefix,
         WeChatCalls.Accept, [], WeChatCalls.Decline, false);
-    public static readonly Kind Feishu = new(FeishuBanners.Programs, shell => shell == FeishuCalls.WindowClass, FeishuCalls.Watched, FeishuCalls.Read, FeishuCalls.KeyPrefix,
+    public static readonly Kind Feishu = new(FeishuBanners.Programs, FeishuCalls.WindowClass, false, FeishuCalls.Watched, FeishuCalls.Read, FeishuCalls.KeyPrefix,
         FeishuCalls.Accept, FeishuCalls.Voice, FeishuCalls.Decline, true);
 
-    private const uint ObjectDestroy = 0x8001, ObjectShow = 0x8002, ObjectHide = 0x8003, OutOfContext = 0, SkipOwnProcess = 2;
     private const uint WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, SkipInvisible = 1, SkipTransparent = 4;
     private const nint MK_LBUTTON = 1;
     // How long a pressed button is given to take effect (the window goes, or the button does) before it is pressed the other
@@ -47,56 +131,42 @@ internal sealed class CallWindowWatch : IDisposable
     private readonly Kind _kind;
     private readonly Action<NoticeInput> _received;
     private readonly Action<string> _ended;
-    private readonly WinEventDelegate _callback;
-    private readonly nint _hook;
+    private readonly bool _subscribed;
     private readonly HashSet<nint> _shown = [];
     private readonly Dictionary<nint, string> _calls = [];
     // The call windows that offer to answer with voice only besides answering as asked.
     private readonly HashSet<nint> _voice = [];
-    private readonly Dictionary<uint, string?> _programs = [];
     private long _count;
     private bool _disposed;
 
-    public bool Failed => _hook == 0;
+    public bool Failed => !_subscribed;
     // Whether a call of the program is ringing now, so that the flash of its taskbar button says nothing.
     public bool Ringing => _calls.Count > 0;
 
     public CallWindowWatch(Kind kind, Action<NoticeInput> received, Action<string> ended)
     {
         _kind = kind; _received = received; _ended = ended;
-        _callback = OnEvent;
-        _hook = SetWinEventHook(ObjectDestroy, ObjectHide, 0, _callback, 0, 0, OutOfContext | SkipOwnProcess);
+        _subscribed = NoticeWindowEvents.Subscribe(this);
     }
 
-    // On the UI thread, from Windows' message loop.
-    private void OnEvent(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)
+    bool INoticeWindowListener.MatchesClass(ReadOnlySpan<char> className)
+        => _kind.ShellPrefix ? className.StartsWith(_kind.ShellClass, StringComparison.Ordinal) : className.Equals(_kind.ShellClass, StringComparison.Ordinal);
+
+    void INoticeWindowListener.OnWindowGone(uint kind, nint window)
     {
-        if (_disposed || window == 0 || objectId != 0 || childId != 0) return;
-        if (kind != ObjectShow)
-        {
-            _shown.Remove(window); _voice.Remove(window);
-            if (_calls.Remove(window, out var key)) _ended(key);
-            return;
-        }
-        if (GetAncestor(window, 2) != window) return;
-        var name = new StringBuilder(32);
-        if (GetClassName(window, name, name.Capacity) == 0 || !_kind.Shell(name.ToString())) return;
-        if (GetWindowThreadProcessId(window, out uint pid) == 0 || Program(pid) is not { } program) return;
-        if (!_shown.Add(window)) return;
+        if (_disposed) return;
+        _shown.Remove(window); _voice.Remove(window);
+        if (_calls.Remove(window, out var key)) _ended(key);
+    }
+
+    void INoticeWindowListener.OnWindowShow(nint window, string processFile)
+    {
+        if (_disposed) return;
+        string? program = null;
+        foreach (string watched in _kind.Programs)
+            if (string.Equals(watched, processFile, StringComparison.OrdinalIgnoreCase)) { program = watched; break; }
+        if (program is null || !_shown.Add(window)) return;
         _ = ReadAsync(window, program);
-    }
-
-    // The watched program's file name for a process of it, else null; remembered by process id.
-    private string? Program(uint pid)
-    {
-        if (!_programs.TryGetValue(pid, out var program))
-        {
-            string file = System.IO.Path.GetFileName(AppIdentity.ImagePath((int)pid));
-            program = _kind.Programs.FirstOrDefault(watched => string.Equals(watched, file, StringComparison.OrdinalIgnoreCase));
-            if (_programs.Count > 256) _programs.Clear();
-            _programs[pid] = program;
-        }
-        return program;
     }
 
     private async Task ReadAsync(nint window, string program)
@@ -272,17 +342,11 @@ internal sealed class CallWindowWatch : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_hook != 0) UnhookWinEvent(_hook);
+        NoticeWindowEvents.Unsubscribe(this);
         foreach (string key in _calls.Values) _ended(key);
         _calls.Clear(); _shown.Clear(); _voice.Clear();
     }
 
-    private delegate void WinEventDelegate(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time);
-    [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventDelegate callback, uint process, uint thread, uint flags);
-    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
-    [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")] private static extern int GetClassName(nint window, StringBuilder name, int capacity);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref POINT point);
     [DllImport("user32.dll")] private static extern nint ChildWindowFromPointEx(nint parent, POINT point, uint flags);

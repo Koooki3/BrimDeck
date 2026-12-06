@@ -29,6 +29,8 @@ internal static class WeatherData
     private static readonly JsonSerializerOptions WeatherJson=new() {WriteIndented=true,IncludeFields=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,NumberHandling=System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,DefaultIgnoreCondition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull};
     // 已落盘的快照时间：同一条数据没有更新就不再重复写盘，刷新一座城只碰一个文件。
     private static readonly object SnapLock=new();
+    private static readonly object WriteLock=new();
+    private static Task _diskWrites=Task.CompletedTask;
     private static readonly Dictionary<string,DateTimeOffset> Written=new(StringComparer.Ordinal);
     private static readonly Dictionary<string, WeatherSnapshot> Snapshots = new(StringComparer.Ordinal);
     private static string _autoKey = "";
@@ -76,36 +78,74 @@ internal static class WeatherData
         }
     }
 
-    internal static void ReleaseCachedSnapshots()
+    internal static void ReleaseCachedSnapshots(string? keepKey = null)
     {
         lock (SnapLock)
         {
-            foreach (var key in Written.Keys) Snapshots.Remove(key);
+            if (keepKey is { Length: > 0 } && Snapshots.TryGetValue(keepKey, out var kept))
+            {
+                Written.TryGetValue(keepKey, out var writtenAt);
+                Snapshots.Clear();
+                Written.Clear();
+                Snapshots[keepKey] = kept;
+                if (writtenAt != default) Written[keepKey] = writtenAt;
+                return;
+            }
+            Snapshots.Clear();
             Written.Clear();
         }
     }
+
+    internal static string ActiveCityKey(DeckSettings settings)
+    {
+        var city = settings.WeatherCities.ElementAtOrDefault(settings.WeatherSelected);
+        if (city is not null) return CacheKey(city, settings.Weather.SourceFor(city));
+        if (!settings.Weather.UseLocation) return "";
+        string suffix = "|" + settings.Weather.SourceFor(null);
+        return _autoKey.EndsWith(suffix, StringComparison.Ordinal) ? _autoKey : "";
+    }
+
+    internal static void PrewarmSnapshotAsync(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        lock (SnapLock) { if (Snapshots.ContainsKey(key)) return; }
+        ThreadPool.QueueUserWorkItem(_ => { TryReadSnapshot(key, out WeatherSnapshot _); });
+    }
     internal static void SaveSnapshot(string key,WeatherSnapshot snapshot,string? autoKey=null)
     {
+        bool writeSnapshot;
         lock(SnapLock)
         {
             TryReadSnapshot(key, out var previous);
             if (previous is not null && previous.FetchedAt > snapshot.FetchedAt) return;
             Snapshots[key] = snapshot;
-            if (!Written.TryGetValue(key, out var at) || at != snapshot.FetchedAt || !ReferenceEquals(previous, snapshot))
-            {
-                if(WeatherFiles.WriteAtomic(Path.Combine(WeatherFiles.Snapshots,WeatherFiles.Name(key,".json")),JsonSerializer.Serialize(new SnapshotFile{Key=key,Value=snapshot},WeatherJson)))
-                {
-                    Written[key]=snapshot.FetchedAt;
-                }
-                else Written.Remove(key);
-            }
-            if(autoKey is {Length:>0})
-            {
-                _autoKey = autoKey;
-                WeatherFiles.WriteAtomic(Path.Combine(WeatherFiles.Root,"weather","auto.json"),JsonSerializer.Serialize(new SnapshotFile{Key=autoKey},WeatherJson));
-            }
+            writeSnapshot = !Written.TryGetValue(key, out var at) || at != snapshot.FetchedAt || !ReferenceEquals(previous, snapshot);
+            if (writeSnapshot) Written[key] = snapshot.FetchedAt;
+            if (autoKey is { Length: > 0 }) _autoKey = autoKey;
         }
-        RequestGate.Flush();
+        if (!writeSnapshot && autoKey is not { Length: > 0 }) return;
+        string snapRoot = WeatherFiles.Snapshots, dataRoot = WeatherFiles.Root;
+        lock (WriteLock)
+        {
+            _diskWrites = _diskWrites.ContinueWith(_ =>
+            {
+                if (writeSnapshot)
+                {
+                    if (!WeatherFiles.WriteAtomic(Path.Combine(snapRoot, WeatherFiles.Name(key, ".json")),
+                        JsonSerializer.Serialize(new SnapshotFile { Key = key, Value = snapshot }, WeatherJson)))
+                    {
+                        lock (SnapLock)
+                        {
+                            if (Written.TryGetValue(key, out var cur) && cur == snapshot.FetchedAt) Written.Remove(key);
+                        }
+                    }
+                }
+                if (autoKey is { Length: > 0 })
+                    WeatherFiles.WriteAtomic(Path.Combine(dataRoot, "weather", "auto.json"),
+                        JsonSerializer.Serialize(new SnapshotFile { Key = autoKey }, WeatherJson));
+                RequestGate.Flush();
+            }, TaskScheduler.Default);
+        }
     }
     // How the last location was found: by Windows (its own position) or from the network address only.
     internal static bool LocatedByWindows { get; private set; }
@@ -118,7 +158,7 @@ internal static class WeatherData
     internal static async Task<City?> LocateAsync(WeatherSettings settings, CancellationToken token)
     {
         WindowsLocation.Fix? fix = null;
-        try { fix = await WindowsLocation.PositionAsync(token); }
+        try { fix = await WindowsLocation.PositionAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { }
         City? city;
@@ -126,12 +166,12 @@ internal static class WeatherData
         {
             // Windows' position is kept; only its name is looked up. Without a name it is still the place the weather is for.
             City? named = null;
-            try { named = await NameAtAsync(at.Latitude, at.Longitude, at.District, token); }
+            try { named = await NameAtAsync(at.Latitude, at.Longitude, at.District, token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { }
             city = (named ?? new City("当前位置", 0, 0)) with { Latitude = at.Latitude, Longitude = at.Longitude };
         }
-        else city = await ByAddressAsync(token);
+        else city = await ByAddressAsync(token).ConfigureAwait(false);
         if (city is not null)
         {
             LocatedByWindows = fix is { } used && used.Source != Windows.Devices.Geolocation.PositionSource.IPAddress;
@@ -154,14 +194,14 @@ internal static class WeatherData
             + "|" + (Loc.IsEnglish ? "en" : "zh") + "|2";
         async Task<Named?> Fetch(CancellationToken ct)
         {
-            var answer = await WeatherHttp.GetAsync(PlaceSearch.BigDataCloudSource, PlaceSearch.BigDataCloudReverse(latitude, longitude, Loc.IsEnglish), ct, null, 8);
+            var answer = await WeatherHttp.GetAsync(PlaceSearch.BigDataCloudSource, PlaceSearch.BigDataCloudReverse(latitude, longitude, Loc.IsEnglish), ct, null, 8).ConfigureAwait(false);
             var located = PlaceSearch.ParseBigDataCloud(answer.Body);
             if (located is null || located.CountryCode == "CN")
             {
-                var reverse = await WeatherHttp.GetAsync(PlaceSearch.XiaomiSource, PlaceSearch.XiaomiReverse(latitude, longitude), ct, null, 8);
+                var reverse = await WeatherHttp.GetAsync(PlaceSearch.XiaomiSource, PlaceSearch.XiaomiReverse(latitude, longitude), ct, null, 8).ConfigureAwait(false);
                 if (PlaceSearch.ParseXiaomi(reverse.Body).FirstOrDefault() is { InChina: true } county)
                 {
-                    var (city, whole) = await MainlandAsync(county, located, precise, latitude, longitude, ct);
+                    var (city, whole) = await MainlandAsync(county, located, precise, latitude, longitude, ct).ConfigureAwait(false);
                     return new Named(city, whole, DateTimeOffset.Now);
                 }
                 if (located is null) return null;
@@ -173,9 +213,9 @@ internal static class WeatherData
             }
             return new Named(new City(PlaceSearch.AbroadName(located), latitude, longitude) { CountryCode = located.CountryCode }, true, DateTimeOffset.Now);
         }
-        var named = await WeatherCache.GetAsync<Named>("place", key, TimeSpan.FromDays(1), Fetch, token);
+        var named = await WeatherCache.GetAsync<Named>("place", key, TimeSpan.FromDays(1), Fetch, token).ConfigureAwait(false);
         if (named is { Whole: false } && DateTimeOffset.Now - named.At > TimeSpan.FromMinutes(30))
-            using (WeatherCache.Fresh()) named = await WeatherCache.GetAsync<Named>("place", key, TimeSpan.FromDays(1), Fetch, token) ?? named;
+            using (WeatherCache.Fresh()) named = await WeatherCache.GetAsync<Named>("place", key, TimeSpan.FromDays(1), Fetch, token).ConfigureAwait(false) ?? named;
         return named?.City;
     }
 
@@ -187,7 +227,7 @@ internal static class WeatherData
     private static async Task<(City City, bool Whole)> MainlandAsync(Place place, PlaceSearch.Located? located, bool precise, double latitude, double longitude, CancellationToken token)
     {
         var names = PlaceSearch.MainlandNames(place, located, precise);
-        if (names.Unsure && place.Code.Length == 9 && await PlaceFinder.Shared.CountyAsync(place.Code, place.Name, token) is { } known)
+        if (names.Unsure && place.Code.Length == 9 && await PlaceFinder.Shared.CountyAsync(place.Code, place.Name, token).ConfigureAwait(false) is { } known)
             names = PlaceSearch.MainlandNames(known, located, precise);
         return (new City(City.Compose([.. names.Levels, "中国"]), latitude, longitude, place.Code) { CountryCode = "CN" }, !names.Unsure);
     }
@@ -199,19 +239,19 @@ internal static class WeatherData
     {
         try
         {
-            var mainland = await WeatherHttp.GetAsync(PlaceSearch.IpSource, PlaceSearch.WeatherCnIp, token, PlaceSearch.WeatherCnHeaders, 8);
+            var mainland = await WeatherHttp.GetAsync(PlaceSearch.IpSource, PlaceSearch.WeatherCnIp, token, PlaceSearch.WeatherCnHeaders, 8).ConfigureAwait(false);
             if (PlaceSearch.ParseIp(mainland.Body) is { } address)
             {
-                if (await PlaceFinder.Shared.CityAsync(address.Code, address.City, token) is { } city) return city.ToCity();
+                if (await PlaceFinder.Shared.CityAsync(address.Code, address.City, token).ConfigureAwait(false) is { } city) return city.ToCity();
             }
-            var world = await WeatherHttp.GetAsync(PlaceSearch.IpSource, PlaceSearch.WorldIp, token, null, 8);
+            var world = await WeatherHttp.GetAsync(PlaceSearch.IpSource, PlaceSearch.WorldIp, token, null, 8).ConfigureAwait(false);
             if (world.Body is not { Length: > 0 } body) return null;
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (Json.Number(root, "latitude") is not { } lat || Json.Number(root, "longitude") is not { } lon) return null;
             string? zone = Json.Get(root, "timezone") is { } tz ? Json.Text(tz, "id") : null, code = Json.Text(root, "country_code");
             City? named = null;
-            try { named = await NameAtAsync(lat, lon, false, token); }
+            try { named = await NameAtAsync(lat, lon, false, token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { }
             if (named is not null) return named with { TimeZoneId = zone };

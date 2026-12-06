@@ -417,7 +417,7 @@ internal sealed partial class WeatherView
         header.Children.Add(liveRow);
 
         var placeStack = new StackPanel();
-        _place = Place(s, Math.Max(120, rightWidth - 88), 0);
+        _place = Place(s, Math.Max(120, rightWidth - 88));
         _place.Margin = new Thickness(-6, -2, 0, 0);
         _place.HorizontalAlignment = HorizontalAlignment.Left;
         placeStack.Children.Add(_place);

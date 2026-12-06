@@ -53,13 +53,13 @@ public sealed class NwsSource : IWeatherSource
         if (!need.Contains(WeatherDomain.Warning) || !CanServe(city, settings)) return null;
         string point = FormattableString.Invariant($"{city.Latitude:0.####},{city.Longitude:0.####}");
         string url = "https://api.weather.gov/alerts/active?point=" + point;
-        if (InUnitedStates(city) is null && await PlaceAsync(city, url, token) != Inside) return null;
-        var body = await WeatherCache.GetAsync<string>(Id, "alerts|" + Site(city), AlertLife, async ct =>
+        if (InUnitedStates(city) is null && await PlaceAsync(city, url, token).ConfigureAwait(false) != Inside) return null;
+        var warnings = await WeatherCache.GetAsync<List<WarningItem>>(Id, "v2|alerts|" + Site(city), AlertLife, async ct =>
         {
-            var result = await Get(url, ct);
-            return result.Body is not null && Parse(result.Body) is not null ? result.Body : null;
-        }, token);
-        return body is not null && Parse(body) is { } warnings ? new WeatherPart { Warnings = warnings } : null;
+            var result = await Get(url, ct).ConfigureAwait(false);
+            return result.Body is not null ? Parse(result.Body) : null;
+        }, token).ConfigureAwait(false);
+        return warnings is not null ? new WeatherPart { Warnings = warnings } : null;
     }
 
     private static string Site(City city) => FormattableString.Invariant($"{city.Latitude:0.00},{city.Longitude:0.00}");
@@ -70,9 +70,9 @@ public sealed class NwsSource : IWeatherSource
         using var scope = WeatherCache.Cached();
         return await WeatherCache.GetAsync<string>(Id, "place|" + Site(city), PlaceLife, async ct =>
         {
-            var result = await Get(url, ct);
+            var result = await Get(url, ct).ConfigureAwait(false);
             return result.Status == 400 ? Outside : result.Body is not null && Parse(result.Body) is not null ? Inside : null;
-        }, token);
+        }, token).ConfigureAwait(false);
     }
 
     // features[].properties 对应到 WarningItem。文字保持英文原文与原有换行（换行由界面处理）。

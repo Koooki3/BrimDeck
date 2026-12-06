@@ -67,7 +67,7 @@ internal static class ShelfArrangementPreview
         var stack = new StackPanel();
         var head = new StackPanel { Orientation = Orientation.Horizontal };
         head.Children.Add(Icon(clips, clips ? tones.Clip : tones.File, 13));
-        var title = new TextBlock { Text = name, FontFamily = UI.PanelFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(tones.Primary), TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var title = new BrowserLabel { Text = name, FontFamily = UI.PanelFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(tones.Primary), TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         title.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         if (13 + title.DesiredSize.Width <= width - 16) head.Children.Add(title);
         stack.Children.Add(head);
@@ -89,10 +89,10 @@ internal static class ShelfArrangementPreview
         stack.Children.Add(Icon(false, tones.File, 13));
         if (name.Any(letter => letter >= 0x2E80))
             foreach (char letter in name)
-                stack.Children.Add(new TextBlock { Text = letter.ToString(), FontFamily = UI.PanelFont, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(tones.Secondary),
+                stack.Children.Add(new BrowserLabel { Text = letter.ToString(), FontFamily = UI.PanelFont, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(tones.Secondary),
                     TextAlignment = TextAlignment.Center, Height = 12, LineHeight = 12, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Margin = new Thickness(0, stack.Children.Count == 1 ? 6 : 0, 0, 0) });
         else
-            stack.Children.Add(new TextBlock { Text = name, FontFamily = UI.PanelFont, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(tones.Secondary),
+            stack.Children.Add(new BrowserLabel { Text = name, FontFamily = UI.PanelFont, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(tones.Secondary),
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), LayoutTransform = new RotateTransform(90) });
         return new Border
         {

@@ -32,6 +32,8 @@ public partial class App
     internal void CheckUpdatesIfDue()
     {
         if (Exiting || !_updateEvents) return;
+        // Skip enumerating Windows network adapters every minute when no automatic check is due yet.
+        if (!Updates.AutoCheck || Updates.IsBusy || DateTimeOffset.UtcNow < Updates.NextBackgroundCheck) return;
         // Asking whether any network is up lists every adapter, which took over 100 ms on the UI thread with many virtual
         // adapters; it runs on the thread pool, and the check itself was already in the background.
         var lifetime = Lifetime.Token;

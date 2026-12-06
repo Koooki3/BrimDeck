@@ -47,10 +47,12 @@ internal sealed partial class Renderer
         var code = Add("Outlook", "GitHub", "请验证你的设备。你的验证码是 482913，10 分钟内有效，请勿告诉他人。", 31);
         Add("QQ", "产品群", "阿杰：下午四点，测试刚过", 18);
         var chat = Add("QQ", "产品群", "小周：好的，更新说明我来写，写完发群里大家看一下有没有遗漏的地方", 12);
-        var english = Add("Outlook", "Design review moved to Thursday at 3 PM", "Wang: the room is now on the 5th floor, please confirm.", 7);
+        var english = Add("Outlook", "Design review moved to Monday at 3 PM", "Wang: the room is now on the 5th floor, please confirm.", 7);
         var longer = Add("Outlook", "【重要】评审会改期，请所有参会的同事务必在今天下班之前回复确认能否参加",
-            "各位好：原定的评审会改到周四下午三点，如果时间冲突就改到周五上午十点。会议室改到 5 楼东侧，请提前十分钟到场，并带上各自负责部分的最新进展和需要大家讨论的问题。", 5);
+            "各位好：原定的评审会改到下周四下午三点，如果时间冲突就改到下周五上午十点。会议室改到 5 楼东侧，请提前十分钟到场，并带上各自负责部分的最新进展和需要大家讨论的问题。", 5);
         var meeting = Add("Outlook", "周会改到明天下午三点", "王敏：会议室改到 5 楼，请确认能否参加。", 2);
+        var review = Add("QQ", "小周", "明天下午 3 点评审会，地点 5 楼大会议室。记得带上上次的反馈记录，重点说竖排的最小宽度。", 3);
+        var rambling = Add("QQ", "产品群", "小周：下周四下午三点在 5 楼大会议室开评审会，请各位把各自负责部分的修改记录和还没有解决的问题整理好带过来", 4);
         SelectPage(DeckPage.Notices);
 
         async Task Shot(string name, Notice focus, double w = 760, double h = 330)
@@ -74,23 +76,20 @@ internal sealed partial class Renderer
             await Save("notice-agenda-" + name, scale);
             Program.Call(_deck, "CloseNoticeForm", []);
         }
-        void TimeForm(Notice notice) => Program.Call(_deck, "OpenNoticeForm", [typeof(Notice), typeof(NoticeAgendaTime), typeof(bool)], notice, NoticeAgenda.Read(notice, TimeZoneInfo.Local).Times[0], false);
+        void TimeForm(Notice notice) => Program.Call(_deck, "OpenNoticeForm", [typeof(Notice), typeof(NoticeAgendaTime), typeof(bool), typeof(bool)], notice, NoticeAgenda.Read(notice, TimeZoneInfo.Local).Times[0], false,
+            NoticeAgenda.EventText(notice, NoticeAgenda.Read(notice, TimeZoneInfo.Local).Times[0]).Confirm);
         void AddedForm(Notice notice)
         {
             var added = book.FromNotice(notice.Id);
             Program.Call(_deck, "OpenNoticeForm", [typeof(Notice), typeof(AgendaEvent), typeof(AgendaTodo), typeof(bool)], notice, added.Events.LastOrDefault(), added.Todos.LastOrDefault(), false);
         }
-        // "加入日程" of a notice of plain words: the form as an event at the next half hour.
-        void PlainForm(Notice notice)
-        {
-            var start = AgendaCalendar.NewEventStart(DateOnly.FromDateTime(DateTime.Now), DateTime.Now);
-            Program.Call(_deck, "ShowNoticeForm", [typeof(Notice), typeof(string), typeof(string), typeof(bool), typeof(string), typeof(DateTime), typeof(DateTime), typeof(bool), typeof(DateOnly), typeof(bool), typeof(AgendaRepeat), typeof(int?)],
-                notice, null, null, false, NoticeAgenda.TodoText(notice), start, start.AddHours(1), false, DateOnly.FromDateTime(start), false, AgendaRepeat.None, AgendaReminders.DefaultTimed);
-        }
+        // "加入日程" of a notice of plain words: the editor as an event at the next half hour.
+        void PlainForm(Notice notice) => Program.Call(_deck, "OpenNoticeForm", [typeof(Notice), typeof(bool)], notice, false);
         void AddEvent(Notice notice, int index = 0)
         {
             var time = NoticeAgenda.Read(notice, TimeZoneInfo.Local).Times[index];
-            book.AddEvent(NoticeAgenda.EventTitle(notice, time), time.Moment.Start, time.Moment.End, time.Moment.AllDay, DateTime.Now, source: AgendaSource.From(notice),
+            var text = NoticeAgenda.EventText(notice, time);
+            book.AddEvent(text.Title, time.Moment.Start, time.Moment.End, time.Moment.AllDay, DateTime.Now, text.Body, AgendaSource.From(notice),
                 remind: AgendaReminders.Default(time.Moment.AllDay));
         }
 
@@ -110,6 +109,13 @@ internal sealed partial class Renderer
             await Shot("6c-narrow-code-shown", code, 460, 280);
             _settings.NoticeCodes = true;
             await FormShot("form-1-event", meeting, () => TimeForm(meeting));
+            await Shot("chat-1-time", review);
+            await FormShot("chat-2-form", review, () => TimeForm(review));
+            await FormShot("chat-3-form-long", rambling, () => TimeForm(rambling));
+            await FormShot("chat-4-form-long-narrow", rambling, () => TimeForm(rambling), 460, 280);
+            AddEvent(review);
+            await Shot("chat-5-added", review);
+            await Shot("chat-6-added-narrow", review, 460, 280);
             await FormShot("form-2-event-narrow", meeting, () => TimeForm(meeting), 460, 280);
             AddEvent(meeting);
             book.AddTodo(NoticeAgenda.TodoText(chat), DateOnly.FromDateTime(DateTime.Today), DateTime.Now, source: AgendaSource.From(chat));

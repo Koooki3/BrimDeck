@@ -40,16 +40,8 @@ public static class AgendaCalendar
     public static IReadOnlyList<DayOfWeek> Weekdays(AgendaWeekStart first = AgendaWeekStart.Monday)
         => [.. Enumerable.Range(first == AgendaWeekStart.Sunday ? 0 : 1, 7).Select(day => (DayOfWeek)(day % 7))];
 
-    // The first day the month view shows: the first day of the week the month begins in.
+    // The first day the month view shows: the first day of the week the month begins in. The view always shows six weeks from it.
     public static DateOnly FirstShown(int year, int month, AgendaWeekStart first = AgendaWeekStart.Monday) => WeekStart(new DateOnly(year, month, 1), first);
-
-    // The weeks the month runs over: 4 (a February that begins on the week's first day), 5 or 6.
-    public static int Rows(int year, int month, AgendaWeekStart first = AgendaWeekStart.Monday)
-    {
-        var shown = FirstShown(year, month, first);
-        var last = new DateOnly(year, month, DateTime.DaysInMonth(year, month));
-        return (last.DayNumber - shown.DayNumber) / 7 + 1;
-    }
 
     // Where a new event on day starts: on today the next half hour (14:20 gives 14:30), at the latest 23:00; on another day 09:00.
     public static DateTime NewEventStart(DateOnly day, DateTime now)

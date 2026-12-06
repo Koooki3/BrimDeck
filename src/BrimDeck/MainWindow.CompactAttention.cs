@@ -67,7 +67,7 @@ public partial class MainWindow
         foreach (var session in order.Where(session => !AgentStacks.Waits(session))) Session(session);
         // Built front first, so that the front's icon is read before the others; laid out front last, at the right.
         var icons = items.Take(level >= 2 ? 1 : AgentStacks.MaxShown).Select(make => make()).Reverse().ToList();
-        var stacked = CompactStacks.Stack(icons, s);
+        var stacked = CompactStacks.Stack(icons, s, Look.Translucent);
         // The words: a waiting session's (with level 0), then the total; else, with nothing unread, the agents' doing.
         CompactWords? words = null;
         void Say(string text, string color)

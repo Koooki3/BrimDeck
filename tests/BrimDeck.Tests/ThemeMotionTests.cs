@@ -209,15 +209,17 @@ internal static class ThemeMotionTests
         // whole motion section out every time (FillMotion), so the copy does not fall back to the dark base's.
         var daySource = PanelThemes.Parse("""{ "id": "own", "motion": { "hover": "lift", "hoverStrength": 0.2, "pace": 1.3, "color": "#336699", "secondary": "rim" } }""");
         var dayStart = PanelThemes.Build("own", daySource);
-        var dayCopy = PanelThemes.Build("copy", PanelThemes.Parse(PanelThemes.FillTemplate("copy", dayStart, null, daySource)));
-        check("New from a custom theme keeps the day look's motion", dayCopy.Motion == dayStart.Motion && dayCopy.Motion.Hover == HoverFx.Lift);
         var copyFolder = Directory.CreateTempSubdirectory("brimdeck-motion-copy").FullName;
         try
         {
+            var nightSource = PanelThemes.Parse("""{ "id": "own", "motion": { "hover": "lift", "hoverStrength": 0.2 }, "night": { "motion": { "hover": "reveal", "hoverStrength": 0.2 } } }""");
+            var nightCopy = PanelThemes.Parse(PanelThemes.FillTemplate("c", PanelThemes.Build("own", nightSource), "own", nightSource));
             var ownInfo = new PanelThemeInfo("own", PanelThemeKind.Custom, daySource, Path.Combine(copyFolder, "own.json"), null);
             var draft = new PanelThemeDraft("own"); draft.SetColor(daySource, "accent", ThemeColor.Parse("#FF8800"));
             var saved = PanelThemes.Parse(File.ReadAllText(PanelThemes.SaveDraftAsNew(copyFolder, ownInfo, draft)));
-            check("Saving a custom theme's draft as a new theme keeps the day look's motion", PanelThemes.Build("saved", saved).Motion == dayStart.Motion);
+            check("Copying and saving drafts preserve both day and night motion sections",
+                nightCopy.Night?.Motion is { Hover: "reveal", HoverStrength: .2 } && PanelThemes.Build("c", nightCopy, night: true).Motion.Hover == HoverFx.Reveal
+                && PanelThemes.Build("saved", saved).Motion == dayStart.Motion);
         }
         finally { Directory.Delete(copyFolder, true); }
 
@@ -257,8 +259,10 @@ internal static class ThemeMotionTests
             Custom("""{ "base": "github-dark", "motion": "fast" }""").Motion == githubDarkMotion && Warnings("""{ "motion": [1] }""").Count == 1 && Problem("""{ "id": "t", "motion": 3 }""") == "");
         const string NightWrong = """{ "id": "t", "motion": { "hover": "lift", "hoverStrength": 0.2 }, "night": { "motion": { "hover": "confetti", "hoverStrength": "strong", "pace": 1.4 } } }""";
         var nightWrong = PanelThemes.Parse(NightWrong);
-        check("Only the night look's motion wrong: the day look's motion loads, and the night keeps the day's for the bad fields",
-            Problem(NightWrong) == "" && PanelThemes.Build("t", nightWrong).Motion is { Hover: HoverFx.Lift, HoverStrength: .2, Pace: 1 }
+        check("Invalid motion values or non-object sections produce warnings without failing the file and fall back per field",
+            Problem("""{ "id": "t", "motion": { "hover": "confetti" } }""") == "" && PanelThemes.Warnings(PanelThemes.Parse("""{ "id": "t", "motion": { "hover": "confetti" } }""")).Single().Contains("confetti")
+            && Problem("""{ "id": "t", "motion": 3 }""") == "" && PanelThemes.Warnings(PanelThemes.Parse("""{ "motion": [1] }""")).Count == 1
+            && Problem(NightWrong) == "" && PanelThemes.Build("t", nightWrong).Motion is { Hover: HoverFx.Lift, HoverStrength: .2, Pace: 1 }
             && PanelThemes.Build("t", nightWrong, night: true).Motion is { Hover: HoverFx.Lift, HoverStrength: .2, Pace: 1.4 }
             && PanelThemes.Warnings(nightWrong) is { Count: 2 } nightWarnings && nightWarnings.All(w => w.StartsWith(Loc.T("夜间外观：", "Night look: "), StringComparison.Ordinal)));
         check("A wrong value in the dusk look is a warning marked as the dusk look's",

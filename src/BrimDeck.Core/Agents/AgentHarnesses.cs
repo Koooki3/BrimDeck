@@ -316,6 +316,17 @@ public static class AgentHarnesses
 
     public static AgentHarness? Find(string id) => All.FirstOrDefault(h => h.Id == id);
 
+    // A hook's first report marks the tool connected in every profile. A later edit from a cached panel
+    // copies its global fields back into the settings (Profiles.Store), so it must carry the mark too.
+    public static bool MarkSeen(string id, DeckSettings current, IEnumerable<DeckSettings> cached)
+    {
+        if (current.AgentHarnessesSeen.Contains(id) || Find(id) is null) return false;
+        current.AgentHarnessesSeen.Add(id);
+        foreach (var settings in cached)
+            if (!settings.AgentHarnessesSeen.Contains(id)) settings.AgentHarnessesSeen.Add(id);
+        return true;
+    }
+
     public static bool Detected(AgentHarness harness, AgentPaths paths, Func<string, bool> exists) => harness.Evidence(paths).Any(exists);
 
     // ----- The command written into the settings -----

@@ -108,9 +108,14 @@ public sealed class StripAdmission
     // order of each drive's first letter.
     public IReadOnlyList<string> Letters(CompactReading drives)
     {
+        return [.. LetterGroups(drives).SelectMany(group => group)];
+    }
+
+    public IEnumerable<string[]> LetterGroups(CompactReading drives)
+    {
         var gauge = drives.Gauge ?? DriveGauge.Space;
-        var shown = CompactSources.Of(drives).Where(letter => Shows(CompactMonitorItems.Storage, Box(letter, gauge))).ToList();
-        return [.. shown.GroupBy(letter => DriveOf(letter) is { } drive ? "#" + drive : letter).SelectMany(group => group)];
+        var shown = CompactSources.Of(drives).Where(letter => Shows(CompactMonitorItems.Storage, Box(letter, gauge)));
+        return shown.GroupBy(letter => DriveOf(letter) is { } drive ? "#" + drive : letter).Select(group => group.ToArray());
     }
     // The physical drive holding a letter's volume, as last read; null while not known.
     public int? DriveOf(string letter) => _drives.TryGetValue(letter, out int drive) ? drive : null;
@@ -154,7 +159,11 @@ public sealed class StripAdmission
         if (_framesSeen && (chosen & CompactMonitorItems.Frames) != 0) { hidden &= ~CompactMonitorItems.Frames; layout.Append((int)CompactMonitorItems.Frames).Append(' '); }
         // The drive each chosen letter lies on, once read; the row is built again when a letter joins another's drive.
         foreach (var letter in readings.Where(reading => reading.Item == CompactMonitorItems.Storage).SelectMany(CompactSources.Of))
+        {
             if (CompactSources.DriveOf(letter, latest) is { } drive) _drives[letter] = drive;
+            // An empty sample can be temporary. Drop the mapping once the disks were read or confirmed absent.
+            else if (latest is { Storage.Count: > 0 } || states.Storage == SensorState.None) _drives.Remove(letter);
+        }
         foreach (var (letter, drive) in _drives.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)) layout.Append(letter).Append('#').Append(drive).Append(' ');
         var arriving = Hidden & ~hidden;
         Hidden = hidden;

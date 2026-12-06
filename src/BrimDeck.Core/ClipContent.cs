@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -125,7 +126,7 @@ public static class ClipContent
     // only mathematics uses (an operator such as ± × √ ∑ ≤, a superscript or subscript, a Greek letter, a fraction). A formula
     // typed with an English keyboard alone ("y = 2x + 1") is not taken: it cannot be told from a setting ("PORT=8080") or code.
     // Arrows are not mathematical enough: "设置 → 显示" is a path through menus.
-    const string Relations = "=≠≤≥≈≡∝≅∼≪≫<>∈∉⊂⊆⊃⊇";
+    static readonly SearchValues<char> Relations = SearchValues.Create("=≠≤≥≈≡∝≅∼≪≫<>∈∉⊂⊆⊃⊇");
     static readonly string[] CodeMarks = [";", "\"", "`", "==", "!=", "=>", "&&", "||", "://", "+=", "-=", ":="];
     static readonly HashSet<string> Functions = ["sin", "cos", "tan", "cot", "sec", "csc", "log", "exp", "lim", "max", "min", "sup", "inf",
         "det", "gcd", "lcm", "mod", "arg", "deg", "dim", "ker", "sinh", "cosh", "tanh", "sqrt", "arcsin", "arccos", "arctan"];
@@ -133,7 +134,7 @@ public static class ClipContent
     static bool IsWritten(string text)
     {
         if (text.Length > 200 || text.Count(c => c == '\n') > 2) return false;
-        if (text.IndexOfAny(Relations.ToCharArray()) < 0 || CodeMarks.Any(text.Contains)) return false;
+        if (!text.AsSpan().ContainsAny(Relations) || CodeMarks.Any(text.Contains)) return false;
         bool mathematical = false;
         int words = 0;
         for (int i = 0; i < text.Length;)

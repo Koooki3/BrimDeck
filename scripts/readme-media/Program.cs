@@ -158,6 +158,9 @@ internal sealed partial class Renderer(App app, string output, string language, 
         // The folder of this run goes whether or not a scene fails: it holds the invented files of the file transfer.
         try
         {
+            if (scenes.Contains("text-pages")) await TextPages(folder);
+            if (scenes.Contains("text-frames") || scenes.Contains("text-settings-frames") || scenes.Contains("text-grid-frames") || scenes.Contains("text-calendar")) await TextFrames(folder);
+            if (scenes.Contains("text-perf")) await TextPerf();
             if (Wants("stills")) await Stills();
             if (Wants("themes")) await Themes();
             if (Wants("monitor")) await Monitor();
@@ -168,6 +171,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
             // The "配额与统计" page: one row per application with its sources, name and colours.
             // Not used by the README at present; rendered only when asked for by name.
             if (scenes.Contains("settings")) await SettingsPage("settings", 3);
+            if (scenes.Contains("agenda-settings")) { await SettingsPage("agenda-settings", 23, height: 1500); await SettingsPage("agenda-settings-narrow", 23, height: 1500, width: 840); }
             // The music page at its presets and at the ends of its size range; for checking layout changes, not for the README.
             if (scenes.Contains("music-sizes")) await MusicSizes();
             // The stacked layout centred without the cover: a title that fits and one that does not, beside few and many bars.
@@ -212,7 +216,14 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notices-page")) await NoticesPageScene();
             // The notices page's source filter and search at each width and in each state; for checking.
             if (scenes.Contains("notices-filter")) await NoticeFilterScene();
+            // The tools of the notices list's head (unread, all read, the more button's menu) in each state, and "未读" measured at each
+            // display scale; for checking.
+            if (scenes.Contains("notice-head")) await NoticeHeadScene();
             if (scenes.Contains("notice-sessions")) await NoticeSessionsScene();
+            // The notices page's two columns: the focus's head, the list's share and its line, and the wheel; for checking.
+            if (scenes.Contains("notice-columns")) await NoticeColumnsScene();
+            // The menu of a row of the notices list for each kind of source and state, and a conversation marked unread; for checking.
+            if (scenes.Contains("notice-row-menu")) await NoticeRowMenuScene();
             // The notices page with a ringing call and its buttons that answer and decline it; for checking.
             if (scenes.Contains("notice-call")) await NoticeCallScene();
             // The notices' "Apps" settings page in each state, and the menu that adds an app from the notice history; for checking.
@@ -228,6 +239,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notice-perf")) await NoticePerfScene();
             // What switching to each page of the open panel costs; for checking.
             if (scenes.Contains("page-switch-perf")) await PageSwitchPerfScene();
+            // The clipboard and file transfer page built with few and with many entries, in each way of showing them; for checking.
+            if (scenes.Contains("shelf-many-perf")) await ShelfManyPerfScene();
             if (scenes.Contains("page-toolbar")) await PageToolbarScene();
             // The notices page refreshed while its list is at the top: the scroll bar keeps its length; for checking.
             if (scenes.Contains("notice-refresh")) await NoticeRefreshScene();
@@ -2364,9 +2377,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
         }
     }
 
-    private async Task SettingsPage(string name, int page, double height = 640, bool tips = false, Action<SettingsWindow>? prepare = null, double width = 960, SettingsTheme theme = SettingsTheme.Dark)
+    private async Task SettingsPage(string name, int page, double height = 640, bool tips = false, Action<SettingsWindow>? prepare = null, double width = 960, SettingsTheme theme = SettingsTheme.Dark, double scale = 1.5, bool setDpi = false)
     {
-        const double scale = 1.5;
         _settings.Theme = theme;
         var window = new SettingsWindow(app);
         prepare?.Invoke(window);
@@ -2375,6 +2387,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
         var resources = window.Resources;
         window.Content = null;
         root.Resources = resources;
+        if (setDpi) VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
         TextOptions.SetTextFormattingMode(root, TextFormattingMode.Ideal);
         root.Measure(new Size(width, height)); root.Arrange(new Rect(0, 0, width, height));
         await Settle();

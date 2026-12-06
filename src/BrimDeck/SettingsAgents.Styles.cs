@@ -225,7 +225,7 @@ public sealed partial class SettingsWindow
         foreach (var style in styles)
         {
             string id = style.Id, name = StyleName(style);
-            TextBlock Words() => new() { Text = name, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 240 };
+            TextBlock Words() => new BrowserLabel() { Text = name, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 240 };
             // An unseen copy in the selected weight holds the tab's width.
             var sizer = Words(); sizer.FontWeight = FontWeights.SemiBold; sizer.Visibility = Visibility.Hidden;
             var words = Words();

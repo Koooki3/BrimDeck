@@ -95,7 +95,7 @@ internal sealed partial class FxSurface
     }
 
     private static Color Alpha(Color color, double alpha) => Color.FromArgb((byte)Math.Round(255 * Math.Clamp(alpha, 0, 1)), color.R, color.G, color.B);
-    private static Brush Solid(Color color) { var brush = new SolidColorBrush(color); brush.Freeze(); return brush; }
+    private static Brush Solid(Color color) => UI.Brush(color);
     private static Pen Pen(Brush brush, double thickness, PenLineCap cap = PenLineCap.Flat)
     {
         var pen = new Pen(brush, thickness) { StartLineCap = cap, EndLineCap = cap, LineJoin = PenLineJoin.Miter };

@@ -62,6 +62,7 @@ internal sealed class IslandDecor
     }
 
     public static IslandDecor? For(PanelPalette palette) => palette.Effects.Decor is { } decor ? new IslandDecor(decor, palette.Effects.Cut) : null;
+    internal static void ClearCaches() => CausticTiles.Clear();
 
     // clear: the area a notice's icon and words take (IslandNotice), in the island's coordinates. Given, the island is a notice: the
     // sea and the palm are left out (they would lie under the words), the HUD's ticks and the frame are drawn only where they leave the
@@ -329,7 +330,7 @@ internal sealed class IslandDecor
             for (int i = 10; i >= 0; i--) g.LineTo(Stem(i / 10.0) + new Vector(0, .012 * (1 - i / 10.0)), true, true);
         }
         geometry.Freeze();
-        var drawing = new GeometryDrawing(Frozen(new SolidColorBrush(color)), null, geometry);
+        var drawing = new GeometryDrawing(UI.Brush(color), null, geometry);
         drawing.Freeze();
         return drawing;
     }

@@ -97,22 +97,44 @@ public static class AgendaReminders
     {
         var due = new List<AgendaReminder>();
         if (upTo <= after) return due;
-        // A time reminds at most four weeks before its start, and an all-day one less than a day after it.
-        var first = DateOnly.FromDateTime(after).AddDays(-1);
-        var last = DateOnly.FromDateTime(upTo).AddDays(Largest / (24 * 60) + 1);
         foreach (var item in events)
-        {
-            if (item.Remind is null) continue;
-            foreach (var time in item.Occurrences(first, last))
-                if (time.RemindAt is { } at && at > after && at <= upTo) due.Add(new(time, at));
-        }
+            if (item.Remind is { } minutes) due.AddRange(InRange(item, minutes, after, upTo));
         due.Sort((a, b) => a.At.CompareTo(b.At));
         return due;
     }
 
     // The first reminder after after, or null when there is none within four weeks and a day.
     public static DateTime? Next(IEnumerable<AgendaEvent> events, DateTime after)
-        => Due(events, after, after.AddDays(Largest / (24 * 60) + 1)).FirstOrDefault()?.At;
+    {
+        DateTime? next = null;
+        var limit = after.AddDays(Largest / (24 * 60) + 1);
+        foreach (var item in events)
+            if (item.Remind is { } minutes && InRange(item, minutes, after, next ?? limit).FirstOrDefault() is { } due) next = due.At;
+        return next;
+    }
+
+    // A series' reminder moves by exactly as many whole days as its start, including reminders after midnight for all-day events.
+    // Only occurrences whose reminder falls in (after, upTo] need to be materialized, regardless of the event's duration.
+    private static IEnumerable<AgendaReminder> InRange(AgendaEvent item, int minutes, DateTime after, DateTime upTo)
+    {
+        // The first start can be in year 1 with a lead time before year 1; later occurrences still have valid reminders.
+        long at = item.Start.Ticks - (long)minutes * TimeSpan.TicksPerMinute;
+        if (at > upTo.Ticks) yield break;
+        if (item.Repeat == AgendaRepeat.None)
+        {
+            if (at > after.Ticks) yield return new(item, new DateTime(at, item.Start.Kind));
+            yield break;
+        }
+
+        int first = at > after.Ticks ? 0 : (int)((after.Ticks - at) / TimeSpan.TicksPerDay) + 1;
+        var firstDay = item.FirstDay;
+        int last = Math.Min((int)((upTo.Ticks - at) / TimeSpan.TicksPerDay), (item.Until ?? DateOnly.MaxValue).DayNumber - firstDay.DayNumber);
+        for (int offset = first; offset <= last; offset++)
+        {
+            var day = firstDay.AddDays(offset);
+            if (item.Occurs(day)) yield return new(item.Occurrence(day), new DateTime(at + offset * TimeSpan.TicksPerDay, item.Start.Kind));
+        }
+    }
 
     // ---- The notice ----
 

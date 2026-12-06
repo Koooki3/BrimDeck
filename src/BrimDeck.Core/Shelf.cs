@@ -201,21 +201,49 @@ public static class Shelf
     // The first line that has text and how many lines follow it, for the one-line row ("+N 行").
     public static (string First, int More) FirstLine(string text)
     {
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        int first = Array.FindIndex(lines, line => line.Trim().Length > 0);
-        if (first < 0) return ("", 0);
-        int last = Array.FindLastIndex(lines, line => line.Trim().Length > 0);
-        return (lines[first].Trim().Replace('\t', ' '), last - first);
+        var body = text.AsSpan().Trim();
+        int end = body.IndexOf('\n');
+        if (end < 0) return (text.Trim().Replace('\t', ' '), 0);
+        return (body[..end].TrimEnd().ToString().Replace('\t', ' '), body.Count('\n'));
     }
 
     public static int LineCount(string text) => text.Length == 0 ? 0 : text.Count(c => c == '\n') + 1;
+
+    // The start of a text that a list's row or block shows in `lines` lines `width` wide at the type size given: a line more than
+    // the narrowest letters could fill, so that the text still overruns its room and is cut with "…" where it was. A text control
+    // lays out all of its text, not only the lines it shows (measured on Windows 11: a block of four lines took 55 ms for 10,000
+    // characters and 1.5 ms for 240, one line 11 ms and 0.2 ms), and a few long entries held up every scroll and every opening of
+    // the clipboard page.
+    public static string Shown(string text, double width, double size, int lines = 1)
+    {
+        if (!(width > 0) || !(size > 0) || !double.IsFinite(width)) return text;
+        double perLine = Math.Ceiling(width / (size * NarrowestLetter)) + 1;
+        double room = perLine * (Math.Max(1, lines) + 1);
+        if (text.Length <= room) return text;
+        int end = (int)room;
+        // Not between the two halves of a character outside the basic plane (an emoji).
+        if (char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end];
+    }
+    // The advance of the narrowest letters as a share of the type size, with room to spare: "," "." ":" are 0.217 in Segoe UI and
+    // 0.241 in Microsoft YaHei UI (read from the fonts on Windows 11); the panel's font can be another of the user's choosing.
+    private const double NarrowestLetter = .15;
 
     // What a text holds, for the row with room to say it (ClipView.Three): its characters, line breaks apart, and its lines when
     // it has more than one.
     public static string Count(string text)
     {
-        string body = text.Trim().Replace("\r\n", "\n");
-        int characters = new StringInfo(body.Replace("\n", "")).LengthInTextElements, lines = LineCount(body);
+        var span = text.AsSpan().Trim();
+        int characters = 0, lines = span.IsEmpty ? 0 : 1;
+        for (int i = 0; i < span.Length;)
+        {
+            char c = span[i];
+            if (c == '\n') { lines++; i++; continue; }
+            if (c == '\r' && i + 1 < span.Length && span[i + 1] == '\n') { lines++; i += 2; continue; }
+            int step = StringInfo.GetNextTextElementLength(span[i..]);
+            characters++;
+            i += step > 0 ? step : 1;
+        }
         string count = Loc.T($"{characters} 字", characters == 1 ? "1 char" : $"{characters} chars");
         return lines > 1 ? count + Loc.T($" · {lines} 行", $" · {lines} lines") : count;
     }

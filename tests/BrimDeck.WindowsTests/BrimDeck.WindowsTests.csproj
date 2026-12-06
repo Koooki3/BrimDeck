@@ -12,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\BrimDeck.Core\BrimDeck.Core.csproj" />
+    <Compile Include="..\..\src\BrimDeck\DirectText\*.cs" Exclude="..\..\src\BrimDeck\DirectText\CompactRaster.cs" Link="DirectText\%(Filename)%(Extension)" />
+    <PackageReference Include="Vortice.Direct2D1" Version="3.6.2" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="System.IO.Ports" Version="10.0.0" />
     <Compile Include="..\..\src\BrimDeck\GlassComposition.cs" Link="GlassComposition.cs" />
@@ -27,6 +29,7 @@
     <Compile Include="..\..\src\BrimDeck\Native\MonitorLog.cs" Link="MonitorLog.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\TemperatureSensors.cs" Link="TemperatureSensors.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PowerSensors.cs" Link="PowerSensors.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\ProcessorPackages.cs" Link="ProcessorPackages.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\StorageReader.cs" Link="StorageReader.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\SensorGuard.cs" Link="SensorGuard.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\SettingsChrome.cs" Link="SettingsChrome.cs" />
@@ -71,6 +74,7 @@
     <Compile Include="..\..\src\BrimDeck\LayoutRetry.cs" Link="LayoutRetry.cs" />
     <Compile Include="..\..\src\BrimDeck\InkCentredLabel.cs" Link="InkCentredLabel.cs" />
     <Compile Include="..\..\src\BrimDeck\InkCentredText.cs" Link="InkCentredText.cs" />
+    <Compile Include="..\..\src\BrimDeck\LetterBox.cs" Link="LetterBox.cs" />
     <Compile Include="..\..\src\BrimDeck\MainWindow.PageSwitch.cs" Link="MainWindow.PageSwitch.cs" />
     <Compile Include="..\..\src\BrimDeck\PageHandover.cs" Link="PageHandover.cs" />
     <Compile Include="..\..\src\BrimDeck\RadioGroups.cs" Link="RadioGroups.cs" />
@@ -86,6 +90,8 @@
     <Compile Include="..\..\src\BrimDeck\Fonts.cs" Link="Fonts.cs" />
     <!-- The island itself: the shadow observes its properties, and the settled clip is checked on its drawing. -->
     <Compile Include="..\..\src\BrimDeck\IslandBorder.cs" Link="IslandBorder.cs" />
+    <!-- Outlines and clips kept as stream geometry: checked to draw exactly as the geometry they were made from. -->
+    <Compile Include="..\..\src\BrimDeck\StreamedGeometry.cs" Link="StreamedGeometry.cs" />
     <Compile Include="..\..\src\BrimDeck\IslandDecor.cs" Link="IslandDecor.cs" />
     <!-- A notice on the island: the marks around its words, its sizes and the countdown ring. -->
     <Compile Include="..\..\src\BrimDeck\NoticeMetrics.cs" Link="NoticeMetrics.cs" />
@@ -111,6 +117,8 @@
     <Compile Include="..\..\src\BrimDeck\IconStyle.cs" Link="IconStyle.cs" />
     <!-- The notices page's header, row and fade panels (laid out by WPF in NoticePanelTests). -->
     <Compile Include="..\..\src\BrimDeck\NoticePanels.cs" Link="NoticePanels.cs" />
+    <!-- The forms' row of "重复" and "提醒" (AgendaWrapRowTests). -->
+    <Compile Include="..\..\src\BrimDeck\AgendaWrapRow.cs" Link="AgendaWrapRow.cs" />
     <!-- The notices' sounds: how a clip and a file are read, and on a machine with an output device, that one plays. -->
     <Compile Include="..\..\src\BrimDeck\Native\NoticeSoundPlayer.cs" Link="NoticeSoundPlayer.cs" />
   </ItemGroup>

@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -206,8 +206,8 @@ public partial class MainWindow
     }
     private Border NewGestureLabel() => new()
     {
-        Child = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, TextWrapping = TextWrapping.NoWrap },
-        Background = UI.Brush(Look.Hex("popup")), BorderBrush = UI.Brush(Look.Hex("popupBorder")),
+        Child = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 12, TextWrapping = TextWrapping.NoWrap },
+        Background = UI.Brush(Look.Glass("popup")), BorderBrush = UI.Brush(Look.Hex("popupBorder")),
         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 3, 8, 4)
     };
     // A touchpad swipe draws no trail: the player's new volume shows in the label alone, centred in the panel, for a moment.

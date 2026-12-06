@@ -365,6 +365,12 @@ public sealed class NoticeHub
         if (!changed) return;
         Recount(); Changed?.Invoke(); Persist?.Invoke(true);
     }
+    // "标为未读" on the notices page: the notice counts as not seen again, as it did when it arrived; nothing shows on the island.
+    public void MarkUnviewed(string id)
+    {
+        if (Find(id) is not { Viewed: true } notice) return;
+        notice.Viewed = false; Recount(); Changed?.Invoke(); Persist?.Invoke(true);
+    }
     public void DismissAgenda(string id)
     {
         if (Find(id) is not { AgendaDismissed: false } notice) return;
@@ -389,6 +395,23 @@ public sealed class NoticeHub
         _byId.Remove(id); _notices.RemoveAt(index); Recount(); Changed?.Invoke(); Persist?.Invoke(false);
         return true;
     }
+    // Several at once (the clearing of the notices page): one Changed, one save. Returns how many were deleted.
+    public int Delete(IReadOnlyCollection<string> ids)
+    {
+        var gone = ids.ToHashSet(StringComparer.Ordinal);
+        var removed = _notices.Where(n => gone.Contains(n.Id)).ToList();
+        if (removed.Count == 0) return 0;
+        foreach (var notice in removed)
+        {
+            if (_trackRemovals) _deleted.Add(notice.Id);
+            _byId.Remove(notice.Id); _notices.Remove(notice);
+        }
+        Recount(); Changed?.Invoke(); Persist?.Invoke(false);
+        return removed.Count;
+    }
+    // Whether the clearing of the notices page leaves a notice: one whose sender still waits for an answer (an approval, a
+    // question), a reminder still to come or a stopwatch still running, as the scheduled clearing leaves the last two (ClearDone).
+    public static bool KeptByClearing(Notice notice, DateTimeOffset now) => notice.Awaited || Pending(notice, now);
     // Clears BrimDeck's own list only; nothing is removed from Windows' notification center or any other source.
     // now: when, for a file read later (TrackRemovals); what it saved from before then stays cleared.
     public void Clear(DateTimeOffset? now = null)

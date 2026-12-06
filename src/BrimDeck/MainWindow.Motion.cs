@@ -46,4 +46,11 @@ public partial class MainWindow
         _ambient?.Update();
         if (!_expanded) _fx?.Release(); else _fx?.Refresh();
     }
+
+    private void UpdateMotion()
+    {
+        _ambient?.Update();
+        if (!_expanded) _fx?.Release();
+        else Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (_expanded) _fx?.Refresh(); });
+    }
 }

@@ -42,6 +42,9 @@ public partial class MainWindow
     private TextAlignment _lyricAlign;
     // A line change's move, in milliseconds.
     private const int LyricMove = 320;
+    private static readonly CubicEase LyricSlideEase = Freeze(new CubicEase { EasingMode = EasingMode.EaseInOut });
+    private static readonly SineEase LyricFadeEase = Freeze(new SineEase { EasingMode = EasingMode.EaseInOut });
+    private static T Freeze<T>(T value) where T : Freezable { value.Freeze(); return value; }
     // The equalizer at the top right of the column layout (MusicColumns): whether text from a height of the area down to another
     // meets it, the window's top in that area, and the room a line beside it leaves free. Only the lines and rows whose text is
     // level with it are cut: a line's text is its font's height in the middle of the line, so the room above and below the text
@@ -87,7 +90,7 @@ public partial class MainWindow
 
     private TextBlock LyricNeighbor(Brush brush, double size, double lineHeight, TextAlignment align)
     {
-        var block = new TextBlock
+        var block = new BrowserLabel
         {
             FontSize = size,
             Foreground = brush,
@@ -247,11 +250,10 @@ public partial class MainWindow
         // Everything rises by a line. Beyond that the line after the current one rises from under the old current line to the
         // current line's place (the old current line's height in all), and the lines after it from under the old line after it
         // to under the new current line.
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         var move = TimeSpan.FromMilliseconds(LyricMove);
         void Slide(TranslateTransform target, double from, double to, Action? done = null)
         {
-            var slide = new DoubleAnimation(from, to, move) { EasingFunction = ease };
+            var slide = new DoubleAnimation(from, to, move) { EasingFunction = LyricSlideEase };
             if (done is not null) slide.Completed += (_, _) => done();
             target.BeginAnimation(TranslateTransform.YProperty, slide);
         }
@@ -275,7 +277,7 @@ public partial class MainWindow
         {
             element.Opacity = from;
             element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(LyricMove * (end - start)))
-            { BeginTime = TimeSpan.FromMilliseconds(LyricMove * start), EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } });
+            { BeginTime = TimeSpan.FromMilliseconds(LyricMove * start), EasingFunction = LyricFadeEase });
         }
     }
 

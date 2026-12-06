@@ -33,6 +33,9 @@ internal sealed class DingTalkMessages : IDisposable
     // the newest in another.
     private readonly Dictionary<string, long> _told = new(StringComparer.Ordinal);
     private bool _started, _disposed;
+    private int _wakePending;
+    private long _rootWriteTicks, _lastDbLen = -1, _lastDbTicks, _lastWalLen = -1, _lastWalTicks;
+    private byte[] _lastWalHead = [];
 
     public DingTalkState State { get; private set; } = DingTalkState.NoDingTalk;
 
@@ -65,9 +68,12 @@ internal sealed class DingTalkMessages : IDisposable
         {
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DingTalk");
             if (!Directory.Exists(root)) { State = DingTalkState.NoDingTalk; return false; }
+            long rootTicks = Directory.GetLastWriteTimeUtc(root).Ticks;
+            if (_folder.Length > 0 && _key.Length > 0 && rootTicks == _rootWriteTicks && File.Exists(_database)) return true;
             var folder = new DirectoryInfo(root).GetDirectories("*_v3").OrderByDescending(entry => entry.LastWriteTimeUtc).FirstOrDefault();
             string? database = folder is null ? null : Path.Combine(folder.FullName, "DBFiles", "dingtalk.db");
             if (folder is null || database is null || !File.Exists(database)) { State = DingTalkState.NoDingTalk; return false; }
+            _rootWriteTicks = rootTicks;
             if (folder.FullName == _folder && _key.Length > 0) return true;
             string config = Path.Combine(folder.FullName, "user_config");
             string? salt = File.Exists(config) ? DingTalkStore.Salt(File.ReadAllText(config)) : null;
@@ -77,6 +83,7 @@ internal sealed class DingTalkMessages : IDisposable
             CryptographicOperations.ZeroMemory(_key);
             _key = DingTalkStore.Key(accountId, salt);
             _told.Clear(); _started = false;
+            _lastDbLen = -1; _lastWalLen = -1; _lastWalHead = [];
             Watch();
             return true;
         }
@@ -94,7 +101,9 @@ internal sealed class DingTalkMessages : IDisposable
             try
             {
                 using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (DingTalkStore.AccountId(new StreamReader(stream).ReadToEnd()) is { } found) return found;
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } line)
+                    if (DingTalkStore.AccountId(line) is { } found) return found;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
@@ -107,7 +116,7 @@ internal sealed class DingTalkMessages : IDisposable
         try
         {
             _watch = new FileSystemWatcher(Path.GetDirectoryName(_database)!, "dingtalk.db*") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size };
-            _watch.Changed += (_, _) => Wake();
+            _watch.Changed += (_, e) => { if (e.Name is null || !e.Name.EndsWith("-shm", StringComparison.OrdinalIgnoreCase)) Wake(); };
             _watch.EnableRaisingEvents = true;
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException) { _watch = null; }
@@ -115,8 +124,19 @@ internal sealed class DingTalkMessages : IDisposable
 
     private void Wake()
     {
-        if (_disposed) return;
-        _ = Task.Delay(Settle).ContinueWith(_ => ReadAsync(), TaskScheduler.Default);
+        if (_disposed || Interlocked.Exchange(ref _wakePending, 1) != 0) return;
+        _ = WakeAsync();
+    }
+
+    private async Task WakeAsync()
+    {
+        try
+        {
+            await Task.Delay(Settle, _stop.Token).ConfigureAwait(false);
+            Volatile.Write(ref _wakePending, 0);
+            await ReadAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { Volatile.Write(ref _wakePending, 0); }
     }
 
     // One reading, off the UI thread; what it found is handed over on the UI thread. The first reading takes what is there
@@ -157,6 +177,15 @@ internal sealed class DingTalkMessages : IDisposable
         try
         {
             string logFile = _database + "-wal";
+            var dbInfo = new FileInfo(_database);
+            var walInfo = new FileInfo(logFile);
+            long dbLen = dbInfo.Exists ? dbInfo.Length : -1, dbTicks = dbInfo.Exists ? dbInfo.LastWriteTimeUtc.Ticks : 0;
+            long walLen = walInfo.Exists ? walInfo.Length : -1, walTicks = walInfo.Exists ? walInfo.LastWriteTimeUtc.Ticks : 0;
+            var walHead = walLen > 0 ? LogHeader(logFile) : [];
+            if (_started && State == DingTalkState.Reading && dbLen == _lastDbLen && dbTicks == _lastDbTicks
+                && walLen == _lastWalLen && walTicks == _lastWalTicks && walHead.AsSpan().SequenceEqual(_lastWalHead))
+                return (DingTalkState.Reading, null);
+
             IReadOnlyList<string?[]>? rows = null;
             // The log is gone through first and read again while SQLite queries; if DingTalk started it over in between, the
             // frames gone through are no longer there, so the reading is done again.
@@ -168,6 +197,7 @@ internal sealed class DingTalkMessages : IDisposable
                 rows = null;
             }
             if (rows is null) return (DingTalkState.Unreadable, null);
+            _lastDbLen = dbLen; _lastDbTicks = dbTicks; _lastWalLen = walLen; _lastWalTicks = walTicks; _lastWalHead = walHead;
             var parsed = new List<DingTalkRow>();
             foreach (var row in rows) if (DingTalkStore.Parse(row, _accountId) is { } one) parsed.Add(one);
             return (DingTalkState.Reading, parsed);

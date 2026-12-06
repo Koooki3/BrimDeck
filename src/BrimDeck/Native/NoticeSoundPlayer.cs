@@ -16,6 +16,11 @@ namespace BrimDeck.Native;
 // A sound that cannot play (no output device, a file that is gone or not audio) is skipped and logged; it never reaches the caller.
 internal sealed class NoticeSoundPlayer : IDisposable
 {
+    private const int ClipCacheLimit = 2;
+    private static readonly object s_clipGate = new();
+    private static readonly Dictionary<(string Sound, bool Once), (NoticeSoundClip Clip, LinkedListNode<(string, bool)> Node)> s_clips = new();
+    private static readonly LinkedList<(string Sound, bool Once)> s_clipOrder = new();
+
     private readonly Func<string> _folder;
     private readonly Func<int> _volume;
     private readonly Action<Exception> _failed;
@@ -117,7 +122,32 @@ internal sealed class NoticeSoundPlayer : IDisposable
             catch (Exception ex) when (Expected(ex)) { _failed(ex); }
             sound = NoticeSounds.Default(loop ? NoticeSoundKind.Loop : NoticeSoundKind.Short);
         }
-        return Source.FromClip(NoticeSoundSynth.Render(sound, once: !loop), gain);
+        return Source.FromClip(CachedClip(sound, once: !loop), gain);
+    }
+
+    internal static void ClearCache()
+    {
+        lock (s_clipGate) { s_clips.Clear(); s_clipOrder.Clear(); }
+    }
+
+    private static NoticeSoundClip CachedClip(string sound, bool once)
+    {
+        var key = (sound, once);
+        lock (s_clipGate)
+            if (s_clips.TryGetValue(key, out var hit))
+            {
+                s_clipOrder.Remove(hit.Node);
+                s_clipOrder.AddFirst(hit.Node);
+                return hit.Clip;
+            }
+        var clip = NoticeSoundSynth.Render(sound, once);
+        lock (s_clipGate)
+        {
+            if (s_clips.Remove(key, out var existing)) s_clipOrder.Remove(existing.Node);
+            s_clips[key] = (clip, s_clipOrder.AddFirst(key));
+            while (s_clipOrder.Count > ClipCacheLimit) { s_clips.Remove(s_clipOrder.Last!.Value); s_clipOrder.RemoveLast(); }
+        }
+        return clip;
     }
 
     public void Dispose()

@@ -20,13 +20,20 @@ internal static class WeatherNotices
         public HashSet<string> Places { get; set; } = new(StringComparer.Ordinal);
         public HashSet<string> Rain { get; set; } = new(StringComparer.Ordinal);
     }
+    private static readonly object RecordLock = new();
+    private static readonly object WriteLock = new();
+    private static Task _writes = Task.CompletedTask;
     private static Record? _record;
+    private static string _recordRoot = "";
     private static string RecordPath => System.IO.Path.Combine(WeatherFiles.Root, "weather", "alerted.json");
     private static Record Alerted
     {
         get
         {
-            if (_record is not null) return _record;
+            string root = WeatherFiles.Root;
+            if (_record is not null && _recordRoot == root) return _record;
+            _record = null;
+            _recordRoot = root;
             try { _record = System.IO.File.Exists(RecordPath) ? System.Text.Json.JsonSerializer.Deserialize<Record>(System.IO.File.ReadAllText(RecordPath)) : null; }
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
             return _record ??= new Record();
@@ -34,14 +41,50 @@ internal static class WeatherNotices
     }
     private static void SaveRecord()
     {
-        var now = DateTimeOffset.Now;
-        foreach (var key in Alerted.Warnings.Where(pair => pair.Value < now).Select(pair => pair.Key).ToList()) Alerted.Warnings.Remove(key);
-        try
+        string json;
+        string path = RecordPath;
+        lock (RecordLock)
         {
-            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(RecordPath)!);
-            System.IO.File.WriteAllText(RecordPath, System.Text.Json.JsonSerializer.Serialize(Alerted));
+            var record = Alerted;
+            var now = DateTimeOffset.Now;
+            foreach (var key in record.Warnings.Where(pair => pair.Value < now).Select(pair => pair.Key).ToList()) record.Warnings.Remove(key);
+            json = System.Text.Json.JsonSerializer.Serialize(record);
         }
-        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+        QueueWrite(path, json);
+    }
+
+    private static void QueueWrite(string path, string json)
+    {
+        lock (WriteLock)
+        {
+            _writes = _writes.ContinueWith(_ =>
+            {
+                try
+                {
+                    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                    System.IO.File.WriteAllText(path, json);
+                }
+                catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+            }, TaskScheduler.Default);
+        }
+    }
+
+    internal static void PruneExpired()
+    {
+        string? json = null;
+        string path = RecordPath;
+        bool keep = (System.Windows.Application.Current as App)?.MemoryPlan.KeepCaches == true;
+        lock (RecordLock)
+        {
+            if (_record is null) return;
+            var now = DateTimeOffset.Now;
+            bool removed = false;
+            foreach (var key in _record.Warnings.Where(pair => pair.Value < now).Select(pair => pair.Key).ToList())
+                removed |= _record.Warnings.Remove(key);
+            if (removed) json = System.Text.Json.JsonSerializer.Serialize(_record);
+            if (!keep) _record = null;
+        }
+        if (json is not null) QueueWrite(path, json);
     }
 
     // Whether city is the place the panel shows: the chosen saved city, or, with none chosen, the located one.

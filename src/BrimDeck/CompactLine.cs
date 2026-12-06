@@ -116,11 +116,8 @@ internal static class CompactLine
         var pixels = new byte[w * h * 4];
         picture.CopyPixels(pixels, w * 4, 0);
         // Each row's most opaque pixel: a stroke that covers part of a row shows by how much, so the edges come to a fraction.
-        var rows = new double[h];
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) rows[y] = Math.Max(rows[y], pixels[(y * w + x) * 4 + 3] / 255.0);
-        int first = Array.FindIndex(rows, v => v > 0), last = Array.FindLastIndex(rows, v => v > 0);
-        double rise = first < 0 ? Rise * text.FontSize : baseline - (first + 1 - rows[first] + last + rows[last]) / 2 / dpi;
+        var (first, last, firstAlpha, lastAlpha) = CompactText.AlphaSpan(pixels, w, h, 0);
+        double rise = first < 0 ? Rise * text.FontSize : baseline - (first + 1 - firstAlpha + last + lastAlpha) / 2 / dpi;
         lock (Drawn)
         {
             if (Drawn.Count > 64) Drawn.Clear();
@@ -131,7 +128,7 @@ internal static class CompactLine
     private static readonly Dictionary<string, double> Drawn = [];
 
     // Whether a text holds Chinese, Japanese or Korean characters, which stand taller than digits and are fitted apart.
-    private static bool Wide(string text) => text.Any(c => c is >= '⺀' and <= '鿿' or >= '가' and <= '힯' or >= '豈' and <= '﫿' or >= '＀' and <= '￯');
+    private static bool Wide(string text) => CompactText.Wide(text);
 }
 
 // A mark of a part of the collapsed row (an icon) whose box is centred on the part's midline (CompactLine.Middle of the part's

@@ -38,7 +38,7 @@ public sealed partial class SettingsWindow
             var content = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             foreach (var color in new[] { colors.Performance, colors.Memory, colors.Gpu })
                 content.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(color), Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
-            content.Children.Add(new TextBlock { Text = MonitorColors.Name(palette), Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            content.Children.Add(new BrowserLabel { Text = MonitorColors.Name(palette), Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             string help = palette == MonitorPalette.Theme
                 ? Loc.T("使用当前面板主题的颜色，切换主题时随之改变。", "Takes the colors of the panel theme in use, and changes with it.")
                 : Loc.T($"将各项颜色设为“{MonitorColors.Name(palette)}”配色。", $"Sets every color to the {MonitorColors.Name(palette)} scheme.");
@@ -571,7 +571,7 @@ public sealed partial class SettingsWindow
         void Entry(string label, bool on, bool last, string? help, Action toggle, string? blocked = null)
         {
             var line = new DockPanel();
-            line.Children.Add(new TextBlock
+            line.Children.Add(new BrowserLabel
             {
                 Text = on ? "" : "", FontFamily = Fonts.Icon, FontSize = 12, Width = 20,
                 Foreground = UI.Brush(TextPrimary), VerticalAlignment = VerticalAlignment.Center
@@ -605,7 +605,7 @@ public sealed partial class SettingsWindow
                 var gauge = reading.Gauge ?? DriveGauge.Space;
                 foreach (var (choice, help) in new[]
                 {
-                    (DriveGauge.Space, Loc.T("框线表示盘符已用空间的比例。", "The outline shows the share of the letter's space in use.")),
+                    (DriveGauge.Space, Loc.T("框线按“内存与硬盘”的设置显示已用或剩余空间的比例。", "The outline shows the percentage of used or free space selected under Memory and drives.")),
                     (DriveGauge.Activity, Loc.T("框线表示硬盘忙于读写的时间比例，与任务管理器的“活动时间”相同。", "The outline shows the share of time the drive is busy, as Task Manager's active time."))
                 })
                     Entry(GaugeName(choice), gauge == choice, false, help, () => edit(s => Reading(s, item).Gauge = choice));

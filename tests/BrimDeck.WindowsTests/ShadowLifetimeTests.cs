@@ -32,7 +32,6 @@ public partial class MainWindow : Window
     internal static void CheckShadowLifetime()
     {
         var references = CreateAndClose();
-        // Let native-window cleanup and dispatcher operations finish before checking managed lifetime.
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
         Dispatcher.PushFrame(frame);
@@ -52,16 +51,17 @@ public partial class MainWindow : Window
         {
             new WindowInteropHelper(window).EnsureHandle();
             window.ShadowHost.Opacity = 1;
-            Check("visible shadow enables its cache", window.ShadowHost.CacheMode is not null);
+            bool visibleCached = window.ShadowHost.CacheMode is not null;
             window.ShadowHost.Opacity = 0;
-            Check("hidden shadow releases its cache", window.ShadowHost.CacheMode is null);
+            Check("shadow enables BitmapCache when visible and releases it when hidden", visibleCached && window.ShadowHost.CacheMode is null);
             window.ShadowHost.Opacity = 1;
             window.Island.CornerRadius = new CornerRadius(8);
-            Check("corner changes suspend the shadow cache", window.ShadowHost.CacheMode is null && window._shadowSettle!.IsEnabled);
+            bool cornerSuspended = window.ShadowHost.CacheMode is null && window._shadowSettle!.IsEnabled;
             window._shadowSettle!.Stop();
             window.ShadowHost.CacheMode = window._shadowCache;
             window.Island.ShoulderRadius = 10;
-            Check("shoulder changes suspend the shadow cache", window.ShadowHost.CacheMode is null && window._shadowSettle.IsEnabled);
+            Check("corner and shoulder radius changes suspend the shadow cache and arm settle timer",
+                cornerSuspended && window.ShadowHost.CacheMode is null && window._shadowSettle.IsEnabled);
         }
         finally { window.Close(); }
 

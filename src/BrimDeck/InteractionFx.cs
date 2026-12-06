@@ -324,6 +324,8 @@ internal sealed partial class FxSurface : FrameworkElement
     // What is shown fades out: the pointer left, or the panel closed. A press still held backs out.
     public void Release()
     {
+        _lastSource = null;
+        _lastTarget = null;
         HoverOn(null);
         if (_press.Down) LiftOff(false);
     }

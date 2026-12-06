@@ -123,8 +123,9 @@ public static class MediaRouting
     // span (to 0.28 seconds within seven seconds, measured), and the position is taken from its middle; taking each report
     // as it came would leave the position up to a second behind and move the progress bar back and forth. A report outside
     // the span is a seek or a new start, and begins a new span.
-    // Small OS/SMTC timestamp jitter allowed around an already narrowed whole-second window so a single 20-100 ms late or
-    // early stamp widens the bound gently instead of discarding the window and jumping lyrics by ~0.5 s. Real seeks still reset.
+    // A report that falls outside the span by no more than WholeSecondJitter widens the span to reach it instead of beginning a
+    // new one, which would move the position by up to half a second; the span stays at most a second wide. How far Apple
+    // Music's stamps stray was not measured. A seek that moves the start by just over a second is taken the same way.
     public static readonly TimeSpan WholeSecondJitter = TimeSpan.FromMilliseconds(150);
     public sealed record WholeSecondStart(MediaTrack Song, DateTimeOffset Earliest, DateTimeOffset Latest);
     public static (MediaTrack Track, WholeSecondStart? Start) FromWholeSeconds(WholeSecondStart? known, MediaTrack read)
@@ -155,38 +156,50 @@ public static class MediaRouting
         return (read with { ReportedPosition = read.Start + (read.PositionAt - middle) }, new(read, earliest, latest));
     }
 
-    public readonly record struct AudioSessionCandidate(uint ProcessId, string ProcessName, bool Active);
-    public enum AudioCaptureAction { Keep, Reenumerate, FallbackToPeak }
-    // Session peak threshold above which a silent process loopback capture is treated as DRM/protected or uncaptured audio.
-    public const float ActiveSessionPeak = 0.005f;
+    // One of the player's audio sessions as the level meter reads it: its process, whether it is active, and its peak meter.
+    public readonly record struct AudioSessionCandidate(uint ProcessId, string ProcessName, bool Active, float Peak = 0)
+    {
+        public bool Sounds => Peak > SoundingPeak;
+    }
+    // A session's peak meter above this is taken as sound (NaN is not).
+    public const float SoundingPeak = 0.005f;
 
-    // Picks the session process to loopback-capture: prefers an active process matching the player's known audio process
-    // (e.g. Apple Music's AMPLibraryAgent over AppleMusic UI), then any active session, then an inactive match, then first.
+    // The process whose sound is captured: one that sounds, then one that is active, then the process the player's sound is
+    // known to come from (MediaAppTarget.ProcessName: AMPLibraryAgent for Apple Music, not its window's AppleMusic), in that
+    // order; the first listed among equals. Null when there is none.
     public static uint? PickAudioSession(IReadOnlyList<AudioSessionCandidate> sessions, string preferredProcess)
     {
-        if (sessions.Count == 0) return null;
-        int Rank(AudioSessionCandidate s)
-        {
-            bool match = preferredProcess.Length > 0 && string.Equals(s.ProcessName, preferredProcess, StringComparison.OrdinalIgnoreCase);
-            return (s.Active ? 2 : 0) + (match ? 1 : 0);
-        }
-        var best = sessions[0];
-        int bestRank = Rank(best);
-        for (int i = 1; i < sessions.Count; i++)
-        {
-            int r = Rank(sessions[i]);
-            if (r > bestRank) { best = sessions[i]; bestRank = r; }
-        }
-        return best.ProcessId;
+        int Rank(AudioSessionCandidate s) => (s.Sounds ? 4 : 0) + (s.Active ? 2 : 0)
+            + (preferredProcess.Length > 0 && string.Equals(s.ProcessName, preferredProcess, StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+        uint? best = null; int bestRank = -1;
+        foreach (var s in sessions)
+            if (Rank(s) is var rank && rank > bestRank) { best = s.ProcessId; bestRank = rank; }
+        return best;
     }
 
-    // Decides how to recover when ProcessLoopbackCapture delivers only silence: if all matched sessions are genuinely silent
-    // (peak at or below ActiveSessionPeak), stay put without flapping; otherwise re-enumerate when another matched PID is
-    // active, or fall back to reading session peak meters (e.g. protected/DRM audio where process loopback returns zeros).
-    public static AudioCaptureAction EvaluateSilentCapture(double silentSeconds, bool hasActiveOtherPid, float maxSessionPeak)
+    public enum AudioCaptureAction { Keep, Switch, FallbackToPeak }
+    // Unreadable: the captured process's own session sounds while its capture hears nothing, so capturing it again would not help.
+    public readonly record struct SilentCaptureDecision(AudioCaptureAction Action, uint? ProcessId = null, bool Unreadable = false);
+
+    // What the level meter does while the capture hears nothing (captured null: the session peaks drive the bars). A session
+    // that sounds in another process not found unreadable before is captured instead, so a sound that comes from a process other
+    // than the one chosen (or from a session opened later) is found. When only the captured process or unreadable ones sound,
+    // the session peaks drive the bars. When nothing sounds (paused, or between songs) the capture stays.
+    public static SilentCaptureDecision EvaluateSilentCapture(IReadOnlyList<AudioSessionCandidate> sessions, uint? captured, IReadOnlySet<uint> unreadable,
+        string preferredProcess)
     {
-        if (silentSeconds < 1.5 || float.IsNaN(maxSessionPeak) || maxSessionPeak <= ActiveSessionPeak) return AudioCaptureAction.Keep;
-        return hasActiveOtherPid ? AudioCaptureAction.Reenumerate : AudioCaptureAction.FallbackToPeak;
+        bool capturedSounds = false, sounds = false;
+        var others = new List<AudioSessionCandidate>();
+        foreach (var s in sessions)
+        {
+            if (!s.Sounds) continue;
+            sounds = true;
+            if (s.ProcessId == captured) capturedSounds = true;
+            else if (!unreadable.Contains(s.ProcessId)) others.Add(s);
+        }
+        if (PickAudioSession(others, preferredProcess) is { } next) return new(AudioCaptureAction.Switch, next, capturedSounds);
+        if (sounds && captured is not null) return new(AudioCaptureAction.FallbackToPeak, null, capturedSounds);
+        return new(AudioCaptureAction.Keep);
     }
 
     private static readonly string[] DedicatedMusicSources = ["QQ 音乐", "网易云音乐", "酷狗音乐", "Apple Music", "Spotify", "QueMusic"];
