@@ -48,7 +48,12 @@ public static class HermesUsage
         return found;
     }
 
+    private sealed record CachedProfile(List<TokenEntry> Entries, HashSet<string> Sessions, long Requests, DateTimeOffset? NextFuture);
+
     public static void Read(ProviderSnapshot snapshot, IDesktopSources desktop, string root, DateTimeOffset start, DateTimeOffset now)
+        => Read(snapshot, desktop, root, start, now, null);
+
+    internal static void Read(ProviderSnapshot snapshot, IDesktopSources desktop, string root, DateTimeOffset start, DateTimeOffset now, SqliteUsageCache? cache)
     {
         var databases = Databases(root);
         snapshot.UsageAvailable = databases.Count > 0;
@@ -59,20 +64,42 @@ public static class HermesUsage
         long requests = 0; int unread = 0;
         foreach (var (profile, database) in databases)
         {
+            var stamp = cache is not null ? SqliteUsageCache.ReadDbStamp(database) : null;
+            var slot = "hermes:tokens:" + database;
+            if (cache is not null && stamp is { } s && cache.TryGet(slot, (s, start), out CachedProfile cached)
+                && (cached.NextFuture is null || now < cached.NextFuture))
+            {
+                entries.AddRange(cached.Entries);
+                sessions.UnionWith(cached.Sessions);
+                requests += cached.Requests;
+                continue;
+            }
             var rows = desktop.QueryDatabase(database, "SELECT session_id, model, billing_provider, billing_base_url, billing_mode, task, input_tokens, output_tokens, " +
                 "cache_read_tokens, cache_write_tokens, estimated_cost_usd, actual_cost_usd, cost_status, COALESCE(last_seen, first_seen), api_call_count " +
                 $"FROM session_model_usage WHERE COALESCE(last_seen, first_seen) >= {since}");
             if (rows is null) { unread++; continue; }
+            var profEntries = new List<TokenEntry>();
+            var profSessions = new HashSet<string>();
+            long profRequests = 0;
+            DateTimeOffset? nextFuture = null;
             // A row without tokens holds only failed requests, which are not counted.
             foreach (var row in rows)
             {
-                if (Parse(profile, row) is not { } entry || entry.Time < start || entry.Time > now || entry.Total == 0) continue;
-                entries.Add(entry);
-                sessions.Add(profile + "\n" + row[0]);
-                requests += row.Length > 14 && long.TryParse(row[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out var calls) && calls > 0 ? calls : 0;
+                if (Parse(profile, row) is not { } entry || entry.Total == 0) continue;
+                if (entry.Time > now) { if (nextFuture is null || entry.Time < nextFuture) nextFuture = entry.Time; continue; }
+                if (entry.Time < start) continue;
+                profEntries.Add(entry);
+                profSessions.Add(profile + "\n" + row[0]);
+                profRequests += row.Length > 14 && long.TryParse(row[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out var calls) && calls > 0 ? calls : 0;
             }
+            if (cache is not null && stamp is { } st)
+                cache.Set(ProviderId.Hermes, slot, (st, start), new CachedProfile(profEntries, profSessions, profRequests, nextFuture));
+            entries.AddRange(profEntries);
+            sessions.UnionWith(profSessions);
+            requests += profRequests;
         }
-        snapshot.Entries = entries.OrderBy(e => e.Time).ToList();
+        entries.Sort((a, b) => a.Time.CompareTo(b.Time));
+        snapshot.Entries = entries;
         snapshot.UsageComplete = unread == 0;
         if (unread == databases.Count) { snapshot.UsageNote = Loc.T("Hermes 记录暂时无法读取。", "The Hermes records cannot be read right now."); return; }
         snapshot.UsageNote = Loc.T($"本机 Hermes {start.LocalDateTime:yyyy-MM-dd} 起 · {sessions.Count} 个会话 · {requests} 次模型请求",

@@ -33,16 +33,18 @@ internal sealed class PromptTimer
     {
         Stop();
         int generation = _generation; IsEnabled = true;
+        // Cached once per Start() so every timer tick dispatches without allocating a new Action closure.
+        Action deliver = () =>
+        {
+            Volatile.Write(ref _pending, 0);
+            // A later Start or Stop supersedes this tick even if it was already posted.
+            if (generation == _generation && IsEnabled) _tick();
+        };
         _timer = new Timer(_ =>
         {
             // At most one tick waits on the dispatcher; a busy UI thread gets one catch-up tick, not a backlog.
             if (Interlocked.Exchange(ref _pending, 1) == 1) return;
-            _dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
-            {
-                _pending = 0;
-                // A later Start or Stop supersedes this tick even if it was already posted.
-                if (generation == _generation && IsEnabled) _tick();
-            });
+            _dispatcher.BeginInvoke(DispatcherPriority.Normal, deliver);
         }, null, Period, Period);
     }
 

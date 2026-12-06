@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Specialized;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -107,7 +108,6 @@ internal sealed class ShelfService : IDisposable
         var data = TextData(text);
         if (html.Length > 0) data.SetData(DataFormats.Html, html);
         if (!Put(Synced(data))) throw new ExternalException("The clipboard is busy.");
-        _watch?.IgnoreCurrent();
         if (_settings().ClipboardRecord) Copied(new ClipCopy(text, html, "", null, 0, 0, source));
     }
 
@@ -136,25 +136,36 @@ internal sealed class ShelfService : IDisposable
     internal static (BrimDeck.Core.ClipboardSync.LanPng Png, BitmapSource Image) DecodeRemotePicture(byte[] encoded)
     {
         const int maxBytes = 32 * 1024 * 1024;
+        using var input = new MemoryStream(encoded, writable: false);
+        // The size is read from the header before any pixel is decoded.
+        var header = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.None).Frames[0];
+        if (header.PixelWidth is <= 0 or > BrimDeck.Core.ClipboardSync.LanPng.MaxSide || header.PixelHeight is <= 0 or > BrimDeck.Core.ClipboardSync.LanPng.MaxSide ||
+            (long)header.PixelWidth * header.PixelHeight > BrimDeck.Core.ClipboardSync.LanPng.MaxPixels)
+            throw new InvalidDataException("The picture is too large.");
+        ushort orientation = 1;
+        try { if ((header.Metadata as BitmapMetadata)?.GetQuery("/app1/ifd/{ushort=274}") is ushort value) orientation = value; }
+        catch (Exception error) when (error is NotSupportedException or InvalidOperationException or ArgumentException) { }
+        double angle = orientation switch { 3 => 180, 6 => 90, 8 => 270, _ => 0 };
+        input.Position = 0;
+        var loaded = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
         BitmapSource picture;
-        using (var input = new MemoryStream(encoded, writable: false))
+        if (angle == 0)
         {
-            // The size is read from the header before any pixel is decoded.
-            var frame = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.None).Frames[0];
-            if (frame.PixelWidth is <= 0 or > BrimDeck.Core.ClipboardSync.LanPng.MaxSide || frame.PixelHeight is <= 0 or > BrimDeck.Core.ClipboardSync.LanPng.MaxSide ||
-                (long)frame.PixelWidth * frame.PixelHeight > BrimDeck.Core.ClipboardSync.LanPng.MaxPixels)
-                throw new InvalidDataException("The picture is too large.");
-            ushort orientation = 1;
-            try { if ((frame.Metadata as BitmapMetadata)?.GetQuery("/app1/ifd/{ushort=274}") is ushort value) orientation = value; }
-            catch (Exception error) when (error is NotSupportedException or InvalidOperationException or ArgumentException) { }
-            double angle = orientation switch { 3 => 180, 6 => 90, 8 => 270, _ => 0 };
-            picture = angle == 0 ? frame : new TransformedBitmap(frame, new System.Windows.Media.RotateTransform(angle));
-            var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(picture));
-            using var output = new MemoryStream(); encoder.Save(output);
-            if (output.Length > maxBytes) throw new InvalidDataException("The picture is too large.");
-            var png = new BrimDeck.Core.ClipboardSync.LanPng(output.ToArray(), picture.PixelWidth, picture.PixelHeight);
-            return (png, DecodeRemoteImage(png));
+            loaded.Freeze();
+            picture = loaded;
         }
+        else
+        {
+            var rotated = new TransformedBitmap(loaded, new System.Windows.Media.RotateTransform(angle));
+            var cached = new CachedBitmap(rotated, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            cached.Freeze();
+            picture = cached;
+        }
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(picture));
+        using var output = new MemoryStream(); encoder.Save(output);
+        if (output.Length > maxBytes) throw new InvalidDataException("The picture is too large.");
+        var png = new BrimDeck.Core.ClipboardSync.LanPng(output.ToArray(), picture.PixelWidth, picture.PixelHeight);
+        return (png, picture);
     }
 
     // A copied picture for an input method's service: the PNG itself, or a JPEG when the PNG is larger than the service takes;
@@ -190,12 +201,27 @@ internal sealed class ShelfService : IDisposable
 
     public void Remove(IEnumerable<ClipEntry> entries, bool raise = true)
     {
-        foreach (var entry in entries.ToList())
+        var ids = new HashSet<Guid>();
+        var filesToDelete = new List<string>();
+        foreach (var entry in entries)
         {
-            Data.Clips.Remove(entry);
-            if (entry.Kind == ClipKind.Image) { DeletePicture(entry.Id); _thumbs.Remove(entry.Id); }
-            else DropRich(entry.Id);
+            if (!ids.Add(entry.Id)) continue;
+            if (entry.Kind == ClipKind.Image)
+            {
+                _pendingPictures.TryRemove(entry.Id, out _);
+                _thumbs.Remove(entry.Id);
+                filesToDelete.Add(PicturePath(entry.Id));
+            }
+            else
+            {
+                _pendingRich.TryRemove((entry.Id, "html"), out _);
+                _pendingRich.TryRemove((entry.Id, "rtf"), out _);
+                filesToDelete.Add(RichPath(entry.Id, "html"));
+                filesToDelete.Add(RichPath(entry.Id, "rtf"));
+            }
         }
+        if (ids.Count > 0) Data.Clips.RemoveAll(clip => ids.Contains(clip.Id));
+        if (filesToDelete.Count > 0) QueueFileIo(() => DeleteFiles(filesToDelete));
         if (raise) Changed?.Invoke();
         QueueSave();
     }
@@ -208,39 +234,61 @@ internal sealed class ShelfService : IDisposable
     }
     public void RemoveFiles(IEnumerable<TransferFile> files)
     {
-        foreach (var file in files.ToList()) Data.Files.Remove(file);
+        var ids = files.Select(file => file.Id).ToHashSet();
+        if (ids.Count > 0) Data.Files.RemoveAll(file => ids.Contains(file.Id));
         Edited();
     }
 
     // ---- Pictures ----
-    // The thumbnails read so far, each with the width it was decoded at: a wider one is read when a wider one is asked for.
-    private readonly Dictionary<Guid, (BitmapSource? Image, int Width)> _thumbs = [];
+    // The thumbnails read so far, each with the width it was decoded at and an LRU tick: a wider one is read when a wider one is asked for.
+    private readonly Dictionary<Guid, (BitmapSource? Image, int Width, long Tick)> _thumbs = [];
     private readonly Dictionary<Guid, (int Width, List<Action<BitmapSource?>> Waiting)> _decoding = [];
+    private readonly ConcurrentDictionary<Guid, byte[]> _pendingPictures = new();
+    private readonly ConcurrentDictionary<(Guid Id, string Format), string> _pendingRich = new();
+    private readonly object _fileIoGate = new();
+    private Task _fileIo = Task.CompletedTask;
+    private long _thumbClock;
+    private int _thumbGen;
     private static int _reading;
     // Thumbnails being decoded; for the pictures of the README, which wait for them.
     public static int Reading => Volatile.Read(ref _reading);
     private string PicturePath(Guid id) => Path.Combine(_pictures, id.ToString("N") + ".dat");
+    private void QueueFileIo(Action work)
+    {
+        lock (_fileIoGate)
+        {
+            _fileIo = _fileIo.ContinueWith(_ => work(), TaskScheduler.Default);
+        }
+    }
+    private static void DeleteFiles(List<string> paths)
+    {
+        foreach (var path in paths)
+            try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
     private bool WritePicture(Guid id, byte[] png)
     {
         if (_unreadable) return false;
-        try
+        _pendingPictures[id] = png;
+        QueueFileIo(() =>
         {
-            Directory.CreateDirectory(_pictures);
-            File.WriteAllBytes(PicturePath(id), png);
-            return true;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
-    }
-    private void DeletePicture(Guid id)
-    {
-        try { File.Delete(PicturePath(id)); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            try
+            {
+                Directory.CreateDirectory(_pictures);
+                File.WriteAllBytes(PicturePath(id), png);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            finally { _pendingPictures.TryRemove(new KeyValuePair<Guid, byte[]>(id, png)); }
+        });
+        return true;
     }
     public byte[]? PictureBytes(Guid id)
     {
+        if (_pendingPictures.TryGetValue(id, out var pending)) return pending;
         try
         {
-            if (!File.Exists(PicturePath(id))) return null;
-            var bytes = File.ReadAllBytes(PicturePath(id));
+            var path = PicturePath(id);
+            if (!File.Exists(path)) return null;
+            var bytes = File.ReadAllBytes(path);
             // A PNG starts with its signature; a picture saved encrypted by an earlier version does not.
             return bytes.AsSpan().StartsWith(PngSignature) ? bytes : ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser);
         }
@@ -250,15 +298,44 @@ internal sealed class ShelfService : IDisposable
     // The picture decoded at most this many pixels wide; the row's thumbnails are kept, the details' full picture is not.
     public BitmapSource? Picture(Guid id, int decodeWidth = 0)
     {
-        if (decodeWidth > 0 && _thumbs.TryGetValue(id, out var known) && known.Width >= decodeWidth) return known.Image;
+        if (decodeWidth > 0 && _thumbs.TryGetValue(id, out var known) && known.Width >= decodeWidth)
+        {
+            _thumbs[id] = (known.Image, known.Width, ++_thumbClock);
+            return known.Image;
+        }
         var image = Decode(id, decodeWidth);
         if (decodeWidth > 0) Keep(id, image, decodeWidth);
         return image;
     }
+    public BitmapSource? CachedThumb(Guid id)
+    {
+        if (!_thumbs.TryGetValue(id, out var known)) return null;
+        _thumbs[id] = (known.Image, known.Width, ++_thumbClock);
+        return known.Image;
+    }
+
+    // Only one full-size detail needs decoding at a time. A quick step through
+    // the entries cancels queued reads before they allocate another full image.
+    private readonly SemaphoreSlim _detailReader = new(1, 1);
+    public async Task<BitmapSource?> ReadDetailPicture(Guid id, CancellationToken cancel)
+    {
+        await _detailReader.WaitAsync(cancel).ConfigureAwait(false);
+        Interlocked.Increment(ref _reading);
+        try { return await Task.Run(() => Decode(id, 0), cancel).ConfigureAwait(false); }
+        finally { Interlocked.Decrement(ref _reading); _detailReader.Release(); }
+    }
     private void Keep(Guid id, BitmapSource? image, int width)
     {
-        if (_thumbs.Count > 300) _thumbs.Clear();
-        _thumbs[id] = (image, width);
+        _thumbs[id] = (image, width, ++_thumbClock);
+        if (_thumbs.Count > 300) TrimCache(240);
+    }
+    internal void TrimCache(int maxThumbs)
+    {
+        int limit = Math.Max(0, maxThumbs);
+        if (_thumbs.Count <= limit) return;
+        if (limit == 0) { _thumbs.Clear(); return; }
+        var victims = _thumbs.OrderBy(p => p.Value.Tick).Take(_thumbs.Count - limit).Select(p => p.Key).ToList();
+        foreach (var key in victims) _thumbs.Remove(key);
     }
     // An entry's thumbnail for a list. A picture the size of a screenshot takes some 60 ms to decode (measured: 2560 x 1440,
     // whatever the width asked), which held up the list each time such an entry scrolled into view. So it is decoded on a pool
@@ -266,19 +343,24 @@ internal sealed class ShelfService : IDisposable
     // nothing, and `arrived` is called on this thread with the new one when it is there (null when the picture cannot be read).
     public BitmapSource? Thumb(Guid id, int width, Action<BitmapSource?> arrived)
     {
-        _thumbs.TryGetValue(id, out var known);
-        if (known.Width >= width) return known.Image;
+        if (_thumbs.TryGetValue(id, out var known))
+        {
+            _thumbs[id] = (known.Image, known.Width, ++_thumbClock);
+            if (known.Width >= width) return known.Image;
+        }
         if (_decoding.TryGetValue(id, out var under) && under.Width >= width) { under.Waiting.Add(arrived); return known.Image; }
         var waiting = new List<Action<BitmapSource?>> { arrived };
         _decoding[id] = (width, waiting);
         var dispatcher = Dispatcher.CurrentDispatcher;
+        int gen = Volatile.Read(ref _thumbGen);
         Interlocked.Increment(ref _reading);
         Task.Run(() =>
         {
-            var image = Decode(id, width);
+            var image = gen == Volatile.Read(ref _thumbGen) ? Decode(id, width) : null;
             dispatcher.BeginInvoke(() =>
             {
                 Interlocked.Decrement(ref _reading);
+                if (gen != Volatile.Read(ref _thumbGen)) return;
                 if (_decoding.TryGetValue(id, out var now) && now.Waiting == waiting) _decoding.Remove(id);
                 Keep(id, image, width);
                 foreach (var each in waiting) each(image);
@@ -288,19 +370,40 @@ internal sealed class ShelfService : IDisposable
     }
     private BitmapSource? Decode(Guid id, int decodeWidth)
     {
-        BitmapSource? image = null;
-        if (PictureBytes(id) is { } bytes)
+        try
         {
-            try
+            if (_pendingPictures.TryGetValue(id, out var pending))
             {
-                var bitmap = new BitmapImage();
-                bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = new MemoryStream(bytes);
-                if (decodeWidth > 0) bitmap.DecodePixelWidth = decodeWidth;
-                bitmap.EndInit(); bitmap.Freeze(); image = bitmap;
+                using var mem = new MemoryStream(pending, writable: false);
+                return DecodeStream(mem, decodeWidth);
             }
-            catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidOperationException or FileFormatException) { }
+            string path = PicturePath(id);
+            if (!File.Exists(path)) return null;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> header = stackalloc byte[8];
+            int read = stream.Read(header);
+            stream.Position = 0;
+            if (read == 8 && header.SequenceEqual(PngSignature))
+                return DecodeStream(stream, decodeWidth);
+            var raw = new byte[stream.Length];
+            stream.ReadExactly(raw);
+            var plain = ProtectedData.Unprotect(raw, null, DataProtectionScope.CurrentUser);
+            using var decoded = new MemoryStream(plain, writable: false);
+            return DecodeStream(decoded, decodeWidth);
         }
-        return image;
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or NotSupportedException or ArgumentException or InvalidOperationException or FileFormatException)
+        { return null; }
+    }
+    private static BitmapSource DecodeStream(Stream stream, int decodeWidth)
+    {
+        var bitmap = new BitmapImage();
+        bitmap.BeginInit();
+        bitmap.CacheOption = BitmapCacheOption.OnLoad;
+        bitmap.StreamSource = stream;
+        if (decodeWidth > 0) bitmap.DecodePixelWidth = decodeWidth;
+        bitmap.EndInit();
+        bitmap.Freeze();
+        return bitmap;
     }
 
     // ---- Rich forms ----
@@ -309,31 +412,54 @@ internal sealed class ShelfService : IDisposable
     private void WriteRich(Guid id, string html, string rtf)
     {
         if (_unreadable) return;
-        try
+        _pendingRich[(id, "html")] = html;
+        _pendingRich[(id, "rtf")] = rtf;
+        QueueFileIo(() =>
         {
-            Directory.CreateDirectory(_pictures);
-            foreach (var (format, text) in new[] { ("html", html), ("rtf", rtf) })
-                if (text.Length > 0) File.WriteAllText(RichPath(id, format), text);
-                else File.Delete(RichPath(id, format));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            try
+            {
+                Directory.CreateDirectory(_pictures);
+                WriteOrDeleteRich(id, "html", html);
+                WriteOrDeleteRich(id, "rtf", rtf);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            finally
+            {
+                _pendingRich.TryRemove(new KeyValuePair<(Guid, string), string>((id, "html"), html));
+                _pendingRich.TryRemove(new KeyValuePair<(Guid, string), string>((id, "rtf"), rtf));
+            }
+        });
+    }
+    private void WriteOrDeleteRich(Guid id, string format, string text)
+    {
+        if (text.Length > 0) File.WriteAllText(RichPath(id, format), text);
+        else File.Delete(RichPath(id, format));
     }
     private string ReadRich(Guid id, string format)
     {
+        if (_pendingRich.TryGetValue((id, format), out var pending)) return pending;
         try { return File.Exists(RichPath(id, format)) ? File.ReadAllText(RichPath(id, format)) : ""; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return ""; }
     }
     // The text was changed by hand: what is pasted is the text alone.
     public void DropRich(Guid id)
     {
-        foreach (var format in new[] { "html", "rtf" })
-            try { File.Delete(RichPath(id, format)); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        _pendingRich[(id, "html")] = "";
+        _pendingRich[(id, "rtf")] = "";
+        QueueFileIo(() =>
+        {
+            DeleteFiles([RichPath(id, "html"), RichPath(id, "rtf")]);
+            _pendingRich.TryRemove(new KeyValuePair<(Guid, string), string>((id, "html"), ""));
+            _pendingRich.TryRemove(new KeyValuePair<(Guid, string), string>((id, "rtf"), ""));
+        });
     }
 
     // The page is switched off: the thumbnails and the files' icons it showed are let go (App.ReleaseUnused); the entries stay, as
     // they are what is saved. False when there was nothing to let go.
     public bool Rest()
     {
+        Interlocked.Increment(ref _thumbGen);
+        _decoding.Clear();
         bool held = _thumbs.Count > 0 | ShelfFiles.Rest();
         _thumbs.Clear();
         return held;
@@ -385,7 +511,12 @@ internal sealed class ShelfService : IDisposable
         if (_unreadable) return;
         var bytes = Data.Serialize();
         _writing = _writing.ContinueWith(_ => Write(bytes), TaskScheduler.Default);
-        if (wait) _writing.Wait();
+        if (wait)
+        {
+            Task fileIo;
+            lock (_fileIoGate) fileIo = _fileIo;
+            Task.WaitAll(fileIo, _writing);
+        }
     }
     private void Write(byte[] bytes)
     {
@@ -472,11 +603,14 @@ internal sealed class ShelfService : IDisposable
         BitConverter.TryWriteBytes(dib.AsSpan(12), (short)1);
         BitConverter.TryWriteBytes(dib.AsSpan(14), (short)32);
         BitConverter.TryWriteBytes(dib.AsSpan(20), stride * height);
-        var row = new byte[stride];
-        for (int y = 0; y < height; y++)
+        source.CopyPixels(new Int32Rect(0, 0, width, height), dib, stride, 40);
+        var temp = new byte[stride];
+        for (int top = 0, bottom = height - 1; top < bottom; top++, bottom--)
         {
-            source.CopyPixels(new Int32Rect(0, y, width, 1), row, stride, 0);
-            row.CopyTo(dib, 40 + (height - 1 - y) * stride);
+            int topOff = 40 + top * stride, bottomOff = 40 + bottom * stride;
+            Buffer.BlockCopy(dib, topOff, temp, 0, stride);
+            Buffer.BlockCopy(dib, bottomOff, dib, topOff, stride);
+            Buffer.BlockCopy(temp, 0, dib, bottomOff, stride);
         }
         return dib;
     }
@@ -525,7 +659,7 @@ internal sealed class ShelfService : IDisposable
         if (!PasteInput.IsOther(target)) target = WindowsHost.LastForeground;
         if (!PasteInput.IsOther(target)) { done(PasteResult.Copied); return; }
         bool helped = PasteInput.HasMoreRights(target);
-        void Tried(bool sent) => done(PasteInput.HasMoreRights(target) ? PasteResult.Elevated : sent ? PasteResult.Pasted : PasteResult.Copied);
+        void Tried(bool sent) => done(helped ? PasteResult.Elevated : sent ? PasteResult.Pasted : PasteResult.Copied);
         long started = Environment.TickCount64;
         bool asked = false;
         var wait = new DispatcherTimer(DispatcherPriority.Input, _dispatcher) { Interval = TimeSpan.FromMilliseconds(20) };

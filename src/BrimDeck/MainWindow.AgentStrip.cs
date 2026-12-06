@@ -11,7 +11,7 @@ using BrimDeck.Core.Agents;
 namespace BrimDeck;
 
 // The collapsed row's coding agents (CompactPart.Agents): a round icon per session that works, waits for the user or finished a
-// short while ago, each tool's own program icon, stacked as the notices' applications are (AgentStacks: at most three, the
+// short while ago, each tool's own program icon, stacked as the notices' applications are (AgentStacks: at most five, the
 // session that most needs the user at the right, on top). That front icon carries its session's state (CompactStacks.State),
 // and the words after the stack say what the sessions are doing: what one waits for, how many wait, the time one has worked,
 // how many work. Nothing shows without such a session. Pointed at, the panel opens on the notices page, where approvals and
@@ -22,7 +22,7 @@ public partial class MainWindow
     private string _agentStripShown = "";
     private bool _agentsSubscribed;
     // The running time the row shows (AgentLabel.Elapsed), counted from when, and the widest form its width was kept for.
-    private TextBlock? _agentElapsed;
+    private CompactWords? _agentElapsed;
     private DateTimeOffset _agentSince;
     private string _agentElapsedPattern = "";
     private DispatcherTimer? _agentClock;
@@ -51,7 +51,7 @@ public partial class MainWindow
     // is built; closing it builds the row (RefreshCompactCounts).
     private void AgentStripChanged()
     {
-        if (_expanded) return;
+        if (_expanded || _islandCovered) return;
         if (AgentStripKey(AgentStripContent()) != _agentStripShown) RenderCompact();
     }
 
@@ -70,14 +70,15 @@ public partial class MainWindow
     // sessions are doing. single: only the front icon (CompactAttention's last step).
     private FrameworkElement? AgentStrip(double scale, bool words = true, bool single = false)
     {
+        _agentStripIcons.Clear();
         var sessions = AgentStripContent();
         _agentStripShown = AgentStripKey(sessions); _compactAgents = null; _agentElapsed = null;
         if (AgentStacks.Of(sessions) is not { } stack) { StopAgentClock(); return null; }
         double s = CompactMusicLayout.SafeScale(scale), dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // Every session's icon shows its own state: three working sessions turn three rings.
         IReadOnlyList<AgentSession> shown = single ? [stack.Front] : stack.Shown;
-        var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates), CompactStacks.RingPad(s)))], s);
-        TextBlock? text = null;
+        var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates), CompactStacks.RingPad(s)))], s, Look.Translucent);
+        CompactWords? text = null;
         string? reserve = null;
         bool waits = stack.Label is AgentLabel.Approval or AgentLabel.Question or AgentLabel.Waiting;
         if (words)
@@ -92,7 +93,6 @@ public partial class MainWindow
                 _ => Loc.T("已完成", "Done")
             };
             text = CompactStacks.Words(said, s, waits ? Look.Hex("caution") : Look.Secondary);
-            Typography.SetNumeralAlignment(text, FontNumeralAlignment.Tabular);
             if (stack.Label == AgentLabel.Elapsed)
             {
                 _agentElapsed = text; _agentSince = stack.Front.Since;
@@ -110,6 +110,7 @@ public partial class MainWindow
     // The running time counts once a second; when it needs another digit, the row is built again for the wider time.
     private void StartAgentClock()
     {
+        if (_expanded || !SurfaceOnScreen) return;
         if (_agentClock is null)
         {
             _agentClock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
@@ -130,7 +131,7 @@ public partial class MainWindow
     // the time shown is the one from before. It shows the time now and counts on; a time that needs another digit builds the row.
     private void ResumeAgentClock()
     {
-        if (_agentElapsed is not { } shown || _expanded) return;
+        if (_agentElapsed is not { } shown || _expanded || !SurfaceOnScreen) { StopAgentClock(); return; }
         var time = DateTimeOffset.UtcNow - _agentSince;
         if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RenderCompact(); return; }
         shown.Text = AgentStacks.Elapsed(time);
@@ -144,7 +145,7 @@ public partial class MainWindow
         var color = PanelTheme.Readable(AgentColor(session.Harness));
         if (_app.Notices?.Icons is not { } icons || AgentIcons.Ref(session.Harness) is not { } iconRef) return CompactStacks.Icon(null, size, s, Look, session.Name, color);
         // Still being read: the letter for now, the icon once it arrives (NoticeStripIconLoaded).
-        _noticeStripIcons.Add(iconRef);
+        _agentStripIcons.Add(iconRef);
         return CompactStacks.Icon(icons.Get(iconRef, out _), size, s, Look, session.Name, color);
     }
 

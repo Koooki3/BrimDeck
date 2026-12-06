@@ -57,6 +57,14 @@ jobs:
         run: |
           dotnet run --project tests/BrimDeck.WindowsTests -c Release --no-build -- --hosted
           if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed.' }
+      # Every part of the collapsed row drawn at 100 to 300 % and each bar size, in Chinese and in English: each piece of text and
+      # each icon must stand on the row's midline (tests/BrimDeck.IslandChecks/CompactLineChecks.cs).
+      # The solution builds this project as x64 (bin/x64/Release), so the run names the platform to find what was built.
+      - name: Collapsed row line
+        timeout-minutes: 10
+        run: |
+          dotnet run --project tests/BrimDeck.IslandChecks -c Release -p:Platform=x64 --no-build -- line
+          if ($LASTEXITCODE -ne 0) { throw 'The collapsed row line check failed.' }
       # Started by hand from the Actions tab: every Windows check, to see which of the left-out ones this runner can answer.
       # It never fails the run; the log is the result.
       - name: Windows tests (everything, for information)

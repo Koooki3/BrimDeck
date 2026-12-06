@@ -42,7 +42,7 @@ public sealed record UsageMetric(MetricKind Kind, string Label)
         MetricKind.Spend when Total is > 0 && Amount is { } spent => (double)(spent / Total.Value * 100),
         _ => null
     };
-    public string ValueText => Kind == MetricKind.Text ? Value : Kind is MetricKind.Balance or MetricKind.Spend ? (AtLeast ? "≥" : "") + (Currency.Length == 0 && Unit.Length > 0 ? Number(Amount!.Value) : Money(Amount!.Value, Currency)) : UsedPercent is { } p ? $"{p:0.#}%" : "—";
+    public string ValueText => Kind == MetricKind.Text ? Value : Kind is MetricKind.Balance or MetricKind.Spend ? Amount is not { } amount ? "—" : (AtLeast ? "≥" : "") + (Currency.Length == 0 && Unit.Length > 0 ? Number(amount) : Money(amount, Currency)) : UsedPercent is { } p ? $"{p:0.#}%" : "—";
     public string ValueSuffix => Kind switch { MetricKind.Text => Value.Length > 0 ? Suffix : "", MetricKind.Balance => Loc.T("可用", "left"), _ => Loc.T("已用", "used") };
     // What a count quota has left of its grant, never below zero.
     public decimal CountLeft => Math.Max(0, (Total ?? 0) - (Used ?? 0));

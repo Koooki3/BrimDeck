@@ -29,7 +29,7 @@ public sealed record VerificationCodeHit(string Code, bool InTitle, int Start, i
 // is no HTML to find emphasised text in), and a title that is only a number is a forwarded SMS's sender, not a code; a number
 // bound to its keyword ("验证码：4821", "627391 是你的验证码", "123456 is your Facebook code") or after "use", "enter", "输入"
 // counts most; what follows a number counts only up to the end of its clause; a promotion just before it rules it out; every
-// pattern runs in the engine that cannot backtrack, over a text cut to what a notice may hold. Further rules follow what other
+// pattern runs with a time limit over a text cut to what a notice may hold. Further rules follow what other
 // recognisers were found to do (ideas only, no code taken): binding a code to its keyword before weighing distance (2FHey,
 // cloudflare_temp_email), "code" phrases that name something else (a post code, a voucher, an error), labels just before a
 // number (account, card, room, a number to call), a year, a decimal or part of a longer number never being a code, the
@@ -43,7 +43,10 @@ public static class VerificationCode
     // is bounded whatever arrives.
     public const int MaxTitle = 512, MaxBody = 4000;
 
-    private const RegexOptions Options = RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    // Standard engine with a strict match timeout: every pattern is bounded and runs on text capped to MaxTitle/MaxBody.
+    // RegexOptions.NonBacktracking builds ~16-18 MB of Unicode Symbolic BDD tables in LOH permanently for these multi-script patterns.
+    private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(200);
 
     private static readonly Regex Strong = new(
         @"[验驗][证證][码碼]|校[验驗][码碼]|[确確][认認][码碼]|[动動][态態](?:密)?[码碼]|安全[码碼]|登[录錄入][码碼]|激活[码碼]|随机码|隨機碼|" +
@@ -52,44 +55,44 @@ public static class VerificationCode
         @"verification\s+code|security\s+code|auth(?:entication)?\s+code|(?:confirmation|log[-\s]?in|sign[-\s]?in|access|2fa|mfa)\s+code|" +
         @"passcode|\bcodes?\b|認証コード|確認コード|ワンタイムパス(?:コード|ワード)|パスコード|パスワード|인증\s*(?:번호|코드)|" +
         // German, Spanish, Portuguese, Italian, Russian and Turkish, as services write them.
-        @"(?:bestätigungs|sicherheits|verifizierungs|aktivierungs|anmelde|einmal)code|einmalkennwort|c[oó]digo|codice|код|пароль|doğrulama\s+kodu", Options);
+        @"(?:bestätigungs|sicherheits|verifizierungs|aktivierungs|anmelde|einmal)code|einmalkennwort|c[oó]digo|codice|код|пароль|doğrulama\s+kodu", Options, MatchTimeout);
 
     // "code" that names something else: a promotion, a parcel, a post code, an error. Replaced by filler before anything is read,
     // so that it neither counts as a keyword nor sits next to a number as one.
     private static readonly Regex NotCode = new(
         @"\b(?:purchase|promo(?:tion(?:al)?)?|coupon|discount|voucher|gift|invite|invitation|referral|reference|ref|zip|postal|post|area|country|" +
         @"error|status|tracking|order|booking(?:\s+confirmation)?|reservation|product|source|qr|bar|redemption|redeem|tax|swift|bank)\s*codes?\b|" +
-        @"邀请码|邀請碼|优惠码|優惠碼|兑换码|兌換碼|推荐码|推薦碼|取件码|取件碼|取餐码|取餐碼|提货码|提貨碼|券码|券碼|源代码|源代碼|错误码|錯誤碼|邮政编码|郵政編碼", Options);
+        @"邀请码|邀請碼|优惠码|優惠碼|兑换码|兌換碼|推荐码|推薦碼|取件码|取件碼|取餐码|取餐碼|提货码|提貨碼|券码|券碼|源代码|源代碼|错误码|錯誤碼|邮政编码|郵政編碼", Options, MatchTimeout);
 
     // The origin-bound form that the last line of an SMS can take, "@example.com #123456" (WICG sms-one-time-codes, used by Safari
     // and Chrome): the code is plain.
-    private static readonly Regex OriginBound = new(@"(?:^|\s)@[a-z0-9-]+(?:\.[a-z0-9-]+)+ #([a-z0-9]{3,12})", Options);
+    private static readonly Regex OriginBound = new(@"(?:^|\s)@[a-z0-9-]+(?:\.[a-z0-9-]+)+ #([a-z0-9]{3,12})", Options, MatchTimeout);
 
     // What may stand between a keyword and the code after it for the two to be read as one ("验证码：", "验证码为 [", "code is",
     // "验证码（5分钟内有效）："), and between a code and a keyword after it ("627391 是你的验证码", "123456 is your Facebook code",
     // "608374（登录验证码"): no digits, no end of a sentence.
     private static readonly Regex BoundBefore = new(
-        @"^\s*(?:[（(][^()（）\n]{0,12}[)）])?\s*(?:(?:for\s+[^\s,，。]{1,40}(?:\s+[^\s,，。]{1,20}){0,2}\s+)?(?:is|was|ist|lautet|es|est|è|é)\b|=|是|为|為|如下|は)?\s*[:：]?\s*[""'“‘「『\[【(（<]?\s*$", Options);
+        @"^\s*(?:[（(][^()（）\n]{0,12}[)）])?\s*(?:(?:for\s+[^\s,，。]{1,40}(?:\s+[^\s,，。]{1,20}){0,2}\s+)?(?:is|was|ist|lautet|es|est|è|é)\b|=|是|为|為|如下|は)?\s*[:：]?\s*[""'“‘「『\[【(（<]?\s*$", Options, MatchTimeout);
     private static readonly Regex BoundAfter = new(
-        @"^[""'”’」』\]】)）>]?\s*(?:(?:[（(—–-]|(?:is|ist|est|es|è)\b|是|为|為|即)[^,，。.;；!！?？\n]{0,24}|[一-鿿]{1,6})?$", Options);
+        @"^[""'”’」』\]】)）>]?\s*(?:(?:[（(—–-]|(?:is|ist|est|es|è)\b|是|为|為|即)[^,，。.;；!！?？\n]{0,24}|[一-鿿]{1,6})?$", Options, MatchTimeout);
     // A number of its own between a code and the keyword after it ("482913 is your order 1234 code") breaks the bond; digits inside
     // a name ("98point6") do not.
-    private static readonly Regex LoneNumber = new(@"(?:^|[^a-z0-9])[0-9]+(?:[^a-z0-9]|$)", Options);
+    private static readonly Regex LoneNumber = new(@"(?:^|[^a-z0-9])[0-9]+(?:[^a-z0-9]|$)", Options, MatchTimeout);
 
     // "Use 482913 to verify", "enter 739204", "输入 4821".
-    private static readonly Regex VerbBefore = new(@"(?:\buse|\benter|\btype|\binput|输入|填写|填入)\s*[:：]?\s*[""'“‘「]?\s*$", Options);
+    private static readonly Regex VerbBefore = new(@"(?:\buse|\benter|\btype|\binput|输入|填写|填入)\s*[:：]?\s*[""'“‘「]?\s*$", Options, MatchTimeout);
 
     // A title that is only a number is the sender of a forwarded SMS ("95588", "+86 106 9001 2345"), never the code.
-    private static readonly Regex SenderTitle = new(@"^[\s+()（）-]*[0-9][0-9\s+()（）-]*$", Options);
+    private static readonly Regex SenderTitle = new(@"^[\s+()（）-]*[0-9][0-9\s+()（）-]*$", Options, MatchTimeout);
 
     private static readonly Regex Weak = new(
         @"登[录錄入陆陸]|[验驗][证證]|校[验驗]|身份|[确確][认認]|安全|" +
-        @"sign[-\s]?in|log[-\s]?in|verify|verification|confirm|authenticate|authori[sz]e|approve|password|passwort|captcha", Options);
+        @"sign[-\s]?in|log[-\s]?in|verify|verification|confirm|authenticate|authori[sz]e|approve|password|passwort|captcha", Options, MatchTimeout);
 
     // A letter prefix, groups of 3-4 digits with a separator, three pairs ("12 34 56"), single digits apart ("8 4 9 2 0 1"), 4-8
     // digits, 4-8 letters and digits.
     private static readonly Regex Candidate = new(
-        @"(?:[A-Za-z]{1,3}-)?(?:[0-9]{3,4}[- ][0-9]{3,4}|[0-9]{4}-[0-9]{4}|[0-9]{2}[- ][0-9]{2}[- ][0-9]{2}|[0-9](?: [0-9]){3,7}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4}|[0-9]{4,8}|[A-Za-z0-9]{4,8})", Options);
+        @"(?:[A-Za-z]{1,3}-)?(?:[0-9]{3,4}[- ][0-9]{3,4}|[0-9]{4}-[0-9]{4}|[0-9]{2}[- ][0-9]{2}[- ][0-9]{2}|[0-9](?: [0-9]){3,7}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4}|[0-9]{4,8}|[A-Za-z0-9]{4,8})", Options, MatchTimeout);
 
     // Labels of numbers that are not codes, looked for just before one (OrderWords as well).
     private static readonly string[] LabelWords =
@@ -98,7 +101,7 @@ public static class VerificationCode
         "账号", "帐号", "賬號", "帳號", "账户号", "卡号", "卡號", "工号", "工號", "学号", "學號", "会员", "會員", "房间", "房間", "群号", "群號", "致电", "致電", "拨打", "撥打", "热线", "熱線", "客服"
     ];
 
-    private static readonly Regex Clock = new(@"[0-9]{1,2}:[0-9]{2}", Options);
+    private static readonly Regex Clock = new(@"[0-9]{1,2}:[0-9]{2}", Options, MatchTimeout);
 
     private static readonly string[] OrderWords =
     [
@@ -129,7 +132,14 @@ public static class VerificationCode
 
     // The first (best) code in a notice's title and body, or null. Deterministic; the work grows with the text's length, which is
     // cut to MaxTitle and MaxBody first.
+    // A pattern that runs past MatchTimeout leaves the number alone, as a doubtful one is.
     public static VerificationCodeHit? Find(string? title, string? body)
+    {
+        try { return Search(title, body); }
+        catch (RegexMatchTimeoutException) { return null; }
+    }
+
+    private static VerificationCodeHit? Search(string? title, string? body)
     {
         title ??= ""; body ??= "";
         if (title.Length > MaxTitle) title = title[..MaxTitle];
@@ -389,13 +399,13 @@ public static class VerificationCode
     // A message asking the reader to verify something, not one saying that something was done.
     private static readonly Regex Ask = new(
         @"please\s+(?:verify|confirm|enter|use)|(?:verify|confirm)\s+(?:your|the|this)|to\s+(?:verify|confirm|sign\s+in|log\s+in|continue)|" +
-        @"请(?:验证|驗證|确认|確認|输入|輸入|填写|使用)|[验驗][证證](?:您|你)的|[确確][认認](?:您|你)的", Options);
+        @"请(?:验证|驗證|确认|確認|输入|輸入|填写|使用)|[验驗][证證](?:您|你)的|[确確][认認](?:您|你)的", Options, MatchTimeout);
 
-    private static readonly Regex CloseLabel =new(@"^\s*(?:is|是|为|為|:|：|#|=|no\.?)?\s*[:：#]?\s*$", Options);
+    private static readonly Regex CloseLabel = new(@"^\s*(?:is|是|为|為|:|：|#|=|no\.?)?\s*[:：#]?\s*$", Options, MatchTimeout);
 
-    private static readonly Regex LowerRunPattern = new(@"[a-z]{3}", RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+    private static readonly Regex LowerRunPattern = new(@"[a-z]{3}", RegexOptions.CultureInvariant, MatchTimeout);
     private static Regex LowerRun() => LowerRunPattern;
-    private static readonly Regex PrefixedPattern = new(@"^[A-Z]{1,3}-[0-9]{4,8}$", RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+    private static readonly Regex PrefixedPattern = new(@"^[A-Z]{1,3}-[0-9]{4,8}$", RegexOptions.CultureInvariant, MatchTimeout);
     private static Regex PrefixedDigits() => PrefixedPattern;
 
     // Whether a keyword stands right before the code or right after it, with only BoundBefore's or BoundAfter's words between.

@@ -27,6 +27,7 @@ public partial class MainWindow
     private PromptTimer? _agendaStripClock;
     // The gliding text that has glided its laps, so it rests when the row is built again with the same text.
     private string? _agendaStripRested;
+    private (AgendaStripContent Content, IReadOnlyList<AgendaStripKind> Shown, DateTime Now)? _agendaStripState;
 
     private void InitializeAgendaStrip()
     {
@@ -98,9 +99,14 @@ public partial class MainWindow
     // The part for the row. level and slot: what it gives up on a surface that keeps its width (AgendaStripView).
     private FrameworkElement? CompactAgenda(double scale, int level = 0, double slot = 0)
     {
-        var state = AgendaStripContent();
+        var state = _agendaStripState = AgendaStripContent();
         _agendaStripShown = AgendaStripKey(state); _compactAgenda = null; _compactAgendaKinds = []; _compactAgendaDown = false;
         ScheduleAgendaStrip();
+        return BuildCompactAgenda(state, scale, level, slot);
+    }
+
+    private FrameworkElement? BuildCompactAgenda((AgendaStripContent Content, IReadOnlyList<AgendaStripKind> Shown, DateTime Now)? state, double scale, int level, double slot)
+    {
         if (state is not var (content, shown, now)) return null;
         var built = AgendaStripView.Row(content, shown, now, Settings.AgendaStripEventForm, Settings.AgendaStripTodoForm, level, slot, scale, VisualTreeHelper.GetDpi(this).DpiScaleX, Look, _agendaStripRested, inkFade: MarqueeInkFade(compact: true));
         if (built.Marquee is { } marquee)
@@ -135,17 +141,18 @@ public partial class MainWindow
     private FrameworkElement? CompactAgendaFitted(double scale, FrameworkElement whole, double room)
     {
         if (whole.Width <= room + .5) return whole;
+        var state = _agendaStripState ?? AgendaStripContent();
         FrameworkElement? part = whole;
         for (int level = 1; level < AgendaStripView.Levels; level++)
         {
             if (level == AgendaStripView.ScrollLevel)
             {
                 // Without the gliding text first, to learn what it leaves.
-                double rest = CompactAgenda(scale, level, 0)?.Width ?? 0, slot = room - rest - CompactMusicLayout.Whole(5 * CompactMusicLayout.SafeScale(scale));
+                double rest = BuildCompactAgenda(state, scale, level, 0)?.Width ?? 0, slot = room - rest - CompactMusicLayout.Whole(5 * CompactMusicLayout.SafeScale(scale));
                 if (slot < AgendaStripView.MinimumSlot(scale)) continue;
-                part = CompactAgenda(scale, level, slot);
+                part = BuildCompactAgenda(state, scale, level, slot);
             }
-            else part = CompactAgenda(scale, level);
+            else part = BuildCompactAgenda(state, scale, level, 0);
             if (part is null || part.Width <= room + .5) return part;
         }
         return part;

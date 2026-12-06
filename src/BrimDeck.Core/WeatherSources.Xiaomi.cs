@@ -38,22 +38,23 @@ public sealed class XiaomiSource : IWeatherSource
 
     public async Task<WeatherPart?> FetchAsync(City city, WeatherSettings settings, IReadOnlyCollection<WeatherDomain> need, CancellationToken token)
     {
-        if (await WeatherRoute.KeyAsync(city, token) is not { } key || !WeatherRoute.InChina(key)) return null;
+        if (await WeatherRoute.KeyAsync(city, token).ConfigureAwait(false) is not { } key || !WeatherRoute.InChina(key)) return null;
         string location = FormattableString.Invariant($"latitude={city.Latitude:0.####}&longitude={city.Longitude:0.####}&locationKey={key}");
-        string site = key + "|" + WeatherRoute.Site(city);
+        bool chinese = !Loc.IsEnglish;
+        string site = key + "|" + WeatherRoute.Site(city) + "|" + (chinese ? "zh" : "en");
         bool wantAll = need.Any(domain => domain is not WeatherDomain.Hourly);
-        // 失败时不用旧的副本：小米连不上时这个地点改用 Open-Meteo，比显示旧数据好。
-        var all = wantAll ? Body("all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", token) : Task.FromResult<string?>(null);
-        var hourly = need.Contains(WeatherDomain.Hourly) ? Body("hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", token) : Task.FromResult<string?>(null);
+        // 失败时不用旧的副本：小米连不上时这个地点改用 Open-Meteo，比显示旧数据好。直接缓存解析后的结构化数据，避免二次解析。
+        var all = wantAll ? FetchPart("v2|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token) : Task.FromResult<WeatherPart?>(null);
+        var hourly = need.Contains(WeatherDomain.Hourly) ? FetchPart("v2|hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", chinese, token) : Task.FromResult<WeatherPart?>(null);
         var grid = need.Contains(WeatherDomain.Current) ? WeatherCnGrid.FetchAsync(city, token) : Task.FromResult<CurrentPart?>(null);
-        await Task.WhenAll(all, hourly, grid);
+        await Task.WhenAll(all, hourly, grid).ConfigureAwait(false);
         if (wantAll && all.Result is null) return null;
-        var part = all.Result is null && hourly.Result is null ? null : Parse(all.Result, hourly.Result, grid.Result, chinese: !Loc.IsEnglish);
+        var part = Combine(all.Result, hourly.Result, grid.Result);
         // 逐小时接口失败而其余取到时，逐小时改由 Open-Meteo 提供（记在 Credits 里），小时图不至于只剩已经过去的小时。
         if (need.Contains(WeatherDomain.Hourly) && part?.Hours is not { Count: > 0 } && WeatherSources.Find(WeatherRoute.OpenMeteo) is { } openMeteo)
         {
             WeatherPart? other = null;
-            try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token); }
+            try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { }
             if (other?.Hours is { Count: > 0 } hours)
@@ -67,12 +68,36 @@ public sealed class XiaomiSource : IWeatherSource
         return part;
     }
 
-    private static Task<string?> Body(string key, TimeSpan life, string url, string kind, CancellationToken token)
-        => WeatherCache.GetAsync<string>(Id, key, life, async ct =>
+    private static Task<WeatherPart?> FetchPart(string key, TimeSpan life, string url, string kind, bool chinese, CancellationToken token)
+        => WeatherCache.GetAsync<WeatherPart>(Id, key, life, async ct =>
         {
-            var result = await Get(url, ct);
-            return result.Body is { } body && Usable(kind, body) ? body : null;
+            var result = await Get(url, ct).ConfigureAwait(false);
+            if (result.Body is not { } body || !Usable(kind, body)) return null;
+            return kind == "all" ? Parse(body, null, null, chinese) : Parse(null, body, null, chinese);
         }, token, allowStale: false);
+
+    private static WeatherPart? Combine(WeatherPart? all, WeatherPart? hourly, CurrentPart? grid)
+    {
+        if (all is null && hourly is null) return null;
+        var part = new WeatherPart { TimeZone = "Asia/Shanghai" };
+        if (all is not null)
+        {
+            part.Current = MergeGrid(all.Current?.Copy(), grid);
+            if (grid is not null && part.Current is not null)
+                part.Credits = new() { [WeatherDomain.Current] = WeatherCnGrid.Name + " + " + Name };
+            part.Days = all.Days;
+            part.Air = all.Air;
+            part.Warnings = all.Warnings;
+            part.Minutes = all.Minutes;
+            part.MinuteSummary = all.MinuteSummary;
+        }
+        if (hourly is not null)
+        {
+            part.Hours = hourly.Hours;
+            part.Summary = hourly.Summary;
+        }
+        return part.Current is null && part.Days is null && part.Hours is null ? null : part;
+    }
 
     // 返回 200 但内容不对（出错时的说明、截断的正文）不算取到。
     internal static bool Usable(string kind, string body)
@@ -167,6 +192,12 @@ public sealed class XiaomiSource : IWeatherSource
             WindKmh = wind is { } w && Json.Get(w, "speed") is { ValueKind: JsonValueKind.Object } speed ? Json.Number(speed, "value") : null,
             WindDirDeg = wind is { } d && Json.Get(d, "direction") is { ValueKind: JsonValueKind.Object } direction ? Json.Number(direction, "value") : null
         };
+        return MergeGrid(part, grid);
+    }
+
+    private static CurrentPart? MergeGrid(CurrentPart? part, CurrentPart? grid)
+    {
+        if (part is null) return grid?.Copy();
         if (grid is null) return part;
         part.ObservedAt = grid.ObservedAt ?? part.ObservedAt;
         // 体感跟着温度平移：小米的体感是按它自己的区县温度给的（中江取样：温度 7°、体感 12°），格点温度不同时直接并排会对不上。
@@ -358,7 +389,7 @@ public static class WeatherCnGrid
         // 实况很快过时，取不到时不用旧的。
         return WeatherCache.GetAsync<CurrentPart>(Id, "sk|" + WeatherRoute.Site(city), TimeSpan.FromMinutes(10), async ct =>
         {
-            var result = await Get(url, ct);
+            var result = await Get(url, ct).ConfigureAwait(false);
             return result.Body is { } body ? Parse(body, Clock()) : null;
         }, token, allowStale: false);
     }
@@ -432,7 +463,7 @@ public static class WeatherRoute
     {
         if (sourceId != WeatherSettings.AutoSource) return sourceId;
         if (Paused(city)) return OpenMeteo;
-        return InChina(await KeyAsync(city, token)) ? XiaomiSource.Id : OpenMeteo;
+        return InChina(await KeyAsync(city, token).ConfigureAwait(false)) ? XiaomiSource.Id : OpenMeteo;
     }
 
     // 地点在小米的编号；不知道（查询失败、没有查到、隔一段时间才再查）时为 null。
@@ -442,11 +473,11 @@ public static class WeatherRoute
         if (city.CountryCode is { Length: > 0 } country && country.ToUpperInvariant() is not ("CN" or "HK" or "MO" or "TW")) return null;
         string site = Site(city);
         if (Find(site) is { } known && (known.Key is not null || known.RetryAt > Clock())) return known.Key;
-        await Lookup.WaitAsync(token);
+        await Lookup.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (Find(site) is { } again && (again.Key is not null || again.RetryAt > Clock())) return again.Key;
-            var result = await Get(PlaceSearch.XiaomiReverse(city.Latitude, city.Longitude), token);
+            var result = await Get(PlaceSearch.XiaomiReverse(city.Latitude, city.Longitude), token).ConfigureAwait(false);
             string? key = null;
             bool answered = false;
             if (result.Body is { } body)
@@ -503,6 +534,7 @@ public static class WeatherRoute
 
     // 仅供测试：丢掉内存里的记录，模拟重启（下次从磁盘读）。
     internal static void Forget() { lock (Sync) _places = null; }
+    internal static void ReleaseMemory() { lock (Sync) _places = null; }
 
     // 记录跟随数据目录（测试会换目录）。
     private static void Load()

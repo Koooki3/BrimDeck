@@ -35,6 +35,7 @@ internal sealed class WeChatSource : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private DateTime _flashAt, _toldAt, _gateTried;
     private int _gatePid;
+    private WeChatReader.Window? _cachedMain;
     private bool _disposed;
 
     public WeChatState State { get; private set; } = WeChatState.NoWeChat;
@@ -87,7 +88,12 @@ internal sealed class WeChatSource : IDisposable
         catch (OperationCanceledException) { }
     }
 
-    private static bool InWeChat() => WeChatReader.FindMain() is { } main && WeChatReader.InFront(main.Pid);
+    private bool InWeChat()
+    {
+        var main = _cachedMain is { } cached ? WeChatReader.Validate(cached) : null;
+        main ??= WeChatReader.FindMain();
+        return main is { } found && WeChatReader.InFront(found.Pid);
+    }
 
     // One reading, off the UI thread; what it found is handed over on the UI thread before this returns.
     private async Task ReadAsync()
@@ -127,17 +133,37 @@ internal sealed class WeChatSource : IDisposable
 
     private (WeChatState, WeChatGateResult, WeChatChange?, bool InWeChat) Read(bool flashed)
     {
-        if (WeChatReader.FindMain() is not { } main) { _watch.Forget(); return (WeChatState.NoWeChat, WeChatGateResult.Open, null, false); }
+        var found = _cachedMain is { Visible: true } cached ? WeChatReader.Validate(cached) : null;
+        found ??= WeChatReader.FindMain();
+        _cachedMain = found;
+        if (found is not { } main) { _watch.Forget(); return (WeChatState.NoWeChat, WeChatGateResult.Open, null, false); }
         bool inWeChat = WeChatReader.InFront(main.Pid);
-        if (!WeChatReader.TreeOpen(main.Handle))
+        bool treeChecked = false;
+        if (!_reader.HasCachedList(main.Handle))
         {
-            // A WeChat that refused is asked again only after a while, or when it is another WeChat (it was restarted).
-            if (_gatePid == main.Pid && Gate != WeChatGateResult.Open && DateTime.UtcNow - _gateTried < GateRetry) return (WeChatState.Refused, Gate, null, inWeChat);
-            _gatePid = main.Pid; _gateTried = DateTime.UtcNow;
-            var gate = WeChatGate.Open(main.Pid, () => WeChatReader.TreeOpen(main.Handle), _folder);
-            if (gate != WeChatGateResult.Open) return (WeChatState.Refused, gate, null, inWeChat);
+            treeChecked = true;
+            if (!WeChatReader.TreeOpen(main.Handle))
+            {
+                // A WeChat that refused is asked again only after a while, or when it is another WeChat (it was restarted).
+                if (_gatePid == main.Pid && Gate != WeChatGateResult.Open && DateTime.UtcNow - _gateTried < GateRetry) return (WeChatState.Refused, Gate, null, inWeChat);
+                _gatePid = main.Pid; _gateTried = DateTime.UtcNow;
+                var gate = WeChatGate.Open(main.Pid, () => WeChatReader.TreeOpen(main.Handle), _folder);
+                if (gate != WeChatGateResult.Open) return (WeChatState.Refused, gate, null, inWeChat);
+            }
         }
-        if (_reader.Rows(main.Handle) is not { Count: > 0 } rows) return (main.Visible ? WeChatState.NoList : WeChatState.InTray, WeChatGateResult.Open, null, inWeChat);
+        if (_reader.Rows(main.Handle) is not { Count: > 0 } rows)
+        {
+            if (!treeChecked && !WeChatReader.TreeOpen(main.Handle))
+            {
+                if (_gatePid == main.Pid && Gate != WeChatGateResult.Open && DateTime.UtcNow - _gateTried < GateRetry) return (WeChatState.Refused, Gate, null, inWeChat);
+                _gatePid = main.Pid; _gateTried = DateTime.UtcNow;
+                var gate = WeChatGate.Open(main.Pid, () => WeChatReader.TreeOpen(main.Handle), _folder);
+                if (gate != WeChatGateResult.Open) return (WeChatState.Refused, gate, null, inWeChat);
+                if (_reader.Rows(main.Handle) is { Count: > 0 } retryRows)
+                    return (WeChatState.Reading, WeChatGateResult.Open, _watch.Observe(retryRows, flashed, inWeChat, DateTime.Now), inWeChat);
+            }
+            return (main.Visible ? WeChatState.NoList : WeChatState.InTray, WeChatGateResult.Open, null, inWeChat);
+        }
         return (WeChatState.Reading, WeChatGateResult.Open, _watch.Observe(rows, flashed, inWeChat, DateTime.Now), inWeChat);
     }
 

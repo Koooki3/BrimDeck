@@ -78,7 +78,7 @@ internal sealed partial class Renderer
         var demo = book.AddTodo(Loc.T("准备周一的演示", "Prepare Monday's demo"), today, now)!;
         await Shot("todos-count");
         _settings.AgendaStripTodoForm = AgendaStripTodoForm.Text; await Shot("todos-text");
-        var report = book.AddTodo(Loc.T("交报告", "Hand in the report"), null, now, due: today.AddDays(-1))!;
+        var report = book.AddTodo(Loc.T("交报告", "Hand in the report"), today.AddDays(-1), now)!;
         await Shot("todos-text-overdue");
         _settings.AgendaStripTodoForm = AgendaStripTodoForm.Count; await Shot("todos-count-overdue");
         foreach (var todo in new[] { rent, mail, demo }) book.SetDone(todo.Id, true, now);

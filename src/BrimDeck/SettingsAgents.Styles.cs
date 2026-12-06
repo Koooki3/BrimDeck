@@ -34,7 +34,7 @@ public sealed partial class SettingsWindow
 
     private static string MomentName(AgentMoment moment) => moment switch
     {
-        AgentMoment.Start => Loc.T("会话开始", "Session starts"),
+        AgentMoment.Start => Loc.T("开始处理指令", "New prompt"),
         AgentMoment.Done => Loc.T("本轮完成", "Turn finished"),
         AgentMoment.Approval => Loc.T("等待审批", "Needs approval"),
         _ => Loc.T("等待回答", "Asks a question")
@@ -42,7 +42,7 @@ public sealed partial class SettingsWindow
 
     private static string MomentText(AgentMoment moment) => moment switch
     {
-        AgentMoment.Start => Loc.T("工具开始新的会话时。", "When the tool starts a new session."),
+        AgentMoment.Start => Loc.T("工具开始处理一条新指令时，显示这条指令。", "When the tool starts on a new prompt, with the prompt."),
         AgentMoment.Done => Loc.T("工具完成一轮对话或因出错停止时。", "When the tool finishes a turn or stops with an error."),
         AgentMoment.Approval => Loc.T("工具运行命令或修改文件前请求许可时。", "When the tool asks for permission before it runs a command or changes a file."),
         _ => Loc.T("工具向你提问时。", "When the tool asks you a question.")
@@ -225,7 +225,7 @@ public sealed partial class SettingsWindow
         foreach (var style in styles)
         {
             string id = style.Id, name = StyleName(style);
-            TextBlock Words() => new() { Text = name, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 240 };
+            TextBlock Words() => new BrowserLabel() { Text = name, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 240 };
             // An unseen copy in the selected weight holds the tab's width.
             var sizer = Words(); sizer.FontWeight = FontWeights.SemiBold; sizer.Visibility = Visibility.Hidden;
             var words = Words();

@@ -25,29 +25,41 @@ public partial class MainWindow
     // Where all the pages would fit with buttons a little narrower, down to 24 DIP (as wide as they are high), the buttons narrow
     // and no page goes to the more button.
     private const double SwitchButtonWidth = 28, SwitchNarrowWidth = 24, SwitchMoreWidth = 40, ClockGap = 8, PagerGap = 11;
+    private (string Text, FontFamily Font, System.Globalization.CultureInfo Culture, double Dpi)? _measuredClock;
+    private double _measuredClockWidth;
+
+    private double ClockTextWidth()
+    {
+        var key = (ClockLabel.Text, UI.PanelFont, System.Globalization.CultureInfo.CurrentUICulture, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        if (_measuredClock != key)
+        {
+            _measuredClockWidth = ClockLabel.Text.Length > 0 ? TextWidth(ClockLabel.Text, 12, FontWeights.Normal) : 34;
+            _measuredClock = key;
+        }
+        return _measuredClockWidth;
+    }
 
     // Shows as many page buttons as fit between the switch's left inset and the clock (less the usage page's application pager,
     // which stands right after the switch), and the more button for the rest.
     private void FitPageSwitch()
     {
-        var shown = DeckPages.Visible(Settings).ToList();
+        var shown = DeckPages.Visible(Settings);
         int direct = shown.Count;
         double width = ContentCanvas.Width, each = SwitchButtonWidth;
         if (double.IsFinite(width) && direct > 0)
         {
-            double clock = ClockLabel.Text.Length > 0 ? TextWidth(ClockLabel.Text, 12, FontWeights.Normal) : 34;
             double pager = PagerWidth();
-            double room = (width - clock) / 2 - ClockGap - _header.Side - (pager > 0 ? pager + PagerGap : 0);
+            double room = (width - ClockTextWidth()) / 2 - ClockGap - _header.Side - (pager > 0 ? pager + PagerGap : 0);
             each = PageSwitchFit.ButtonWidth(shown.Count, room, SwitchButtonWidth, SwitchNarrowWidth, 2 * PanelHeader.SwitchPadding);
             direct = PageSwitchFit.Direct(shown.Count, room, each, SwitchMoreWidth, 2 * PanelHeader.SwitchPadding);
         }
-        _pagesInMenu = shown.Skip(direct).ToList();
+        _pagesInMenu.Clear();
+        for (int i = direct; i < shown.Count; i++) _pagesInMenu.Add(shown[i]);
         bool first = true;
         foreach (var page in DeckPages.Order)
         {
             var button = PageButton(page);
-            int at = shown.IndexOf(page);
-            bool visible = at >= 0 && at < direct;
+            bool visible = shown.Contains(page) && !_pagesInMenu.Contains(page);
             button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             button.Width = each;
             if (visible) { button.Margin = new Thickness(first ? 0 : 1, 0, 0, 0); first = false; }

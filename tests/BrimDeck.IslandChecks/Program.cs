@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using BrimDeck;
 using BrimDeck.Core;
@@ -21,6 +23,17 @@ internal static class Checks
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         try
         {
+            var shift = new TranslateTransform { X = 4 };
+            if (!MainWindow.AtAnimationTarget(shift, TranslateTransform.XProperty, 4d) || shift.HasAnimatedProperties)
+                return Fail("a settled surface should need no animation clock");
+            if (MainWindow.AtAnimationTarget(shift, TranslateTransform.XProperty, 12d))
+                return Fail("a changed surface should animate");
+            var delayed = new DoubleAnimation(4, 12, TimeSpan.FromSeconds(1)) { BeginTime = TimeSpan.FromSeconds(1) };
+            shift.BeginAnimation(TranslateTransform.XProperty, delayed);
+            if (!MainWindow.AtAnimationTarget(shift, TranslateTransform.XProperty, 4d) || shift.HasAnimatedProperties || shift.X != 4)
+                return Fail("reversing before an animation starts should detach the old clock at the requested position");
+            Console.WriteLine("PASS: settled, changed and reversing animation targets");
+
             var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
             Set(app, "Settings", new DeckSettings());
             var center = (NoticeCenter)RuntimeHelpers.GetUninitializedObject(typeof(NoticeCenter));
@@ -34,6 +47,20 @@ internal static class Checks
             if (window.IsVisible) return Fail("warm-up left the notice window shown");
             if (window.Covering) return Fail("warm-up left the notice window covering the island");
             Console.WriteLine("PASS: the notice window warms up without throwing and ends hidden");
+            var lights = ((System.Windows.Controls.Panel)window.Content).Children.OfType<System.Windows.Controls.Canvas>()
+                .SelectMany(layer => layer.Children.OfType<System.Windows.FrameworkElement>())
+                .Where(layer => layer.Effect is System.Windows.Media.Effects.BlurEffect).ToArray();
+            if (lights.Length != 5) return Fail("expected five notification light and shade effects");
+            var effects = lights.Select(layer => layer.Effect).ToArray();
+            window.Prepare();
+            if (!lights.Select(layer => layer.Effect).SequenceEqual(effects))
+                return Fail("preparing the same surface replaced its blur effects");
+            var scale = typeof(IslandNotice).GetField("_k", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            scale.SetValue(window, (double)scale.GetValue(window)! + 1);
+            window.Prepare();
+            if (lights.Where((layer, i) => ReferenceEquals(layer.Effect, effects[i])).Any())
+                return Fail("changing the notification design scale retained an old blur radius");
+            Console.WriteLine("PASS: the notice window reuses its effects until the surface scale changes");
             window.Close();
             return 0;
         }

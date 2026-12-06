@@ -1,7 +1,7 @@
 namespace BrimDeck.Core;
 
 // What the next two hours of precipitation look like: a bar for each span of the source's minutes, 24 of five minutes or 8 of
-// fifteen, in millimetres per hour (0 where dry, NaN where the source's minutes do not reach), and when it starts and stops, in
+// fifteen, each the millimetres that fall in its span (0 where dry, NaN where the source's minutes do not reach), and when it starts and stops, in
 // minutes from now (whole spans). Snow: the precipitation at its start is
 // snow. A bar the minutes do not cover says nothing: it is neither rain nor dry.
 public sealed record RainOutlook(double[] Bars, int? StartsIn, int? StopsIn, bool Snow, int BarMinutes = WeatherSummary.BarMinutes)
@@ -39,7 +39,7 @@ public static class WeatherSummary
             foreach (var (from, length, precip) in points)
             {
                 if (at < from || at >= from.AddMinutes(length)) continue;
-                bars[i] = Math.Max(0, precip) * 60 / length;
+                bars[i] = Math.Max(0, precip) * span / length;
                 break;
             }
         }

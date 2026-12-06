@@ -39,34 +39,66 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
     // while it reports nothing.
     public static QuotaRing For(ProviderSnapshot snapshot, AppEntry? entry, QuotaRingStyle style, bool remaining)
     {
+        var metrics = snapshot.Metrics;
         var choices = Choices(snapshot);
-        double? Shown(UsageMetric metric) => Used(metric, entry) is { } used ? remaining ? 100 - used : used : null;
+        double? ComputeShown(UsageMetric metric) => Used(metric, entry) is { } used ? remaining ? 100 - used : used : null;
+        var shownMap = new Dictionary<UsageMetric, double?>(metrics.Count, ReferenceEqualityComparer.Instance);
+        double? Shown(UsageMetric metric) => shownMap.TryGetValue(metric, out var cached) ? cached : shownMap[metric] = ComputeShown(metric);
         string Share(double shown) => remaining ? Loc.T($"剩余 {shown:0.#}%", $"{shown:0.#}% left") : Loc.T($"已用 {shown:0.#}%", $"{shown:0.#}% used");
         string Text(UsageMetric metric) => metric.ValueText.Length > 0 && metric.ValueText != "—" ? metric.ValueText + " " + metric.ValueSuffix : Loc.Label(metric.Label);
         // The tooltip: every quota with a share, and every balance or amount spent, with its figure; a lone share needs no name.
-        var listed = snapshot.Metrics.Where(metric => Shown(metric) is not null || metric.Kind is MetricKind.Balance or MetricKind.Spend && metric.Amount is not null).ToArray();
-        string detail = snapshot.Metrics.Count == 0 ? snapshot.StatusLabel
-            : listed.Length == 0 ? string.Join(Loc.T("；", "; "), snapshot.Metrics.Select(Text))
-            : listed.Length == 1 && Shown(listed[0]) is { } lone ? Share(lone)
-            : string.Join(Loc.T("；", "; "), listed.Select(metric => Shown(metric) is { } shown ? Loc.Label(metric.Label) + " " + Share(shown) : Text(metric)));
-        QuotaRing Rings(IEnumerable<UsageMetric?> metrics)
+        var listed = new List<(UsageMetric Metric, double? Shown)>(metrics.Count);
+        for (int i = 0; i < metrics.Count; i++)
         {
-            var shares = metrics.Take(MaximumRings).Select(metric => metric is null ? null : Shown(metric)).ToList();
-            return shares.Any(share => share is { } value && !double.IsNaN(value)) ? new(shares, detail) : new([snapshot.Metrics.Count > 0 ? 100 : 0], detail);
+            var metric = metrics[i];
+            var shown = Shown(metric);
+            if (shown is not null || metric.Kind is MetricKind.Balance or MetricKind.Spend && metric.Amount is not null)
+                listed.Add((metric, shown));
         }
-        UsageMetric? Find(string id) => choices.FirstOrDefault(metric => metric.Id == id);
+        string detail;
+        if (metrics.Count == 0) detail = snapshot.StatusLabel;
+        else if (listed.Count == 0) detail = string.Join(Loc.T("；", "; "), metrics.Select(Text));
+        else if (listed.Count == 1 && listed[0].Shown is { } lone) detail = Share(lone);
+        else detail = string.Join(Loc.T("；", "; "), listed.Select(item => item.Shown is { } shown ? Loc.Label(item.Metric.Label) + " " + Share(shown) : Text(item.Metric)));
+
+        QuotaRing Rings(IEnumerable<UsageMetric?> ringMetrics)
+        {
+            var shares = new List<double?>(MaximumRings);
+            bool anyValid = false;
+            foreach (var metric in ringMetrics)
+            {
+                if (shares.Count >= MaximumRings) break;
+                var share = metric is null ? null : Shown(metric);
+                shares.Add(share);
+                if (share is { } value && !double.IsNaN(value)) anyValid = true;
+            }
+            return anyValid ? new(shares, detail) : new([metrics.Count > 0 ? 100 : 0], detail);
+        }
+        UsageMetric? Find(string id)
+        {
+            for (int i = 0; i < choices.Count; i++) if (choices[i].Id == id) return choices[i];
+            return null;
+        }
 
         if (style == QuotaRingStyle.Single)
         {
             if (entry?.SingleRingQuota is { Length: > 0 } single && Find(single) is { } chosen) return Rings([chosen]);
-            if (choices.FirstOrDefault(IsAccountBalance) is { } account) return Rings([account]);
-            return Rings([choices.Where(metric => Used(metric, entry) is not null).MaxBy(metric => Used(metric, entry))]);
+            for (int i = 0; i < choices.Count; i++) if (IsAccountBalance(choices[i])) return Rings([choices[i]]);
+            UsageMetric? maxMetric = null; double maxUsed = double.NegativeInfinity;
+            for (int i = 0; i < choices.Count; i++)
+                if (Used(choices[i], entry) is { } used && used > maxUsed) { maxUsed = used; maxMetric = choices[i]; }
+            return Rings([maxMetric]);
         }
 
         if (entry?.RingQuotas is { Count: > 0 } picked && picked.Any(id => Find(id) is not null))
         {
             // A place left out draws nothing, while a chosen quota without a share keeps its track (Shares).
-            var shares = picked.Take(MaximumRings).Select(id => id.Length == 0 ? double.NaN : Find(id) is { } metric ? Shown(metric) : null).ToList();
+            var shares = new List<double?>(Math.Min(MaximumRings, picked.Count));
+            for (int i = 0; i < picked.Count && shares.Count < MaximumRings; i++)
+            {
+                var id = picked[i];
+                shares.Add(id.Length == 0 ? double.NaN : Find(id) is { } metric ? Shown(metric) : null);
+            }
             return new(shares, detail);
         }
         return Rings(choices);
@@ -117,11 +149,30 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
     // models' weeks and New API's key balance before today's spending. Antigravity: Gemini's five hours and week, then Claude's five hours.
     private static IReadOnlyList<UsageMetric> Ordered(IEnumerable<UsageMetric> metrics)
     {
-        var list = metrics.Where(metric => metric.Id.Length > 0).DistinctBy(metric => metric.Id).ToList();
-        static string Group(UsageMetric metric) => metric.Label.Contains('·') ? metric.Label.Split('·')[0].Trim() : "";
-        var groups = list.Select(Group).Distinct().ToList();
-        // OrderBy is stable, so quotas that tie keep the source's order.
-        return [.. list.OrderBy(metric => IsAccountBalance(metric) ? 0 : 1).ThenBy(metric => groups.IndexOf(Group(metric)))
-            .ThenBy(metric => metric.Window is > 0 ? metric.Window.Value : int.MaxValue)];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var groupIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        var items = new List<(UsageMetric Metric, int BalanceRank, int GroupRank, int WindowRank, int Order)>();
+        foreach (var metric in metrics)
+        {
+            if (metric.Id.Length == 0 || !seen.Add(metric.Id)) continue;
+            var label = metric.Label;
+            int sep = label.IndexOf('·');
+            var group = sep >= 0 ? label.AsSpan(0, sep).Trim().ToString() : "";
+            if (!groupIndex.TryGetValue(group, out int rank)) groupIndex[group] = rank = groupIndex.Count;
+            items.Add((metric, IsAccountBalance(metric) ? 0 : 1, rank, metric.Window is > 0 ? metric.Window.Value : int.MaxValue, items.Count));
+        }
+        if (items.Count <= 1) return items.Count == 1 ? [items[0].Metric] : [];
+        items.Sort(static (a, b) =>
+        {
+            int c = a.BalanceRank.CompareTo(b.BalanceRank);
+            if (c != 0) return c;
+            c = a.GroupRank.CompareTo(b.GroupRank);
+            if (c != 0) return c;
+            c = a.WindowRank.CompareTo(b.WindowRank);
+            return c != 0 ? c : a.Order.CompareTo(b.Order);
+        });
+        var result = new UsageMetric[items.Count];
+        for (int i = 0; i < items.Count; i++) result[i] = items[i].Metric;
+        return result;
     }
 }

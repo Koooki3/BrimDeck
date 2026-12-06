@@ -11,8 +11,8 @@ using static PlaceRecorded;
 
 namespace ReadmeMedia;
 
-// The window that adds a city with the places found for "杭州", "余杭", "东莞" and "London" (the services' answers recorded on
-// 2026-11-30, the ones the tests use), with nothing found and with the search unavailable, in both themes; for checking against the
+// The window that adds a city with the places found for "杭州", "余杭", "东莞", "London" and the province "黑龙江省" (the services'
+// answers recorded on 2026-11-30 and 2026-12-02, the ones the tests use), with nothing found and with the search unavailable, in both themes; for checking against the
 // boards “设置 2” and “设置 3”. Each picture has an <name>-align.txt: in every row and every cell of the level below, where the ink
 // of each part (the name with the line under it, what the place is, the "Enter" key and its word) lies against the middle of the
 // rounded fill, and in the search box where the magnifier and the words lie against the box's middle. A part more than 0.5 DIP off is
@@ -29,6 +29,7 @@ internal sealed partial class Renderer
             ("yuhang", "余杭", Found("余杭", XiaomiYuhang, WeatherCnYuhang), "五常街道"),
             ("dongguan", "东莞", Found("东莞", XiaomiDongguan, WeatherCnDongguan), null),
             ("london", "London", new(PlaceSearch.Merge("London", PlaceSearch.ParseOpenMeteo(OpenMeteoLondon, out _), []), false), null),
+            ("heilongjiang", "黑龙江省", new(PlaceSearch.ProvinceResults("黑龙江", PlaceSearch.ParseRegions(WeatherCnRegions)["黑龙江"], PlaceResults.None), false), "大兴安岭"),
             ("none", "五常乡", new(PlaceResults.None, false), null),
             ("unavailable", "余杭", PlaceAnswer.Failed, null),
         };

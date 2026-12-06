@@ -14,3 +14,6 @@ using System.Windows;
 
 // The notice window's warm-up check (tests/BrimDeck.IslandChecks) runs the real IslandNotice offscreen.
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BrimDeck.IslandChecks")]
+
+// Local comparison window for text rendering (not committed).
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BrimDeck.TextCompare")]

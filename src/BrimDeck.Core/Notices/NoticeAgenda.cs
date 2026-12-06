@@ -30,10 +30,14 @@ public sealed record NoticeAgendaRead(NoticeAgendaKind Kind, IReadOnlyList<Notic
     public static readonly NoticeAgendaRead None = new(NoticeAgendaKind.None, []);
 }
 
+// An event's title and body taken from a notice (NoticeAgenda.EventText). Confirm: the title is longer than a title should be
+// (NoticeAgenda.TitleUnits), so "加入日程" opens the editor with it selected for the user to keep or replace, rather than adding at once.
+public sealed record NoticeEventText(string Title, string? Body, bool Confirm);
+
 public static class NoticeAgenda
 {
-    // An event's title and a to-do's words taken from a notice are cut to these lengths (characters), ending in "…".
-    public const int TitleLimit = 40, TodoLimit = 80;
+    // The longest title taken as it is, counted as AgendaStrip.Units counts: forty Chinese characters or eighty letters.
+    public const int TitleUnits = 80;
     // A timed moment without an end is offered until this long after its start, as NoticeMoments reads one written in the past.
     private static readonly TimeSpan StartGrace = TimeSpan.FromMinutes(10);
 
@@ -94,31 +98,103 @@ public static class NoticeAgenda
         return (null, todo);
     }
 
-    // The title of an event added at this time: the field the time was read from (the title as it is, the body's first line), else
-    // the other one, else the application's name. A reminder's event takes the title first.
-    public static string EventTitle(Notice notice, NoticeAgendaTime time)
+    // The title and body of an event added from the notice, by the kind of application it came from (NoticeGlyphs.App); time is the
+    // time it is added at, null for a notice whose words named none.
+    // - BrimDeck's own mail: the title (who sent it) is left for the source line; the subject, the body's first line, is the title
+    //   and the preview the body.
+    // - A chat application: the title is who sent it or the group, left for the source line; the message has no parts of its own.
+    //   With a time read in it, the title is the sentence the time stands in (Sentence); without one, the message is the title when
+    //   it is short enough, else the user chooses (Untitled).
+    // - Any other application (a calendar's reminder, Outlook, the system): the notice's title and body.
+    // A notice without words of its own is titled with the application's name.
+    public static NoticeEventText EventText(Notice notice, NoticeAgendaTime? time)
     {
-        string title = Line(notice.Title), body = Line(notice.Body);
-        bool titleFirst = time.FromReminder || time.Moment.InTitle;
-        string chosen = titleFirst ? (title.Length > 0 ? title : body) : (body.Length > 0 ? body : title);
-        return Clip(chosen.Length > 0 ? chosen : Line(notice.AppName), TitleLimit);
+        string title = notice.Title ?? "", body = notice.Body ?? "";
+        if (IsMail(notice))
+        {
+            int line = body.IndexOf('\n');
+            string subject = Line(line < 0 ? body : body[..line]), rest = line < 0 ? "" : body[(line + 1)..].Trim();
+            if (subject.Length > 0) return new(AgendaStrip.Clip(subject, TitleUnits), rest.Length > 0 ? rest : null, false);
+        }
+        bool chat = NoticeGlyphs.App(notice.AppKey, notice.AppName, notice.Origin) == NoticeGlyph.Chat;
+        if (!chat && Line(title).Length > 0) return new(AgendaStrip.Clip(Line(title), TitleUnits), body.Trim().Length > 0 ? body.Trim() : null, false);
+        if (body.Trim().Length == 0) return new(Line(title).Length > 0 ? AgendaStrip.Clip(Line(title), TitleUnits) : Line(notice.AppName), null, false);
+        if (time is { FromReminder: false, Moment: { InTitle: false, Length: > 0 } moment } && moment.Index + moment.Length <= body.Length)
+            return Sentence(body, moment.Index, moment.Length);
+        return Untitled(body);
     }
 
-    // The words of a to-do made from the notice: the body's first line, else the title; empty when it has neither.
+    // Words with no title of their own and no time to go by (a chat message without a time, a to-do turned into an event): whole as
+    // the title when they fit in TitleUnits; else the title is for the user to choose (Confirm), the first TitleUnits offered, and
+    // the body keeps the words whole.
+    public static NoticeEventText Untitled(string text)
+    {
+        string whole = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (AgendaStrip.Units(whole) <= TitleUnits) return new(whole, null, false);
+        return new(AgendaStrip.Clip(whole, TitleUnits), text.Trim(), true);
+    }
+
+    // A message with a time read at index (length long): the title is the sentence the time stands in, the time left in it, and the
+    // body the other sentences in their order. Only punctuation is read, no words of any language, so it works alike in every one:
+    // sentences end at a line's end and at 。！？!? (a "." only before a space or the end); the clauses of a sentence are parted by
+    // ，,；;：:. Where the time is a clause of its own ("明天下午 3 点，在 5 楼开评审会"), that clause is left out of the title. Taken out of
+    // the middle of a clause it would leave the clause broken ("明天 3 点前把稿子发我" read as "明天 3 点" leaves "前把稿子发我"), and
+    // mending that takes a list of words for each language. A title longer than TitleUnits is for the user to confirm.
+    public static NoticeEventText Sentence(string text, int index, int length)
+    {
+        int start = index;
+        while (start > 0 && !EndsSentence(text, start - 1)) start--;
+        int end = index + length;
+        while (end < text.Length && !EndsSentence(text, end)) end++;
+        // The sentence's own mark goes with it; a line's end does not.
+        if (end < text.Length && text[end] != '\n') end++;
+        string sentence = text[start..end];
+        int from = index - start, to = from + length;
+        // The clause the time stands in, and whether it says nothing else.
+        int clauseStart = from;
+        while (clauseStart > 0 && !PartsClause(sentence[clauseStart - 1])) clauseStart--;
+        int clauseEnd = to;
+        while (clauseEnd < sentence.Length && !PartsClause(sentence[clauseEnd])) clauseEnd++;
+        if (clauseEnd < sentence.Length) clauseEnd++;
+        string rest = sentence[..clauseStart] + sentence[clauseEnd..];
+        bool alone = Bare(sentence[clauseStart..clauseEnd]) == Bare(sentence[from..to]) && Bare(rest).Length > 0;
+        string title = (alone ? rest : sentence).Trim().Trim('，', ',', '；', ';', '：', ':', ' ').TrimEnd('。', '.').Trim();
+        title = string.Join(' ', title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        // The other sentences as they were written; where the two parts met there is a line's end, a space, or nothing after a wide
+        // mark ("。").
+        string before = text[..start].TrimEnd(), after = text[end..].TrimStart();
+        string between = text[before.Length..start] + text[end..(text.Length - after.Length)];
+        string gap = before.Length == 0 || after.Length == 0 ? "" : between.Contains('\n') ? "\n" : AgendaStrip.Units(before[^1].ToString()) == 2 ? "" : " ";
+        string body = (before + gap + after).Trim();
+        return new(title, body.Length > 0 ? body : null, AgendaStrip.Units(title) > TitleUnits);
+    }
+
+    private static bool EndsSentence(string text, int at) => text[at] switch
+    {
+        '\n' or '。' or '！' or '？' or '!' or '?' or '｡' => true,
+        '.' => at + 1 >= text.Length || char.IsWhiteSpace(text[at + 1]),
+        _ => false
+    };
+
+    private static bool PartsClause(char c) => c is '，' or ',' or '；' or ';' or '：' or ':';
+
+    // The letters and figures of a text, without spaces and marks, for telling whether a clause is the time alone.
+    private static string Bare(string text) => new(text.Where(char.IsLetterOrDigit).ToArray());
+
+    // The words of a to-do made from the notice, by the kind of application as EventText: the subject of BrimDeck's mail; the
+    // message's first line from a chat application (or one without a title); the title from any other. Empty when there is none.
     public static string TodoText(Notice notice)
     {
         string body = Line(notice.Body);
-        return Clip(body.Length > 0 ? body : Line(notice.Title), TodoLimit);
+        if (IsMail(notice) && body.Length > 0) return body;
+        bool chat = NoticeGlyphs.App(notice.AppKey, notice.AppName, notice.Origin) == NoticeGlyph.Chat;
+        string title = Line(notice.Title);
+        if (!chat && title.Length > 0) return title;
+        return body.Length > 0 ? body : title;
     }
 
-    // The text cut to limit characters with "…" at its end; a surrogate pair is never split.
-    public static string Clip(string text, int limit)
-    {
-        if (text.Length <= limit) return text;
-        int cut = limit - 1;
-        if (char.IsHighSurrogate(text[cut - 1])) cut--;
-        return text[..cut].TrimEnd() + "…";
-    }
+    // BrimDeck's own mail (MailNotices): its title is who sent it, its body the subject and the preview.
+    private static bool IsMail(Notice notice) => notice.Origin == NoticeOrigin.Internal && notice.Timing?.Kind == NoticeTimeKind.Mail;
 
     // The start and end of an event the notice reminds of, as wall time in the zone. Starting and ending at midnight days apart,
     // it is all day, its end the last day itself (as NoticeMoment keeps one).

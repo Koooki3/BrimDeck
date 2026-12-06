@@ -3,15 +3,11 @@ using System.Windows;
 using System.Windows.Interop;
 using BrimDeck.Native;
 
-// A maximized settings window fills the work area of its screen, on every screen of this machine, at that screen's resolution
-// and scale: not past the screen's edges, and not under the taskbar (issue #368). The window is made fully transparent before
-// it is shown, so nothing appears, and it is not listed on the taskbar.
+// Regression (issue #368): maximized settings window fills each screen's work area at its PerMonitorV2 DPI and restores cleanly.
 internal static class SettingsMaximizeChecks
 {
     public static void Run(Action<string, bool> check)
     {
-        // The app is per-monitor aware (PerMonitorV2 in its manifest); this test program is not. Its windows are made the
-        // app's way, so every screen is seen in its own pixels and scale rather than scaled from the primary screen's.
         var previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
         try { RunPerMonitor(check); }
         finally { SetThreadDpiAwarenessContext(previous); }
@@ -30,36 +26,29 @@ internal static class SettingsMaximizeChecks
         foreach (var (monitor, bounds, work) in screens)
         {
             uint dpi = GetDpiForMonitor(monitor, 0, out uint x, out _) == 0 ? x : 96;
-            string name = $"{bounds.Right - bounds.Left}x{bounds.Bottom - bounds.Top} at {dpi * 100 / 96}%, work area {work.Left},{work.Top} {work.Right - work.Left}x{work.Bottom - work.Top}";
+            string name = $"{bounds.Right - bounds.Left}x{bounds.Bottom - bounds.Top} at {dpi * 100 / 96}%";
             var window = new Window { Width = 400, Height = 300, ShowInTaskbar = false, ShowActivated = false };
             SettingsChrome.Apply(window);
             var handle = new WindowInteropHelper(window).EnsureHandle();
-            SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x00080000); // GWL_EXSTYLE, WS_EX_LAYERED
+            SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x00080000); // WS_EX_LAYERED
             SetLayeredWindowAttributes(handle, 0, 0, 2); // LWA_ALPHA, fully transparent
-            // Placed on this screen before it is maximized, so Windows maximizes it there.
-            SetWindowPos(handle, IntPtr.Zero, work.Left + 40, work.Top + 40, 400, 300, 0x0004 | 0x0010); // SWP_NOZORDER | SWP_NOACTIVATE
+            SetWindowPos(handle, IntPtr.Zero, work.Left + 40, work.Top + 40, 400, 300, 0x0004 | 0x0010);
             try
             {
                 window.Show();
-                // WPF does not show a window maximized without activating it; Windows maximizes it here, as the maximize button does.
                 ShowWindow(handle, 3); // SW_MAXIMIZE
                 window.UpdateLayout();
                 GetWindowRect(handle, out var rect);
                 bool fits = rect.Left == work.Left && rect.Top == work.Top && rect.Right == work.Right && rect.Bottom == work.Bottom;
-                if (!fits) Console.WriteLine($"  window {rect.Left},{rect.Top} {rect.Right - rect.Left}x{rect.Bottom - rect.Top}");
-                check($"A maximized settings window fills the work area of its screen ({name})", fits);
-                // The scale WPF draws this window at. VisualTreeHelper.GetDpi is not used: WPF decides once, at the process's first
-                // window, whether the process is per-monitor aware, and the checks before this one make windows that are not.
                 var toDevice = PresentationSource.FromVisual(window)!.CompositionTarget!.TransformToDevice;
-                // The window's own DPI (GetDpiForWindow), which holds for a per-monitor aware window wherever the process stands.
                 double expected = GetDpiForWindow(handle) / 96.0;
-                check($"It is drawn at its screen's scale ({name})",
-                    Math.Abs(toDevice.M11 - expected) < 0.001 && Math.Abs(toDevice.M22 - expected) < 0.001);
-                check($"Its content is laid out for the work area, not for the whole screen ({name})",
-                    Math.Abs(window.ActualHeight * toDevice.M22 - (work.Bottom - work.Top)) <= 1 && Math.Abs(window.ActualWidth * toDevice.M11 - (work.Right - work.Left)) <= 1);
+                bool scaledAndLaid = Math.Abs(toDevice.M11 - expected) < 0.001 && Math.Abs(toDevice.M22 - expected) < 0.001
+                    && Math.Abs(window.ActualHeight * toDevice.M22 - (work.Bottom - work.Top)) <= 1
+                    && Math.Abs(window.ActualWidth * toDevice.M11 - (work.Right - work.Left)) <= 1;
                 window.WindowState = WindowState.Normal;
                 GetWindowRect(handle, out rect);
-                check($"Restored, it goes back to its normal size ({name})", rect.Right - rect.Left < work.Right - work.Left);
+                check($"Maximized settings window fills work area at screen DPI and restores ({name})",
+                    fits && scaledAndLaid && rect.Right - rect.Left < work.Right - work.Left);
             }
             finally { window.Close(); }
         }

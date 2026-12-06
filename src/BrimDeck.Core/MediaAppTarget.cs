@@ -23,10 +23,13 @@ public static class MediaAppTarget
     // a one-word id is a process name; an id with dots is the application's own choice and says nothing about its
     // executable, so cutting "BroNekoX.QueMusic" at its last dot would look for a "BroNekoX" process. Such applications,
     // and packaged ones, are matched by the id Windows resolves for their processes instead (see Plays and Belongs).
+    // A packaged id ("PackageFamilyName!App") has no path separator, so a path keeps its executable even when a folder's
+    // name has a "!" in it ("D:\Apps!\QQMusic.exe").
     public static string ProcessName(string appId)
     {
-        bool isExe = !appId.Contains('!') && appId.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-        if (!isExe && (appId.Contains('\\') || appId.Contains('/'))) return "";
+        bool path = appId.Contains('\\') || appId.Contains('/');
+        bool isExe = appId.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && (path || !appId.Contains('!'));
+        if (!isExe && path) return "";
         string name = isExe ? Path.GetFileNameWithoutExtension(appId) : appId;
         string lower = name.ToLowerInvariant();
         if (lower.Contains("cloudmusic") || lower.Contains("netease")) return "cloudmusic";

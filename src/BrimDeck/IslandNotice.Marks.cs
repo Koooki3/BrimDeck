@@ -68,16 +68,17 @@ internal sealed partial class IslandNotice
             text = widest = state == AgentState.Question ? Loc.T("待回答", "Question") : Loc.T("待批准", "Approval"); color = look.Hex("caution");
         }
         else return 0;
-        var words = new TextBlock { Text = text, FontFamily = UI.PanelFont, FontSize = 12 * scale, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(color), TextAlignment = TextAlignment.Right };
+        var words = new BrowserLabel { Text = text, FontFamily = UI.PanelFont, FontSize = 12 * scale, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(color), TextAlignment = TextAlignment.Right };
         Typography.SetNumeralAlignment(words, FontNumeralAlignment.Tabular);
-        var measure = new TextBlock { Text = widest, FontFamily = words.FontFamily, FontSize = words.FontSize, FontWeight = words.FontWeight };
+        var measure = new BrowserLabel { Text = widest, FontFamily = words.FontFamily, FontSize = words.FontSize, FontWeight = words.FontWeight };
         Typography.SetNumeralAlignment(measure, FontNumeralAlignment.Tabular);
         measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = Math.Ceiling(measure.DesiredSize.Width) + 1;
         if (available - width - gap < 64 * scale) return 0;
         words.Width = width;
         words.Measure(new Size(width, double.PositiveInfinity));
-        Canvas.SetLeft(words, left + available - width); Canvas.SetTop(words, (_island.Height - words.DesiredSize.Height) / 2);
+        Canvas.SetLeft(words, left + available - width);
+        CompactLine.Centre(words, _island.Height / 2, _dpi);
         _content.Children.Add(words);
         if (notice.Call && notice.SourcePresent)
         {

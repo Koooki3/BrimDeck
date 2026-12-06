@@ -119,6 +119,7 @@ internal sealed class WindowsNoticeSource : IDisposable
         }, "", this);
         public void Publish(WindowsNoticeList.Changes changes) => source.Publish(changes);
         public void Synced(int covers) => source.Synced?.Invoke(covers);
+        public void DatabaseHit() => source._database?.Found();
     }
     private Run? _run;
     private WindowsNoticeDatabase? _database;
@@ -209,6 +210,8 @@ internal sealed class WindowsNoticeSource : IDisposable
         _database?.Dispose(); _database = null;
         // Cancelled under the lock, so the loop's last state report either comes before Off or not at all.
         lock (_gate) { _run = null; _loop.End(run.Core); run.Stop.Cancel(); }
+        lock (_apps) _apps.Clear();
+        lock (_registered) _registered.Clear();
         SetState(NoticeSourceState.Off, "");
     }
 
@@ -300,7 +303,8 @@ internal sealed class WindowsNoticeSource : IDisposable
                     SetState(NoticeSourceState.Failed, ex.Message, run);
                 }
                 // A Refresh (access granted, waking, unlocking) still tries again at once.
-                try { await run.Signal.WaitAsync(run.Failures > 0 ? WindowsNoticePace.Retry(run.Failures) : WindowsNoticeLoop.ProbeInterval, token); }
+                var wait = run.Failures > 0 ? WindowsNoticePace.Retry(run.Failures) : _loop.NextWait(run.Core, run);
+                try { await run.Signal.WaitAsync(wait, token); }
                 catch (OperationCanceledException) { return; }
             }
         }
@@ -423,24 +427,25 @@ internal sealed class WindowsNoticeSource : IDisposable
             if (appId.Length == 0) appId = WindowsToastPicture.Sender(id, created) ?? "";
             if (string.Equals(appId, OwnAppId, StringComparison.OrdinalIgnoreCase)) return null;
             bool known = appId.Length > 0;
-            if (known && app is not null) lock (_apps) _apps[appId] = app;
+            if (known && app is not null) lock (_apps) { if (_apps.Count >= 128) _apps.Clear(); _apps[appId] = app; }
             var registered = known ? Registered(appId) : (null, null);
             var visual = notification.Notification?.Visual;
             var binding = visual?.GetBinding(KnownNotificationBindings.ToastGeneric) ?? visual?.Bindings.FirstOrDefault();
             var texts = binding?.GetTextElements().Select(text => text.Text?.Trim() ?? "").Where(text => text.Length > 0).ToList() ?? [];
             var who = WindowsNoticeApps.Identify(new(appId, app is null ? null : Safe(() => app.DisplayInfo.DisplayName), registered.Name, texts), BrimDeck.Protocol.NoticeProtocol.MaxField);
             var at = created ?? DateTimeOffset.UtcNow;
-            // The toast is read once: for its picture, and for what a click on it does (NoticeInput.Launch, saved with the notice).
+            // The toast is read and parsed once: for its picture, and for what a click on it does (NoticeInput.Launch, saved with the notice).
             var payload = known ? WindowsToastPicture.Payload(id, appId) : null;
+            var (picture, launch) = payload is null ? (null, null) : WindowsToastPicture.ParseToast(payload);
             return new NoticeInput
             {
                 Origin = NoticeOrigin.Windows, AppKey = who.AppKey, AppName = who.AppName, AppId = appId,
                 InstanceKey = $"windows:{appId}:{id}:{at.UtcTicks}",
                 Title = BrimDeck.Protocol.NoticeProtocol.Clip(who.Title, BrimDeck.Protocol.NoticeProtocol.MaxTitle)!,
                 Body = BrimDeck.Protocol.NoticeProtocol.Clip(who.Body, BrimDeck.Protocol.NoticeProtocol.MaxBody)!,
-                IconRef = known ? registered.Icon ?? "aumid:" + appId : null, Picture = payload is null ? null : WindowsToastPicture.FromToast(payload),
+                IconRef = known ? registered.Icon ?? "aumid:" + appId : null, Picture = picture,
                 CreatedAt = at, Category = who.Category, Call = who.Call, Capabilities = known ? NoticeCapabilities.OpenApp : NoticeCapabilities.None,
-                Launch = payload is null ? null : ToastActivation.Kept(ToastActivation.ParseToast(payload))
+                Launch = launch
             };
         }
         catch (Exception ex) when (WindowsNoticeSnapshot.Unreadable(ex)) { return null; }

@@ -131,12 +131,12 @@ internal sealed partial class MonitorView
                 { VerticalAlignment = VerticalAlignment.Top };
             case ExpandedItem.Storage when tile.Letter is { } letter:
             {
-                var drive = new StorageBlock(colors, layout.Body, layout.Caption, layout.StorageRow, 1, 1, temperatures, free, alignCardBaseline: true)
+                var drive = new StorageBlock(colors, layout.Body, layout.Caption, layout.StorageRow, 1, 1, free, alignCardBaseline: true, temperatures: temperatures)
                 { VerticalAlignment = VerticalAlignment.Top };
                 _driveCards.Add((letter, drive));
                 var host = new Grid();
                 host.Children.Add(drive);
-                var missing = new TextBlock
+                var missing = new BrowserLabel
                 {
                     Text = Loc.T($"{letter} 暂无读数", $"{letter} · No drive reading"),
                     FontSize = layout.Caption,
@@ -157,7 +157,7 @@ internal sealed partial class MonitorView
                 _list = new ProcessListView(layout, sort, sortChanged, hold, Open);
                 return _list!;
             default:
-                return new TextBlock { Text = Loc.T("暂无读数", "No reading"), Foreground = UI.Brush(Look.Tertiary),
+                return new BrowserLabel { Text = Loc.T("暂无读数", "No reading"), Foreground = UI.Brush(Look.Tertiary),
                     FontSize = layout.Caption, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         }
     }
@@ -186,7 +186,7 @@ internal sealed partial class MonitorView
             if (graph)
             {
                 var cores = _cpuGraph = new ColumnGraph(double.PositiveInfinity, layout.Caption, labels: false,
-                    name: Loc.T("CPU 各核心占用", "CPU usage by core"), display: coreDisplay, matrixColumns: matrixColumns)
+                    name: Loc.T("CPU 各核心占用", "CPU usage by core"), display: coreDisplay, matrixColumns: matrixColumns, fill: true)
                 { Margin = new Thickness(0, 4, 0, 2) };
                 Grid.SetRow(cores, 1);
                 content.Children.Add(cores);

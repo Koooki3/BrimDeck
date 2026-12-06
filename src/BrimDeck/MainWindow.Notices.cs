@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
+using BrimDeck.Core.Agents;
 using BrimDeck.Core.Notices;
 using BrimDeck.Native;
 using static BrimDeck.Tracks;
@@ -18,7 +19,17 @@ namespace BrimDeck;
 public partial class MainWindow
 {
     private static readonly TimeSpan TrackNoticeTime = TimeSpan.FromSeconds(4);
+    internal static readonly ControlTemplate NoticeButtonTemplate = BuildNoticeButtonTemplate();
+    private static readonly FontFamily NoticeIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     private IslandNotice? _noticeWindow;
+    private System.Windows.Threading.DispatcherTimer? _prepareNoticeTimer;
+
+    private static ControlTemplate BuildNoticeButtonTemplate()
+    {
+        var template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) };
+        template.Seal();
+        return template;
+    }
     private bool _noticesSubscribed, _noticesRenderQueued, _keepPageOnOpen;
     // Notices unread when the page came into view, and those that arrived unread while it shows; each keeps its dot until it is
     // shown in the focus (_readOnPage).
@@ -32,7 +43,7 @@ public partial class MainWindow
     private bool Fresh(Notice notice) => _freshNotices.Contains(notice.Id) && !ReadOnPage(notice);
     // The rows the page lists, with the revision each was built from, and what else the page was built from (see UpdateNoticeRows).
     // Time: the relative time the row shows, which Retime brings up to date in place (RowTime).
-    private readonly List<(Notice Notice, int Revision, string Key, string Time, FrameworkElement Row, Action<bool> Select, Action<DateTimeOffset> Retime)> _pageRows = [];
+    private readonly List<(Notice Notice, int Revision, NoticeRowKey Key, string Time, FrameworkElement Row, Action<bool> Select, Action<DateTimeOffset> Retime)> _pageRows = [];
     private string _pageKey = "";
     // The settings, size and theme the page was last built for (NoticeLayout).
     private (DeckSettings? Settings, int Theme, double Width, double Height) _noticeLayout;
@@ -54,6 +65,8 @@ public partial class MainWindow
     {
         if (_retiring || _noticesSubscribed || _app.Notices is null) return;
         _noticesSubscribed = true;
+        ForgetNoticeFamilies();
+        _app.Notices.Hub.Changed += ForgetNoticeFamilies;
         _app.Notices.Changed += NoticesChanged;
         // Hooks found installed or removed change whether the source filter offers "Agent".
         AgentHookPresence.Changed += NoticesChanged;
@@ -69,19 +82,57 @@ public partial class MainWindow
     // ones). It is built a few seconds after the panel has started, while nothing moves, with no window shown.
     private void PrepareNoticeWindow()
     {
-        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(6) };
+        if (!Settings.NoticesEnabled || !Settings.NoticeIsland || !_app.MemoryPlan.WarmAtStart) return;
+        _prepareNoticeTimer?.Stop();
+        var timer = _prepareNoticeTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(6) };
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            if (_noticesSubscribed && _noticeWindow is null && !_expanded && !_booting && !_bootWaiting && CanShowNotices && Settings.NoticeIsland) (_noticeWindow = new IslandNotice(this, _app)).Prepare();
+            if (ReferenceEquals(_prepareNoticeTimer, timer)) _prepareNoticeTimer = null;
+            if (_noticesSubscribed && _noticeWindow is null && !_expanded && !_booting && !_bootWaiting && CanShowNotices && Settings.NoticesEnabled && Settings.NoticeIsland && _app.MemoryPlan.WarmAtStart)
+                (_noticeWindow = new IslandNotice(this, _app)).Prepare();
         };
         timer.Start();
     }
 
+    internal void ReleaseNoticePageState()
+    {
+        _questionForms.Clear();
+        _replies.Clear();
+        _noticeForm = null;
+        _freshNotices.Clear();
+        _readOnPage.Clear();
+        _noticePrebuild?.Stop();
+        _noticePrebuildAt = 0;
+        _noticesPrebuilt = false;
+        _noticeSyncTimer?.Stop();
+        _noticeBadgeState = null;
+        _noticeStripIcons.Clear();
+        _agentStripIcons.Clear();
+    }
+
+    internal void ReleaseNoticeWindowIfDisabled()
+    {
+        bool needed = Settings.NoticesEnabled && Settings.NoticeIsland || Settings.MusicTrackNotice && !TrackInPartPossible;
+        if (needed) return;
+        _prepareNoticeTimer?.Stop(); _prepareNoticeTimer = null;
+        if (_noticeWindow is { Item: null } window) { window.Close(); _noticeWindow = null; }
+    }
+
+    internal void TrimNoticeWindowGpuCaches() => _noticeWindow?.ReleaseGpuCaches();
+
     private void CloseNotices()
     {
-        if (_noticesSubscribed) { _app.Notices.Changed -= NoticesChanged; _app.Notices.Icons.Loaded -= NoticeIconLoaded; AgentHookPresence.Changed -= NoticesChanged; }
+        if (_noticesSubscribed)
+        {
+            _app.Notices.Hub.Changed -= ForgetNoticeFamilies;
+            _app.Notices.Changed -= NoticesChanged;
+            _app.Notices.Icons.Loaded -= NoticeIconLoaded;
+            AgentHookPresence.Changed -= NoticesChanged;
+        }
         _noticesSubscribed = false;
+        _prepareNoticeTimer?.Stop(); _prepareNoticeTimer = null;
+        ReleaseNoticeFilterMeasurements();
         UnsubscribeAgenda();
         UnsubscribeAgents();
         UnsubscribeSessions();
@@ -233,9 +284,11 @@ public partial class MainWindow
     private bool _islandCovered;
     internal void SetIslandCovered(bool covered, bool reveal = false)
     {
+        bool wasCovered = _islandCovered;
         _islandCovered = covered;
         HoverZone.Visibility = covered ? Visibility.Hidden : Visibility.Visible;
         if (covered) return;
+        if (wasCovered && !_expanded && SurfaceOnScreen) RefreshCompactCounts();
         // The width the content asked for while the notice showed (FitCompactToContent) is taken once this call is done: it is
         // reached from inside SetExpanded (the panel opening over the notice) and ApplySettings, which a fit must not run within.
         if (_fitAfterNotice) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, FitCompactToContent);
@@ -296,9 +349,26 @@ public partial class MainWindow
     // (NoticePageFocus.Settle).
     private void SettleNoticeFocus()
     {
-        SettleFamily(_app.Notices);
-        var (picked, filter) = NoticePageFocus.Settle(_app.Notices.Hub.Notices, _noticeFocus, _openingFocus, NoticeFilter, DateTime.Today, _freshNotices);
-        _noticeFocus = picked; _noticeEarlier = filter.Earlier; _noticeUnread = filter.UnreadOnly; _noticeFamily = filter.Family;
+        var center = _app.Notices;
+        SettleFamily(center);
+        // Where the picked notice's row stands: its session's row for an agent's notice, its conversation's row for a chat's.
+        List<Notice>? listed = null;
+        int Row(Notice notice)
+        {
+            listed ??= Listed(center);
+            var shown = SessionOfHook(notice, PageSessions()) is { } session ? SessionNotice(session) : notice;
+            string conversation = Conversation(shown);
+            return listed.FindIndex(n => Conversation(n) == conversation);
+        }
+        // A session picked in the list (its row's key, not a notice's id) stays in front by the same rule: while its row is on the
+        // list's first page, which lists it only while the filters show it.
+        if (_noticeFocus is { } key && _openingFocus != key && PageSessions().TryGetValue(key, out var pickedSession))
+        {
+            if (Row(SessionNotice(pickedSession)) is < 0 or >= NoticePageFocus.PageRows) _noticeFocus = null;
+            return;
+        }
+        var (picked, filter) = NoticePageFocus.Settle(center.Hub.Notices, _noticeFocus, _openingFocus, NoticeFilter, _freshNotices, Row);
+        _noticeFocus = picked; _noticeUnread = filter.UnreadOnly; _noticeFamily = filter.Family;
         // A search that would hide the notice the panel opened for closes.
         if (filter.Query != NoticeQuery) ResetNoticeSearch();
     }
@@ -336,7 +406,7 @@ public partial class MainWindow
     {
         AgentHookPresence.Refresh(Settings.AgentHarnessesFound, Dispatcher);
         TakeFreshNotices();
-        _noticeEarlier = false;
+        ResetNoticePages();
         SettleNoticeFocus();
         if (_preview) return;
         var center = _app.Notices;
@@ -401,7 +471,7 @@ public partial class MainWindow
 
     private void QueueNoticePrebuild(TimeSpan after)
     {
-        if (_expanded || _preview || CurrentPage != DeckPage.Notices) return;
+        if (_expanded || _preview || CurrentPage != DeckPage.Notices || !DeckPages.Shown(Settings, DeckPage.Notices)) return;
         long now = Environment.TickCount64, at = Math.Max(_noticePrebuildAt, now + (long)after.TotalMilliseconds);
         if (_noticePrebuild is null)
         {
@@ -421,7 +491,7 @@ public partial class MainWindow
         if (_expanded || _preview || CurrentPage != DeckPage.Notices || _app.Notices is null || !DeckPages.Shown(Settings, DeckPage.Notices)) return;
         // What the opening resets (NoticesPageShown), without marking anything seen.
         TakeFreshNotices();
-        _noticeEarlier = false;
+        ResetNoticePages();
         SettleNoticeFocus();
         if (_noticesPrebuilt && NoticesContent.Visibility == Visibility.Visible && FitNoticeLayout() && UpdateNoticeRows()) return;
         // The page the panel showed as it closed, at the top again (ShowKeptNotices).
@@ -460,8 +530,12 @@ public partial class MainWindow
 
     private void NoticesChanged()
     {
-        UpdateNoticeBadge();
-        NoticeStripChanged();
+        // NoticeCenter sometimes forwards the change inside its own Hub.Changed handler,
+        // before our immediate invalidation runs. Later burst updates are forwarded together.
+        ForgetNoticeFamilies();
+        int? unread = _app.Notices is { } center ? UnreadCount(center.Hub) : null;
+        UpdateNoticeBadge(unread);
+        NoticeStripChanged(unread);
         if (!_expanded) QueueNoticePrebuild(PrebuildAfterNotice);
         if (!_expanded || CurrentPage != DeckPage.Notices || _noticesRenderQueued) return;
         // Several changes in a row (a burst, icons arriving) are drawn once.
@@ -480,7 +554,8 @@ public partial class MainWindow
     // only the list (ChangeNoticeList), whose rows UpdateNoticeRows compares. Nor is what was new as the page came into view
     // (_freshNotices): it decides which rows have a dot, which their keys hold (RowKey), and which rows the unread list holds,
     // which UpdateNoticeRows compares; in the key, the page coming back into view after new notices had been seen was built whole.
-    private string NoticePageKey(NoticeCenter center) => string.Join('|', center.Paused, center.Quiet, center.Epoch, _noticeEarlier, _noticeUnread, FocusedNotice(center)?.Id,
+    private string NoticePageKey(NoticeCenter center) => NoticePageKey(center, FocusedNotice(center));
+    private string NoticePageKey(NoticeCenter center, Notice? focus) => string.Join('|', center.Paused, center.Quiet, center.Epoch, _noticeUnread, focus?.Id,
         Loc.Language, center.WindowsState, DateTime.Today, _noticeSyncSaid,
         _noticeFamily, string.Join(',', ShownFamilies(center)), _turnsOf, _turnShown);
 
@@ -511,8 +586,15 @@ public partial class MainWindow
             });
         }
         finally { _noticeSyncing = false; }
+        HoldNoticeSaid();
+    }
+
+    // What the page says in place of the count (a sync's or a clearing's result) stays for NoticeSyncSaidFor, then the count returns.
+    private void HoldNoticeSaid()
+    {
         _noticeSyncTimer ??= new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal, Dispatcher) { Interval = NoticeSyncSaidFor };
         _noticeSyncTimer.Tick -= NoticeSyncSaidEnded; _noticeSyncTimer.Tick += NoticeSyncSaidEnded;
+        _noticeSyncTimer.Stop();
         _noticeSyncTimer.Start();
     }
 
@@ -610,18 +692,14 @@ public partial class MainWindow
         var center = _app.Notices;
         if (NoticeFormKeepsPage(center) || QuestionFormKeepsPage(center) || ReplyKeepsPage(center)) return true;
         SettleFamily(center);
-        if (_pageKey != NoticePageKey(center)) return false;
         var focus = FocusedNotice(center);
+        if (_pageKey != NoticePageKey(center, focus)) return false;
         // The conversation in front has been read, as a build marks it (RenderNotices): what was new may have changed since.
         MarkReadOnPage(center, focus);
+        // The rows shown (built, or still to build) are the same notices in the same order.
         var listed = Listed(center);
-        if (_noticeBatches is { Pending: true } batches)
-        {
-            if (!listed.SequenceEqual(batches.Items, ReferenceEqualityComparer.Instance)) return false;
-        }
-        else if (listed.Count != _pageRows.Count) return false;
-        for (int i = 0; i < _pageRows.Count; i++)
-            if (!ReferenceEquals(listed[i], _pageRows[i].Notice)) return false;
+        if (!ShownRows(listed, focus, null).SequenceEqual(_pageListed, ReferenceEqualityComparer.Instance)) return false;
+        _moreNoticeRows = listed.Count > _pageListed.Count;
         var now = DateTimeOffset.UtcNow;
         bool focusChanged = _focusKey != FocusKey(focus, now);
         if (focusChanged && (focus is null || NoticesContent.Children.Count != 2)) return false;
@@ -641,6 +719,7 @@ public partial class MainWindow
         else RetimeFocus(now);
         UpdateLiveLines(now);
         WatchPageLive();
+        _refreshAllRead?.Invoke();
         return true;
     }
 
@@ -702,10 +781,14 @@ public partial class MainWindow
     // The bell's 16 DIP box without a circle 1 DIP wider than the unseen dot, so the bell keeps clear of the dot on any fill.
     private static readonly Geometry NoticeBellCut = FrozenGeometry("M 0,0 H 16 V 16 H 0 Z M 11,2 A 3,3 0 1 0 17,2 A 3,3 0 1 0 11,2 Z");
 
-    private void UpdateNoticeBadge()
+    private (int Count, bool Enabled, string Language)? _noticeBadgeState;
+    private void UpdateNoticeBadge(int? knownCount = null)
     {
         if (_app.Notices is null) return;
-        int count = UnreadCount(_app.Notices.Hub);
+        int count = knownCount ?? UnreadCount(_app.Notices.Hub);
+        var state = (count, Settings.NoticesEnabled, Loc.Language);
+        if (_noticeBadgeState == state) return;
+        _noticeBadgeState = state;
         bool unseen = count > 0 && Settings.NoticesEnabled;
         NoticesBadge.Visibility = unseen ? Visibility.Visible : Visibility.Collapsed;
         NoticesBell.Clip = unseen ? NoticeBellCut : null;
@@ -729,9 +812,54 @@ public partial class MainWindow
     private static string UnreadColor => UI.Accent;
     // A call stays in front for this long after it arrived.
     private static readonly TimeSpan CallFocus = TimeSpan.FromMinutes(2);
-    // The notice put in front (by a click in the list, or from the island); the list shows only unread ones; earlier days are listed.
+    // The notice put in front (by a click in the list, or from the island); the list shows only unread ones.
     private string? _noticeFocus;
-    private bool _noticeUnread, _noticeEarlier;
+    private bool _noticeUnread;
+
+    // How many of the listed rows the list shows: a page as the page comes into view, a page more each time it is scrolled to its
+    // end (ShowMoreNotices). The rows shown (built, or still to build) and the filter they were listed under.
+    private int _noticeShown = NoticePageFocus.PageRows;
+    private List<Notice> _pageListed = [];
+    private bool _moreNoticeRows;
+    private NoticeListFilter? _shownFilter;
+
+    // The page comes into view: the list starts again from its first page. A page kept from the last time (KeepNoticesPage) still
+    // serves while it shows no more than that; one scrolled further down is built again.
+    private void ResetNoticePages()
+    {
+        _noticeShown = NoticePageFocus.PageRows;
+        if (_pageListed.Count > NoticePageFocus.PageRows) _pageListed = [];
+    }
+
+    // The rows the list shows: as many as were asked for (_noticeShown), on through the row of the notice in front and the row the
+    // keyboard is on, and through the row the list ended with when it was last built (_pageListed), so that a notice arriving at
+    // the top does not take a row off its foot.
+    private List<Notice> ShownRows(List<Notice> listed, Notice? focus, string? refocus)
+    {
+        int count = _noticeShown;
+        if (focus is not null) { string conversation = Conversation(focus); count = Math.Max(count, listed.FindIndex(n => Conversation(n) == conversation) + 1); }
+        if (refocus is not null) count = Math.Max(count, listed.FindIndex(n => n.Id == refocus) + 1);
+        if (_pageListed.Count > 0) { string last = Conversation(_pageListed[^1]); count = Math.Max(count, listed.FindIndex(n => Conversation(n) == last) + 1); }
+        return count >= listed.Count ? listed : listed.GetRange(0, count);
+    }
+
+    // The list scrolled to within a view's height of its end, or the keyboard on its last row: the next page's rows are added under
+    // the rows there, in batches as the first page's are. Nothing while rows are still to build, or while the rows shown are no
+    // longer the head of the list (a notice arrived or went: the page is brought up to date first, RenderNoticesPage).
+    private void ShowMoreNotices()
+    {
+        if (!_moreNoticeRows || _pageScroll?.Content is not ViewportStack list || _noticeBatches is { Pending: true } || _turnsOf is not null || _app.Notices is not { } center) return;
+        var listed = Listed(center);
+        int start = _pageListed.Count;
+        if (listed.Count <= start || !listed.Take(start).SequenceEqual(_pageListed, ReferenceEqualityComparer.Instance)) return;
+        var more = listed.GetRange(start, Math.Min(NoticePageFocus.PageRows, listed.Count - start));
+        _pageListed = [.. _pageListed, .. more];
+        _moreNoticeRows = listed.Count > _pageListed.Count;
+        _noticeShown = _pageListed.Count;
+        var batches = new RowBatches<Notice>(more, (i, notice) => AddNoticeRow(list, start + i, notice, DateTimeOffset.UtcNow), PostNoticeRows, NoticeBatchSize, WatchPageLive);
+        _noticeBatches = batches;
+        batches.Start(0);
+    }
     private string _focusKey = "";
 
     private Thickness PageMargin => new(_header.ContentSide, 0, Math.Max(0, _header.ContentSide - 6), 14);
@@ -744,16 +872,15 @@ public partial class MainWindow
     // How many notices each listed conversation holds and whether any of them is unread, as of the last Listed.
     private readonly Dictionary<string, (int Count, bool Fresh)> _conversations = new(StringComparer.Ordinal);
 
-    // The notices the right column lists: today's (or all, once earlier ones were asked for, or while a search is typed), all or
-    // only the unread ones, of the family chosen, matching the search. A conversation takes one row, its newest listed notice; the
+    // The notices the right column lists: all kept ones or only the unread ones, of the family chosen, matching the search. A conversation takes one row, its newest listed notice; the
     // focus shows the others under it.
-    private List<Notice> Listed(NoticeCenter center)
+    private List<Notice> Listed(NoticeCenter center) => Listed(center, out _);
+    private List<Notice> Listed(NoticeCenter center, out Dictionary<string, AgentSession> sessions)
     {
         var filter = NoticeFilter;
         var terms = filter.Terms;
         _searchTerms = terms;
-        var today = DateTime.Today;
-        var sessions = PageSessions();
+        sessions = PageSessions();
         _conversations.Clear(); _sessionsUnread.Clear();
         var heads = new List<Notice>();
         foreach (var notice in center.Hub.Notices)
@@ -767,7 +894,7 @@ public partial class MainWindow
                 _sessionsUnread[sessionKey] = (was.Listed || _freshNotices.Contains(notice.Id), was.Fresh || Fresh(notice));
                 continue;
             }
-            if (!NoticePageFocus.Listed(notice, filter, today, _freshNotices, terms)) continue;
+            if (!NoticePageFocus.Listed(notice, filter, _freshNotices, terms)) continue;
             string key = Conversation(notice);
             bool fresh = Fresh(notice);
             if (_conversations.TryGetValue(key, out var seen)) { _conversations[key] = (seen.Count + 1, seen.Fresh || fresh); continue; }
@@ -830,29 +957,33 @@ public partial class MainWindow
         // Worked from the keyboard, the page keeps the focus on the same notice when it is built again.
         string? refocus = NoticesContent.IsKeyboardFocusWithin ? _focusedNotice : null;
         NoticesContent.Children.Clear(); NoticesContent.ColumnDefinitions.Clear();
-        _waitingPlates.Clear(); _focusGlow = null; _focusTimes.Clear();
-        _liveRows.Clear();
-        _pageRows.Clear(); _noticeBatches?.Cancel(); _noticeBatches = null; _wordBatches?.Cancel(); _wordBatches = null; _pageEmpty = null; _pageScroll = null;
+        ClearNoticeColumns();
+        if (fresh) _pageListed = [];
         NoticesContent.Margin = PageMargin;
         var center = _app.Notices;
         var now = DateTimeOffset.UtcNow;
         SettleFamily(center);
-        _pageKey = NoticePageKey(center); _noticeLayout = NoticeLayout();
         var focus = FocusedNotice(center);
+        _pageKey = NoticePageKey(center, focus); _noticeLayout = NoticeLayout();
         _rowsFocus = focus;
         MarkReadOnPage(center, focus);
         KeepNoticeForm(focus);
         _focusKey = FocusKey(focus, now);
         RenderNoticeToolbar();
         if (focus is null) { NoticesContent.Children.Add(_pageEmpty = Empty(center)); WatchPageLive(); return; }
-        // The columns share the width by proportion, but the list never gets less than ListMinimum: at the narrowest page (440) the
-        // proportion alone left it about 170 DIP, too little for a title, a time and a header.
-        NoticesContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(452, GridUnitType.Star), MinWidth = FocusMinimum });
-        NoticesContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(308, GridUnitType.Star), MinWidth = ListMinimum });
+        // The columns share the width by proportion (the list's share can be dragged: MainWindow.NoticeColumns.cs), but the list
+        // never gets less than ListMinimum: at the narrowest page (440) the proportion alone left it about 170 DIP, too little for
+        // a title, a time and a header.
+        AddNoticeColumns();
         var left = FocusColumn(focus, center, now);
+        // The planner's editor on a focus column too narrow for it takes the list's place as well (MainWindow.NoticeForm.cs); the
+        // list stays built, hidden, so its rows and scroll are there again when the editor closes.
+        bool covered = NoticeFormOpen(focus) && FocusColumnWidth() < EditorColumn;
+        if (covered) { Grid.SetColumnSpan(left, 2); Panel.SetZIndex(left, 5); }
         NoticesContent.Children.Add(left);
         var right = ListColumn(center, focus, now, refocus, offset > 0, holdHeight);
         Grid.SetColumn(right, 1);
+        if (covered) right.Visibility = Visibility.Hidden;
         NoticesContent.Children.Add(right);
         if (offset > 0 && _pageScroll is { } scroll) { scroll.UpdateLayout(); scroll.ScrollToVerticalOffset(offset); }
         if (refocus is not null && _pageRows.FirstOrDefault(r => r.Notice.Id == refocus).Row is { } focused)
@@ -874,6 +1005,8 @@ public partial class MainWindow
     private void MarkReadOnPage(NoticeCenter center, Notice? focus, bool onScreen = false)
     {
         if (focus is null || _freshNotices.Count == 0 && center.Hub.UnviewedCount == 0) return;
+        // Marked unread from its menu while in the focus: it stays so until picked again or another notice takes the focus.
+        if (_keptUnread is { } kept) { if (Conversation(focus) == kept) return; _keptUnread = null; }
         onScreen |= _expanded && !_preview && CurrentPage == DeckPage.Notices;
         string conversation = Conversation(focus);
         // A session in front: its agent's notices, every turn's, and no other session's.
@@ -924,6 +1057,8 @@ public partial class MainWindow
         if (asSession is null) _focusTimes.Clear();
         if (asSession is null && IsSession(notice) && SessionOf(notice) is { } session) return SessionColumn(notice, session, center, now, allWords);
         _focusScroll = null;
+        // The editor adding the notice to the planner, or changing what it added, takes the column's place.
+        if (asSession is null && NoticeFormColumn(notice, out _) is { } editor) return editor;
         var accent = PanelTheme.Readable(center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
         _focusWords.Clear();
         var column = new Grid { Margin = new Thickness(0, 4, 20, 0), ClipToBounds = false };
@@ -949,8 +1084,11 @@ public partial class MainWindow
         // A dot and the words centred together by the letters as drawn (DotWords).
         if (color is not null) meta.Children.Add(DotWords(status, 12, 20, color, color, 6, FontWeights.SemiBold));
         else meta.Children.Add(UI.Fixed(status, 12, 20, UI.Secondary, FontWeights.SemiBold));
+        // A notice closed at its source says so here, ahead of what else the line says: the hero has no line for it.
+        string merged = group.Count > 1 ? Loc.T($"{group.Count} 条合并", $"{group.Count} merged") : "";
         string aside = asSession is not null ? SessionMeta(asSession, now)
-            : group.Count > 1 ? Loc.T($"{group.Count} 条合并", $"{group.Count} merged") : NoticeText.OriginName(notice.Origin, notice.Distro);
+            : !ShownPresent(notice) ? Loc.T("来源已关闭", "Closed at the source") + (merged.Length > 0 ? " · " + merged : "")
+            : merged.Length > 0 ? merged : NoticeText.OriginName(notice.Origin, notice.Distro);
         var asideText = UI.Fixed(aside, 11.5, 20, UI.Tertiary); asideText.HorizontalAlignment = HorizontalAlignment.Right;
         meta.Children.Add(asideText);
 
@@ -977,7 +1115,8 @@ public partial class MainWindow
         var who = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(who, 1); hero.Children.Add(who);
         // The sender's second line (a project, a branch, a session) stands between the source and the time.
-        // A session's approval or question names the session; what it asks ("请求运行命令") is the third line.
+        // A session's approval or question names the session; what it asks ("请求运行命令") is the third line. Any other notice has
+        // two lines, as a session's focus has (SessionHero): its kind ("消息") on a third said nothing the status line does not.
         string SourceWords(DateTimeOffset at) => notice.AppName + (notice.Context.Length > 0 ? " · " + notice.Context : "") + " · " + NoticeText.Relative(notice.ReceivedAt, at);
         var source = SelectableWords(asSession is not null ? asSession.Name + (asSession.Project.Length > 0 ? " · " + asSession.Project : "") : SourceWords(now), 12, 17, UI.Secondary, line: true);
         who.Children.Add(TrimmedLine(source));
@@ -989,8 +1128,7 @@ public partial class MainWindow
         title.Margin = new Thickness(0, 2, 0, 0);
         if (asSession is null && shown.HasCode && notice.Title.Length > 0) AutomationProperties.SetName(title, shown.SpokenTitle);
         who.Children.Add(TrimmedLine(title));
-        string context = asSession is not null ? shown.Title
-            : NoticeFormOpen(notice) && NoticeText.Summary(shown.Body) is { Length: > 0 } summary ? summary : ShownPresent(notice) ? NoticeText.CategoryName(notice.Category) : Loc.T("来源已关闭这条通知", "Closed at the source");
+        string context = asSession is not null ? shown.Title : "";
         Grid? contextLine = null;
         if (context.Length > 0) { var ctx = SelectableWords(context, 12, 17, UI.Tertiary, line: true); ctx.Margin = new Thickness(0, 2, 0, 0); contextLine = TrimmedLine(ctx); who.Children.Add(contextLine); }
         // On a narrow column the cover is smaller, and the third line is left out where it does not fit whole: cut, it says too
@@ -1012,8 +1150,6 @@ public partial class MainWindow
         // The buttons, at the foot of the column.
         var buttons = FocusButtons(notice, center, asSession);
         DockPanel.SetDock(buttons, System.Windows.Controls.Dock.Bottom); stack.Children.Add(buttons);
-        // The form adding the notice to the planner, or changing what it added, takes the place of the strip and the words.
-        if (NoticeFormFor(notice, meta, hero) is { } form) { stack.Children.Add(form); return column; }
         // A sender's questions take the place of the strip and the words: the questions are the words.
         if (QuestionFormFor(notice, center) is { } questions) { stack.Children.Add(questions); return column; }
         // Above them, what BrimDeck read from the notice: a time to add to the planner, what was added, a verification code.
@@ -1058,7 +1194,7 @@ public partial class MainWindow
         }
         var scroll = new ScrollViewer { Content = words, Margin = new Thickness(0, 14, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly,
             Background = Brushes.Transparent };
-        _focusScroll = scroll;
+        _focusScroll = PassWheel(scroll);
         // A right click on the words or on the lines beside the icon offers to copy what is selected, the whole text and the title.
         // Also after a text box has marked the click handled, and marking it handled here keeps the text box's own menu away.
         void OfferCopy(object sender, MouseButtonEventArgs e)
@@ -1145,7 +1281,7 @@ public partial class MainWindow
     // stays under the pointer (it is only made transparent), so a press shows it again, and a drag selects and brings the rest into view.
     private static Grid TrimmedLine(TextBox box)
     {
-        var shown = new TextBlock
+        var shown = new BrowserLabel
         {
             Text = box.Text, FontFamily = box.FontFamily, FontSize = box.FontSize, FontWeight = box.FontWeight, Foreground = box.Foreground, FlowDirection = box.FlowDirection,
             TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Top,
@@ -1262,7 +1398,7 @@ public partial class MainWindow
             var members = center.Hub.Notices.Where(n => Conversation(n) == conversation).ToList();
             string deleteName = members.Count > 1 ? Loc.T($"删除这个会话的 {members.Count} 条记录", $"Delete this conversation's {members.Count} notices") : Loc.T("删除这条记录", "Delete this notice");
             var delete = PillButton("", deleteName, () => { foreach (var member in members) center.Delete(member); _noticeFocus = null; RenderNotices(); });
-            ((Border)delete.Content).Child = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            ((Border)delete.Content).Child = new BrowserLabel { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             ((Border)delete.Content).Padding = new Thickness(0); delete.Width = 32; delete.ToolTip = deleteName;
             flow.Add(delete);
             if (CopyText(notice, members) is { Length: > 0 } text)
@@ -1414,7 +1550,7 @@ public partial class MainWindow
     {
         var button = PillButton("", name, click);
         var face = (Border)button.Content;
-        face.Child = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        face.Child = new BrowserLabel { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         face.Padding = new Thickness(0); button.Width = 32; button.ToolTip = name;
         return button;
     }
@@ -1485,7 +1621,7 @@ public partial class MainWindow
         label.HorizontalAlignment = HorizontalAlignment.Center;
         face.Child = label;
         label.FitHeight(face, 32);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 8, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 8, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = NoticeButtonTemplate };
         if (primary) button.Margin = new Thickness(0);
         // Under the pointer the main button dims a little, the others take the selected fill; pressed, the main one dims more and
         // the others take the pressed fill.
@@ -1497,6 +1633,14 @@ public partial class MainWindow
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
         return button;
+    }
+
+    private void ClearNoticeColumns()
+    {
+        _waitingPlates.Clear(); _focusGlow = null; _focusTimes.Clear(); _focusWords.Clear(); _focusScroll = null;
+        _refreshAllRead = null; _liveRows.Clear(); _pageRows.Clear(); _pageEmpty = null; _pageScroll = null;
+        _noticeBatches?.Cancel(); _noticeBatches = null;
+        _wordBatches?.Cancel(); _wordBatches = null;
     }
 
     // ----- The list column -----
@@ -1527,11 +1671,12 @@ public partial class MainWindow
         // The turns of the session in the focus, in place of the notices (its clock button).
         if (_turnsOf is { } turnsOf)
         {
-            if (IsSession(focus) && focus.ReplaceKey == turnsOf && SessionOf(focus) is { } shownSession) return TurnsColumn(shownSession, now);
+            if (IsSession(focus) && focus.ReplaceKey == turnsOf && SessionOf(focus) is { } shownSession) { _pageListed = []; return TurnsColumn(shownSession, now); }
             _turnsOf = null; _turnShown = 0;
         }
         var column = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var border = new Border { BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), Child = column };
+        // The hairline on its left can be dragged (NoticeListDivider).
+        var border = new Border { BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(ListPadding, 0, 0, 0), Child = new Grid { Children = { column, NoticeListDivider() } } };
         // The title, its count and the tools on one line; when the column is too narrow for that the count goes under them (NoticeHead).
         var head = new NoticeHead();
         DockPanel.SetDock(head, System.Windows.Controls.Dock.Top); column.Children.Add(head);
@@ -1539,8 +1684,7 @@ public partial class MainWindow
         // "Agent" lists the sessions: its head says how many, and under it how many are in each state.
         bool sessionsHead = family == NoticeFamily.Agents;
         head.Children.Add(UI.Fixed(sessionsHead ? Loc.T("会话", "Sessions") : Loc.T("通知", "Notices"), 15, 20, UI.Primary, FontWeights.SemiBold));
-        var listed = Listed(center);
-        var sessions = PageSessions();
+        var listed = Listed(center, out var sessions);
         bool searching = _searchTerms.Count > 0;
         string label = NoticeFamilies.Label(family);
         string count;
@@ -1566,33 +1710,33 @@ public partial class MainWindow
         var countText = UI.Centered(count, 11.5, UI.Tertiary);
         countText.TextWrapping = TextWrapping.Wrap; countText.LineHeight = NoticeLines.CountLine; countText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         head.Children.Add(countText);
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (center.WindowsState != NoticeSourceState.Off && !sessionsHead)
-            tools.Children.Add(IconToggle("", Loc.T("同步 Windows 通知", "Sync Windows notifications"), () => _ = SyncWindowsNotices()));
-        var pause = IconToggle(center.Paused ? "" : "", center.Paused ? Loc.T("恢复提醒", "Resume") : Loc.T("暂停提醒 1 小时", "Pause for 1 h"),
-            () => { center.Pause(center.Paused ? null : TimeSpan.FromHours(1)); RenderNotices(); });
-        tools.Children.Add(pause);
-        if (!sessionsHead) tools.Children.Add(UnreadToggle());
-        head.Children.Add(tools);
+        head.Children.Add(HeadTools(center, sessionsHead));
         if (sessionsHead && sessions.Count > 0) column.Children.Add(SessionSummary(sessions.Values));
 
         // The rows out of view are not laid out again for every width of a drag (ViewportStack).
         var list = new ViewportStack { Margin = new Thickness(0, 0, 0, FadeHeight) };
         KeyboardNavigation.SetDirectionalNavigation(list, KeyboardNavigationMode.Contained);
+        // The rows shown: the first page, or as many as were shown before under the same filter (ShownRows); another filter
+        // starts again from the first page.
+        var filter = NoticeFilter;
+        if (_shownFilter != filter) { _shownFilter = filter; _noticeShown = NoticePageFocus.PageRows; _pageListed = []; }
+        var rows = ShownRows(listed, focus, refocus);
+        _moreNoticeRows = listed.Count > rows.Count;
+        _pageListed = rows; _noticeShown = Math.Max(_noticeShown, rows.Count);
         // Keep the full extent when restoring a scroll offset. Build through the keyboard row
         // before requesting focus, even when that row is below the initial batch.
-        int keyboardIndex = refocus is null ? -1 : listed.FindIndex(notice => notice.Id == refocus);
+        int keyboardIndex = refocus is null ? -1 : rows.FindIndex(notice => notice.Id == refocus);
         // Built while the panel is closed (PrebuildNotices), the page builds the selected row at once too, so that the list can move
         // to it before the panel opens (ScrollListToFocus). Built on screen (the panel opening on a page that changed since, or
         // the page switched to), it keeps to the first rows: building and laying out every row down to one far down held the
         // opening's first frame about half as long again (notice-perf "late deep", 64 to 95 ms); the list moves to the row
         // once a later batch has built it (AddNoticeRow).
         string focusConversation = Conversation(focus);
-        int focusIndex = !_expanded && !_preview ? listed.FindIndex(notice => Conversation(notice) == focusConversation) : -1;
-        int first = restoreScroll ? listed.Count : Math.Min(listed.Count, Math.Max(InitialNoticeRows, Math.Max(keyboardIndex, focusIndex) + 1));
+        int focusIndex = !_expanded && !_preview ? rows.FindIndex(notice => Conversation(notice) == focusConversation) : -1;
+        int first = restoreScroll ? rows.Count : Math.Min(rows.Count, Math.Max(InitialNoticeRows, Math.Max(keyboardIndex, focusIndex) + 1));
         // A later batch can bring the page's first live row: WatchPageLive after each, or nothing would follow the tick.
         RowBatches<Notice>? batches = null;
-        batches = new RowBatches<Notice>(listed, (i, notice) => AddNoticeRow(list, i, notice, i < first ? now : DateTimeOffset.UtcNow),
+        batches = new RowBatches<Notice>(rows, (i, notice) => AddNoticeRow(list, i, notice, i < first ? now : DateTimeOffset.UtcNow),
             PostNoticeRows, NoticeBatchSize,
             () => { WatchPageLive(); if (batches is { Pending: false }) list.ClearValue(MinHeightProperty); });
         _noticeBatches = batches;
@@ -1600,7 +1744,7 @@ public partial class MainWindow
         if (holdHeight > 0 && batches.Pending) list.MinHeight = holdHeight;
         if (listed.Count == 0)
         {
-            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? Loc.T("没有未读的通知", "No unread notices") : NothingToday(family), 12, 18, UI.Tertiary);
+            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? (family == NoticeFamily.Agents ? Loc.T("没有未读的会话", "No unread sessions") : Loc.T("没有未读的通知", "No unread notices")) : NothingListed(family), 12, 18, UI.Tertiary);
             none.TextTrimming = TextTrimming.CharacterEllipsis;
             none.Margin = new Thickness(8, 6, 0, 0); list.Children.Add(none);
             // Nothing in one family: the same words looked for in every notice, the query kept.
@@ -1611,19 +1755,24 @@ public partial class MainWindow
                 list.Children.Add(everywhere);
             }
         }
-        // A search already looks through the earlier notices.
-        if (!searching && !_noticeEarlier && center.Hub.Notices.Any(n => !Today(n) && NoticeFamilies.In(n, family)))
+        // The keyboard on the last row shown: the next page comes, as for a scroll to the end.
+        list.GotKeyboardFocus += (_, e) =>
         {
-            var more = PageButton(Loc.T("查看更早的通知", "Show earlier notices"), () => { _noticeEarlier = true; RenderNotices(); });
-            more.HorizontalAlignment = HorizontalAlignment.Center; more.Margin = new Thickness(0, 6, 0, 12);
-            list.Children.Add(more);
-        }
+            if (_pageRows.Count > 0 && _pageRows.Count == _pageListed.Count && e.NewFocus is DependencyObject on
+                && (ReferenceEquals(on, _pageRows[^1].Row) || _pageRows[^1].Row.IsAncestorOf(on))) ShowMoreNotices();
+        };
         // The rows' fill reaches 8 beyond the title on the left, so that their icons line up with it. The scroll viewer itself reaches
         // out, not the list in it: the viewer clips what lies beyond its bounds, and cut the rows' rounded left edge flush to their icons.
         // The space under the header lies outside the viewer too: inside it, the space scrolled away with the rows, and a scrolled
         // list was cut flush to the header.
         var scroll = new ScrollViewer { Content = list, Margin = new Thickness(-8, NoticeListGap, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
-        _pageScroll = scroll;
+        // With rows enough to scroll the list keeps the wheel; a short or empty list lets it through to the panel (PassWheel).
+        _pageScroll = PassWheel(scroll);
+        // Scrolled to within a view's height of the end, the list adds its next page (ShowMoreNotices).
+        scroll.ScrollChanged += (_, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, scroll) && scroll.ViewportHeight > 0 && scroll.ScrollableHeight - scroll.VerticalOffset <= scroll.ViewportHeight) ShowMoreNotices();
+        };
         // The list fades out at its foot into the panel, by a mask that is the same on every material (NoticeFade); the free
         // space under the last row is as high as the fade.
         NoticeFade.Foot(scroll, FadeHeight);
@@ -1656,6 +1805,14 @@ public partial class MainWindow
     {
         var center = _app.Notices;
         var before = FocusedNotice(center);
+        // The conversation marked unread in the focus, picked: it is read now.
+        if (_keptUnread is { } kept && Conversation(notice) == kept)
+        {
+            _keptUnread = null;
+            _noticeFocus = notice.Id;
+            RenderNotices();
+            return;
+        }
         bool inPlace = NoticesContent.Visibility == Visibility.Visible && _pageScroll is not null && NoticesContent.Children.Count == 2
             && _pageKey == NoticePageKey(center) && FitNoticeLayout();
         _noticeFocus = notice.Id;
@@ -1674,46 +1831,21 @@ public partial class MainWindow
         for (int i = 0; i < _pageRows.Count; i++)
         {
             var (shown, revision, key, _, _, select, _) = _pageRows[i];
-            if (RowKey(shown, now) == key && shown.Revision == revision) { select(RowSelected(shown)); RetimeRow(i, now); }
+            if (shown.Revision == revision && RowKey(shown, now) == key) { select(RowSelected(shown)); RetimeRow(i, now); }
             else RebuildRow(i, now);
         }
         _pageKey = NoticePageKey(center);
         WatchPageLive();
+        _refreshAllRead?.Invoke();
     }
 
-    // "未读": one button that lists only the unread notices while on (the selected fill and the primary text), all of them while
-    // off (the switch's track fill and the secondary text, which brightens under the pointer).
-    private Button UnreadToggle()
+    // An empty list under the source filter: what the family has none of.
+    private static string NothingListed(NoticeFamily family) => family switch
     {
-        bool on = _noticeUnread;
-        string name = Loc.T("未读", "Unread");
-        string rest = Look.Hex(on ? "fillSelected" : "switchFill");
-        var words = AgendaDraw.Label(name, 11, on ? Look.Primary : Look.Secondary);
-        words.HorizontalAlignment = HorizontalAlignment.Center;
-        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(8)), Background = UI.Brush(rest), Padding = new Thickness(9, 0, 9, 0), Height = UnreadHeight, Child = words, Margin = new Thickness(6, 0, 0, 0) };
-        words.FitHeight(face, UnreadHeight, name);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
-        Feel(button, (over, down) =>
-        {
-            face.Background = UI.Brush(down ? Look.Hex("pressed") : rest);
-            words.Text.Foreground = UI.Brush(on || over ? Look.Primary : Look.Secondary);
-        });
-        button.Click += (_, _) => { if (on) { _noticeUnread = false; RenderNotices(); } else ShowUnreadOnly(); };
-        AutomationProperties.SetName(button, name);
-        if (on) AutomationProperties.SetItemStatus(button, Loc.T("已打开", "On"));
-        return button;
-    }
-    private const double UnreadHeight = 22;
-
-    // An empty list under the source filter: what the family has none of today (or at all, once earlier notices are listed).
-    private string NothingToday(NoticeFamily family) => (family, _noticeEarlier) switch
-    {
-        (NoticeFamily.Apps, false) => Loc.T("今天没有应用通知", "No app notices today"),
-        (NoticeFamily.Apps, true) => Loc.T("没有应用通知", "No app notices"),
-        (NoticeFamily.Agents, _) => Loc.T("没有 Agent 会话", "No agent sessions"),
-        (NoticeFamily.Mail, false) => Loc.T("今天没有邮件", "No mail today"),
-        (NoticeFamily.Mail, true) => Loc.T("没有邮件", "No mail"),
-        _ => Loc.T("今天还没有通知", "No notices today")
+        NoticeFamily.Apps => Loc.T("没有应用通知", "No app notices"),
+        NoticeFamily.Agents => Loc.T("没有 Agent 会话", "No agent sessions"),
+        NoticeFamily.Mail => Loc.T("没有邮件", "No mail"),
+        _ => Loc.T("没有通知", "No notices")
     };
 
     // A search that found nothing, with what was looked for (cut when long) and where.
@@ -1728,8 +1860,8 @@ public partial class MainWindow
     private static Button IconToggle(string glyph, string name, Action click)
     {
         var face = new Border { CornerRadius = new CornerRadius(6), Width = 24, Height = 20, Background = UI.Brush("Transparent") };
-        face.Child = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = UI.Brush(UI.Secondary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var button = new Button { Content = face, Cursor = Cursors.Hand, ToolTip = name, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        face.Child = new BrowserLabel { Text = glyph, FontFamily = NoticeIconFont, FontSize = 12, Foreground = UI.Brush(UI.Secondary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, ToolTip = name, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
         Feel(button, (over, down) => face.Background = UI.Brush(down ? PanelTheme.Hex("pressed") : over ? PanelTheme.Hex("hover") : "Transparent"));
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
@@ -1825,13 +1957,14 @@ public partial class MainWindow
             : notice.Body.Length > 0 ? NoticeText.Summary(codeWords.Body) : notice.AppName;
         // A cut line is laid out whole at every width of a drag; more than a row can show only costs time.
         if (preview.Length > PreviewLength) preview = preview[..(char.IsHighSurrogate(preview[PreviewLength - 1]) ? PreviewLength - 1 : PreviewLength)];
-        var second = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(UI.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        var second = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 12, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(UI.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
         var (status, color) = session is not null ? SessionWord(session) : notice.Call ? (Loc.T("来电", "Call"), CallColor) : notice.Category == NoticeCategory.Error ? (NoticeText.CategoryName(notice.Category), PanelTheme.Hex("danger"))
             : notice.Category == NoticeCategory.Warning ? (NoticeText.CategoryName(notice.Category), WaitColor) : ("", "");
         if (status.Length > 0) second.Inlines.Add(new System.Windows.Documents.Run(status + " · ") { Foreground = UI.Brush(color) });
         if (NoticeClock.Live(notice.Timing, now, TimeZoneInfo.Local) is { } live) second.Inlines.Add(new System.Windows.Documents.Run(live + " · ") { Foreground = UI.Brush(UI.Reminder) });
         AddNoticeAgendaMark(second, notice, now);
         if (hit is not null) AddMarked(second.Inlines, hit.Preview, hit.PreviewMarks);
+        else if (second.Text.Length == 0) second.Text = preview;
         else second.Inlines.Add(new System.Windows.Documents.Run(preview));
         IslandNotice.Directed(second);
         if (codeWords.HasCode && notice.Body.Length > 0) AutomationProperties.SetName(second, (status.Length > 0 ? status + ", " : "") + NoticeText.Summary(codeWords.SpokenBody));
@@ -1839,6 +1972,8 @@ public partial class MainWindow
         // The row's states: the chosen one has the selected fill, one under the pointer the hover fill, one being pressed the pressed
         // fill. Its time is drawn in the secondary text on any of them (the tertiary text is not held to 4.5:1 on those fills).
         bool over = false, down = false;
+        // While the row's menu is open the row stays lit, though the pointer is on the menu (as a shelf row does, AttachRow).
+        ContextMenu? heldBy = null;
         void Paint()
         {
             string? fill = down ? "pressed" : selected ? "fillSelected" : over ? "hover" : null;
@@ -1848,16 +1983,32 @@ public partial class MainWindow
         }
         Paint();
         row.MouseEnter += (_, _) => { over = true; Paint(); };
-        row.MouseLeave += (_, _) => { over = false; down = false; Paint(); };
+        row.MouseLeave += (_, _) => { over = heldBy is not null; down = false; Paint(); };
         row.PreviewMouseLeftButtonDown += (_, _) => { down = true; Paint(); };
         row.MouseLeftButtonUp += (_, e) => { down = false; Paint(); PickNotice(notice); e.Handled = true; };
         // From the keyboard, once a hotkey gave the panel the keyboard (MainWindow.Hotkeys.cs): Enter or Space puts the notice in front.
         row.Focusable = true;
         row.FocusVisualStyle = (Style)Application.Current.FindResource("PanelRowKeyboardFocus");
         row.GotKeyboardFocus += (_, e) => { if (e.NewFocus == row) _focusedNotice = notice.Id; };
+        void OpenRowMenu(bool atPointer)
+        {
+            if (RowMenu(notice) is not { } menu) return;
+            heldBy = menu; over = true; Paint();
+            menu.Closed += (_, _) =>
+            {
+                if (!ReferenceEquals(heldBy, menu)) return;
+                heldBy = null; over = row.IsMouseOver; Paint();
+            };
+            OpenMenu(menu, row, atPointer);
+        }
+        row.MouseRightButtonUp += (_, e) => { e.Handled = true; OpenRowMenu(atPointer: true); };
         row.KeyDown += (_, e) =>
         {
-            if (e.Key is not (Key.Enter or Key.Space) || e.OriginalSource != row) return;
+            if (e.OriginalSource != row) return;
+            // The menu key, or Shift+F10, opens the row's menu under it.
+            if (e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift || e.Key == Key.System && e.SystemKey == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
+            { OpenRowMenu(atPointer: false); e.Handled = true; return; }
+            if (e.Key is not (Key.Enter or Key.Space)) return;
             PickNotice(notice); e.Handled = true;
         };
         void Name(DateTimeOffset at) => AutomationProperties.SetName(row, notice.AppName + ", " + codeWords.SpokenTitle + ", " + NoticeText.Relative(notice.ReceivedAt, at));
@@ -1883,10 +2034,12 @@ public partial class MainWindow
     }
 
     // Everything a row shows but its relative time (RowTime).
-    private string RowKey(Notice notice, DateTimeOffset now)
-        => string.Join('\u0001', Settings.CodesHidden, notice.Title, notice.Body, notice.AppName, notice.IconRef, notice.Picture, notice.SourcePresent, notice.Category, notice.Call,
-            NoticeClock.Live(notice.Timing, now, TimeZoneInfo.Local), ConversationOf(notice), NoticeAgendaRowKey(notice, now),
-            string.Join(' ', _searchTerms));
+    private readonly record struct NoticeRowKey(bool CodesHidden, string Title, string Body, string App, string? Icon,
+        string? Picture, bool SourcePresent, NoticeCategory Category, bool Call, string? Live, (int Count, bool Fresh) Conversation,
+        string Agenda, string Query);
+    private NoticeRowKey RowKey(Notice notice, DateTimeOffset now)
+        => new(Settings.CodesHidden, notice.Title, notice.Body, notice.AppName, notice.IconRef, notice.Picture, notice.SourcePresent, notice.Category, notice.Call,
+            NoticeClock.Live(notice.Timing, now, TimeZoneInfo.Local), ConversationOf(notice), NoticeAgendaRowKey(notice, now), NoticeQuery);
 
     // The notice whose row last had the keyboard focus, to keep it there when the page is built again.
     private string? _focusedNotice;
@@ -1956,13 +2109,22 @@ public partial class MainWindow
         // A contact's avatar, round, as Windows shows it; on the focus's cover the application's icon sits on its corner.
         if (NoticeLetter.ShowsPicture(notice, Settings) && _app.Notices.Icons.Get(notice.Picture, out _) is { } avatar)
         {
-            plate.Children.Add(NoticeLetter.Round(avatar, size));
+            var face = NoticeLetter.Round(avatar, size);
+            plate.Children.Add(face);
             if (cover && _app.Notices.Icons.Get(notice.IconRef, out _) is { } logo)
             {
                 var small = new Image { Source = logo, Stretch = Stretch.Uniform, Width = 20, Height = 20 };
                 // A 128 pixel icon drawn at 20 DIPs is jagged and blurred unless WPF scales it down with its best filter.
                 RenderOptions.SetBitmapScalingMode(small, BitmapScalingMode.HighQuality);
-                var badge = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(8), Background = new SolidColorBrush(PanelTheme.ColorOf("surface")), Padding = new Thickness(2),
+                // The badge's frame in the surface's color sets it off from the avatar. Over a see-through surface that color would
+                // show as a dark square: there the avatar is cut away where the frame lies instead (the badge's place: below).
+                bool clear = Look.Translucent;
+                if (clear)
+                {
+                    face.Clip = StreamedGeometry.From(new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-4, -4, size + 8, size + 8)),
+                        new RectangleGeometry(new Rect(size - 20, size - 20, 24, 24), 8, 8)));
+                }
+                var badge = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(8), Background = clear ? null : UI.Brush(PanelTheme.Hex("surface")), Padding = new Thickness(2),
                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -4), Child = small };
                 plate.Children.Add(badge);
             }
@@ -1986,7 +2148,7 @@ public partial class MainWindow
     {
         var face = new Border { CornerRadius = new CornerRadius(6), Background = UI.Brush(UI.Fill), Padding = new Thickness(9, 0, 9, 0), Height = 22, Margin = new Thickness(4, 0, 0, 0) };
         face.Child = UI.InkCentered(text, 11.5, 22, UI.Secondary);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
         Feel(button, (over, down) => face.Background = UI.Brush(down ? PanelTheme.Hex("pressed") : over ? UI.FillSelected : UI.Fill));
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, text);

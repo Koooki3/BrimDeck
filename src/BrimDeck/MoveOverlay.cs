@@ -25,6 +25,7 @@ internal readonly record struct MovePlacement(ScreenEdge Edge, double Offset, do
 // after the drop and faded out over the island shown at its new place.
 internal sealed class MoveOverlay : Window
 {
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new TitledWindowPeer(this);
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
     private readonly MoveGhost _ghost;

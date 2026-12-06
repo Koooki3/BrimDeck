@@ -82,8 +82,14 @@ public static class DeckPages
     // switching pages never resizes the window itself.
     public static (double Width, double Height) Largest(DeckSettings settings)
     {
-        var pages = Visible(settings) is { Count: > 0 } visible ? visible : [DeckPage.Usage];
-        return (pages.Max(page => Size(settings, page).Width), pages.Max(page => Size(settings, page).Height));
+        (double Width, double Height)? largest = null;
+        foreach (var page in settings.PageOrder)
+        {
+            if (!Shown(settings, page)) continue;
+            var size = Size(settings, page);
+            largest = largest is { } previous ? (Math.Max(previous.Width, size.Width), Math.Max(previous.Height, size.Height)) : size;
+        }
+        return largest ?? Size(settings, DeckPage.Usage);
     }
 }
 

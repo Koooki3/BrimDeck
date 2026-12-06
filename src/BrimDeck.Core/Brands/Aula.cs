@@ -8,7 +8,7 @@ namespace BrimDeck.Core;
 //   AULA's utility reads the battery only after the link read (07 00, 1 while the mouse is linked); what the receiver
 //   answers for a mouse that is off is not documented, and the link read is not sent (a feature read cannot be asked
 //   first). From OpenMouse's AULA SC380 Pro module (AGPL; facts only, from AULA's utility, verified on a receiver on
-//   Windows). The cable (258A:0136) was not tested there and is not sent to.
+//   Windows). Try the cable (258A:0136) when it declares the matching 520-byte feature report.
 // - L9 Ultra on its receiver 38A6:28FD (not AULA G9's 38A6:0030, which Pushes listens to), its 0xFFA8 usage 2 collection:
 //   output report 0x0B with the status command 0x81, answered on input report 0x0A: 0A 81 ..., 1 at 17 while charging, the
 //   percent at 18. From vigil-watt's AulaL9Codec (MIT; reported by a contributor; only the 0xFFA8 collection answers) and,
@@ -149,7 +149,7 @@ public static class AulaMice
     public static BatteryRead? L9(byte[] r)
         => r.Length >= 19 && r[0] == 0x0A && r[1] == 0x81 && r[17] <= 1 && r[18] is > 0 and <= 100 ? new(r[18], r[17] == 1) : null;
 
-    private static bool Sc380Collection(HidShape shape) => shape.Vendor == Sc380Vendor && shape.Product == Sc380Receiver
+    private static bool Sc380Collection(HidShape shape) => shape.Vendor == Sc380Vendor && (shape.Product == Sc380Receiver || shape.Product == 0x0136 && shape.FeatureLength == 520)
         && MouseShapes.Collection(shape, 0xFF02, 0x02) && shape.FeatureLength >= 9;
     private static bool L9Collection(HidShape shape) => (shape.Vendor == Vendor && !BootIds.Contains(shape.Product)
             && !shape.Name.Contains("boot", StringComparison.OrdinalIgnoreCase) || IsKin(shape))
@@ -161,7 +161,7 @@ public static class AulaMice
             && (shape.Name.Contains("Receiver", StringComparison.OrdinalIgnoreCase) || shape.Name.Contains("Dongle", StringComparison.OrdinalIgnoreCase)));
     private static string? MouseName(HidShape shape) => shape.Vendor != Vendor && shape.Vendor != Sc380Vendor ? null : shape.Product switch
     {
-        Sc380Receiver when shape.Vendor == Sc380Vendor => "AULA SC380 Pro",
+        Sc380Receiver or 0x0136 when shape.Vendor == Sc380Vendor => "AULA SC380 Pro",
         Sc800MaxReceiver => "AULA SC800 Max",
         L9Receiver => "AULA L9 Ultra",
         _ when SharedReceiver(shape) => MouseFallback,

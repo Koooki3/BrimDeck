@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace BrimDeck.Core;
@@ -52,22 +53,25 @@ public static class WeatherFiles
 // - 请求失败时退回过期副本：断网启动仍然能画满界面，新鲜度由快照的 FetchedAt 标注。
 public static class WeatherCache
 {
-    private const int Schema = 1;
+    private const int Schema = 2;
     private const int MemoryLimit = 400;
+    private static readonly TimeSpan TouchEvery = TimeSpan.FromHours(12);
 
     private sealed class Entry
     {
         public object Value = null!;
         public DateTimeOffset At;
+        public long TouchedUtcTicks;
     }
 
-    // 磁盘格式：版本 + 键 + 写入时刻 + 序列化后的值。K 用来复核文件名哈希没有撞车。
+    // 磁盘格式：版本 + 键 + 写入时刻 + 直接嵌套的 JSON 值（不再把 JSON 转义成字符串套壳）。K 用来复核文件名哈希没有撞车。
     private sealed class Envelope
     {
         public int V { get; set; }
         public string K { get; set; } = "";
         public DateTimeOffset At { get; set; }
-        public string Value { get; set; } = "";
+        public JsonNode? Data { get; set; }
+        public string? Value { get; set; }
     }
 
     private static readonly ConcurrentDictionary<string, Entry> Memory = new(StringComparer.Ordinal);
@@ -182,14 +186,14 @@ public static class WeatherCache
         bool entered = false;
         try
         {
-            await pending.Gate.WaitAsync(token);
+            await pending.Gate.WaitAsync(token).ConfigureAwait(false);
             entered = true;
             if (freshOnly && observed != pending.Writes && pending.Latest is T shared) { Watching.Value?.Hit(); return shared; }
             // 排队期间前一个请求可能已经写好，命中就不必再发一次。
             if (!freshOnly && TryLookup<T>(id, ns, key, out value, out at) && InDate(at, ttl)) { Watching.Value?.Hit(); return value; }
             // 委托解析响应抛 JsonException 时同样回退过期缓存，而不是把异常直接抛给调用方。
             T? fresh;
-            try { fresh = await fetch(token); }
+            try { fresh = await fetch(token).ConfigureAwait(false); }
             catch (JsonException) { fresh = null; }
             if (fresh is not null)
             {
@@ -213,7 +217,7 @@ public static class WeatherCache
     private static bool TryLookup<T>(string id, string ns, string key, out T value, out DateTimeOffset at) where T : class
     {
         value = null!; at = default;
-        if (Memory.TryGetValue(id, out var entry) && entry.Value is T hit) { Touch(ns, key); value = hit; at = entry.At; return true; }
+        if (Memory.TryGetValue(id, out var entry) && entry.Value is T hit) { TouchIfDue(entry, ns, key); value = hit; at = entry.At; return true; }
         string path = Path.Combine(WeatherFiles.CacheRoot, ns, WeatherFiles.Name(key, ".json"));
         try
         {
@@ -221,10 +225,13 @@ public static class WeatherCache
             Envelope? envelope;
             using (var stream = File.OpenRead(path))
                 envelope = JsonSerializer.Deserialize<Envelope>(stream, Json);
-            if (envelope is null || envelope.V != Schema || envelope.K != key || envelope.Value.Length == 0) { File.Delete(path); return false; }
-            if (JsonSerializer.Deserialize<T>(envelope.Value, Json) is not { } parsed) return false;
+            if (envelope is null || envelope.V is not (1 or Schema) || envelope.K != key) { File.Delete(path); return false; }
+            T? parsed = envelope.Data is { } node
+                ? node.Deserialize<T>(Json)
+                : envelope.Value is { Length: > 0 } legacy ? JsonSerializer.Deserialize<T>(legacy, Json) : null;
+            if (parsed is null) { File.Delete(path); return false; }
             // 读盘期间内存可能已被并发请求写入更新鲜的值，别拿磁盘旧值盖掉。
-            var disk = new Entry { Value = parsed, At = envelope.At };
+            var disk = new Entry { Value = parsed, At = envelope.At, TouchedUtcTicks = DateTime.UtcNow.Ticks };
             while (true)
             {
                 if (!Memory.TryGetValue(id, out var kept))
@@ -246,7 +253,16 @@ public static class WeatherCache
         catch { return false; }
     }
 
-    // 「14 天未用自动清理」按最后访问时间算：命中即刷新对应缓存文件的时间戳（文件不存在就算了）。
+    // 「14 天未用自动清理」按最后访问时间算：每 12 小时最多刷新一次文件时间戳，避免每次内存命中都写文件系统元数据。
+    private static void TouchIfDue(Entry entry, string ns, string key)
+    {
+        long now = DateTime.UtcNow.Ticks;
+        long last = Interlocked.Read(ref entry.TouchedUtcTicks);
+        if (now - last < TouchEvery.Ticks) return;
+        if (Interlocked.CompareExchange(ref entry.TouchedUtcTicks, now, last) != last) return;
+        Touch(ns, key);
+    }
+
     private static void Touch(string ns, string key)
     {
         try { File.SetLastWriteTime(Path.Combine(WeatherFiles.CacheRoot, ns, WeatherFiles.Name(key, ".json")), DateTime.Now); } catch { }
@@ -258,7 +274,7 @@ public static class WeatherCache
         Remember(id, value, now);
         try
         {
-            var envelope = new Envelope { V = Schema, K = key, At = now, Value = JsonSerializer.Serialize(value, value.GetType(), Json) };
+            var envelope = new Envelope { V = Schema, K = key, At = now, Data = JsonSerializer.SerializeToNode(value, value.GetType(), Json) };
             WeatherFiles.WriteAtomic(Path.Combine(WeatherFiles.CacheRoot, ns, WeatherFiles.Name(key, ".json")), JsonSerializer.Serialize(envelope, Json));
         }
         catch { }
@@ -266,7 +282,7 @@ public static class WeatherCache
 
     private static void Remember(string id, object value, DateTimeOffset at)
     {
-        Memory[id] = new Entry { Value = value, At = at };
+        Memory[id] = new Entry { Value = value, At = at, TouchedUtcTicks = DateTime.UtcNow.Ticks };
         TrimMemory();
     }
 
@@ -279,7 +295,12 @@ public static class WeatherCache
 
     // 启动时清掉长期不用的条目（按最后访问时间：命中缓存会刷新文件时间戳）：历史按日期缓存，城市换得勤会留下不少一次性文件。
     private static int _pruned;
-    public static void ReleaseMemory() => Memory.Clear();
+    public static void ReleaseMemory()
+    {
+        Memory.Clear();
+        WeatherHourHistory.ReleaseMemory();
+        WeatherRoute.ReleaseMemory();
+    }
 
     public static void Prune(TimeSpan age)
     {

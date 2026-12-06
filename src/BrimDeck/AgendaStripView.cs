@@ -64,21 +64,16 @@ internal static class AgendaStripView
             grid.Children.Add(mark);
             x += icon;
         }
-        // Words start on a whole device pixel (CompactStacks.Tray tells why) and stand on the row's baseline.
+        // Words start on a whole device pixel (CompactStacks.Tray tells why) and are centred on the row's midline (CompactText).
         void Words(string text, string color, bool strong, double gap)
         {
-            var block = new TextBlock
+            var words = new CompactWords(text, font, color, strong ? FontWeights.SemiBold : FontWeights.Normal)
             {
-                Text = text, FontFamily = UI.PanelFont, FontSize = font, FontWeight = strong ? FontWeights.SemiBold : FontWeights.Normal, Foreground = UI.Brush(color),
-                TextWrapping = TextWrapping.NoWrap, HorizontalAlignment = HorizontalAlignment.Left
+                Height = height, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top
             };
-            Typography.SetNumeralAlignment(block, FontNumeralAlignment.Tabular);
-            block.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            // Taken before the margin is set: measured again with it (CompactLine.Place), the block's size holds the margin too.
-            double start = DevicePixels.Up(x + gap, dpi), width = block.DesiredSize.Width;
-            block.Margin = new Thickness(start, 0, 0, 0);
-            CompactLine.Place(block, CompactLine.Above(middle, font, dpi));
-            grid.Children.Add(block);
+            double start = DevicePixels.Up(x + gap, dpi), width = words.WordsWidth;
+            words.Margin = new Thickness(start, 0, 0, 0);
+            grid.Children.Add(words);
             x = start + width;
         }
         // The gliding text in its room; without room, nothing.
@@ -90,7 +85,7 @@ internal static class AgendaStripView
             marquee = new MusicMarquee
             {
                 Text = text, Width = room, Height = height, FontSize = font, EdgeWidth = CompactMusicLayout.Whole(6 * s), ScrollAllowed = room >= MinimumSlot(scale), CenterWhenFits = false,
-                Backdrop = inkFade || look.InkFade ? null : look.MarqueeBackdrop, InkFade = inkFade || look.InkFade, Baseline = CompactLine.Above(middle, font, dpi), Laps = true, Rested = text == rested,
+                Backdrop = inkFade || look.InkFade ? null : look.MarqueeBackdrop, InkFade = inkFade || look.InkFade, Middle = middle, Laps = true, Rested = text == rested,
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(start, 0, 0, 0)
             };
             grid.Children.Add(marquee);
@@ -206,19 +201,17 @@ internal static class AgendaStripView
             y += icon;
             if (figure is not null)
             {
-                var block = new TextBlock
+                // The figure on a line of its own under the mark, centred on that line's midline (CompactText).
+                var words = new CompactWords(figure, font, color, FontWeights.SemiBold)
                 {
-                    Text = figure, FontFamily = UI.PanelFont, FontSize = font, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(color), TextWrapping = TextWrapping.NoWrap,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
+                    Height = Math.Ceiling(UI.LineBox(font)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
                 };
-                Typography.SetNumeralAlignment(block, FontNumeralAlignment.Tabular);
-                block.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 // A figure wider than the column is left out rather than cut.
-                if (block.DesiredSize.Width <= column + .5)
+                if (words.WordsWidth <= column + .5)
                 {
-                    block.Margin = new Thickness(0, y + CompactMusicLayout.Whole(1 * s), 0, 0);
-                    grid.Children.Add(block);
-                    y += CompactMusicLayout.Whole(1 * s) + Math.Ceiling(block.DesiredSize.Height);
+                    words.Margin = new Thickness(0, y + CompactMusicLayout.Whole(1 * s), 0, 0);
+                    grid.Children.Add(words);
+                    y += CompactMusicLayout.Whole(1 * s) + words.Height;
                 }
             }
             kinds.Add((kind, from, y));
@@ -230,10 +223,12 @@ internal static class AgendaStripView
     private static Path Glyph(Geometry data, double size, string color)
     {
         double unit = size / 16;
+        var transform = new ScaleTransform(unit, unit);
+        transform.Freeze();
         return new Path
         {
             Data = data, Stroke = UI.Brush(color), StrokeThickness = 1.35 / unit, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-            Width = 16, Height = 16, LayoutTransform = new ScaleTransform(unit, unit), IsHitTestVisible = false
+            Width = 16, Height = 16, LayoutTransform = transform, IsHitTestVisible = false
         };
     }
 
@@ -243,17 +238,16 @@ internal static class AgendaStripView
         double stroke = Math.Max(1.5, CompactMusicLayout.Half(2 * s)), diameter = size - CompactMusicLayout.Whole(2 * s), radius = (diameter - stroke) / 2, centre = size / 2;
         var accent = look.ColorOf("reminder");
         var ring = new Canvas { Width = size, Height = size, IsHitTestVisible = false };
-        var track = new Ellipse { Width = diameter, Height = diameter, Stroke = new SolidColorBrush(Color.FromArgb(64, accent.R, accent.G, accent.B)), StrokeThickness = stroke };
+        var track = new Ellipse { Width = diameter, Height = diameter, Stroke = UI.Brush(Color.FromArgb(64, accent.R, accent.G, accent.B)), StrokeThickness = stroke };
         Canvas.SetLeft(track, centre - diameter / 2); Canvas.SetTop(track, centre - diameter / 2);
         ring.Children.Add(track);
         double share = Math.Clamp(double.IsFinite(progress) ? progress : 0, 0, 1);
-        if (share >= .999) { track.Stroke = new SolidColorBrush(accent); return ring; }
+        if (share >= .999) { track.Stroke = UI.Brush(accent); return ring; }
         if (share <= .001) return ring;
         double angle = share * 2 * Math.PI;
         var end = new Point(centre + radius * Math.Sin(angle), centre - radius * Math.Cos(angle));
         var arc = new PathGeometry([new PathFigure(new Point(centre, centre - radius), [new ArcSegment(end, new Size(radius, radius), 0, share > .5, SweepDirection.Clockwise, true)], false)]);
-        arc.Freeze();
-        ring.Children.Add(new Path { Data = arc, Stroke = new SolidColorBrush(accent), StrokeThickness = stroke, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+        ring.Children.Add(new Path { Data = StreamedGeometry.From(arc), Stroke = UI.Brush(accent), StrokeThickness = stroke, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
         return ring;
     }
 }

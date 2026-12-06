@@ -82,6 +82,21 @@ internal sealed partial class Renderer
         await Align("weather-page-switch", (FrameworkElement)System.Windows.Media.VisualTreeHelper.GetParent(System.Windows.Media.VisualTreeHelper.GetParent(usage)));
         var rain = Rain();
         await Shot("w2-rain", rain, after: view => ((Action<int>)Program.GetProperty(view, "HoverHour")!)(2));
+        // The grades of rain on the next two hours' bars: light alone, light to rainstorm, heavy and above only, and abroad in
+        // fifteen-minute bars (the American Meteorological Society's grades).
+        await Shot("w2-rain-light", RainOf([0, 0, .05, .1, .15, .2, .1, .05, 0, 0, 0, 0, .05, .1, .1, .05, 0, 0, 0, 0, 0, 0, 0, 0], 5));
+        await Shot("w2-rain-storm", RainOf([.1, .2, .3, .45, .6, .8, 1.1, 1.4, 1.8, 1.5, 1.2, .9, .7, .5, .3, .2, .1, .05, 0, 0, 0, 0, 0, 0], 5));
+        await Shot("w2-rain-heavy", RainOf([.6, .7, .8, .9, 1, .95, .8, .7, .6, .6, .65, .7, .75, .7, .6, .55, .52, .6, .7, .8, .7, .6, .55, .51], 5));
+        await Shot("w2-rain-abroad", RainOf([.1, 0, .1, 0, 0, 0, 0, 0], 15, abroad: true));
+        await Shot("w2-rain-abroad-heavy", RainOf([.3, .8, 1.5, 2.4, 1.2, .5, .2, 0], 15, abroad: true));
+        // The bars in the height the column leaves them: taller in a tall panel, the summary in one line, then bare, then none.
+        foreach (double tall in new double[] { 420, 335, 320, 305, 295, 285, 275 })
+        {
+            await Open(760, tall);
+            await Shot($"w2-rain-fit-{tall}-light", RainOf([.05, .08, .1, .12, .15, .16, .17, .18], 15, abroad: true));
+            await Shot($"w2-rain-fit-{tall}-storm", RainOf([.1, .2, .3, .45, .6, .8, 1.1, 1.4, 1.8, 1.5, 1.2, .9, .7, .5, .3, .2, .1, .05, 0, 0, 0, 0, 0, 0], 5));
+        }
+        await Open(760, 350);
         await Shot("w3-warning", Warning(), before: view => { Set(view, "_warning", 0); Set(view, "_hourShift", int.MinValue); }, after: view => LayoutReport((FrameworkElement)view, "w3-warning"));
         await Shot("w15-earlier", Main(), before: view => Set(view, "_hourShift", -14), after: view => LayoutReport((FrameworkElement)view, "w15-earlier"));
         await Shot("w15-yesterday", Main(), before: view => Set(view, "_hourShift", -38));
@@ -632,6 +647,16 @@ internal sealed partial class Renderer
     {
         var s = Main();
         s.Name = Loc.T("杭州市 · 浙江省 · 中国", "Hangzhou · Zhejiang · China");
+        return s;
+    }
+
+    // Rain now, with the next two hours' amounts given span by span.
+    private static WeatherSnapshot RainOf(double[] amounts, int span, bool abroad = false)
+    {
+        var s = Rain();
+        if (abroad) s.Name = Loc.T("巴黎 · 法兰西岛 · 法国", "Paris · Ile-de-France · France");
+        s.MinuteSummary = "";
+        s.Minutes = [.. amounts.Select((value, i) => new MinutePoint { Time = WeatherNow.AddMinutes(i * span).ToString("yyyy-MM-ddTHH:mmzzz", CultureInfo.InvariantCulture), Precip = value, SpanMinutes = span })];
         return s;
     }
 

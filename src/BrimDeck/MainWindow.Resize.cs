@@ -115,7 +115,12 @@ public partial class MainWindow
     // handles as the pointer nears them. Returns the grip under the pointer.
     private ResizeEdges TrackGrips(Point screen)
     {
-        UpdateGrips();
+        // At rest collapsed (no animation/resize in flight and island dimensions match the grip rect), skip repeated TranslatePoint calls.
+        long now = Environment.TickCount64;
+        bool settledCompact = !_expanded && !Resizing && !_moveArmed && _grips.Shape == ResizeGripLayer.Form.Compact
+            && now > _collapseEnds + 100 && now > _contentResizeEnds + 100
+            && Island.ActualWidth == _grips.Rect.Width && Island.ActualHeight == _grips.Rect.Height;
+        if (!settledCompact) UpdateGrips();
         if (_grips.Shape == ResizeGripLayer.Form.None || PresentationSource.FromVisual(Stage) is null) return ResizeEdges.None;
         var point = Stage.PointFromScreen(screen);
         var edge = _grips.EdgeAt(point);
@@ -337,17 +342,28 @@ public partial class MainWindow
         width = Math.Clamp(width, minWidth, maxWidth);
         height = Math.Clamp(height, minHeight, maxHeight);
         if ((width, height) == DeckPages.Size(Settings, _resizePage)) return;
+        bool firstFrame = !_resizeChanged;
         _resizeChanged = true;
         DeckPages.SetSize(Settings, _resizePage, width, height);
         _pageWidth = width;
-        SetExpanded(true, instant: true);
+        if (firstFrame) SetExpanded(true, instant: true);
+        else if (!IsSuppressed && !_poweringOff)
+        {
+            // The same page is still open (ResizeOvertaken). Keep the hover mark, geometry, toolbar fit and
+            // grips in step without reapplying panel state or notifying every data source on every spring frame.
+            UpdateMotion();
+            LayoutExpansion(expanded: true, wasExpanded: true, instant: true, keyboard: false);
+            PlaceClock(); PlacePageCapsule();
+            if (IsMusicPage) UpdateMusicPosition();
+            UpdateGrips();
+        }
         // The surface follows every frame. The monitor page, the usage page's columns and the model details are built again only
         // where they cross a layout step (ModelDetailsFit) and stretch in between, so they follow too; the notices page stretches
         // as it is, its header and margins following the size (FitNoticeLayout); the media page is built again whole, about 25
         // times a second during the drag. Each is built once more when the drag ends (FinishResize saves the size).
         bool stretched = _resizePage == DeckPage.Notices && NoticesContent.Visibility == Visibility.Visible && FitNoticeLayout();
         if (_resizePage == DeckPage.Monitor) RenderMonitor();
-        else if (_resizePage == DeckPage.Devices) RenderDevices();
+        else if (_resizePage == DeckPage.Devices) FitDevicesDuringResize();
         // The weather page draws its contents again for a new size. Drawing it (with its layout) takes long enough to hold up the
         // surface's frames, so during a drag it is drawn again only after a wait of three times what the last drawing took, at
         // least 40 ms: most frames move the surface alone. The last size is drawn when the spring rests (SpringFrame).
@@ -363,7 +379,8 @@ public partial class MainWindow
         {
             _resizeRendered = Environment.TickCount64;
             // Columns that stay within their size step stretch; nothing else in the panel changes meanwhile.
-            if (_resizePage != DeckPage.Usage || (_details ? !ModelDetailsFit() : ColumnsBuild() != _usageBuilt)) RenderUsage();
+            if (_resizePage != DeckPage.Usage || !_details || !ModelDetailsFit())
+                RenderUsage(resizingColumns: _resizePage == DeckPage.Usage && !_details);
         }
         _grips.Light(LitEdges, true, SizeLabel(width, height));
     }

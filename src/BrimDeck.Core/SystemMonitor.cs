@@ -246,14 +246,32 @@ public sealed record ProcessSample(int Pid, string Name, double CpuPercent, ulon
     // The list with every app's processes folded into one entry that carries their sums and the app's name, ranked by sort.
     // Only what is in the list is summed. An app's GPU comes from gpu, per engine (GpuProcessUsage); null without it.
     public static IReadOnlyList<ProcessSample> Folded(IEnumerable<ProcessSample> list, ProcessSort sort, GpuProcessUsage? gpu = null)
+        => Rank(Groups(list, gpu), sort);
+
+    public static ProcessList FoldedRanks(IEnumerable<ProcessSample> list, GpuProcessUsage? gpu)
     {
-        var order = new List<string>();
-        var groups = new Dictionary<string, List<ProcessSample>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sample in list)
+        var groups = Groups(list, gpu);
+        return new(Rank(groups, ProcessSort.Cpu), Rank(groups, ProcessSort.Memory), Rank(groups, ProcessSort.Gpu));
+    }
+
+    // The app's totals are shared by all three rankings. Its representative and its member order depend on the sort.
+    private readonly record struct Group(ProcessSample First, ProcessSample[]? Processes, double Cpu, ulong Memory, double? Gpu);
+
+    private static List<Group> Groups(IEnumerable<ProcessSample> list, GpuProcessUsage? gpu)
+    {
+        var groups = new List<Group>();
+        foreach (var app in list.GroupBy(sample => sample.Id, StringComparer.OrdinalIgnoreCase))
         {
-            if (!groups.TryGetValue(sample.Id, out var group)) { groups[sample.Id] = group = []; order.Add(sample.Id); }
-            group.Add(sample);
+            var first = app.First();
+            if (app.Count() == 1) groups.Add(new(first, null, 0, 0, null));
+            else groups.Add(new(first, app.ToArray(), app.Sum(p => p.CpuPercent), (ulong)app.Sum(p => (decimal)p.MemoryBytes),
+                gpu?.Of(app.Select(p => p.Pid))));
         }
+        return groups;
+    }
+
+    private static List<ProcessSample> Rank(List<Group> groups, ProcessSort sort)
+    {
         int Heavier(ProcessSample first, ProcessSample second) => sort switch
         {
             ProcessSort.Cpu when first.CpuPercent != second.CpuPercent => second.CpuPercent.CompareTo(first.CpuPercent),
@@ -263,20 +281,22 @@ public sealed record ProcessSample(int Pid, string Name, double CpuPercent, ulon
             ProcessSort.Gpu => second.CpuPercent.CompareTo(first.CpuPercent),
             _ => second.CpuPercent.CompareTo(first.CpuPercent)
         };
-        var entries = order.Select(key =>
+        Comparison<ProcessSample> compare = Heavier;
+        var entries = new List<ProcessSample>(groups.Count);
+        foreach (var group in groups)
         {
-            var group = groups[key];
-            group.Sort(Heavier);
-            var head = group[0];
-            if (head.AppKey is null || group.Count == 1) return head;
-            return head with
+            if (group.Processes is not { } processes) { entries.Add(group.First); continue; }
+            // Start each sort in kernel enumeration order so ties keep the same representative as an independent ranking.
+            var ranked = (ProcessSample[])processes.Clone();
+            Array.Sort(ranked, compare);
+            var head = ranked[0];
+            entries.Add(head.AppKey is null ? head : head with
             {
-                CpuPercent = group.Sum(sample => sample.CpuPercent), MemoryBytes = (ulong)group.Sum(sample => (decimal)sample.MemoryBytes),
-                GpuPercent = gpu?.Of(group.Select(sample => sample.Pid)),
-                Members = group.Select(sample => new ProcessMember(sample.Name, sample.CpuPercent, sample.MemoryBytes, sample.GpuPercent)).ToList()
-            };
-        }).ToList();
-        entries.Sort(Heavier);
+                CpuPercent = group.Cpu, MemoryBytes = group.Memory, GpuPercent = group.Gpu,
+                Members = Array.ConvertAll(ranked, sample => new ProcessMember(sample.Name, sample.CpuPercent, sample.MemoryBytes, sample.GpuPercent))
+            });
+        }
+        entries.Sort(compare);
         return entries;
     }
 }

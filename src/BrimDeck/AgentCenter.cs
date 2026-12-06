@@ -21,8 +21,8 @@ internal sealed class AgentCenter
     // Where each session's transcript was read up to, by the session's key.
     private readonly Dictionary<string, TranscriptTail> _tails = new(StringComparer.Ordinal);
     private bool _reading;
-    // The tools whose first report is being saved as seen (Seen), so that the reports that follow meanwhile do not save it again.
-    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    // The sessions that said they started and have shown no prompt yet (Report), by the session's key.
+    private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
 
     public event Action? Changed;
 
@@ -56,6 +56,7 @@ internal sealed class AgentCenter
     }
 
     public IReadOnlyList<AgentSession> All => _sessions.All;
+    public int Count => _sessions.Count;
     public IReadOnlyList<AgentSession> Active => _sessions.Active(DateTimeOffset.UtcNow);
 
     private static bool Waits(AgentSession? session) => session?.State is AgentState.Approval or AgentState.Question;
@@ -72,9 +73,21 @@ internal sealed class AgentCenter
         var before = _sessions.Find(harness, id);
         if (_sessions.Apply(message, DateTimeOffset.UtcNow)) Changed?.Invoke();
         var session = _sessions.Find(harness, id);
-        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness);
-        // A session not known before says it started: its start shows when the tool's style shows it (NoticeCenter.PostAgentStart).
-        if (before is null && session is { State: AgentState.Started }) _notices.PostAgentStart(session.Harness, session.Id, session.Name, session.Project);
+        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) _notices.MarkAgentSeen(harness);
+        // Every new prompt shows, with its words, when the tool's style shows it (NoticeCenter.PostAgentPrompt). A tool that tells
+        // the same prompt again within its turn (Antigravity, with each call of the model) shows it once. A session not known
+        // before says it started, with no prompt, and a terminal may open one long before the user types: its start shows with its
+        // first prompt, or once it works or waits for the user when its hook tells none. One that finishes or ends first shows none.
+        bool prompted = message.Title is { Length: > 0 } && session?.State == AgentState.Working
+            && !(Busy(before) && before!.Prompt == session.Prompt);
+        if (session is null) _starting.Remove(harness + "\u0001" + id);
+        else if (before is null && session.State == AgentState.Started) _starting.Add(session.Key);
+        else if (Busy(session))
+        {
+            bool first = _starting.Remove(session.Key) || before is null;
+            if (first || prompted) _notices.PostAgentPrompt(session.Harness, session.Id, session.Name, session.Project, prompted ? session.Prompt : "", first: first);
+        }
+        else if (session.State == AgentState.Done) _starting.Remove(session.Key);
         // The session no longer waits for the user (it ran the tool, took a new prompt, finished, ended): the notice of its
         // approval or question leaves the island, and a hook that still waits for an answer here is let go.
         if (!Waits(session)) _notices.CloseAsk(AgentKeys.For(harness, id));
@@ -105,12 +118,15 @@ internal sealed class AgentCenter
         finally { _titling.Remove(session.Key); }
     }
 
-    // The turns whose prompt was looked for in the transcript, by the session's key and the turn's start: each is read once.
-    private readonly HashSet<string> _promptRead = new(StringComparer.Ordinal);
+    // Only the current turn can request a prompt. Forget its mark with the session.
+    private readonly Dictionary<string, DateTimeOffset> _promptRead = new(StringComparer.Ordinal);
 
     private async void ReadPrompt(AgentSession session)
     {
-        if (!_promptRead.Add(session.Key + "\u0001" + session.Turns[^1].StartedAt.UtcTicks)) return;
+        string key = session.Key;
+        var turn = session.Turns[^1].StartedAt;
+        if (_promptRead.TryGetValue(key, out var read) && read == turn) return;
+        _promptRead[key] = turn;
         try
         {
             var prompt = await Task.Run(() => AgentTitles.LastPromptOf(session.Transcript));
@@ -126,20 +142,6 @@ internal sealed class AgentCenter
         _tails.Remove(session.Key);
         UpdateTimers();
         Changed?.Invoke();
-    }
-
-    // A tool of the catalog that reports a session is connected: the settings remember it (DeckSettings.AgentHarnessesSeen) until
-    // its hooks are installed again, updated or removed. Saved once per tool, not with every report.
-    private void Seen(string harness)
-    {
-        if (AgentHarnesses.Find(harness) is null || _notices.Settings.AgentHarnessesSeen.Contains(harness) || !_seen.Add(harness)) return;
-        _notices.ChangeSettings(settings =>
-        {
-            _seen.Remove(harness);
-            if (settings.AgentHarnessesSeen.Contains(harness)) return false;
-            settings.AgentHarnessesSeen.Add(harness);
-            return true;
-        });
     }
 
     // Starts reading the session's transcript from its end. Only a file on a local drive is read: a path inside a WSL
@@ -158,9 +160,11 @@ internal sealed class AgentCenter
         _reading = true;
         try
         {
-            var reads = _sessions.All.Where(Busy).Select(session => (Session: session, Tail: _tails.GetValueOrDefault(session.Key))).Where(read => read.Tail is not null).ToList();
+            var reads = new List<(AgentSession Session, TranscriptTail Tail)>();
+            foreach (var (key, tail) in _tails)
+                if (_sessions.Find(key) is { } session && Busy(session)) reads.Add((session, tail));
             if (reads.Count == 0) return;
-            var stopped = await Task.Run(() => reads.Where(read => Stopped(read.Tail!)).ToList());
+            var stopped = await Task.Run(() => reads.Where(read => Stopped(read.Tail)).ToList());
             bool changed = false;
             foreach (var (session, tail) in stopped)
             {
@@ -190,12 +194,19 @@ internal sealed class AgentCenter
     // The timers run only while there is a session to age, and one whose transcript is read.
     private void UpdateTimers()
     {
-        var all = _sessions.All;
-        if (all.Count > 0 && !_age.IsEnabled) _age.Start(); else if (all.Count == 0) _age.Stop();
-        foreach (var key in _tails.Keys.Where(key => all.All(session => session.Key != key)).ToList()) _tails.Remove(key);
-        bool watch = all.Any(session => Busy(session) && _tails.ContainsKey(session.Key));
+        if (_sessions.Count > 0 && !_age.IsEnabled) _age.Start(); else if (_sessions.Count == 0) _age.Stop();
+        bool watch = false;
+        foreach (var key in _tails.Keys)
+        {
+            var session = _sessions.Find(key);
+            if (session is null) _tails.Remove(key);
+            else if (Busy(session)) watch = true;
+        }
+        _starting.RemoveWhere(key => _sessions.Find(key) is null);
+        foreach (var key in _promptRead.Keys)
+            if (_sessions.Find(key) is null) _promptRead.Remove(key);
         if (watch && !_watch.IsEnabled) _watch.Start(); else if (!watch) _watch.Stop();
     }
 
-    public void Clear() { _sessions.Clear(); _tails.Clear(); UpdateTimers(); Changed?.Invoke(); }
+    public void Clear() { _sessions.Clear(); _tails.Clear(); _starting.Clear(); UpdateTimers(); Changed?.Invoke(); }
 }

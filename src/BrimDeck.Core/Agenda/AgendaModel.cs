@@ -41,7 +41,7 @@ public sealed record AgendaSource
 public enum AgendaRepeat { None, Daily, Weekdays, Weekly, Monthly, Yearly }
 
 // An event. A timed one runs from Start to End (End later than Start, any number of days later). An all-day one covers the days
-// from Start's date to End's date, both included; both are kept at 00:00. Detail is the one extra line (a place, a meeting link).
+// from Start's date to End's date, both included; both are kept at 00:00. Detail is the event's body ("正文"), any number of lines.
 // A repeating one (Repeat) is a series: Start and End are its first time; it occurs on its first day and on every later day the
 // rule gives, up to Until when there is one, except the days in Skipped (a time deleted alone). The planner shows each time as
 // a copy of the series moved to its day (Occurrence), with the series' Id.
@@ -122,14 +122,13 @@ public sealed record AgendaEvent
     }
 }
 
-// A to-do. Day: the day it belongs to, or null for "长期" (no day). Due: the day it must be done by, or null. DoneAt: when it was
+// A to-do. Day: the day it belongs to, or null for "长期" (no day); one not done by its day stays on it. DoneAt: when it was
 // ticked, null while open.
 public sealed record AgendaTodo
 {
     public required string Id { get; init; }
     public required string Text { get; init; }
     public DateOnly? Day { get; init; }
-    public DateOnly? Due { get; init; }
     public bool Done { get; init; }
     public DateTime? DoneAt { get; init; }
     public AgendaSource? Source { get; init; }

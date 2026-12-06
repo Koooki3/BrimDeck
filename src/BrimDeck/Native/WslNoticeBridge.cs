@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using BrimDeck.Core;
@@ -161,18 +162,42 @@ internal sealed class WslNoticeBridge : IDisposable
         return names;
     }
 
-    // Whether WSL 2's virtual machine process runs: one look at the process list (perf-12), every Process object released.
+    // Whether WSL 2's virtual machine process runs: uses Win32 Toolhelp snapshot directly (zero managed Process allocations).
     private static bool VirtualMachineRuns()
     {
-        bool found = false;
-        foreach (var process in Process.GetProcesses())
+        nint snap = CreateToolhelp32Snapshot(0x00000002, 0);
+        if (snap == -1 || snap == 0) return false;
+        try
         {
-            try { found |= process.ProcessName.Equals("vmmemWSL", StringComparison.OrdinalIgnoreCase) || process.ProcessName.Equals("vmmem", StringComparison.OrdinalIgnoreCase); }
-            catch (InvalidOperationException) { }
-            process.Dispose();
+            var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+            if (!Process32FirstW(snap, ref entry)) return false;
+            do
+            {
+                var name = (entry.szExeFile ?? "").AsSpan();
+                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+                if (name.Equals("vmmemWSL", StringComparison.OrdinalIgnoreCase) || name.Equals("vmmem", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            } while (Process32NextW(snap, ref entry));
+            return false;
         }
-        return found;
+        finally { CloseHandle(snap); }
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize, cntUsage, th32ProcessID;
+        public nuint th32DefaultHeapID;
+        public uint th32ModuleID, cntThreads, th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern nint CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool Process32FirstW(nint snapshot, ref PROCESSENTRY32W entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool Process32NextW(nint snapshot, ref PROCESSENTRY32W entry);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(nint handle);
 
     // Each installed distribution's WSL version, from "wsl --list --verbose" (which starts no distribution): lines such as
     // "* Ubuntu-24.04    Running    2", the default one marked with an asterisk.

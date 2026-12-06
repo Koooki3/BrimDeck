@@ -26,11 +26,12 @@ internal static class QqLyricsTests
             ? Search(Song("wrongTitle01", title: "Song (Live)"), Song("wrongSinger1", artist: "Someone Else"),
                 Song("wrongAlbum01", album: "Live Album"), Song("wrongLength1", duration: 180), Song()) : Rpc());
         using var http = new HttpClient(handler); using var service = new LyricsService(http);
-        check("QQ metadata without duration waits before matching recordings", (await service.FindAsync(track with { End = TimeSpan.Zero }, true, default)).Lines.Count == 0 && handler.Urls.Count == 0);
+        bool waitsForDuration = (await service.FindAsync(track with { End = TimeSpan.Zero }, true, default)).Lines.Count == 0 && handler.Urls.Count == 0;
         var lyrics = await service.FindAsync(track with { EmbeddedLyrics = "[00:01]其他来源", CurrentLyric = "管道单句" }, true, default);
-        check("QQ search selects the matching title, artists, album and duration", handler.Urls.Count == 2 && handler.Parameters.Single().GetProperty("songMID").GetString() == Mid);
-        check("QQ full LRC decodes entities and supplies both neighboring lines", lyrics.Source == "QQ 音乐" && lyrics.Lines.Count == 4 && lyrics.At(10) == ("前一句", "当前 & 歌词", "后一句") && lyrics.Lines[^1].Seconds == 135.75);
-        check("QQ requests identify the app and use the QQ referer without credentials", handler.HeadersCorrect);
+        check("QQ search waits for duration, selects matching recording via search_for_qq_cp, decodes entities, and sends safe headers",
+            waitsForDuration && handler.Urls.Count == 2 && handler.Parameters.Single().GetProperty("songMID").GetString() == Mid
+            && lyrics.Source == "QQ 音乐" && lyrics.Lines.Count == 4 && lyrics.At(10) == ("前一句", "当前 & 歌词", "后一句")
+            && lyrics.Lines[^1].Seconds == 135.75 && handler.HeadersCorrect);
         await service.FindAsync(track with { CurrentLyric = "新管道单句", ReportedPosition = TimeSpan.FromSeconds(20) }, true, default);
         check("QQ line and position changes reuse the complete lyric cache", handler.Urls.Count == 2);
 
@@ -38,93 +39,90 @@ internal static class QqLyricsTests
             ReportedPosition = TimeSpan.FromSeconds(10), CurrentLyric = "当前 & 歌词", CurrentLyricStart = TimeSpan.FromSeconds(7.96) };
         using (var preview = new Handler(request => request.RequestUri!.Host == "c.y.qq.com"
             ? Search(Song("shortWrong01", album: "", duration: 59), Song()) : PreviewRpc()))
-        using (var client = new HttpClient(preview))
-        using (var lookup = new LyricsService(client))
+        using (var client = new HttpClient(preview)) using (var lookup = new LyricsService(client))
         {
             var result = await lookup.FindAsync(previewTrack, true, default);
-            check("QQ VIP preview matches the full recording instead of a same-title short version", result.QqPreview && result.Lines.Count == 4 &&
-                preview.Parameters.Single().GetProperty("songMID").GetString() == Mid);
-            check("QQ preview retains lyrics beyond its playable minute", result.Lines[^1].Seconds == 135.75);
-            check("QQ preview uses the player's actual line without adding a suggested clip offset", result.At(previewTrack, DateTimeOffset.UtcNow) == ("前一句", "当前 & 歌词", "后一句"));
+            check("QQ VIP preview matches the full recording, keeps full-song lyrics, and aligns to player cue",
+                result.QqPreview && result.Lines.Count == 4 && preview.Parameters.Single().GetProperty("songMID").GetString() == Mid
+                && result.Lines[^1].Seconds == 135.75 && result.At(previewTrack, DateTimeOffset.UtcNow) == ("前一句", "当前 & 歌词", "后一句"));
         }
+
+        bool previewRejected = true;
         foreach (string response in new[] { Rpc(), PreviewRpc(mid: "wrongSongId1") })
         {
             using var invalid = new Handler(request => request.RequestUri!.Host == "c.y.qq.com" ? Search(Song()) : response);
             using var client = new HttpClient(invalid); using var lookup = new LyricsService(client);
-            check("Mismatched duration needs matching QQ preview metadata", (await lookup.FindAsync(previewTrack, true, default)).Lines.Count == 0 && invalid.Urls.Count == 2);
+            previewRejected &= (await lookup.FindAsync(previewTrack, true, default)).Lines.Count == 0 && invalid.Urls.Count == 2;
         }
-        foreach (var sample in new[]
-        {
-            (Track: previewTrack with { Album = "" }, Songs: Search(Song())),
-            (Track: previewTrack, Songs: Search(Song(), Song("otherVersion1", duration: 180)))
-        })
+        foreach (var sample in new[] { (Track: previewTrack with { Album = "" }, Songs: Search(Song())),
+            (Track: previewTrack, Songs: Search(Song(), Song("otherVersion1", duration: 180))) })
         {
             using var ambiguous = new Handler(_ => sample.Songs);
             using var client = new HttpClient(ambiguous); using var lookup = new LyricsService(client);
-            check("QQ preview refuses incomplete or ambiguous recording identity", (await lookup.FindAsync(sample.Track, true, default)).Lines.Count == 0 && ambiguous.Urls.Count == 1);
+            previewRejected &= (await lookup.FindAsync(sample.Track, true, default)).Lines.Count == 0 && ambiguous.Urls.Count == 1;
         }
+        check("QQ preview rejects missing/mismatched preview metadata and incomplete or ambiguous identities", previewRejected);
+
+        bool directPreviewOk, legacyPreviewOk;
         using (var directPreview = new Handler(_ => PreviewRpc()))
-        using (var client = new HttpClient(directPreview))
-        using (var lookup = new LyricsService(client))
-            check("Known QQ preview identities retain clip synchronization",
-                (await lookup.FindAsync(previewTrack with { SongId = "qqid:1" }, true, default)).QqPreview && directPreview.Urls.Count == 1);
+        using (var client = new HttpClient(directPreview)) using (var lookup = new LyricsService(client))
+            directPreviewOk = (await lookup.FindAsync(previewTrack with { SongId = "qqid:1" }, true, default)).QqPreview && directPreview.Urls.Count == 1;
         using (var legacyPreview = new Handler(request => request.RequestUri!.AbsolutePath.Contains("search_for_qq_cp") ? Search(Song()) :
             request.RequestUri.Host == "u.y.qq.com" ? PreviewRpc(text: "") : JsonSerializer.Serialize(new { code = 0, lyric = Lrc })))
-        using (var client = new HttpClient(legacyPreview))
-        using (var lookup = new LyricsService(client))
-        {
-            var result = await lookup.FindAsync(previewTrack, true, default);
-            check("QQ legacy lyrics preserve a verified preview identity", result.QqPreview && result.Lines.Count == 4 && legacyPreview.Urls.Count == 3);
-        }
+        using (var client = new HttpClient(legacyPreview)) using (var lookup = new LyricsService(client))
+            legacyPreviewOk = (await lookup.FindAsync(previewTrack, true, default)) is { QqPreview: true, Lines.Count: 4 } && legacyPreview.Urls.Count == 3;
+        check("Direct QQ preview identity and legacy lyric fallback both preserve preview mode", directPreviewOk && legacyPreviewOk);
+
         var repeated = Lyrics.Parse("[00:08]第一段之前\n[00:15]重复句\n[00:22]第一段之后\n[01:38]第二段之前\n[01:45]重复句\n[01:52]第二段之后", null, 140, "QQ 音乐") with { QqPreview = true };
         var chorus = previewTrack with { CurrentLyric = "重复句", CurrentLyricStart = TimeSpan.FromSeconds(104.95) };
-        check("QQ full-song cue disambiguates repeated choruses within a short preview", repeated.At(chorus, DateTimeOffset.UtcNow) == ("第二段之前", "重复句", "第二段之后"));
-        check("QQ paused preview does not drift as wall time advances", repeated.At(chorus, DateTimeOffset.UtcNow.AddMinutes(5)) == ("第二段之前", "重复句", "第二段之后"));
-        check("QQ backward seek follows the new native lyric cue", repeated.At(chorus with { CurrentLyricStart = TimeSpan.FromSeconds(15) }, DateTimeOffset.UtcNow) == ("第一段之前", "重复句", "第一段之后"));
-        check("Ambiguous preview lyrics never guess a chorus from the local clip clock", repeated.At(chorus with { CurrentLyricStart = null }, DateTimeOffset.UtcNow) == ("", "重复句", ""));
-        check("QQ preview gaps and disconnects clear old neighboring lines", repeated.At(chorus with { CurrentLyric = "", CurrentLyricStart = null }, DateTimeOffset.UtcNow) == ("", "♪", "") &&
-            repeated.At(chorus with { CurrentLyric = null, CurrentLyricStart = null }, DateTimeOffset.UtcNow) == ("", "", ""));
+        check("QQ preview cue disambiguates repeated choruses, holds steady on pause, and follows backward seek",
+            repeated.At(chorus, DateTimeOffset.UtcNow) == ("第二段之前", "重复句", "第二段之后")
+            && repeated.At(chorus, DateTimeOffset.UtcNow.AddMinutes(5)) == ("第二段之前", "重复句", "第二段之后")
+            && repeated.At(chorus with { CurrentLyricStart = TimeSpan.FromSeconds(15) }, DateTimeOffset.UtcNow) == ("第一段之前", "重复句", "第一段之后"));
+        check("QQ preview without cue never guesses chorus, and gaps or disconnects clear neighbors",
+            repeated.At(chorus with { CurrentLyricStart = null }, DateTimeOffset.UtcNow) == ("", "重复句", "")
+            && repeated.At(chorus with { CurrentLyric = "", CurrentLyricStart = null }, DateTimeOffset.UtcNow) == ("", "♪", "")
+            && repeated.At(chorus with { CurrentLyric = null, CurrentLyricStart = null }, DateTimeOffset.UtcNow) == ("", "", ""));
 
+        bool directIdsOk = true;
         foreach (string identity in new[] { "qq:" + Mid, "qqid:1" })
         {
             using var direct = new Handler(_ => Rpc()); using var client = new HttpClient(direct); using var lookup = new LyricsService(client);
             var result = await lookup.FindAsync(track with { Source = "后台播放器", SongId = identity }, true, default);
-            check("Known QQ identities bypass search: " + identity, result.Lines.Count == 4 && direct.Urls.Count == 1 && direct.Urls[0].Host == "u.y.qq.com" &&
-                (identity.StartsWith("qqid:") ? direct.Parameters[0].GetProperty("songID").GetInt64() == 1 : direct.Parameters[0].GetProperty("songMID").GetString() == Mid));
+            directIdsOk &= result.Lines.Count == 4 && direct.Urls.Count == 1 && direct.Urls[0].Host == "u.y.qq.com" &&
+                (identity.StartsWith("qqid:") ? direct.Parameters[0].GetProperty("songID").GetInt64() == 1 : direct.Parameters[0].GetProperty("songMID").GetString() == Mid);
         }
+        check("Known QQ songMID and songID identities bypass search", directIdsOk);
+
+        bool legacyFallbackOk = true;
         foreach (string response in new[] { "{\"code\":0,\"lyric\":{\"code\":0,\"data\":{\"lyric\":\"not-base64\"}}}", "{\"code\":1000,\"lyric\":{\"code\":0}}" })
         {
             using var legacy = new Handler(request => request.RequestUri!.Host == "u.y.qq.com" ? response : JsonSerializer.Serialize(new { code = 0, lyric = Lrc }));
             using var client = new HttpClient(legacy); using var lookup = new LyricsService(client);
             var result = await lookup.FindAsync(track with { SongId = "qq:" + Mid }, true, default);
-            check("Invalid QQ RPC results fall back only to QQ's legacy lyric endpoint", result.At(10).Next == "后一句" && legacy.Urls.Count == 2 && legacy.Urls[1].AbsolutePath.Contains("fcg_query_lyric_new"));
+            legacyFallbackOk &= result.At(10).Next == "后一句" && legacy.Urls.Count == 2 && legacy.Urls[1].AbsolutePath.Contains("fcg_query_lyric_new");
         }
+        check("Invalid QQ RPC payloads fall back to QQ's legacy lyric endpoint", legacyFallbackOk);
+
+        bool noMatchFallback, offlineFallback;
         using (var none = new Handler(_ => "{\"code\":0,\"data\":{\"song\":{\"list\":[]}}}"))
-        using (var client = new HttpClient(none))
-        using (var lookup = new LyricsService(client))
-        {
-            var result = await lookup.FindAsync(track, true, default);
-            check("Without a QQ match the other providers are asked, and QQ not again", result.Lines.Count == 0 && none.Urls.Count == 1 && none.Urls[0].Host == "c.y.qq.com"
-                && AskedOthers(none));
-        }
+        using (var client = new HttpClient(none)) using (var lookup = new LyricsService(client))
+            noMatchFallback = (await lookup.FindAsync(track, true, default)).Lines.Count == 0 && none.Urls.Count == 1 && none.Urls[0].Host == "c.y.qq.com" && AskedOthers(none);
         using (var offline = new Handler(_ => "{}", HttpStatusCode.ServiceUnavailable))
-        using (var client = new HttpClient(offline))
-        using (var lookup = new LyricsService(client))
-        {
-            var result = await lookup.FindAsync(track with { SongId = "qq:" + Mid }, true, default);
-            check("When QQ's endpoints fail the other providers are asked, and QQ not again", result.Lines.Count == 0 && offline.Urls.Count == 4 && AskedOthers(offline));
-        }
+        using (var client = new HttpClient(offline)) using (var lookup = new LyricsService(client))
+            offlineFallback = (await lookup.FindAsync(track with { SongId = "qq:" + Mid }, true, default)).Lines.Count == 0 && offline.Urls.Count == 4 && AskedOthers(offline);
+        check("QQ misses and endpoint failures fall through to other providers without retrying QQ", noMatchFallback && offlineFallback);
+
         using (var empty = new Handler(_ => "{\"code\":0,\"lyric\":{\"code\":0,\"data\":{\"lyric\":\"\"}}}"))
-        using (var client = new HttpClient(empty))
-        using (var lookup = new LyricsService(client))
+        using (var client = new HttpClient(empty)) using (var lookup = new LyricsService(client))
         {
             await lookup.FindAsync(track with { SongId = "qq:" + Mid }, true, default);
             int first = empty.Urls.Count;
             await lookup.FindAsync(track with { SongId = "qq:" + Mid }, true, default);
-            check("Empty QQ results do not poison the lyrics cache", first == 2 && empty.Urls.Count == first * 2);
             int before = empty.Urls.Count;
             var invalid = await lookup.FindAsync(track with { SongId = "qq:bad&mid" }, true, default);
-            check("An invalid QQ identity sends QQ no request, and the other providers are asked", invalid.Lines.Count == 0 && empty.Urls.Count == before && AskedOthers(empty));
+            check("Empty QQ results do not poison cache, and invalid QQ mids skip QQ and query other providers",
+                first == 2 && before == first * 2 && invalid.Lines.Count == 0 && empty.Urls.Count == before && AskedOthers(empty));
         }
     }
 
@@ -132,7 +130,6 @@ internal static class QqLyricsTests
 
     private sealed class Handler(Func<HttpRequestMessage, string> response, HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
     {
-        // QQ's requests, and those to the other providers, which answer with nothing.
         public List<Uri> Urls { get; } = [];
         public List<Uri> Others { get; } = [];
         public List<JsonElement> Parameters { get; } = [];

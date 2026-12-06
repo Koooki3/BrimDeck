@@ -74,6 +74,7 @@ internal sealed class QqMediaConnection : IMediaPlayerConnection
 
     private async Task ConnectAsync()
     {
+        if (!ProcessSnapshot.AnyRecent("QQMusic.exe")) return;
         using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
             System.Security.Principal.TokenImpersonationLevel.Identification);
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);

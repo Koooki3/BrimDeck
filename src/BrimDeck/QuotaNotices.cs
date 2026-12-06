@@ -80,7 +80,11 @@ internal static class QuotaNotices
     {
         if (Ring(notice, settings, look, Math.Round(size * .7), .157) is not { } ring) return null;
         ring.HorizontalAlignment = HorizontalAlignment.Center; ring.VerticalAlignment = VerticalAlignment.Center;
-        return new Grid { Width = size, Height = size, IsHitTestVisible = false, Children = { new System.Windows.Shapes.Ellipse { Fill = UI.Brush(look.Hex("surface")) }, ring } };
+        // Over a see-through surface the disc would show as a dark round: the stack cuts the icon under it away instead (CompactStacks.Stack).
+        var mark = new Grid { Width = size, Height = size, IsHitTestVisible = false };
+        if (!look.Translucent) mark.Children.Add(new System.Windows.Shapes.Ellipse { Fill = UI.Brush(look.Hex("surface")) });
+        mark.Children.Add(ring);
+        return mark;
     }
 
     // On the notices page: the ring on a plate tinted with its color, as an application without an icon shows its letter
@@ -90,12 +94,13 @@ internal static class QuotaNotices
         if (Ring(notice, settings, look, Math.Round(size * .6), .12) is not { } ring) return null;
         var entry = Read(notice, out var instance, out _) ? settings.Apps.FirstOrDefault(app => app.InstanceId == instance) : null;
         var color = (Color)ColorConverter.ConvertFromString(entry is null ? look.Hex("accent") : look.QuotaTheme(entry));
+        var (bg, border) = NoticeLetter.TintBrushes(color);
         var plate = new Grid { Width = size, Height = size };
         plate.Children.Add(new Border
         {
             CornerRadius = new CornerRadius(Math.Round(size * .28)),
-            Background = new SolidColorBrush(Color.FromArgb(40, color.R, color.G, color.B)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(46, color.R, color.G, color.B)),
+            Background = bg,
+            BorderBrush = border,
             BorderThickness = new Thickness(size >= 40 ? 1 : 0)
         });
         ring.HorizontalAlignment = HorizontalAlignment.Center; ring.VerticalAlignment = VerticalAlignment.Center;

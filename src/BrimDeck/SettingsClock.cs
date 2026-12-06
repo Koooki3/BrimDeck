@@ -115,7 +115,7 @@ public sealed partial class SettingsWindow
         // The box is as wide as the longest format: every format lies hidden in its cell, in the same font, in that room with 4 DIP to
         // spare on each side.
         var fit = new Grid();
-        foreach (var text in texts) fit.Children.Add(new TextBlock { Text = text, FontSize = 12, Margin = new Thickness(14, 0, 32, 0), Visibility = Visibility.Hidden });
+        foreach (var text in texts) fit.Children.Add(new BrowserLabel { Text = text, FontSize = 12, Margin = new Thickness(14, 0, 32, 0), Visibility = Visibility.Hidden });
         fit.Children.Add(format);
         Add(Row(Loc.T("日期格式", "Date format"), fit));
         Add(MusicChoice(Loc.T("星期", "Weekday"), S.ClockWeekday,

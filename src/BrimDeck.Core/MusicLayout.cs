@@ -262,6 +262,18 @@ public static class MusicTitleFit
     }
 }
 
+// The colors of a word-timed line as it is sung (MusicMarquee.Karaoke): the words sung keep the line's color, the words still
+// to come are faded.
+public static class KaraokeColors
+{
+    // The share of the line's color the words still to come are drawn in outside high contrast.
+    public const double FadedShare = .35;
+    // The color the words still to come are drawn in: the line's color at FadedShare, or under high contrast the system's gray
+    // text (textTertiary) at full strength, which PanelThemes.HighContrast keeps legible on its window color.
+    public static ThemeColor Faded(ThemeColor ink, bool highContrast, ThemeColor tertiary) =>
+        highContrast ? tertiary : new((byte)(255 * FadedShare), ink.R, ink.G, ink.B);
+}
+
 public enum MusicPlaybackMode { List, Track, Shuffle, Order }
 
 public static class MusicPlaybackModes
@@ -282,4 +294,16 @@ public static class MusicPlaybackModes
     }
     public static string Label(MusicPlaybackMode mode) => mode switch
     { MusicPlaybackMode.List => Loc.T("列表循环", "Repeat all"), MusicPlaybackMode.Track => Loc.T("单曲循环", "Repeat one"), MusicPlaybackMode.Shuffle => Loc.T("随机播放", "Shuffle"), _ => Loc.T("顺序播放", "In order") };
+}
+
+// Music backdrop visibility and opacity rules shared by MainWindow.MusicWash and unit tests.
+public static class MusicBackdropRules
+{
+    public static MusicBackdrop ActiveMode(bool preview, bool highContrast, bool expanded, bool isMusicPage, CompactStyle style, MusicBackdrop pageBackdrop, MusicBackdrop compactBackdrop)
+        => preview || highContrast ? MusicBackdrop.None
+            : expanded ? (isMusicPage ? pageBackdrop : MusicBackdrop.None)
+            : style == CompactStyle.Line ? MusicBackdrop.None : compactBackdrop;
+
+    public static double TargetOpacity(MusicBackdrop mode, int surfaceTransparency)
+        => mode == MusicBackdrop.None ? 0 : Math.Clamp(1 - surfaceTransparency / 100d, 0, 1);
 }

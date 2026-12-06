@@ -19,33 +19,36 @@ public static class WeatherAggregator
 
     // 两段式：首屏先取实况/预报/空气/分钟；时光机与和风 v7 重域（预警/指数）放到第二段。
     // progress 在第一段结束后回调一次，界面先画不含历史的版本，历史到了再整体替换。
-    public static async Task<WeatherSnapshot> FetchAsync(City city, WeatherSettings settings, string sourceId, CancellationToken token, Action<WeatherSnapshot>? progress = null)
+    public static Task<WeatherSnapshot> FetchAsync(City city, WeatherSettings settings, string sourceId, CancellationToken token, Action<WeatherSnapshot>? progress = null)
+        => FetchAsync(city, settings, sourceId, token, progress, TimeProvider.System);
+
+    internal static async Task<WeatherSnapshot> FetchAsync(City city, WeatherSettings settings, string sourceId, CancellationToken token, Action<WeatherSnapshot>? progress, TimeProvider clock)
     {
         // requested 是设置里的来源（快照按它保存），sourceId 是这个地点实际使用的来源。
         string requested = sourceId;
-        sourceId = await WeatherRoute.SourceAsync(city, requested, token);
+        sourceId = await WeatherRoute.SourceAsync(city, requested, token).ConfigureAwait(false);
         // 每个域在本次刷新里的负责来源；null 表示这个域本次不取数（未选择、来源不支持或不能服务这座城）。
         Dictionary<WeatherDomain, IWeatherSource?> Owners() => Enum.GetValues<WeatherDomain>().ToDictionary(domain => domain, domain => WeatherSources.Owner(domain, city, settings, sourceId));
         var owners = Owners();
         var parts = new Dictionary<string, WeatherPart>(StringComparer.Ordinal);
 
-        await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token);
+        await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token).ConfigureAwait(false);
         if (Fallback(city, requested, sourceId, parts))
         {
             sourceId = WeatherRoute.OpenMeteo;
             owners = Owners();
             parts.Clear();
-            await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token);
+            await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token).ConfigureAwait(false);
         }
         if (progress is not null && owners.Any(owner => owner.Value is { } source && IsDeferred(owner.Key, source)))
-            progress(Merge(city, requested, sourceId, owners, parts));
+            progress(Merge(city, requested, sourceId, owners, parts, clock.GetUtcNow()));
         var supplement = LoadDailySupplementAsync();
         var earlierHours = LoadEarlierHoursAsync();
-        await FetchRoundAsync(city, settings, owners, parts, deferred: true, token: token);
-        var dailySupplement = await supplement;
-        var earlier = await earlierHours;
+        await FetchRoundAsync(city, settings, owners, parts, deferred: true, token: token).ConfigureAwait(false);
+        var dailySupplement = await supplement.ConfigureAwait(false);
+        var earlier = await earlierHours.ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return Merge(city, requested, sourceId, owners, parts, dailySupplement, recordHours: true, earlier: earlier);
+        return Merge(city, requested, sourceId, owners, parts, clock.GetUtcNow(), dailySupplement, recordHours: true, earlier: earlier);
 
         // 和风与小米的逐小时预报从下一小时开始，今天已过去的小时来源不提供：本机没有记全时，用 Open-Meteo 的逐小时
         // （请求带过去 24 小时）补上，只取今天 0 时到当前整点之前、本机缺的那些小时。补到的随这次刷新记进本机历史，
@@ -54,8 +57,8 @@ public static class WeatherAggregator
         {
             if (sourceId is not (HeFengSource.Id or XiaomiSource.Id) || owners.GetValueOrDefault(WeatherDomain.Hourly) is null) return null;
             string? zone = city.TimeZoneId ?? parts.Values.Select(part => part.TimeZone).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-            var instant = DateTimeOffset.UtcNow;
-            var local = instant.ToOffset(ClockOffset(zone, city, instant));
+            var instant = clock.GetUtcNow();
+            var local = instant.ToOffset(WeatherClock.Offset(zone, city, instant));
             var known = WeatherHourHistory.Read(WeatherHourHistory.Key(city, sourceId));
             var missing = Enumerable.Range(0, local.Hour).Select(hour => HourKey(new DateTimeOffset(local.Year, local.Month, local.Day, hour, 0, 0, local.Offset)))
                 .Where(key => !known.TryGetValue(key, out var point) || !point.HasData()).ToHashSet(StringComparer.Ordinal);
@@ -63,7 +66,7 @@ public static class WeatherAggregator
             try
             {
                 if (WeatherSources.Find(WeatherRoute.OpenMeteo) is not { } openMeteo) return null;
-                var part = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token);
+                var part = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token).ConfigureAwait(false);
                 return part?.Hours?.Where(hour => missing.Contains(hour.Time) && hour.HasData()).ToList();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -73,7 +76,8 @@ public static class WeatherAggregator
         async Task<DailySupplement?> LoadDailySupplementAsync()
         {
             string? zone = city.TimeZoneId ?? parts.Values.Select(part => part.TimeZone).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-            var today = LocalToday(zone, city);
+            var instant = clock.GetUtcNow();
+            var today = instant.ToOffset(WeatherClock.Offset(zone, city, instant)).Date;
             var days = parts.GetValueOrDefault(sourceId)?.Days;
             bool china = ChinaDailySupplement.Applies(sourceId, city);
             bool overseas = OpenMeteoDailySupplement.Applies(sourceId, city);
@@ -82,8 +86,8 @@ public static class WeatherAggregator
             if (china ? !ChinaDailySupplement.Missing(days, today) : !OpenMeteoDailySupplement.Missing(days, today)) return null;
             try
             {
-                var fetched = china ? await ChinaDailySupplement.FetchAsync(city, today, token)
-                    : await OpenMeteoDailySupplement.FetchAsync(city, settings, today, token);
+                var fetched = china ? await ChinaDailySupplement.FetchAsync(city, today, token).ConfigureAwait(false)
+                    : await OpenMeteoDailySupplement.FetchAsync(city, settings, today, token).ConfigureAwait(false);
                 return fetched.Count > 0 ? new DailySupplement(fetched, china ? ChinaDailySupplement.Name : OpenMeteoDailySupplement.Name) : null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -109,13 +113,15 @@ public static class WeatherAggregator
         IReadOnlyCollection<WeatherDomain> need, CancellationToken token)
     {
         string requested = sourceId;
-        sourceId = await WeatherRoute.SourceAsync(city, requested, token);
-        var (part, sources, answered) = await ReadAsync(sourceId);
+        sourceId = await WeatherRoute.SourceAsync(city, requested, token).ConfigureAwait(false);
+        var (part, sources, answered) = await ReadAsync(sourceId).ConfigureAwait(false);
         if (requested == WeatherSettings.AutoSource && sourceId == XiaomiSource.Id && answered == false)
         {
             WeatherRoute.Pause(city);
-            (part, sources, _) = await ReadAsync(WeatherRoute.OpenMeteo);
+            sourceId = WeatherRoute.OpenMeteo;
+            (part, sources, _) = await ReadAsync(sourceId).ConfigureAwait(false);
         }
+        if (need.Contains(WeatherDomain.Current)) RecordObserved(city, settings, sourceId, part);
         return (part, sources);
 
         // answered：交给小米的域有没有取到（没有交给小米时为 null）。
@@ -125,7 +131,7 @@ public static class WeatherAggregator
                 .Select(domain => (Domain: domain, Owner: WeatherSources.Owner(domain, city, settings, id)))
                 .Where(pair => pair.Owner is not null)
                 .GroupBy(pair => pair.Owner!, pair => pair.Domain).ToList();
-            var results = await Task.WhenAll(groups.Select(async group => (Source: group.Key, Domains: group.ToList(), Part: await TryAsync(group.Key, city, settings, group.ToList(), token))));
+            var results = await Task.WhenAll(groups.Select(async group => (Source: group.Key, Domains: group.ToList(), Part: await TryAsync(group.Key, city, settings, group.ToList(), token).ConfigureAwait(false)))).ConfigureAwait(false);
             WeatherPart? merged = null;
             var sources = new Dictionary<string, string>();
             bool? answered = results.Any(result => result.Source is XiaomiSource) ? results.Any(result => result.Source is XiaomiSource && result.Part is not null) : null;
@@ -167,7 +173,7 @@ public static class WeatherAggregator
         }
         if (groups.Count == 0) return;
         var results = await Task.WhenAll(groups.Select(async pair =>
-            (Id: pair.Key.Source.Info.Id, Part: await TryAsync(pair.Key.Source, city, settings, pair.Value, token, pair.Key.History))));
+            (Id: pair.Key.Source.Info.Id, Part: await TryAsync(pair.Key.Source, city, settings, pair.Value, token, pair.Key.History).ConfigureAwait(false)))).ConfigureAwait(false);
         foreach (var (id, part) in results)
         {
             if (part is null) continue;
@@ -202,18 +208,19 @@ public static class WeatherAggregator
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         cts.CancelAfter(history ? HistoryTimeout : SourceTimeout);
-        try { return await source.FetchAsync(city, settings, need, cts.Token); }
+        try { return await source.FetchAsync(city, settings, need, cts.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { return null; }
     }
 
     // 合并：先建立日期轴（昨天 + 今天 + 未来 13 天），再按域把负责来源的数据叠上去。
     // requested：设置里的来源，快照的键用它；sourceId：这个地点实际使用的来源，逐小时历史按它记。
-    private static WeatherSnapshot Merge(City city, string requested, string sourceId, IReadOnlyDictionary<WeatherDomain, IWeatherSource?> owners, Dictionary<string, WeatherPart> parts, DailySupplement? supplement = null, bool recordHours = false, List<HourPoint>? earlier = null)
+    private static WeatherSnapshot Merge(City city, string requested, string sourceId, IReadOnlyDictionary<WeatherDomain, IWeatherSource?> owners, Dictionary<string, WeatherPart> parts, DateTimeOffset anchor, DailySupplement? supplement = null, bool recordHours = false, List<HourPoint>? earlier = null)
     {
         // 以城市当地日期为中心：查询国外城市时，“今天”不能按用户所在时区算。
         string? zone = city.TimeZoneId ?? parts.Values.Select(part => part.TimeZone).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-        var today = LocalToday(zone, city);
+        var localStart = anchor.ToOffset(WeatherClock.Offset(zone, city, anchor));
+        var today = localStart.Date;
         var dates = Enumerable.Range(-1, 15).Select(offset => today.AddDays(offset)).ToArray();
         var dayMap = dates.ToDictionary(WeatherClock.DateKey, _ => new DayPoint());
         foreach (var (date, point) in dayMap) point.Date = date;
@@ -345,22 +352,28 @@ public static class WeatherAggregator
             names.Add(OpenMeteoDailySupplement.Name);
         }
         // 字典合并后顺序不保证有序（本地历史与预报源交错插入），先按整点键排好序再找锚点，窗口切片才可靠。
-        var anchor = DateTimeOffset.UtcNow;
+        string nowKey = HourKey(localStart);
+        // 当前小时：和风与小米的逐小时从下一整点开始，本机也没有记下这个小时的预报时，用同一来源一小时内的实况补上，
+        // 不改用其他来源。实况与逐小时来自不同来源时不补。
+        if ((!hours.TryGetValue(nowKey, out var thisHour) || !thisHour.HasData())
+            && owners.GetValueOrDefault(WeatherDomain.Current) is { } currentOwner && owners.GetValueOrDefault(WeatherDomain.Hourly) is { } hourlyOwner
+            && currentOwner.Info.Id == hourlyOwner.Info.Id && current.ObservedAt is { } observed && (anchor - observed).Duration() <= TimeSpan.FromHours(1)
+            && FromCurrent(nowKey, current) is { } observedHour && observedHour.HasData())
+            hours[nowKey] = observedHour;
         if (air is not null && air.HourAqi.Count > 0)
             foreach (var hour in hours.Values)
                 if (air.HourAqi.TryGetValue(hour.Time, out var aqi)) hour.Aqi = aqi;
         if (recordHours && used.ContainsKey(WeatherDomain.Hourly))
-            WeatherHourHistory.Record(historyKey, hours.Values);
+            WeatherHourHistory.Record(historyKey, hours.Values, nowKey);
         // 至少 24 条（当前 + 23 小时）；来源给到更远时延长到 72 条，末尾没有数据的小时不留。
         var hourList = Enumerable.Range(0, 72).Select(offset =>
         {
             var instant = anchor.AddHours(offset);
-            string time = HourKey(instant.ToOffset(ClockOffset(zone, city, instant)));
+            string time = HourKey(instant.ToOffset(WeatherClock.Offset(zone, city, instant)));
             return hours.GetValueOrDefault(time) ?? new HourPoint { Time = time };
         }).ToList();
         while (hourList.Count > 24 && !hourList[^1].HasData()) hourList.RemoveAt(hourList.Count - 1);
         // 已经过去的小时：当地昨天 0 时起、当前整点之前，有数据的才列出。
-        var localStart = anchor.ToOffset(ClockOffset(zone, city, anchor));
         string midnight = new DateTimeOffset(localStart.Year, localStart.Month, localStart.Day, 0, 0, 0, localStart.Offset).AddDays(-1).ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);
         var pastHours = hours.Values.Where(hour => string.CompareOrdinal(hour.Time, midnight) >= 0 && string.CompareOrdinal(hour.Time, hourList[0].Time) < 0 && hour.HasData())
             .OrderBy(hour => hour.Time, StringComparer.Ordinal).ToArray();
@@ -373,7 +386,7 @@ public static class WeatherAggregator
             var night = hourList.FirstOrDefault(HasNightCode) ?? hours.Values.FirstOrDefault(HasNightCode);
             if (night?.Code is { } code) point.NightCode = code;
         }
-        var localNow = DateTimeOffset.UtcNow.ToOffset(ClockOffset(zone, city)).DateTime;
+        var localNow = localStart.DateTime;
         bool daylight = current.IsDay ?? (localNow.Hour is >= 6 and < 18);
         if (dayMap.TryGetValue(WeatherClock.DateKey(localNow), out var localDay)
             && DateTime.TryParse(localDay.Sunrise, out var sunrise) && DateTime.TryParse(localDay.Sunset, out var sunset)
@@ -386,10 +399,10 @@ public static class WeatherAggregator
             Name = city.Name,
             CityKey = cityKey,
             Today = WeatherClock.DateKey(today),
-            FetchedAt = DateTimeOffset.Now,
+            FetchedAt = anchor.ToLocalTime(),
             // 城市时钟：优先用 IANA 时区按当前时刻解析偏移，拿不到时区才按经度估算。
             TimeZoneId = zone ?? "",
-            UtcOffsetMinutes = (int)ClockOffset(zone, city).TotalMinutes,
+            UtcOffsetMinutes = (int)localStart.Offset.TotalMinutes,
             // 结构化对象直接赋值：来源层的 nullable 契约原样带进快照，不再拍平成哨兵数组。
             Current = current,
             Air = air,
@@ -481,21 +494,39 @@ public static class WeatherAggregator
         return any;
     }
 
-    // 「当地今天」：优先用来源给的 IANA 时区（能带夏令时）；和风不提供时区，退回按经度估算的固定偏移。
-    // 否则查询跨日期的国外城市（例如洛杉矶清晨、北京已是次日）会把日期轴与时光机返回的日期错开一天。
-    private static DateTime LocalToday(string? zone, City city)
+    // 天气页面不显示时，后台照常读取实况（岛上的温度、提醒），不取逐小时。和风与小米的逐小时不含当前小时，
+    // 所以把这次读到的实况（同一来源、一小时内）记成当前小时，本机历史已有这个小时的数据时不替换。之后打开天气页面，
+    // 收起期间的小时用的仍是这家来源的数据。整点按城市当地时钟算，不另发请求。
+    private static void RecordObserved(City city, WeatherSettings settings, string sourceId, WeatherPart? part)
     {
-        if (!string.IsNullOrWhiteSpace(zone))
-        {
-            try { return TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(zone)).Date; }
-            catch { }
-        }
-        return DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(Geo.UtcOffsetHours(city))).Date;
+        if (sourceId is not (HeFengSource.Id or XiaomiSource.Id) || part?.Current is not { ObservedAt: { } observed } current) return;
+        if (WeatherSources.Owner(WeatherDomain.Current, city, settings, sourceId)?.Info.Id != sourceId
+            || WeatherSources.Owner(WeatherDomain.Hourly, city, settings, sourceId)?.Info.Id != sourceId) return;
+        var now = DateTimeOffset.UtcNow;
+        if ((now - observed).Duration() > TimeSpan.FromHours(1)) return;
+        string hour = HourKey(now.ToOffset(WeatherClock.Offset(city.TimeZoneId ?? part.TimeZone, city, now)));
+        try { WeatherHourHistory.Fill(WeatherHourHistory.Key(city, sourceId), FromCurrent(hour, current), hour); }
+        catch { }
     }
-    // 城市当地的「现在」：逐时窗口锚点按当地时钟算，查询国外城市时不能用用户本地时间。
-    private static TimeSpan ClockOffset(string? zone, City city, DateTimeOffset? instant = null)
-        => zone is not null && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var info)
-            ? info.GetUtcOffset(instant ?? DateTimeOffset.UtcNow) : TimeSpan.FromHours(Geo.UtcOffsetHours(city, instant));
+
+    // 实况换成当前小时的一项：只搬两边都有的字段。
+    private static HourPoint FromCurrent(string time, CurrentPart current) => new()
+    {
+        Time = time,
+        Temperature = current.Temperature,
+        FeelsLike = current.FeelsLike,
+        Humidity = current.Humidity,
+        Code = current.Code,
+        PrecipMm = current.PrecipMm,
+        WindKmh = current.WindKmh,
+        WindGustKmh = current.WindGustKmh,
+        WindDirDeg = current.WindDirDeg,
+        PressureHpa = current.PressureHpa,
+        Uv = current.Uv,
+        DewPointC = current.DewPointC,
+        CloudPercent = current.CloudPercent,
+        VisibilityKm = current.VisibilityKm,
+    };
     // 整点键：与 HourPoint.Time 同一格式（yyyy-MM-ddTHH:mm，当地时钟），可直接做字符串比较。
     private static string HourKey(DateTimeOffset at)
         => new DateTimeOffset(at.Year, at.Month, at.Day, at.Hour, 0, 0, at.Offset).ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);
