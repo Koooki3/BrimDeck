@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
+using BrimDeck.Core.Notices;
 
 namespace ReadmeMedia;
 
@@ -51,7 +52,13 @@ internal sealed partial class Renderer
         var today = DateOnly.FromDateTime(now);
 
         await Shot("p1-today");
+        // At 100 %, where the switch's figures and words are drawn on whole pixels as the screen shows them.
+        await Save("agenda-p1-today-100", 1);
         View(AgendaView.Todos); await Settle();
+        // A one-line to-do under the pointer, at 100 %: its row, and the rows under it, keep their place.
+        await Save("agenda-todos-rest-100", 1);
+        Hover(_stage, Loc.T("订周四的会议室", "Book the room for Thursday")); await Settle(); await Save("agenda-todos-hover-100", 1);
+        Redraw(); await Settle();
         Hover(_stage, Loc.T("给小周回更新说明", "Reply to Zhou about the release notes"));
         await Settle(); await Save("agenda-p6-todos", scale);
         View(AgendaView.Note);
@@ -64,6 +71,19 @@ internal sealed partial class Renderer
         Form(Loc.T("取体检报告", "Pick up the health report"), now.Date.AddHours(17.5), now.Date.AddHours(18), "new", Loc.T("添加", "Add"), false, false);
         await Shot("p3-add");
         CloseForm();
+        await LongReminders("add");
+        // A to-do opened whole, and turned into an event (its words too long for a title: offered selected, kept whole as the body).
+        var longTodo = book.Todos.First(t => t.Text.StartsWith(Loc.T("把宣传视频", "Swap the promo"), StringComparison.Ordinal));
+        var sourced = book.Todos.First(t => t.Source is not null);
+        View(AgendaView.Todos);
+        TodoEditor(longTodo); await Shot("todo-open");
+        TodoEditor(sourced); await Shot("todo-open-source");
+        ConvertEditor(longTodo); await Shot("todo-convert");
+        ConvertEditor(sourced); await Shot("todo-convert-short");
+        CloseForm();
+        View(AgendaView.Events);
+        // The 28th: an event from a chat with a long body and a reminder; the second line is too long for the row.
+        Choose(new DateOnly(2026, 11, 28)); await Shot("long-second-line");
         Choose(new DateOnly(2026, 12, 3));
         await Shot("p4-empty");
         View(AgendaView.Note);
@@ -100,9 +120,18 @@ internal sealed partial class Renderer
         View(AgendaView.Events); Blocks(true); await Shot("narrow-blocks"); Blocks(false);
         Form(Loc.T("取体检报告", "Pick up the health report"), now.Date.AddHours(17.5), now.Date.AddHours(18), "new", Loc.T("添加", "Add"), false, false, AgendaRepeat.Monthly);
         await Shot("narrow-add");
+        await LongReminders("narrow-add");
+        View(AgendaView.Todos);
+        TodoEditor(longTodo); await Shot("narrow-todo-open");
+        ConvertEditor(longTodo); await Shot("narrow-todo-convert");
+        CloseForm();
+        View(AgendaView.Note);
+        Program.SetField(Page(), "_noteTyping", true); await Shot("narrow-note-typing"); Program.SetField(Page(), "_noteTyping", false);
+        View(AgendaView.Events);
         Form(Loc.T("站会", "Stand-up"), now.Date.AddHours(9), now.Date.AddHours(9.5), "event:x", Loc.T("保存", "Save"), true, true, AgendaRepeat.Weekdays);
         await Shot("narrow-edit-repeat");
         CloseForm();
+        Choose(new DateOnly(2026, 11, 28)); await Shot("narrow-long-second-line");
         Choose(new DateOnly(2026, 12, 3)); await Shot("narrow-other-week");
         Choose(today);
 
@@ -116,6 +145,7 @@ internal sealed partial class Renderer
         await Resize(440, 140);
         Form(Loc.T("取体检报告", "Pick up the health report"), now.Date.AddHours(17.5), now.Date.AddHours(18), "new", Loc.T("添加", "Add"), false, true);
         await Shot("440x140-add");
+        View(AgendaView.Todos); TodoEditor(longTodo); await Shot("440x140-todo-open"); View(AgendaView.Events);
         await Resize(760, 140);
         CloseForm();
         Choose(today.AddDays(3)); await Shot("760x140-other-day"); Choose(today);
@@ -130,7 +160,9 @@ internal sealed partial class Renderer
         await Resize(760, 330);
         _settings.PanelScale = 150; Refresh(); await Settle();
         await Shot("scale150");
-        View(AgendaView.Todos); await Shot("scale150-todos"); View(AgendaView.Events);
+        View(AgendaView.Todos); await Shot("scale150-todos"); TodoEditor(longTodo); await Shot("scale150-todo-open"); CloseForm(); View(AgendaView.Events);
+        Form(Loc.T("取体检报告", "Pick up the health report"), now.Date.AddHours(17.5), now.Date.AddHours(18), "new", Loc.T("添加", "Add"), false, false);
+        await Shot("scale150-add"); CloseForm();
         _settings.PanelScale = panelScale; Refresh(); await Settle();
 
         _settings.PanelTheme = PanelThemes.Light; use.Invoke(null, [_settings, false, false]); Refresh(); await Settle();
@@ -150,17 +182,61 @@ internal sealed partial class Renderer
         try { Directory.Delete(folder, true); } catch (IOException) { }
 
         // The form, put in place as a click would, without taking the keyboard.
-        void Form(string title, DateTime start, DateTime end, string what, string submit, bool delete, bool startDay, AgendaRepeat repeat = AgendaRepeat.None)
+        // Long reminders on the add form: a custom amount, an all-day reminder a week before, both with a monthly repeat.
+        async Task LongReminders(string name)
         {
-            var type = Type.GetType("BrimDeck.AgendaEventForm, BrimDeck")!;
-            var look = Program.GetProperty(_deck, "Look");
-            var form = Activator.CreateInstance(type, Program.Any, null, [look, (Action<TextBox>)(_ => { }), submit, delete, startDay, false], null)!;
-            Program.SetProperty(form, "Today", (Func<DateOnly>)(() => today));
-            Program.Call(form, "Fill", [typeof(string), typeof(DateTime), typeof(DateTime), typeof(bool), typeof(AgendaRepeat), typeof(int?)], title, start, end, false, repeat, AgendaReminders.DefaultTimed);
-            Program.SetField(Page(), "_form", form);
-            Program.SetField(Page(), "_formFor", what);
+            var form = Form(Loc.T("取体检报告", "Pick up the health report"), now.Date.AddHours(17.5), now.Date.AddHours(18), "new", Loc.T("添加", "Add"), false, false, AgendaRepeat.Monthly);
+            var remind = Program.GetProperty(form, "Remind")!;
+            Program.SetProperty(remind, "Remind", 25);
+            await Shot(name + "-remind-custom");
+            ((System.Windows.Controls.Primitives.ToggleButton)Program.GetProperty(form, "AllDay")!).IsChecked = true;
+            Program.SetProperty(remind, "Remind", 7 * 24 * 60 - 9 * 60);
+            await Shot(name + "-remind-week");
+            Program.SetProperty(remind, "Remind", 3 * 24 * 60 - 9 * 60 - 30);
+            await Shot(name + "-remind-allday-custom");
+            CloseForm();
         }
-        void CloseForm() => Program.Call(Page(), "CloseForm", []);
+
+        object Form(string title, DateTime start, DateTime end, string what, string submit, bool delete, bool startDay, AgendaRepeat repeat = AgendaRepeat.None,
+            string? body = null, AgendaSource? source = null)
+        {
+            var heading = what == "new" ? Loc.T("新建日程", "New event") : Loc.T("编辑日程", "Edit event");
+            var editor = Editor(Kind("Event"), heading, submit, delete, false, source);
+            Program.Call(editor, "FillEvent", [typeof(string), typeof(string), typeof(DateTime), typeof(DateTime), typeof(bool), typeof(AgendaRepeat), typeof(int?)],
+                title, body, start, end, false, repeat, AgendaReminders.DefaultTimed);
+            if (startDay) { Program.SetProperty(editor, "Series", repeat != AgendaRepeat.None); Program.SetProperty(editor, "SeriesHasEarlier", true); }
+            return Place(editor, what);
+        }
+        // A to-do opened whole ("展开"), and "转为日程" of a to-do whose words are too long for a title (offered selected).
+        object TodoEditor(AgendaTodo todo)
+        {
+            var editor = Editor(Kind("Todo"), Loc.T("编辑待办", "Edit to-do"), Loc.T("保存", "Save"), true, true, todo.Source);
+            Program.Call(editor, "FillTodo", [typeof(string), typeof(DateOnly?)], todo.Text, todo.Day);
+            return Place(editor, "todo:" + todo.Id);
+        }
+        object ConvertEditor(AgendaTodo todo)
+        {
+            var words = NoticeAgenda.Untitled(todo.Text);
+            var editor = Editor(Kind("Event"), Loc.T("转为日程", "Make it an event"), Loc.T("转为日程", "Make it an event"), false, false, todo.Source);
+            var start = AgendaCalendar.NewEventStart(todo.Day ?? today, now);
+            Program.Call(editor, "FillEvent", [typeof(string), typeof(string), typeof(DateTime), typeof(DateTime), typeof(bool), typeof(AgendaRepeat), typeof(int?)],
+                words.Title, words.Body, start, start.AddHours(1), false, AgendaRepeat.None, AgendaReminders.DefaultTimed);
+            Place(editor, "convert:" + todo.Id);
+            if (words.Confirm) { var title = (TextBox)Program.Field(editor, "_title")!; title.Dispatcher.BeginInvoke(() => title.SelectAll()); }
+            return editor;
+        }
+        object Kind(string name) => Enum.Parse(Type.GetType("BrimDeck.AgendaEditor+Kind, BrimDeck")!, name);
+        object Editor(object kind, string heading, string submit, bool delete, bool convert, AgendaSource? source)
+            => Program.Call(Page(), "NewEditor", [kind.GetType(), typeof(string), typeof(string), typeof(bool), typeof(bool), typeof(AgendaSource)], kind, heading, submit, delete, convert, source)!;
+        object Place(object editor, string what)
+        {
+            Program.Call(Page(), "DropEditor", []);
+            Program.SetField(Page(), "_editor", editor);
+            Program.SetField(Page(), "_editorFor", what);
+            Program.Call(Page(), "PlaceEditor", []);
+            return editor;
+        }
+        void CloseForm() => Program.Call(Page(), "DropEditor", []);
     }
 
     // The pointer resting on the element named name (its own hover, as MouseEnter gives it).
@@ -211,6 +287,9 @@ internal sealed partial class Renderer
         E("产品周会", "Product weekly", T(11, 24, 15), T(11, 24, 16));
         E("代码评审", "Code review", T(11, 24, 17), T(11, 24, 18));
         E("交接文档", "Hand-over notes", T(11, 25, 15), T(11, 25, 16));
+        E("[@全体成员] 三体人：@全体成员 土区得订阅掉的", "[@All] Trisolaran: @All the Turkish region's subscriptions have to go", T(11, 28, 23), T(11, 29, 0),
+            detail: Loc.T("[@全体成员] 三体人：@全体成员 土区得订阅掉的，今晚 11 点前处理完，不然下个月要按新价格扣费", "[@All] Trisolaran: @All the Turkish region's subscriptions have to go before 11 tonight, or next month is charged at the new price"),
+            source: Source("QQ", Loc.T("AI 资源群02", "AI resources 02")), remind: 15);
 
         E("版本规划", "Release planning", T(11, 26, 10), T(11, 26, 11), detail: Loc.T("腾讯会议", "Online meeting"));
         var added = book.AddEvent(Loc.T("周会", "Weekly meeting"), T(11, 26, 15), T(11, 26, 16), false, now, null, Source("Outlook", Loc.T("王敏", "Wang Min")))!;
@@ -218,16 +297,16 @@ internal sealed partial class Renderer
         foreach (var (month, day) in new[] { (10, 30), (11, 3), (11, 9), (11, 13), (11, 16), (11, 18), (11, 20), (12, 8), (12, 31) })
             E("例会", "Regular meeting", T(month, day, 10), T(month, day, 11));
 
-        void Todo(string zh, string en, DateOnly? day, DateOnly? due = null, AgendaSource? source = null, bool done = false)
+        void Todo(string zh, string en, DateOnly? day, AgendaSource? source = null, bool done = false)
         {
-            var todo = book.AddTodo(Loc.T(zh, en), day, now, due, source)!;
+            var todo = book.AddTodo(Loc.T(zh, en), day, now, source)!;
             if (done) book.SetDone(todo.Id, true, now);
         }
         Todo("回复房东的邮件", "Answer the landlord's mail", D(11, 21));
         Todo("寄回维修的耳机", "Send the headphones for repair", D(11, 21));
         Todo("给小周回更新说明", "Reply to Zhou about the release notes", D(11, 22), source: Source("QQ", Loc.T("产品群", "Product team")));
         Todo("订周四的会议室", "Book the room for Thursday", D(11, 22), done: true);
-        Todo("整理宣传视频素材", "Sort the promo video footage", null, due: D(11, 30));
+        Todo("整理宣传视频素材", "Sort the promo video footage", D(11, 30));
         Todo("把宣传视频的配乐换成先铺垫再进主旋律的那一版，并重新导出三种分辨率，发给小林确认", "Swap the promo video's music for the version that builds up before the main theme, export the three resolutions again and send them to Lin",
             D(11, 22));
         foreach (var (zh, en) in new[] { ("换显示器支架", "Get a new monitor arm"), ("整理照片备份", "Sort the photo backups"), ("学会做红烧肉", "Learn to cook braised pork"),

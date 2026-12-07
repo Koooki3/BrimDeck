@@ -21,6 +21,12 @@ public sealed class IslandBorder : Border
     public static readonly DependencyProperty SurfaceOpacityProperty = DependencyProperty.Register(
         nameof(SurfaceOpacity), typeof(double), typeof(IslandBorder),
         new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+    // Opacity of the rim along the top edge (y = 0), from 0 (omitted for a surface docked to a screen edge) to 1 (full rim for
+    // a floating surface). NaN (the default) derives 0 or 1 from the shape itself (IsTopDocked), so static previews and tests
+    // need not set it while animated transitions in MainWindow can hold it at 0 or fade it cleanly before touching the edge.
+    public static readonly DependencyProperty TopRimOpacityProperty = DependencyProperty.Register(
+        nameof(TopRimOpacity), typeof(double), typeof(IslandBorder),
+        new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsRender));
 
     // The theme's layers over the base color: a gradient and a pattern (scan lines, or a pixel theme's texture). Like the rim
     // they fade with MaterialOpacity, so the indicator, which has neither, keeps its plain color.
@@ -54,7 +60,11 @@ public sealed class IslandBorder : Border
     private Pen? _rim;
     private (Size Size, double Shoulder, CornerRadius Corners, double Inset, double Step, double Rim)? _outlineKey;
     private Geometry _outline = Geometry.Empty;
-    private (Geometry Light, Geometry Shade)? _bevel;
+    private (Geometry Light, Geometry TopLight, Geometry Shade)? _bevel;
+    // What the outline was made from, and the rim without its edge at y = 0 with that edge on its own (OpenRim). The open rim is
+    // made only for a top rim that is left out or fading, so a surface that draws its whole rim never makes it.
+    private (double W, double H, double Shoulder, CornerRadius Corners, double Inset, IReadOnlyList<Point>? Stairs) _made;
+    private (Geometry Rim, Geometry Top)? _openRim;
 
     static IslandBorder() => CornerRadiusProperty.OverrideMetadata(typeof(IslandBorder),
         new FrameworkPropertyMetadata(default(CornerRadius), FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsArrange));
@@ -71,6 +81,7 @@ public sealed class IslandBorder : Border
         set => SetValue(MaterialOpacityProperty, value);
     }
     public double SurfaceOpacity { get => (double)GetValue(SurfaceOpacityProperty); set => SetValue(SurfaceOpacityProperty, value); }
+    public double TopRimOpacity { get => (double)GetValue(TopRimOpacityProperty); set => SetValue(TopRimOpacityProperty, value); }
     public Brush? Gradient { get => (Brush?)GetValue(GradientProperty); set => SetValue(GradientProperty, value); }
     public Brush? Pattern { get => (Brush?)GetValue(PatternProperty); set => SetValue(PatternProperty, value); }
     internal IslandDecor? Decor { get => (IslandDecor?)GetValue(DecorProperty); set => SetValue(DecorProperty, value); }
@@ -120,20 +131,68 @@ public sealed class IslandBorder : Border
         if (Pattern is { } pattern) drawingContext.DrawGeometry(pattern, null, outline);
     }
 
+    private double EffectiveTopRim()
+    {
+        double value = TopRimOpacity;
+        return double.IsNaN(value) ? (IsTopDocked(ShoulderRadius, CornerRadius) ? 0d : 1d) : Math.Clamp(value, 0, 1);
+    }
+
     private void Rim(DrawingContext drawingContext, Geometry outline)
     {
         if (RimWidth <= 0) return;
+        double topRim = EffectiveTopRim();
         if (_bevel is { } bevel && BevelBrush is { } shade)
         {
             drawingContext.DrawGeometry(RimBrush, null, bevel.Light);
+            if (topRim > 0 && !bevel.TopLight.IsEmpty())
+            {
+                if (topRim < 1) drawingContext.PushOpacity(topRim);
+                drawingContext.DrawGeometry(RimBrush, null, bevel.TopLight);
+                if (topRim < 1) drawingContext.Pop();
+            }
             drawingContext.DrawGeometry(shade, null, bevel.Shade);
         }
-        else if (_settledClip) drawingContext.DrawGeometry(RimBrush, null, Ring(outline));
+        else if (_settledClip)
+        {
+            if (topRim >= 1) drawingContext.DrawGeometry(RimBrush, null, Ring(outline, outline, openTop: false));
+            else
+            {
+                var (open, top) = OpenRim();
+                drawingContext.DrawGeometry(RimBrush, null, Ring(outline, open, openTop: true));
+                if (topRim > 0 && !top.IsEmpty())
+                {
+                    drawingContext.PushOpacity(topRim);
+                    drawingContext.DrawGeometry(RimBrush, null, TopRing(outline, top));
+                    drawingContext.Pop();
+                }
+            }
+        }
         else
         {
             if (_rim is null) { _rim = new Pen(RimBrush, RimWidth * 2); _rim.Freeze(); }
-            drawingContext.DrawGeometry(null, _rim, outline);
+            if (topRim >= 1) drawingContext.DrawGeometry(null, _rim, outline);
+            else
+            {
+                var (open, top) = OpenRim();
+                drawingContext.DrawGeometry(null, _rim, open);
+                if (topRim > 0 && !top.IsEmpty())
+                {
+                    drawingContext.PushOpacity(topRim);
+                    drawingContext.DrawGeometry(null, _rim, top);
+                    drawingContext.Pop();
+                }
+            }
         }
+    }
+
+    private (Geometry Rim, Geometry Top) OpenRim()
+    {
+        if (_openRim is { } made) return made;
+        var (w, h, shoulder, corners, inset, stairs) = _made;
+        var open = stairs is not null ? OpenTopPolygon(stairs)
+            : (BuildOutline(w, h, shoulder, corners, inset, openTop: true), BuildTopEdge(w, h, shoulder, corners, inset));
+        _openRim = open;
+        return open;
     }
 
     // The visible surface owns input; its decorative shadow is a separate, non-interactive sibling.
@@ -150,14 +209,20 @@ public sealed class IslandBorder : Border
     // The rim's inner half as a filled ring, for the outline it was made from; made only at rest, so never on an animation's frames.
     private Geometry? _ring, _ringOutline;
     private double _ringWidth;
-    private Geometry Ring(Geometry outline)
+    private bool _ringOpenTop;
+    private Geometry Ring(Geometry outline, Geometry rimOutline, bool openTop)
     {
-        if (_ring is not null && ReferenceEquals(_ringOutline, outline) && _ringWidth == RimWidth) return _ring;
-        var widened = outline.GetWidenedPathGeometry(new Pen(Brushes.Black, RimWidth * 2));
-        var ring = Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null);
-        ring.Freeze();
-        _ring = ring; _ringOutline = outline; _ringWidth = RimWidth;
+        if (_ring is not null && ReferenceEquals(_ringOutline, outline) && _ringWidth == RimWidth && _ringOpenTop == openTop) return _ring;
+        var widened = rimOutline.GetWidenedPathGeometry(new Pen(Brushes.Black, RimWidth * 2));
+        // As a stream geometry: the island's bounds are worked out again whenever anything in it changes (StreamedGeometry).
+        var ring = StreamedGeometry.From(Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null));
+        _ring = ring; _ringOutline = outline; _ringWidth = RimWidth; _ringOpenTop = openTop;
         return ring;
+    }
+    private Geometry TopRing(Geometry outline, Geometry topEdge)
+    {
+        var widened = topEdge.GetWidenedPathGeometry(new Pen(Brushes.Black, RimWidth * 2));
+        return StreamedGeometry.From(Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null));
     }
     private RectangleGeometry? _bounds;
     private Geometry Bounds()
@@ -181,6 +246,9 @@ public sealed class IslandBorder : Border
         return brush;
     }
 
+    // The drawn surface shape. Collapsed content uses a cheaper rectangular layout clip at rest (SettledClip); callers that must
+    // stay inside the visible island (e.g. the music wash) clip to this instead.
+    internal Geometry SurfaceClip() => Outline();
     private Geometry Outline()
     {
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip, step = PixelStairs.Step(Pixel, dpi);
@@ -189,16 +257,25 @@ public sealed class IslandBorder : Border
         _outlineKey = key;
         // Stepped, the inset (the shadow caster's) is whole device pixels too, so its steps stay on them at 125 % or 175 %.
         double inset = step > 0 ? Math.Round(Inset * dpi, MidpointRounding.AwayFromZero) / dpi : Inset;
-        (_outline, _bevel) = Shape(RenderSize.Width, RenderSize.Height, ShoulderRadius, CornerRadius, inset, step, RimWidth, dpi);
+        (_outline, var stairs, _bevel) = Shape(RenderSize.Width, RenderSize.Height, ShoulderRadius, CornerRadius, inset, step, RimWidth, dpi);
+        _made = (RenderSize.Width, RenderSize.Height, ShoulderRadius, CornerRadius, inset, stairs);
+        _openRim = null;
         return _outline;
     }
 
-    // The outline, stepped for a pixel theme, and then its bevel, a whole number of device pixels thick and never thinner than one.
-    private static (Geometry Outline, (Geometry Light, Geometry Shade)? Bevel) Shape(double w, double h, double shoulder, CornerRadius corners, double inset, double step, double rimWidth, double dpi)
+    // A shape with shoulders (the notch) or square top corners (an expanded panel docked to the edge) hangs flush from the
+    // screen edge at y = 0 in the edge's frame (EdgeFrame maps every docked edge there), so the rim omits that edge. A notice
+    // drawn over the island leaves it out by the same rule (IslandNotice).
+    internal static bool IsTopDocked(double shoulder, CornerRadius corners)
+        => shoulder > 0 || (corners.TopLeft <= 0 && corners.TopRight <= 0);
+
+    // The outline, stepped for a pixel theme (with its steps, for OpenRim), and its bevel split into the edges facing up or left
+    // other than the top edge, the top edge (so TopRimOpacity can fade or leave it out) and the edges facing down or right.
+    private static (Geometry Outline, IReadOnlyList<Point>? Stairs, (Geometry Light, Geometry TopLight, Geometry Shade)? Bevel) Shape(double w, double h, double shoulder, CornerRadius corners, double inset, double step, double rimWidth, double dpi)
     {
-        if (step <= 0) return (BuildOutline(w, h, shoulder, corners, inset), null);
+        if (step <= 0) return (BuildOutline(w, h, shoulder, corners, inset), null, null);
         var stairs = BuildStairs(w, h, shoulder, corners, inset, step);
-        return (Polygon(stairs), rimWidth > 0 && stairs.Count >= 3 ? Bevel(stairs, PixelStairs.Step(rimWidth, dpi)) : null);
+        return (Polygon(stairs), stairs, rimWidth > 0 && stairs.Count >= 3 ? Bevel(stairs, PixelStairs.Step(rimWidth, dpi)) : null);
     }
 
     // The smooth outline flattened into straight edges, turned into steps (PixelStairs.Build).
@@ -240,52 +317,76 @@ public sealed class IslandBorder : Border
         return geometry;
     }
 
+    // The stepped polygon split into an open stroke path (without the flat edge along y = top) and that top segment on its own,
+    // for pixel themes without a bevel brush.
+    private static (Geometry Rim, Geometry TopEdge) OpenTopPolygon(IReadOnlyList<Point> points)
+    {
+        if (points.Count < 3) return (Geometry.Empty, Geometry.Empty);
+        double top = points.Min(p => p.Y);
+        int topEdge = -1;
+        for (int i = 0; i < points.Count; i++)
+        {
+            Point a = points[i], b = points[(i + 1) % points.Count];
+            if (Math.Abs(a.Y - b.Y) < 1e-9 && Math.Abs(a.Y - top) < 1e-6 && a.X < b.X) { topEdge = i; break; }
+        }
+        if (topEdge < 0) return (Polygon(points), Geometry.Empty);
+        int start = (topEdge + 1) % points.Count;
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            path.BeginFigure(points[start], false, false);
+            for (int k = 1; k < points.Count; k++)
+                path.LineTo(points[(start + k) % points.Count], true, false);
+        }
+        geometry.Freeze();
+        var topLine = new LineGeometry(points[topEdge], points[start]);
+        topLine.Freeze();
+        return (geometry, topLine);
+    }
+
     // The bevel of a stepped outline: a band `thickness` DIP wide inside every edge, those facing up or left in one geometry and
     // those facing down or right in the other. The outline runs clockwise, so the inside lies to the right of each edge: an edge
-    // running right faces up, one running down faces right, and so on.
-    private static (Geometry Light, Geometry Shade) Bevel(IReadOnlyList<Point> points, double thickness)
+    // running right faces up, one running down faces right, and so on. The top-most horizontal segment (y = top) is kept apart
+    // as TopLight so TopRimOpacity can fade or omit it cleanly when docked to a screen edge.
+    private static (Geometry Light, Geometry TopLight, Geometry Shade) Bevel(IReadOnlyList<Point> points, double thickness)
     {
-        var light = new GeometryGroup(); var shade = new GeometryGroup();
+        double top = points.Count > 0 ? points.Min(p => p.Y) : double.NaN;
+        var light = new GeometryGroup(); var topLight = new GeometryGroup(); var shade = new GeometryGroup();
         for (int i = 0; i < points.Count; i++)
         {
             Point a = points[i], b = points[(i + 1) % points.Count];
             if (Math.Abs(a.Y - b.Y) < 1e-9)
             {
-                if (a.X < b.X) light.Children.Add(new RectangleGeometry(new Rect(a.X, a.Y, b.X - a.X, thickness)));
+                if (a.X < b.X)
+                    (Math.Abs(a.Y - top) < 1e-6 ? topLight : light).Children.Add(new RectangleGeometry(new Rect(a.X, a.Y, b.X - a.X, thickness)));
                 else shade.Children.Add(new RectangleGeometry(new Rect(b.X, a.Y - thickness, a.X - b.X, thickness)));
             }
             else if (a.Y < b.Y) shade.Children.Add(new RectangleGeometry(new Rect(a.X - thickness, a.Y, thickness, b.Y - a.Y)));
             else light.Children.Add(new RectangleGeometry(new Rect(a.X, b.Y, thickness, a.Y - b.Y)));
         }
-        light.Freeze(); shade.Freeze();
-        return (light, shade);
+        light.Freeze(); topLight.Freeze(); shade.Freeze();
+        return (light, topLight, shade);
     }
 
     // The island's smooth outline for a size, shoulder and corners; insetBy draws it that far inside the bounds (Inset). Dynamic
-    // notices draw the same outline (IslandNotice), so that they start and end exactly on the island. Frozen.
-    internal static Geometry BuildOutline(double w, double h, double shoulderRadius, CornerRadius corners, double insetBy = 0)
+    // notices draw the same outline (IslandNotice), so that they start and end exactly on the island. openTop leaves out the
+    // top edge between the shoulders or the top corners, as a line for the rim to be drawn along: it starts where that edge
+    // ends and stops where it began (BuildTopEdge gives the edge alone). Frozen.
+    internal static Geometry BuildOutline(double w, double h, double shoulderRadius, CornerRadius corners, double insetBy = 0, bool openTop = false)
     {
-        if (!(w > 0) || !(h > 0)) return Geometry.Empty;
-        // The shoulders are sized on the full bounds, so an inset outline has the same shoulders moved in by the inset: its
-        // curves then lie inside the full outline's. The corners keep their centres and lose the inset from their radii.
-        double shoulder = Math.Clamp(shoulderRadius, 0, Math.Min(w / 4, h / 2));
-        double shoulderDepth = shoulder * (7d / 16);
-        double inset = Math.Clamp(insetBy, 0, Math.Min(w, h) / 4), top = shoulder > 0 ? 0 : inset;
-        w -= 2 * inset; h -= top + inset;
-        double left = shoulder, right = w - shoulder;
-        // With shoulders the bottom corners also stay within half the height, so the limit does not jump when a shoulder
-        // shrinking to nothing on a low surface (a notch becoming the line) ends; a notch at rest never reaches either bound.
-        double limit = Math.Max(0, Math.Min(shoulder > 0 ? Math.Min(h - shoulderDepth, h / 2) : h / 2, (right - left) / 2));
-        double bl = Math.Clamp(corners.BottomLeft - inset, 0, limit);
-        double br = Math.Clamp(corners.BottomRight - inset, 0, limit);
-        double tl = Math.Clamp(corners.TopLeft - inset, 0, Math.Min(w, h) / 2);
-        double tr = Math.Clamp(corners.TopRight - inset, 0, Math.Min(w, h) / 2);
+        if (OutlineFrame.Of(w, h, shoulderRadius, corners, insetBy) is not { } f) return Geometry.Empty;
+        (w, h) = (f.W, f.H);
+        double shoulder = f.Shoulder, shoulderDepth = f.Depth, left = f.Left, right = f.Right, bl = f.Bl, br = f.Br, tl = f.Tl, tr = f.Tr;
         const double k = .5522847498307936; // Cubic approximation of a circular quadrant.
         var geometry = new StreamGeometry();
         using (var path = geometry.Open())
         {
-            path.BeginFigure(new Point(shoulder > 0 ? 0 : tl, 0), true, true);
-            path.LineTo(new Point(shoulder > 0 ? w : w - tr, 0), true, false);
+            if (openTop) path.BeginFigure(new Point(f.TopTo, 0), false, false);
+            else
+            {
+                path.BeginFigure(new Point(f.TopFrom, 0), true, true);
+                path.LineTo(new Point(f.TopTo, 0), true, false);
+            }
             if (shoulder > 0)
             {
                 // Two C2-joined cubics: curvature starts and ends at zero, matching
@@ -295,7 +396,9 @@ public sealed class IslandBorder : Border
                 path.BezierTo(new Point(right, shoulderDepth * .36), new Point(right, shoulderDepth * .72),
                     new Point(right, shoulderDepth), true, true);
             }
-            else
+            // A square corner has no curve: an open outline would otherwise start on a curve of no length, which gives its
+            // end no direction.
+            else if (tr > 0)
                 path.BezierTo(new Point(w - tr * (1 - k), 0), new Point(w, tr * (1 - k)),
                     new Point(w, tr), true, true);
             path.LineTo(new Point(right, h - br), true, false);
@@ -312,12 +415,49 @@ public sealed class IslandBorder : Border
                 path.BezierTo(new Point(shoulder * .64, 0), new Point(shoulder * .28, 0),
                     new Point(0, 0), true, true);
             }
-            else
+            else if (tl > 0)
                 path.BezierTo(new Point(0, tl * (1 - k)), new Point(tl * (1 - k), 0),
                     new Point(tl, 0), true, true);
         }
-        if (inset > 0) geometry.Transform = new TranslateTransform(inset, top);
+        if (f.Inset > 0) geometry.Transform = new TranslateTransform(f.Inset, f.Top);
         geometry.Freeze();
         return geometry;
+    }
+
+    // The top edge that BuildOutline leaves out with openTop, alone; empty when the top corners leave no straight edge. Frozen.
+    private static Geometry BuildTopEdge(double w, double h, double shoulderRadius, CornerRadius corners, double insetBy)
+    {
+        if (OutlineFrame.Of(w, h, shoulderRadius, corners, insetBy) is not { } f || !(f.TopTo > f.TopFrom)) return Geometry.Empty;
+        var line = new LineGeometry(new Point(f.TopFrom, 0), new Point(f.TopTo, 0));
+        if (f.Inset > 0) line.Transform = new TranslateTransform(f.Inset, f.Top);
+        line.Freeze();
+        return line;
+    }
+
+    // The measures of the outline: its size inside the inset, the shoulders and the corners as they fit it. The top edge runs from
+    // TopFrom to TopTo.
+    private readonly record struct OutlineFrame(double W, double H, double Shoulder, double Depth, double Inset, double Top,
+        double Left, double Right, double Bl, double Br, double Tl, double Tr)
+    {
+        public double TopFrom => Shoulder > 0 ? 0 : Tl;
+        public double TopTo => Shoulder > 0 ? W : W - Tr;
+
+        public static OutlineFrame? Of(double w, double h, double shoulderRadius, CornerRadius corners, double insetBy)
+        {
+            if (!(w > 0) || !(h > 0)) return null;
+            // The shoulders are sized on the full bounds, so an inset outline has the same shoulders moved in by the inset: its
+            // curves then lie inside the full outline's. The corners keep their centres and lose the inset from their radii.
+            double shoulder = Math.Clamp(shoulderRadius, 0, Math.Min(w / 4, h / 2));
+            double depth = shoulder * (7d / 16);
+            double inset = Math.Clamp(insetBy, 0, Math.Min(w, h) / 4), top = shoulder > 0 ? 0 : inset;
+            w -= 2 * inset; h -= top + inset;
+            double left = shoulder, right = w - shoulder;
+            // With shoulders the bottom corners also stay within half the height, so the limit does not jump when a shoulder
+            // shrinking to nothing on a low surface (a notch becoming the line) ends; a notch at rest never reaches either bound.
+            double limit = Math.Max(0, Math.Min(shoulder > 0 ? Math.Min(h - depth, h / 2) : h / 2, (right - left) / 2));
+            return new(w, h, shoulder, depth, inset, top, left, right,
+                Math.Clamp(corners.BottomLeft - inset, 0, limit), Math.Clamp(corners.BottomRight - inset, 0, limit),
+                Math.Clamp(corners.TopLeft - inset, 0, Math.Min(w, h) / 2), Math.Clamp(corners.TopRight - inset, 0, Math.Min(w, h) / 2));
+        }
     }
 }

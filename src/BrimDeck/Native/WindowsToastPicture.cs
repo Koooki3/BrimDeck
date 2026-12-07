@@ -16,9 +16,6 @@ internal static class WindowsToastPicture
 
     private static string Database => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Notifications", "wpndatabase.db");
 
-    // The picture's reference for the notification with this id from this application, or null.
-    public static string? Find(uint id, string appUserModelId) => Payload(id, appUserModelId) is { } payload ? FromToast(payload) : null;
-
     // The application id Windows filed this notification under (its handler's PrimaryId), for a notification whose AppInfo Windows
     // does not give; Windows' notification center names such a sender by this id. Null when the database has no notification
     // with this id, or one that arrived at another time than the one read (created; ArrivalTime is a FILETIME, measured
@@ -33,8 +30,8 @@ internal static class WindowsToastPicture
         return sender;
     }
 
-    // The toast's XML as Windows keeps it, or null. Also read, once, when the user opens the application from the notice and
-    // has chosen to replay the toast's launch string (ToastActivation); nothing is read for it before that.
+    // The toast's XML as Windows keeps it, or null. Read once as the notification arrives (its picture, FromToast, and what a
+    // click on it does, ToastActivation), and again when the user opens the application from the notice.
     public static string? Payload(uint id, string appUserModelId)
     {
         var rows = Sqlite.QueryDatabase(Database,
@@ -42,16 +39,32 @@ internal static class WindowsToastPicture
         return rows is [{ } row, ..] && row[0] is { Length: > 0 } payload ? payload : null;
     }
 
-    // The app logo override if there is one, else the first image of the toast's visual.
-    internal static string? FromToast(string payload)
+    private static readonly XmlReaderSettings XmlSettings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+
+    // The picture's reference in a toast: the app logo override if there is one, else the first image of the toast's visual.
+    internal static string? FromToast(string payload) => ParseToast(payload).Picture;
+
+    // Parses the toast XML once for both its picture and its launch attributes.
+    internal static (string? Picture, ToastLaunch? Launch) ParseToast(string payload)
     {
+        if (string.IsNullOrWhiteSpace(payload) || payload.Length > (1 << 20)) return (null, null);
         try
         {
-            using var reader = XmlReader.Create(new StringReader(payload), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            var images = XDocument.Load(reader).Descendants("image").ToList();
-            var image = images.FirstOrDefault(i => (string?)i.Attribute("placement") == "appLogoOverride") ?? images.FirstOrDefault(i => i.Attribute("placement") is null);
-            return NoticeIntake.IconRef((string?)image?.Attribute("src"), NoticeOrigin.Windows, null);
+            using var reader = XmlReader.Create(new StringReader(payload), XmlSettings);
+            var doc = XDocument.Load(reader);
+            XElement? overrideImage = null, plainImage = null;
+            foreach (var img in doc.Descendants("image"))
+            {
+                var placement = (string?)img.Attribute("placement");
+                if (placement == "appLogoOverride") { overrideImage = img; break; }
+                if (placement is null && plainImage is null) plainImage = img;
+            }
+            var picture = NoticeIntake.IconRef((string?)(overrideImage ?? plainImage)?.Attribute("src"), NoticeOrigin.Windows, null);
+            ToastLaunch? launch = null;
+            if (doc.Root is { } root && string.Equals(root.Name.LocalName, "toast", StringComparison.OrdinalIgnoreCase))
+                launch = ToastActivation.Kept(new ToastLaunch((string?)root.Attribute("launch") ?? "", (string?)root.Attribute("activationType") ?? ""));
+            return (picture, launch);
         }
-        catch (XmlException) { return null; }
+        catch (XmlException) { return (null, null); }
     }
 }

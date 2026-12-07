@@ -52,8 +52,8 @@ public sealed partial class SettingsWindow
             again.Style = (Style)FindResource("SettingsOutlineButton");
         }
         SectionTitle(Loc.T("本机的工具", "Tools on this PC"), again, () => Loc.T(
-            $"目前支持：{SupportedAgents()}。\n开启时，BrimDeck 在该工具的用户设置文件中加入 Hooks，工具通过它们把会话状态告诉 BrimDeck。首次修改前在同一目录保留一份 .brimdeck-backup 副本；关闭时只删除 BrimDeck 加入的内容。几个应用共用一个设置文件时算作一个工具。",
-            $"Supported now: {SupportedAgents()}.\nApps that share one settings file count as one tool. Installing hooks changes the tool’s user settings file, and a .brimdeck-backup copy is kept beside it before the first change; removing them deletes only what BrimDeck added."));
+            $"支持：{SupportedAgents()}。\n不支持：{UnsupportedAgents()}。\n开启时在工具的设置文件中加入 Hooks，关闭时删除。",
+            $"Supported: {SupportedAgents()}.\nNot supported: {UnsupportedAgents()}.\nOn adds hooks to the tool’s settings file; off removes them."));
         WatchAgents(found);
         AgentToolsGroup(found, states, brim);
 
@@ -61,7 +61,15 @@ public sealed partial class SettingsWindow
         OtherToolsSection();
     }
 
-    private static string SupportedAgents() => string.Join(Loc.T("、", ", "), AgentHarnesses.All.Select(h => h.Name));
+    // Each name kept on one line where the list wraps ("TRAE CN" broke after "TRAE").
+    private static string SupportedAgents() => AgentNames(AgentHarnesses.All.Select(h => h.Name));
+
+    // The tools found but not supported: they are not listed, and are named here. Why each is not is in docs/agents.md.
+    private static string UnsupportedAgents() => AgentNames(Loc.IsEnglish
+        ? ["DeepSeek Harness", "QwenWork CN", "QwenWork"]
+        : ["DeepSeek Harness", "千问办公", "QwenWork"]);
+
+    private static string AgentNames(IEnumerable<string> names) => string.Join(Loc.T("、", ", "), names.Select(name => name.Replace(' ', ' ')));
 
     // Looks for the tools by their settings folders and program locations, and lists those found.
     private void FindAgents()
@@ -91,23 +99,26 @@ public sealed partial class SettingsWindow
         ShowPage(AgentsSettingsPage);
     }
 
-    // A tool's first session after it was turned on marks it seen (AgentHarnessesSeen), while this page may show: the page is built
-    // again once the found tools' marks differ from those it was built with, so "已连接" shows without opening it again. Checked
-    // whenever the notices change and every two seconds, while no list is open on the page.
+    // The first report from a listed tool changes its status to "Connected". A list the user is choosing from
+    // keeps its place until it closes, then the page can show the new status.
     private void WatchAgents(IReadOnlyList<AgentHarness> found)
     {
+        if (found.Count == 0) return;
         string Seen() => string.Join(",", found.Where(h => S.AgentHarnessesSeen.Contains(h.Id)).Select(h => h.Id));
         string built = Seen();
+        var watcher = new Border();
+        var retry = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         void Check()
         {
-            if (_page == AgentsSettingsPage && _shownPopups.Count == 0 && Seen() != built) ShowPage(AgentsSettingsPage);
+            retry.Stop();
+            if (!watcher.IsLoaded || _page != AgentsSettingsPage || Seen() == built) return;
+            if (_shownPopups.Count > 0) retry.Start();
+            else ShowPage(AgentsSettingsPage);
         }
-        var watcher = new Border();
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += (_, _) => Check();
-        Action changed = Check;
-        watcher.Loaded += (_, _) => { timer.Start(); if (_app.Notices is { } center) center.Changed += changed; };
-        watcher.Unloaded += (_, _) => { timer.Stop(); if (_app.Notices is { } center) center.Changed -= changed; };
+        void Reported() => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, Check);
+        retry.Tick += (_, _) => Check();
+        watcher.Loaded += (_, _) => { _app.AgentSeen += Reported; Check(); };
+        watcher.Unloaded += (_, _) => { _app.AgentSeen -= Reported; retry.Stop(); };
         Target.Children.Add(watcher);
     }
 }

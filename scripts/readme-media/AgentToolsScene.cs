@@ -4,7 +4,7 @@ using BrimDeck.Core.Agents;
 
 namespace ReadmeMedia;
 
-// The top of the "AI coding tools" settings page, its tools' table, in each of its states: all fifteen tools found and off; some
+// The top of the "AI coding tools" settings page, its tools' table, in each of its states: all sixteen tools found and off; some
 // turned on, connected or with steps left; two tools only; the card of two steps and of one; the cards of an update, a settings
 // file that cannot be read and a failed install; nothing looked for; nothing found; brim.exe missing. Whether each tool's hooks
 // are in place and whether brim.exe is there are made up here, so no file is read or written. Each state in the light and the
@@ -43,6 +43,8 @@ internal sealed partial class Renderer
         await Shot("agent-tools-off", all, none, [], 1500, tips: true);
         var mixed = On("claude", "codex", "antigravity", "qoder", "opencode", "commandcode", "trae", "zcode");
         await Shot("agent-tools-mixed", all, mixed, ["claude", "antigravity", "qoder", "commandcode", "zcode"], 1500, approvals: ["qoder", "commandcode"], questions: ["commandcode"]);
+        // Every tool on, as on a computer with all of them: "Connected", "No session yet" and the steps left side by side, the words of each status ending at the same place.
+        await Shot("agent-tools-on", all, On(all), ["claude", "antigravity", "codeagent", "workbuddy"], 1500);
         await Shot("agent-tools-two", ["claude", "cursor"], On("claude", "cursor"), ["claude", "cursor"], 560);
         await Shot("agent-tools-steps-two", ["claude", "trae"], On("claude", "trae"), ["claude"], 640, flyout: "trae");
         await Shot("agent-tools-steps-one", ["claude", "codex"], On("claude", "codex"), ["claude"], 640, flyout: "codex");
@@ -95,6 +97,17 @@ internal sealed partial class Renderer
                 96 * scale, 96 * scale, System.Windows.Media.PixelFormats.Pbgra32);
             bitmap.Render(host); bitmap.Freeze();
             Write(bitmap, System.IO.Path.Combine(output, $"agent-tools-ink-{scale * 100:0}-{i + 1}.png"));
+            // A choice again with the fill it shows under the pointer, to measure the fill against the words' letters.
+            if (parts[i] is System.Windows.Controls.Panel { Tag: System.Windows.Controls.Button button }
+                && button.Template.FindName("Chrome", button) is System.Windows.Controls.Border chrome)
+            {
+                chrome.Background = (System.Windows.Media.Brush)window.Resources["SettingsFillHover"];
+                host.UpdateLayout();
+                var hovered = new System.Windows.Media.Imaging.RenderTargetBitmap(bitmap.PixelWidth, bitmap.PixelHeight, 96 * scale, 96 * scale, System.Windows.Media.PixelFormats.Pbgra32);
+                hovered.Render(host); hovered.Freeze();
+                Write(hovered, System.IO.Path.Combine(output, $"agent-tools-hover-{scale * 100:0}-{i + 1}.png"));
+                chrome.ClearValue(System.Windows.Controls.Border.BackgroundProperty);
+            }
         }
         Console.WriteLine($"agent-tools-ink-{scale * 100:0}");
         try { window.Close(); } catch (ArgumentOutOfRangeException) { }
@@ -123,7 +136,7 @@ internal sealed partial class Renderer
                 {
                     int column = System.Windows.Controls.Grid.GetColumn(element);
                     // A choice: the dot and the words over its button are what is centered.
-                    var measured = element is System.Windows.Controls.Grid { Tag: System.Windows.Controls.Button } holder ? (System.Windows.FrameworkElement)holder.Children[1] : element;
+                    var measured = element is System.Windows.Controls.Panel { Tag: System.Windows.Controls.Button } holder ? (System.Windows.FrameworkElement)holder.Children[1] : element;
                     double middle = measured.TranslatePoint(new System.Windows.Point(measured.ActualWidth / 2, 0), root).X;
                     if (grid.MinHeight == 34) heads[column] = middle; else (cells.TryGetValue(column, out var list) ? list : cells[column] = []).Add(middle);
                 }

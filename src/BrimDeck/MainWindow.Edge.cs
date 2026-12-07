@@ -63,7 +63,7 @@ public partial class MainWindow
         MusicIndicator.ClearValue(WidthProperty); MusicIndicator.ClearValue(HeightProperty);
         MusicIndicator.HorizontalAlignment = _frame.Across ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         MusicIndicator.VerticalAlignment = _frame.Across ? VerticalAlignment.Top : VerticalAlignment.Center;
-        _compactRendered = null; _alertRendered = null;
+        _compactRendered = null;
         // The row was built for the other orientation.
         if (turned) { _compactWanted = double.NaN; _compactColumn = double.NaN; }
         return changed;
@@ -108,17 +108,11 @@ public partial class MainWindow
             || EdgeFrame.For(edge, _screenMonitor.Width, _screenMonitor.Height, _screenWork, overTaskbar) == _frame || !IsVisible || IsSuppressed || _hiding || _moveOverlay is not null || !(HoverZone.Opacity > 0)) return false;
         _edgeClearing = true;
         SetImmediate(HoverZone, OpacityProperty, 0d);
-        int frames = 0;
-        void Rendered(object? sender, EventArgs e)
+        WaitBlankFrames(() => true, () =>
         {
-            if (PresentationSource.FromVisual(this) is null) { CompositionTarget.Rendering -= Rendered; _edgeClearing = false; return; }
-            // Rendering comes before each frame: by the third, the empty frame has been drawn.
-            if (++frames < 3) return;
-            CompositionTarget.Rendering -= Rendered;
             _edgeClearing = false; _edgeCleared = true;
             ApplySettings(animatePage);
-        }
-        CompositionTarget.Rendering += Rendered;
+        }, () => _edgeClearing = false);
         return true;
     }
 

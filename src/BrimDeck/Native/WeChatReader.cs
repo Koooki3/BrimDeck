@@ -27,6 +27,16 @@ internal sealed partial class WeChatReader
     private AutomationElement? _list;
     private nint _listWindow;
 
+    public bool HasCachedList(nint window) => _list is not null && _listWindow == window;
+
+    // Cheaply re-validates a previously found main window without OS process enumeration or EnumWindows.
+    public static Window? Validate(Window cached)
+    {
+        if (cached.Handle == 0 || !IsWindow(cached.Handle)) return null;
+        if (GetWindowThreadProcessId(cached.Handle, out uint pid) == 0 || (int)pid != cached.Pid || GetWindow(cached.Handle, 4) != 0) return null;
+        return new Window(cached.Handle, cached.Pid, IsWindowVisible(cached.Handle));
+    }
+
     // WeChat's main window: a top-level Qt window of Weixin.exe or WeChat.exe with WeChat's title, as large as the main window
     // is (the sign-in window and WeChat's helper windows carry the same title). A visible one before a hidden one.
     public static Window? FindMain()
@@ -200,6 +210,7 @@ internal sealed partial class WeChatReader
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint window, StringBuilder text, int count);
     [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint window, ref WINDOWPLACEMENT placement);
+    [DllImport("user32.dll")] private static extern bool IsWindow(nint window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);

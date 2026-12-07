@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace BrimDeck.Core.Notices;
 
 // Where a notice came from: the Windows notification center, a WSL desktop notification, brim-notify (from Windows or WSL),
-// BrimDeck's own test notice, or one of BrimDeck's own features (Internal: a track change, a quota alert), which hand their
+// BrimDeck's own test notice, or one of BrimDeck's own features (Internal: a quota's level, the weather, a device), which hand their
 // notices over inside the process (NoticeCenter.Post).
 public enum NoticeOrigin { Windows, Wsl, Cli, Test, Internal }
 // Shown as a small status mark beside the application's icon; never as the application's color.
@@ -13,7 +13,7 @@ public enum NoticePriority { Low, Normal, High }
 // Plain is level 1 (文字): the island keeps still and only shows the words. Glow is level 2 (闪动): it flashes as well, with the
 // backlight alone or with the liquid as NoticeStyle.Liquid says. Persistent is level 3 (常驻): as level 2, and it stays until it is
 // handled, playing again every few seconds. Lively is an older name of level 2 that a sender may still use; for an item without a
-// style (a quota alert) it plays the liquid. Auto: not chosen; NoticeLevels.Resolve decides.
+// style it plays the liquid. Auto: not chosen; NoticeLevels.Resolve decides.
 public enum NoticeLevel { Auto, Silent, Plain, Glow, Lively, Persistent }
 // Where a sender asks its plain notice to show (NoticeMessage.Slot): the whole island, or the place of one part of the collapsed
 // content. Not given, the whole island.
@@ -93,8 +93,12 @@ public sealed record NoticeInput
     public NoticeAlign? Align { get; init; }
     // Where a plain notice shows (NoticeMessage.Slot); null is the whole island.
     public NoticeSlot? Slot { get; init; }
-    // "#RRGGBB" for the backlight of a notice that stays until handled; null takes the category's or the setting's.
+    // "#RRGGBB" for the backlight of a notice that stays until handled; null takes the category's or the setting's. A notice of
+    // BrimDeck's own (Internal) uses it for level 2 as well (the weather's alerts).
     public string? Glow { get; init; }
+    // The color of the title on the island: a theme color key ("accent", "caution", "danger") or "#RRGGBB" (made readable); null is
+    // the primary text color. Only BrimDeck's own notices set it (the weather's alerts).
+    public string? Ink { get; init; }
     // A second line beside the source's name.
     public string Context { get; init; } = "";
     public bool HideIcon { get; init; }
@@ -108,6 +112,9 @@ public sealed record NoticeInput
     public IReadOnlyList<BrimDeck.Protocol.NoticeQuestion> Questions { get; init; } = [];
     // A command or a path it is about (NoticeMessage.Code), shown as code.
     public string Code { get; init; } = "";
+    // What a click on the Windows toast does (its launch and activationType, ToastActivation.Kept), read as it arrives; null for
+    // every other notice. Set by WindowsNoticeSource; never taken from a sender.
+    public ToastLaunch? Launch { get; init; }
 }
 
 // A notice BrimDeck keeps. Id is BrimDeck's own; Revision counts updates, so a view can tell a changed notice apart.
@@ -138,8 +145,8 @@ public sealed class Notice
     public NoticeCapabilities Capabilities { get; set; }
     // Whether the notice still exists at its source (still in the notification center, not closed by the application).
     public bool SourcePresent { get; set; } = true;
-    // Seen in BrimDeck: its details were opened or it was listed on the recent notices page. Says nothing about the source
-    // application's own read state.
+    // Seen in BrimDeck: the recent notices page showed it in its focus (or another of its conversation there), or one of its
+    // buttons was used. Says nothing about the source application's own read state.
     public bool Viewed { get; set; }
     // The strip offering to add the notice to the planner (or showing what it added) was closed: the page no longer offers it,
     // in the focus or in the list. A plain flag, as Call is, so that an older BrimDeck still reads the saved notices.
@@ -157,6 +164,7 @@ public sealed class Notice
     public NoticeAlign? Align { get; set; }
     public NoticeSlot? Slot { get; set; }
     public string? Glow { get; set; }
+    public string? Ink { get; set; }
     public string Context { get; set; } = "";
     public bool HideIcon { get; set; }
     // NoticeInput.Unlisted, Awaited and Timeout. None of them outlives BrimDeck: an unlisted notice is never saved, and after a
@@ -167,6 +175,10 @@ public sealed class Notice
     // NoticeInput.Questions: answered only while the sender waits, so not saved either.
     [JsonIgnore] public IReadOnlyList<BrimDeck.Protocol.NoticeQuestion> Questions { get; set; } = [];
     public string Code { get; set; } = "";
+    // NoticeInput.Launch, saved with the notice: opening it leads to its conversation after its sender withdrew the toast (QQ
+    // keeps few of its notifications in the notification center) and after BrimDeck restarted. The saved notices are encrypted
+    // (NoticeHistory) and hold the notice's words already; the link names no more than they do. An older BrimDeck skips it.
+    public ToastLaunch? Launch { get; set; }
     [JsonIgnore] public bool HasProgress => Progress is not null;
     [JsonIgnore] public NoticeTimeKind TimeKind => Timing?.Kind ?? NoticeTimeKind.None;
     public Notice Copy() { var copy = (Notice)MemberwiseClone(); copy.Actions = [.. Actions]; copy.Timing = Timing?.Copy(); return copy; }
@@ -182,8 +194,10 @@ public sealed class NoticeAppRule
     public string Name { get; set; } = "";
     public bool Enabled { get; set; } = true;
     public NoticeLevel Level { get; set; }
-    // The application's own looks ("单独设置样子"), used in place of the settings' NoticeStyles while not null.
+    // The application's own looks ("提示样式 › 自定义"), used in place of the settings' NoticeStyles while not null.
     public NoticeLevelStyles? Styles { get; set; }
+    // Its own looks put aside while it follows the general ones again ("通用样式"): choosing "自定义" again brings them back.
+    public NoticeLevelStyles? SavedStyles { get; set; }
     // "#RRGGBB" chosen by hand; empty takes the color read from the icon.
     public string AccentColor { get; set; } = "";
     // WeChat's, DingTalk's and Feishu's rows only ("读取消息内容"). WeChat: its messages are read from its chat list, with who
@@ -192,7 +206,10 @@ public sealed class NoticeAppRule
     // banners are read and hidden, the island showing them instead (FeishuWatch).
     // Off, only the flash of the taskbar button is told. Off by default: it reads message content (and changes the running WeChat).
     public bool ReadContent { get; set; }
-    public NoticeAppRule Copy() { var copy = (NoticeAppRule)MemberwiseClone(); copy.Styles = Styles?.Copy(); return copy; }
+    // WeChat's, DingTalk's and Feishu's rows, while they read message content ("提示来电"): their ringing calls show on the island.
+    // Off, a call shows nowhere; its window is still watched, so that the taskbar flash it brings does not tell of a new message.
+    public bool Calls { get; set; } = true;
+    public NoticeAppRule Copy() { var copy = (NoticeAppRule)MemberwiseClone(); copy.Styles = Styles?.Copy(); copy.SavedStyles = SavedStyles?.Copy(); return copy; }
 }
 
 // An application BrimDeck has received notices from, so that the settings can list it before the user has made any rule.

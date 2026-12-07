@@ -19,9 +19,8 @@ namespace BrimDeck.Native;
 // A flash of Feishu's taskbar button tells of a message whose banner did not come (the banner is off in Feishu): it is held a
 // moment and dropped when a banner came with it; a banner read after the flash was already told takes the place of the plain
 // notice.
-internal sealed class FeishuWatch : IDisposable
+internal sealed class FeishuWatch : INoticeWindowListener, IDisposable
 {
-    private const uint ObjectDestroy = 0x8001, ObjectShow = 0x8002, OutOfContext = 0, SkipOwnProcess = 2;
     private const int HideWindow = 0, ShowNoActivate = 4;
     // A banner's texts are there when it is shown (read 40 ms after, every time): the later waits are for a slow machine.
     private static readonly int[] ReadWaits = [30, 120, 300, 700];
@@ -32,14 +31,13 @@ internal sealed class FeishuWatch : IDisposable
         Upgrade = TimeSpan.FromSeconds(5), Repeat = TimeSpan.FromSeconds(1);
     private readonly Dispatcher _dispatcher;
     private readonly Action<NoticeInput> _received;
-    private readonly WinEventDelegate _callback;
-    private readonly nint _hook;
+    private readonly bool _subscribed;
+    private readonly StringBuilder _titleProbe = new(2);
     // The windows being asked or read now; the banners read and hidden, each with its words, until Feishu closes them.
     private readonly HashSet<nint> _reading = [];
     private readonly Dictionary<nint, (string Title, string Body)> _banners = [];
     // The windows hidden and then shown again as not being banners: their showing again (that one too) is left alone.
     private readonly HashSet<nint> _returned = [];
-    private readonly Dictionary<uint, bool> _programs = [];
     private readonly HashSet<string> _pendingFlashes = new(StringComparer.Ordinal), _settled = new(StringComparer.Ordinal);
     private DateTime _bannerAt = DateTime.MinValue;
     private (string Key, DateTime At) _lastPlain = ("", DateTime.MinValue);
@@ -47,13 +45,12 @@ internal sealed class FeishuWatch : IDisposable
     private long _count;
     private bool _disposed;
 
-    public bool Failed => _hook == 0;
+    public bool Failed => !_subscribed;
 
     public FeishuWatch(Dispatcher dispatcher, Action<NoticeInput> received)
     {
         _dispatcher = dispatcher; _received = received;
-        _callback = OnEvent;
-        _hook = SetWinEventHook(ObjectDestroy, ObjectShow, 0, _callback, 0, 0, OutOfContext | SkipOwnProcess);
+        _subscribed = NoticeWindowEvents.Subscribe(this);
     }
 
     // Feishu's taskbar button flashed. True when this takes it from here (the plain notice shows only if no banner came with
@@ -77,26 +74,33 @@ internal sealed class FeishuWatch : IDisposable
         return true;
     }
 
-    // On the UI thread, from Windows' message loop.
-    private void OnEvent(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)
+    bool INoticeWindowListener.MatchesClass(ReadOnlySpan<char> className)
+        => className.Equals("Chrome_WidgetWin_1", StringComparison.Ordinal);
+
+    void INoticeWindowListener.OnWindowGone(uint kind, nint window)
     {
-        if (_disposed || window == 0 || objectId != 0 || childId != 0) return;
-        if (kind == ObjectDestroy) { _banners.Remove(window); _returned.Remove(window); return; }
-        if (kind != ObjectShow || _returned.Contains(window)) return;
+        if (!_disposed && kind == NoticeWindowEvents.ObjectDestroy) { _banners.Remove(window); _returned.Remove(window); }
+    }
+
+    bool INoticeWindowListener.HandleKnownShow(nint window)
+    {
+        if (_disposed) return false;
         // A banner read already that shows again: hidden again, and read again in case it holds another message now.
         if (_banners.TryGetValue(window, out var known))
         {
             ShowWindowAsync(window, HideWindow);
             if (_reading.Add(window)) _ = ReadAsync(window, true, known);
-            return;
+            return true;
         }
-        // Every window of every program that shows comes here, on the UI thread: nothing asked of it may wait for that program's
-        // answer (a suspended app never answers). The class, the process and the title are read from what Windows keeps.
-        if (_reading.Contains(window) || GetAncestor(window, 2) != window) return;
-        var name = new StringBuilder(32);
-        if (GetClassName(window, name, name.Capacity) == 0 || name.ToString() != "Chrome_WidgetWin_1") return;
-        if (GetWindowThreadProcessId(window, out uint pid) == 0 || !IsFeishu(pid)) return;
-        if (InternalGetWindowText(window, new StringBuilder(2), 2) != 0) return;
+        return false;
+    }
+
+    void INoticeWindowListener.OnWindowShow(nint window, string processFile)
+    {
+        if (_disposed || _returned.Contains(window) || _reading.Contains(window)) return;
+        if (!FeishuBanners.IsProgram(processFile)) return;
+        _titleProbe.Clear();
+        if (InternalGetWindowText(window, _titleProbe, 2) != 0) return;
         if (!GetWindowRect(window, out var rect)) return;
         double scale = GetDpiForWindow(window) is var dpi and > 0 ? 96.0 / dpi : 1;
         if (!FeishuBanners.MaySize((rect.Right - rect.Left) * scale, (rect.Bottom - rect.Top) * scale)) return;
@@ -106,19 +110,6 @@ internal sealed class FeishuWatch : IDisposable
         if (corner) ShowWindowAsync(window, HideWindow);
         _reading.Add(window);
         _ = ReadAsync(window, corner, null);
-    }
-
-    // Whether a process is Feishu's; remembered by process id (an id reused by another program later is asked again only
-    // after BrimDeck restarts, and such a program's windows are then asked once).
-    private bool IsFeishu(uint pid)
-    {
-        if (!_programs.TryGetValue(pid, out bool feishu))
-        {
-            feishu = FeishuBanners.IsProgram(System.IO.Path.GetFileName(AppIdentity.ImagePath((int)pid)));
-            if (_programs.Count > 256) _programs.Clear();
-            _programs[pid] = feishu;
-        }
-        return feishu;
     }
 
     // Reads a window that was shown; hidden says whether it was hidden before being read. A banner stays hidden and is told
@@ -204,19 +195,13 @@ internal sealed class FeishuWatch : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_hook != 0) UnhookWinEvent(_hook);
+        NoticeWindowEvents.Unsubscribe(this);
         _banners.Clear(); _reading.Clear(); _returned.Clear();
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public int Size; public RECT Monitor; public RECT Work; public uint Flags; }
-    private delegate void WinEventDelegate(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time);
-    [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventDelegate callback, uint process, uint thread, uint flags);
-    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
-    [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")] private static extern int GetClassName(nint window, StringBuilder name, int capacity);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int InternalGetWindowText(nint window, StringBuilder text, int capacity);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out RECT rect);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);

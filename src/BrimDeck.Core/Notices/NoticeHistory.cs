@@ -40,11 +40,15 @@ public sealed class NoticeHistory(string directory, INoticeProtector protector)
         public int Version { get; set; } = 1;
         public List<Notice> Notices { get; set; } = [];
         public List<NoticeKnownApp> Apps { get; set; } = [];
+        // The coding agents' sessions with their turns (AgentSessions.Restore), kept as the notices are; an older BrimDeck skips them.
+        public List<BrimDeck.Core.Agents.AgentSession> Agents { get; set; } = [];
     }
 
-    public NoticeHistoryState Load(out List<Notice> notices, out List<NoticeKnownApp> apps)
+    public NoticeHistoryState Load(out List<Notice> notices, out List<NoticeKnownApp> apps) => Load(out notices, out apps, out _);
+
+    public NoticeHistoryState Load(out List<Notice> notices, out List<NoticeKnownApp> apps, out List<BrimDeck.Core.Agents.AgentSession> agents)
     {
-        notices = []; apps = [];
+        notices = []; apps = []; agents = [];
         try
         {
             // Checked again right before reading: the folder was checked when it was chosen, but may have been swapped for a
@@ -70,7 +74,7 @@ public sealed class NoticeHistory(string directory, INoticeProtector protector)
             var json = protector.Unprotect(data[Magic.Length..]);
             var contents = JsonSerializer.Deserialize<Contents>(json, Options);
             if (contents is null) return NoticeHistoryState.Unreadable;
-            notices = contents.Notices ?? []; apps = contents.Apps ?? [];
+            notices = contents.Notices ?? []; apps = contents.Apps ?? []; agents = contents.Agents ?? [];
             return NoticeHistoryState.Loaded;
         }
         // This account may not read it: retrying alone may never help (C-L15).
@@ -141,11 +145,11 @@ public sealed class NoticeHistory(string directory, INoticeProtector protector)
     // order comes from NextOrder when the list was copied; without one, the list counts as copied now. The new file is on the
     // disk itself before it replaces the old one, so a power cut cannot leave a file of the new length full of zeros (C-L1);
     // the app saves in the background, and only the last save on exit waits for this.
-    public bool Save(IEnumerable<Notice> notices, IEnumerable<NoticeKnownApp> apps, Func<bool>? wanted = null, long? order = null)
+    public bool Save(IEnumerable<Notice> notices, IEnumerable<NoticeKnownApp> apps, Func<bool>? wanted = null, long? order = null, IEnumerable<BrimDeck.Core.Agents.AgentSession>? agents = null)
     {
         long own = order ?? NextOrder();
         // A transient notice is never written (Notice.Transient).
-        var contents = new Contents { Notices = notices.Where(notice => !notice.Transient).ToList(), Apps = apps.ToList() };
+        var contents = new Contents { Notices = notices.Where(notice => !notice.Transient).ToList(), Apps = apps.ToList(), Agents = agents?.ToList() ?? [] };
         var json = JsonSerializer.SerializeToUtf8Bytes(contents, Options);
         var protectedData = protector.Protect(json);
         lock (_write)

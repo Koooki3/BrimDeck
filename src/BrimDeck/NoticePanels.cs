@@ -12,9 +12,6 @@ internal static class NoticeLines
     public const double HeadLine = 20, HeadGap = 2, CountLine = 15, CountLines = 2;
     public const double RowTitleLine = 18, RowPreviewLine = 17, RowGap = 1, RowTitleMinimum = 88, RowTimeReserve = 52;
     public const double Gap = 6;
-    // The opacity (0 to 255) of the glow in the application's color behind the focus column. Text on it (the status line, the
-    // category, the letter plate) keeps its contrast there, so it stays faint.
-    public const byte GlowAlpha = 36;
 
     // Whether a row's time sits at the right of its title: when the title keeps at least RowTitleMinimum beside a time of the usual
     // width. It depends on the row's width alone, not on its words, so every row of the list is laid out the same way.
@@ -25,7 +22,7 @@ internal static class NoticeLines
         => titleWidth + Gap + countWidth + Gap + toolsWidth <= width;
 }
 
-// The list's header: the title with its count and, at the right, the tools (pause, all / unread). On one line while they fit; when
+// The list's header: the title with its count and, at the right, the tools (unread, all read, more). On one line while they fit; when
 // they do not, the tools stay beside the title and the count, which carries the pause time, wraps under them instead of being cut.
 // Children in order: title, count, tools.
 internal sealed class NoticeHead : Panel
@@ -39,27 +36,67 @@ internal sealed class NoticeHead : Panel
         title.Measure(open); count.Measure(open); tools.Measure(open);
         double width = double.IsInfinity(available.Width) ? title.DesiredSize.Width + NoticeLines.Gap + count.DesiredSize.Width + NoticeLines.Gap + tools.DesiredSize.Width : available.Width;
         _stacked = !NoticeLines.HeadFits(width, title.DesiredSize.Width, count.DesiredSize.Width, tools.DesiredSize.Width);
-        if (!_stacked) return new Size(width, NoticeLines.HeadLine);
+        double line = Line(tools);
+        if (!_stacked) return new Size(width, line);
         // The title gives way to the tools; the count has the whole width and at most two lines.
         title.Measure(new Size(Math.Max(0, width - tools.DesiredSize.Width - NoticeLines.Gap), NoticeLines.HeadLine));
         count.Measure(new Size(width, NoticeLines.CountLine * NoticeLines.CountLines));
-        return new Size(width, NoticeLines.HeadLine + NoticeLines.HeadGap + count.DesiredSize.Height);
+        return new Size(width, line + NoticeLines.HeadGap + count.DesiredSize.Height);
     }
 
     protected override Size ArrangeOverride(Size final)
     {
         var (title, count, tools) = (Children[0], Children[1], Children[2]);
         double toolsX = Math.Max(0, final.Width - tools.DesiredSize.Width);
-        tools.Arrange(new Rect(toolsX, 0, tools.DesiredSize.Width, NoticeLines.HeadLine));
+        double line = Line(tools), top = (line - NoticeLines.HeadLine) / 2;
+        tools.Arrange(new Rect(toolsX, 0, tools.DesiredSize.Width, line));
         if (!_stacked)
         {
-            title.Arrange(new Rect(0, 0, title.DesiredSize.Width, NoticeLines.HeadLine));
+            title.Arrange(new Rect(0, top, title.DesiredSize.Width, NoticeLines.HeadLine));
             // The count sits a hair low, on the title's baseline as it did beside it.
-            count.Arrange(new Rect(title.DesiredSize.Width + NoticeLines.Gap, 1, count.DesiredSize.Width, NoticeLines.HeadLine - 1));
+            count.Arrange(new Rect(title.DesiredSize.Width + NoticeLines.Gap, top + 1, count.DesiredSize.Width, NoticeLines.HeadLine - 1));
             return final;
         }
-        title.Arrange(new Rect(0, 0, Math.Min(title.DesiredSize.Width, Math.Max(0, toolsX - NoticeLines.Gap)), NoticeLines.HeadLine));
-        count.Arrange(new Rect(0, NoticeLines.HeadLine + NoticeLines.HeadGap, final.Width, count.DesiredSize.Height));
+        title.Arrange(new Rect(0, top, Math.Min(title.DesiredSize.Width, Math.Max(0, toolsX - NoticeLines.Gap)), NoticeLines.HeadLine));
+        count.Arrange(new Rect(0, line + NoticeLines.HeadGap, final.Width, count.DesiredSize.Height));
+        return final;
+    }
+
+    // The first line is as tall as the tools, at least HeadLine: the unread button, whose words are centred by their ink, can be one
+    // device pixel taller (InkCentredText.FitHeight), and a shorter line cut it, which moved its words off its middle.
+    private static double Line(UIElement tools) => Math.Max(NoticeLines.HeadLine, tools.DesiredSize.Height);
+}
+
+// A few pieces side by side on one line, whose last piece is left out whole when the line is too narrow for it, rather than cut:
+// the turns' header ("‹ 4 轮 合计 37 分钟 · 距第一轮开始 1 小时 22 分钟") drops the time since the first turn in a narrow panel.
+internal sealed class DroppingLine : Panel
+{
+    private bool _drop;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        var open = new Size(double.PositiveInfinity, available.Height);
+        double width = 0, height = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            child.Measure(open);
+            width += child.DesiredSize.Width; height = Math.Max(height, child.DesiredSize.Height);
+        }
+        _drop = InternalChildren.Count > 1 && width > available.Width;
+        if (_drop) width -= InternalChildren[^1].DesiredSize.Width;
+        return new Size(Math.Min(width, available.Width), height);
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        double x = 0;
+        for (int i = 0; i < InternalChildren.Count; i++)
+        {
+            var child = InternalChildren[i];
+            if (_drop && i == InternalChildren.Count - 1) { child.Arrange(new Rect(0, 0, 0, 0)); break; }
+            child.Arrange(new Rect(x, 0, child.DesiredSize.Width, final.Height));
+            x += child.DesiredSize.Width;
+        }
         return final;
     }
 }
@@ -129,6 +166,10 @@ internal sealed class FitLineBox : Decorator
         Fit()?.Arrange(new Rect(final));
         return final;
     }
+
+    // The line's words changed: its whole width is measured again. A FitLine keeps the width it measured while the line's measure
+    // stays valid, and a line measured again by the layout at its last room is valid again with that width out of date.
+    public void Reset() { _for = null; InvalidateMeasure(); }
 
     // The line's whole width, and whether it is cut at the width it has now.
     public double Natural => Fit()?.Natural ?? 0;
@@ -257,38 +298,46 @@ internal sealed class ViewportStack : Panel
 // time, preview.
 internal sealed class NoticeRowTexts : Panel
 {
-    private bool _beside;
     private FitLine? _title, _preview;
 
     protected override Size MeasureOverride(Size available)
     {
-        var (title, time, preview) = (Children[0], Children[1], Children[2]);
-        _title ??= new FitLine(title); _preview ??= new FitLine(preview);
-        time.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double width = double.IsInfinity(available.Width) ? _title.Natural + NoticeLines.Gap + time.DesiredSize.Width : available.Width;
-        _beside = NoticeLines.TimeBesideTitle(width);
-        double timeWidth = time.DesiredSize.Width + NoticeLines.Gap;
-        _title.Measure(_beside ? Math.Max(0, width - timeWidth) : width, NoticeLines.RowTitleLine);
-        _preview.Measure(_beside ? width : Math.Max(0, width - timeWidth), NoticeLines.RowPreviewLine);
+        // The two line heights are fixed. An auto scrollbar can measure the list
+        // at two widths before arranging it once. Only shape text at the final width.
+        double width = available.Width;
+        if (double.IsPositiveInfinity(width))
+        {
+            var time = Children[1];
+            time.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            _title ??= new FitLine(Children[0]);
+            width = _title.Natural + NoticeLines.Gap + time.DesiredSize.Width;
+        }
         return new Size(width, NoticeLines.RowTitleLine + NoticeLines.RowGap + NoticeLines.RowPreviewLine);
     }
 
     protected override Size ArrangeOverride(Size final)
     {
-        var (time, title, preview) = (Children[1], _title!, _preview!);
+        var time = Children[1];
+        var title = _title ??= new FitLine(Children[0]);
+        var preview = _preview ??= new FitLine(Children[2]);
+        time.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double timeWidth = time.DesiredSize.Width;
         double secondY = NoticeLines.RowTitleLine + NoticeLines.RowGap;
-        if (_beside)
+        bool beside = NoticeLines.TimeBesideTitle(final.Width);
+        double remaining = Math.Max(0, final.Width - timeWidth - NoticeLines.Gap);
+        title.Measure(beside ? remaining : final.Width, NoticeLines.RowTitleLine);
+        preview.Measure(beside ? final.Width : remaining, NoticeLines.RowPreviewLine);
+        if (beside)
         {
             time.Arrange(new Rect(Math.Max(0, final.Width - timeWidth), 0, timeWidth, NoticeLines.RowTitleLine));
-            title.Arrange(new Rect(0, 0, Math.Max(0, final.Width - timeWidth - NoticeLines.Gap), NoticeLines.RowTitleLine));
+            title.Arrange(new Rect(0, 0, remaining, NoticeLines.RowTitleLine));
             preview.Arrange(new Rect(0, secondY, final.Width, NoticeLines.RowPreviewLine));
         }
         else
         {
             title.Arrange(new Rect(0, 0, final.Width, NoticeLines.RowTitleLine));
             time.Arrange(new Rect(0, secondY, timeWidth, NoticeLines.RowPreviewLine));
-            preview.Arrange(new Rect(timeWidth + NoticeLines.Gap, secondY, Math.Max(0, final.Width - timeWidth - NoticeLines.Gap), NoticeLines.RowPreviewLine));
+            preview.Arrange(new Rect(timeWidth + NoticeLines.Gap, secondY, remaining, NoticeLines.RowPreviewLine));
         }
         return final;
     }

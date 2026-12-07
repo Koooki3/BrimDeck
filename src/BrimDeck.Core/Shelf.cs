@@ -201,21 +201,49 @@ public static class Shelf
     // The first line that has text and how many lines follow it, for the one-line row ("+N 行").
     public static (string First, int More) FirstLine(string text)
     {
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        int first = Array.FindIndex(lines, line => line.Trim().Length > 0);
-        if (first < 0) return ("", 0);
-        int last = Array.FindLastIndex(lines, line => line.Trim().Length > 0);
-        return (lines[first].Trim().Replace('\t', ' '), last - first);
+        var body = text.AsSpan().Trim();
+        int end = body.IndexOf('\n');
+        if (end < 0) return (text.Trim().Replace('\t', ' '), 0);
+        return (body[..end].TrimEnd().ToString().Replace('\t', ' '), body.Count('\n'));
     }
 
     public static int LineCount(string text) => text.Length == 0 ? 0 : text.Count(c => c == '\n') + 1;
+
+    // The start of a text that a list's row or block shows in `lines` lines `width` wide at the type size given: a line more than
+    // the narrowest letters could fill, so that the text still overruns its room and is cut with "…" where it was. A text control
+    // lays out all of its text, not only the lines it shows (measured on Windows 11: a block of four lines took 55 ms for 10,000
+    // characters and 1.5 ms for 240, one line 11 ms and 0.2 ms), and a few long entries held up every scroll and every opening of
+    // the clipboard page.
+    public static string Shown(string text, double width, double size, int lines = 1)
+    {
+        if (!(width > 0) || !(size > 0) || !double.IsFinite(width)) return text;
+        double perLine = Math.Ceiling(width / (size * NarrowestLetter)) + 1;
+        double room = perLine * (Math.Max(1, lines) + 1);
+        if (text.Length <= room) return text;
+        int end = (int)room;
+        // Not between the two halves of a character outside the basic plane (an emoji).
+        if (char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end];
+    }
+    // The advance of the narrowest letters as a share of the type size, with room to spare: "," "." ":" are 0.217 in Segoe UI and
+    // 0.241 in Microsoft YaHei UI (read from the fonts on Windows 11); the panel's font can be another of the user's choosing.
+    private const double NarrowestLetter = .15;
 
     // What a text holds, for the row with room to say it (ClipView.Three): its characters, line breaks apart, and its lines when
     // it has more than one.
     public static string Count(string text)
     {
-        string body = text.Trim().Replace("\r\n", "\n");
-        int characters = new StringInfo(body.Replace("\n", "")).LengthInTextElements, lines = LineCount(body);
+        var span = text.AsSpan().Trim();
+        int characters = 0, lines = span.IsEmpty ? 0 : 1;
+        for (int i = 0; i < span.Length;)
+        {
+            char c = span[i];
+            if (c == '\n') { lines++; i++; continue; }
+            if (c == '\r' && i + 1 < span.Length && span[i + 1] == '\n') { lines++; i += 2; continue; }
+            int step = StringInfo.GetNextTextElementLength(span[i..]);
+            characters++;
+            i += step > 0 ? step : 1;
+        }
         string count = Loc.T($"{characters} 字", characters == 1 ? "1 char" : $"{characters} chars");
         return lines > 1 ? count + Loc.T($" · {lines} 行", $" · {lines} lines") : count;
     }
@@ -468,14 +496,13 @@ public static class Shelf
 // The sizes of the page at a height and width (the table in the design): margins, row and header heights, type sizes and what the
 // file column has room for. Side by side, the file column takes its share of the room between the margins (DeckSettings.ShelfFileShare,
 // set by dragging the divider or in the settings), never under MinFile, and leaves the clipboard MinClip where the page is wide
-// enough. Stacked (ShelfArrangement.Stacked), the two columns are cards of one width (ShelfDeck). The cards reach out past the
-// page's margins, to CardSide from the panel's edges, so that a column in its card (CardPad and the card's edge inside it) starts
-// where it does side by side, at Side; the card in front leaves the side strip of the other showing (Peek). The cards start
-// CardTop below the toolbar and end CardBottom above the panel's bottom edge. Showing one column only (ShelfShown), it takes the
-// whole room between the margins and the other is 0 wide; it is never stacked.
+// enough. Stacked (ShelfArrangement.Stacked), the front column sits directly on the panel at the same margins as side by side,
+// while the other collapses into a narrow sidebar (Strip wide, protruding StripOutset into the page margin) separated from the
+// front column by a 1 DIP hairline with StripGap on each side (Peek = Strip - StripOutset + 2 * StripGap + 1 inside the margins).
+// Showing one column only (ShelfShown), it takes the whole room between the margins and the other is 0 wide; it is never stacked.
 public sealed record ShelfLayout(ShelfTier Tier, double Side, double Gap, double Header, double Row, double Body, double Aux, double Title,
     double FileColumn, double ClipColumn, bool FileSize, bool FileDate, bool TwoLines, double Thumb, double ThumbHeight, double Icon, double DetailBody,
-    bool Stacked = false, double Peek = 0, double CardTop = 0, double CardBottom = 0, double CardPad = 0, double CardSide = 0,
+    bool Stacked = false, double Peek = 0, double Strip = 0, double StripOutset = 0, double StripGap = 0,
     ClipView ClipView = ClipView.Single, FileView FileView = FileView.Single, int FileColumns = 1, int ClipColumns = 1)
 {
     // How each column shows its entries (ClipView, FileView), and the sizes of the ways added to the one-line rows; where three
@@ -538,17 +565,17 @@ public sealed record ShelfLayout(ShelfTier Tier, double Side, double Gap, double
             ShelfTier.Standard => (20d, 32d, 30d, 26d, 12.5, 11d, 13d),
             _ => (24d, 40d, 32d, 30d, 13d, 11.5, 13d)
         };
-        var (peek, cardBottom, pad) = tier switch
+        var (strip, stripOutset, stripGap) = tier switch
         {
-            ShelfTier.Compact => (44d, 6d, 7d),
-            ShelfTier.Standard => (50d, 8d, 9d),
-            _ => (56d, 8d, 11d)
+            ShelfTier.Compact => (32d, 6d, 10d),
+            ShelfTier.Standard => (36d, 8d, 12d),
+            _ => (40d, 8d, 14d)
         };
-        // The card's edge (1) and its padding bring the column back to the page's margin.
-        double cardTop = 2, cardSide = side - pad - 1;
+        // Space taken inside the page margins by the collapsed sidebar (Strip - StripOutset), the 1 DIP hairline divider, and StripGap on each side.
+        double peek = (strip - stripOutset) + 2 * stripGap + 1;
         double files, clips;
         if (stacked)
-            files = clips = Math.Max(0, width - 2 * cardSide - peek - 2 * (pad + 1));
+            files = clips = Math.Max(0, width - 2 * side - peek);
         else if (shown != ShelfShown.Both)
         {
             double whole = Math.Max(0, width - 2 * side);
@@ -564,7 +591,7 @@ public sealed record ShelfLayout(ShelfTier Tier, double Side, double Gap, double
         // of the file but its name); the date still needs the spacious page and 300.
         var layout = new ShelfLayout(tier, side, gap, header, row, body, aux, title, files, clips, files > 0, spacious && files >= 300, spacious,
             spacious ? 48 : 34, spacious ? 30 : Math.Max(14, row - 8), spacious ? 18 : 16, DetailText,
-            stacked, stacked ? peek : 0, stacked ? cardTop : 0, stacked ? cardBottom : 0, stacked ? pad : 0, stacked ? cardSide : 0, clipView, fileView);
+            stacked, stacked ? peek : 0, stacked ? strip : 0, stacked ? stripOutset : 0, stacked ? stripGap : 0, clipView, fileView);
         return layout with
         {
             FileColumns = fileView == FileView.Grid ? TileColumns(files, layout.TileMin) : 1,
@@ -588,22 +615,23 @@ public sealed record ShelfLayout(ShelfTier Tier, double Side, double Gap, double
     public static double SearchWidth(double width) => Math.Round(Math.Clamp(width * .36, 180, 280));
 }
 
-// The stacked page (MainWindow.ShelfArrange.cs). The two cards are alike, the clipboard's against the left edge of the page and the
-// file transfer's against the right. The one in front leaves Peek of the other showing; the one behind is narrowed to that strip
-// and Under more, which lies beneath the card in front, and stands Inset lower at the top and higher at the bottom. Switching,
-// both change width together in SwapSeconds on cubic-bezier(.22, 1, .36, 1), the one coming forward on top, so that one edge
-// moves across the page; their fills change in ToneSeconds, and in each card the column and the strip's parts trade places in
-// FadeSeconds. Nothing slides in from outside, nothing is scaled, and no shadow is drawn.
+// The stacked page (MainWindow.ShelfArrange.cs). The active column sits directly on the panel with the same margins as side by
+// side, while the inactive column collapses into a narrow sidebar separated by a 1 DIP hairline. Switching runs in SwapSeconds on
+// cubic-bezier(.22, 1, .36, 1): with the sidebar fixed on the left, the incoming column wipes rightward from the divider with a
+// trailing hairline while the sidebar icon and label crossfade in FadeSeconds; with opposite sides (clipboard left, files right),
+// the divider sweeps across between the two columns while the departing sidebar fades out in the first FadeSeconds and the
+// arriving sidebar fades in over the last FadeSeconds.
 public static class ShelfDeck
 {
-    public const double Under = 12, Inset = 4, SwapSeconds = .28, FadeSeconds = .16, ToneSeconds = .18;
-    // The cards' widths for the card in front, on a page `full` wide between its margins.
-    public static (double Clips, double Files) Widths(ShelfSide front, double full, double peek)
+    public const double SwapSeconds = .28, FadeSeconds = .16;
+    // The divider x positions inside the page's content box (between left and right Side margins): left sidebar vs right sidebar.
+    public static (double LeftDivider, double RightDivider) Dividers(double innerWidth, double strip, double stripOutset, double stripGap)
     {
-        double wide = Math.Max(0, full - peek), narrow = Math.Min(wide, peek + Under);
-        return front == ShelfSide.Clipboard ? (wide, narrow) : (narrow, wide);
+        double left = Math.Max(0, strip - stripOutset + stripGap);
+        double right = Math.Max(left, innerWidth - left - 1);
+        return (left, right);
     }
-    // What a side strip of a height has room for under its name (its length along the strip): the count goes first, then the icon.
+    // What a sidebar of a height has room for under its name (its length along the sidebar): the count goes first, then the icon.
     public static (bool Icon, bool Count) StripParts(double height, double padding, double gap, double icon, double name, double count)
     {
         double room = height - padding;
@@ -612,8 +640,8 @@ public static class ShelfDeck
     }
 }
 
-// How the page shows its two columns: side by side with a divider between them, or as two cards, one in front over most of the
-// width and the other behind it, showing only its side strip (the clipboard at the left, the file transfer at the right).
+// How the page shows its two columns: side by side with a divider between them, or stacked with the inactive column collapsed
+// into a narrow sidebar separated by a hairline.
 public enum ShelfArrangement { Split, Stacked }
 
 // Which of the page's columns are shown: both, or one of them over the whole width.

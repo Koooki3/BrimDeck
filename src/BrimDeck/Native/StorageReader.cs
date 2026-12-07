@@ -35,7 +35,8 @@ internal sealed class StorageReader
     private int _generation;
     private volatile Task _reading = Task.CompletedTask;
 
-    // Whether any internal drive with a lettered volume was found, and how many such volumes; whether any drive gave a temperature.
+    // Whether any internal drive with a lettered volume was found, and how many such drives (the page's storage block has a line for
+    // each); whether any drive gave a temperature.
     public SensorState Drives => _drives;
     public int Count => _count;
     public SensorState Temperatures => _temperatures;
@@ -132,7 +133,7 @@ internal sealed class StorageReader
         var plain = Core.Storage.Group(described, disks, solid: solid);
         _plain = plain;
         _heated = Core.Storage.Group(described, disks, _known, solid);
-        _count = Core.Storage.VolumeCount(plain);
+        _count = plain.Count;
         if (plain.Count > 0) _drives = SensorState.Found; else if (_drives == SensorState.Unknown) _drives = SensorState.None;
     }
 

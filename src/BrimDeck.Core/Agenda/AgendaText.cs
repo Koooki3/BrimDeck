@@ -148,20 +148,21 @@ public static class AgendaText
         _ => Loc.T("不重复", "Does not repeat")
     };
 
-    // At the end of a to-do with a due day: "11月30日截止 · 还有 8 天", "明天截止", "今天截止", "11月20日截止 · 已过期 2 天"; a ticked
-    // to-do only names the day.
-    public static string Due(DateOnly due, DateOnly today, bool done = false)
+    // The day a to-do goes to or is on, as its day button writes it: "今天", "明天", "12月5日 周六"; null is "长期".
+    public static string TodoDay(DateOnly? day, DateOnly today) => day switch
     {
-        var date = Date(due, today.Year);
-        int days = due.DayNumber - today.DayNumber;
-        if (done) return Loc.T($"{date}截止", $"Due {date}");
-        return days switch
-        {
-            0 => Loc.T("今天截止", "Due today"),
-            1 => Loc.T("明天截止", "Due tomorrow"),
-            > 1 => Loc.T($"{date}截止 · 还有 {days} 天", $"Due {date} · {Loc.Count(days, "day", "days")} left"),
-            _ => Loc.T($"{date}截止 · 已过期 {-days} 天", $"Due {date} · {Loc.Count(-days, "day", "days")} overdue")
-        };
+        null => Loc.T("长期", "Anytime"),
+        { } d when d == today => Loc.T("今天", "Today"),
+        { } d when d == today.AddDays(1) => Loc.T("明天", "Tomorrow"),
+        { } d => DayTitle(d, today)
+    };
+
+    // The day of a to-do in its editor, written out with how near it is: "11月22日 周日 · 今天", "11月25日 周三"; null is "长期".
+    public static string TodoDayFull(DateOnly? day, DateOnly today)
+    {
+        if (day is not { } d) return Loc.T("长期", "Anytime");
+        int days = d.DayNumber - today.DayNumber;
+        return days is >= -1 and <= 2 ? DayTitle(d, today) + " · " + Relative(d, today) : DayTitle(d, today);
     }
 
     // How long an event lasts, as the settings offer it (AgendaCalendar.EventLengths): "30 分钟", "1 小时", "1.5 小时".
@@ -171,12 +172,6 @@ public static class AgendaText
         string hours = (minutes / 60.0).ToString("0.#", CultureInfo.InvariantCulture);
         return Loc.T($"{hours} 小时", minutes == 60 ? "1 hour" : hours + " hours");
     }
-
-    // Over today's to-dos: "昨天有 2 项未完成" or "之前有 3 项未完成".
-    public static string CarryOver(AgendaCarryOver carry)
-        => carry.AllYesterday
-            ? Loc.T($"昨天有 {carry.Count} 项未完成", $"{Loc.Count(carry.Count, "unfinished to-do", "unfinished to-dos")} from yesterday")
-            : Loc.T($"之前有 {carry.Count} 项未完成", $"{Loc.Count(carry.Count, "unfinished to-do", "unfinished to-dos")} from earlier days");
 
     // "Outlook · 王敏", or the application's name alone.
     public static string Source(AgendaSource source)

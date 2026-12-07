@@ -11,14 +11,10 @@ namespace BrimDeck;
 // positions fall on whole device pixels, so the text keeps ClearType and the pixel snapping of the default size.
 public partial class MainWindow
 {
-    // The shape the collapsed row was last built for; a new shape rebuilds it. Both hooks run on every shape and alert change
-    // and on every open and close, so they only rebuild when something they depend on has changed.
+    // The shape the collapsed row was last built for; a new shape rebuilds it. The hook runs on every shape change and on every
+    // open and close, so it only rebuilds when something it depends on has changed.
     private CollapsedShape? _compactRendered;
     private bool _compactRendering;
-    private (CollapsedShape Shape, object Alert)? _alertRendered;
-    // The notice on show and when it appeared (Environment.TickCount64).
-    private (object Alert, long Since)? _alertSince;
-    private static readonly object AlertRegionTag = new();
 
     // The row's width. The notch's shoulders and bottom corners keep their sizes at every height while its inset shrinks with
     // the height, so the row also keeps clear of both curves: at least the shoulder plus the corner radius from each end,
@@ -58,7 +54,7 @@ public partial class MainWindow
             if (_frame.Across) MusicIndicator.Width = thickness; else MusicIndicator.Height = thickness;
             MusicIndicator.CornerRadius = new CornerRadius(thickness / 2);
         }
-        // RenderCompact runs these hooks again; by then the shape matches, so this does not repeat.
+        // RenderCompact runs this hook again; by then the shape matches, so this does not repeat.
         if (!Equals(shape, _compactRendered) && !_compactRendering)
         {
             _compactRendered = shape; _compactRendering = true;
@@ -66,103 +62,6 @@ public partial class MainWindow
         }
     }
 
-    // The quota notice replaces the collapsed row: its ring, name, "used" text and reset time side by side, centred. A notice
-    // longer than the row scrolls through it once while it is shown (CompactAlertLayout.Scroll).
-    partial void LayoutCompactAlert(CollapsedShape shape, bool alertVisible)
-    {
-        if (!alertVisible || _alert is not { } alert)
-        {
-            // A cleared notice leaves none of this file's regions behind.
-            if (CompactAlert.Children.Count > 0 && CompactAlert.Children[0] is FrameworkElement { Tag: var own } && ReferenceEquals(own, AlertRegionTag)) CompactAlert.Children.Clear();
-            _alertRendered = null; _alertSince = null; return;
-        }
-        // The scroll follows the time since the notice appeared, so a rebuild (a new shape or theme) carries on where it was.
-        if (_alertSince is not { } since || !ReferenceEquals(since.Alert, alert)) _alertSince = (alert, Environment.TickCount64);
-        // An unchanged notice that this file built is kept, so opening and closing the panel do not rebuild it.
-        if (_alertRendered is { } done && Equals(done.Shape, shape) && ReferenceEquals(done.Alert, alert)
-            && CompactAlert.Children.Count > 0 && CompactAlert.Children[0] is FrameworkElement { Tag: var tag } && ReferenceEquals(tag, AlertRegionTag)) return;
-        CompactAlert.Children.Clear();
-        _alertRendered = (shape, alert); _compactRendered = shape;
-        double scale = CompactMusicLayout.SafeScale(shape.Scale);
-        double width = CompactContentWidth(shape);
-        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        double font = Math.Max(1, CompactMusicLayout.Half(11.5 * scale)), line = Math.Max(1, CompactMusicLayout.Whole(16 * scale));
-        var name = UI.Fixed(alert.Name, font, line, Look.Primary, FontWeights.SemiBold); name.ToolTip = alert.Name;
-        // The name keeps its 76 DIP cap with an ellipsis; below that, its region cuts it.
-        name.MaxWidth = CompactMusicLayout.Whole(76 * scale);
-        // With what is left chosen (DeckSettings.QuotaRingRemaining), the notice and its ring say what is left, as the rings and bars do.
-        bool left = Settings.QuotaRingRemaining;
-        double share = left ? 100 - Math.Clamp(alert.Used, 0, 100) : alert.Used;
-        var used = UI.Fixed(left ? Loc.T($"{alert.Label}剩余 {share:0}%", $"{alert.Label}{share:0}% left") : Loc.T($"{alert.Label}已用 {alert.Used:0}%", $"{alert.Label}{alert.Used:0}% used"), font, line, Look.Secondary);
-        string shortReset = UI.ShortReset(alert.ResetAt);
-        var reset = shortReset.Length > 0 ? UI.Fixed(Loc.T(shortReset + "重置", shortReset.StartsWith("in ", StringComparison.Ordinal) ? "resets " + shortReset : shortReset), font, line, Look.Tertiary) : null;
-        double Natural(FrameworkElement element)
-        {
-            element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            return Math.Ceiling(element.DesiredSize.Width * dpi - .001) / dpi;
-        }
-        double nameWidth = Natural(name), usedWidth = Natural(used), resetWidth = reset is null ? 0 : Natural(reset);
-        var layout = CompactAlertLayout.Calculate(double.MaxValue, scale, nameWidth, usedWidth, resetWidth);
-        if (ColumnFor(shape.Style))
-        {
-            // A notch on a side edge: the ring, then each text on its own line, cut with an ellipsis to the column.
-            double column = SnapDown(ColumnWidth(shape), dpi);
-            var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Width = column, Tag = AlertRegionTag };
-            var mark = UI.Ring(share, Look.QuotaTheme(alert.Entry), layout.RingSize, layout.RingThickness, look: Look);
-            mark.HorizontalAlignment = HorizontalAlignment.Center; mark.Margin = new Thickness(0, 0, 0, layout.Gap / 2);
-            stack.Children.Add(mark);
-            name.MaxWidth = column;
-            foreach (var text in new[] { name, used, reset })
-            {
-                if (text is null) continue;
-                text.ClearValue(WidthProperty); text.MaxWidth = column; text.TextTrimming = TextTrimming.CharacterEllipsis; text.TextAlignment = TextAlignment.Center;
-                text.HorizontalAlignment = HorizontalAlignment.Center;
-                stack.Children.Add(text);
-            }
-            CompactAlert.Children.Add(stack);
-            return;
-        }
-        double row = Math.Max(layout.RingSize, layout.LineHeight);
-        var ring = UI.Ring(share, Look.QuotaTheme(alert.Entry), layout.RingSize, layout.RingThickness, look: Look);
-        var parts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        // The ring is centred on the row's midline and the texts stand on the row's baseline (CompactLine), the digits' middle level
-        // with the ring's; centred by their line boxes they stood below it.
-        double baseline = CompactLine.Baseline(row, font, dpi);
-        double BaselineTop(TextBlock text) => baseline - (double.IsFinite(text.BaselineOffset) ? text.BaselineOffset : text.FontFamily.Baseline * text.FontSize);
-        if (layout.RingWidth > 0) parts.Children.Add(CompactRegion(ring, layout.RingWidth, layout.RingSize, layout.RingSize, row, RegionAnchor.Left, dpi));
-        if (layout.NameWidth > 0) parts.Children.Add(CompactRegion(name, layout.NameWidth, Math.Min(nameWidth, name.MaxWidth), line, row, RegionAnchor.Left, dpi, top: BaselineTop(name)));
-        if (layout.TextWidth > 0) parts.Children.Add(CompactRegion(used, layout.TextWidth, usedWidth, line, row, RegionAnchor.Left, dpi, top: BaselineTop(used)));
-        if (reset is not null && layout.ResetWidth > 0) parts.Children.Add(CompactRegion(reset, layout.ResetWidth, resetWidth, line, row, RegionAnchor.Left, dpi, layout.Gap, BaselineTop(reset)));
-        parts.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double span = SnapDown(width, dpi), full = parts.DesiredSize.Width;
-        // The allowance keeps rounding noise from starting a one-pixel scroll.
-        double overflow = Math.Max(0, Math.Ceiling((full - span) * dpi - .01) / dpi);
-        if (overflow <= 0) { CompactAlert.Children.Add(parts); parts.Tag = AlertRegionTag; return; }
-        // The row is laid out in a Canvas, which leaves it its full width; inside a clipping panel the layout clip would move
-        // with the translation and cut off the end that scrolls in.
-        var shift = new TranslateTransform();
-        parts.RenderTransform = shift;
-        var view = new Canvas { Width = span, Height = row, ClipToBounds = true, VerticalAlignment = VerticalAlignment.Center, Tag = AlertRegionTag };
-        Canvas.SetTop(parts, Snap((row - parts.DesiredSize.Height) / 2, dpi));
-        view.Children.Add(parts);
-        CompactAlert.Children.Add(view);
-        double shown = AlertShown.TotalSeconds;
-        var (start, end) = CompactAlertLayout.Scroll(overflow, shown);
-        static KeyTime At(double seconds) => KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds));
-        var glide = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(shown), FillBehavior = FillBehavior.HoldEnd };
-        glide.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(0)));
-        glide.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(start)));
-        // Without animations the notice steps to its end once, when the glide would have finished.
-        if (Animates) glide.KeyFrames.Add(new SplineDoubleKeyFrame(-overflow, At(end), new KeySpline(.4, 0, .6, 1)));
-        else glide.KeyFrames.Add(new DiscreteDoubleKeyFrame(-overflow, At(end)));
-        var clock = glide.CreateClock();
-        shift.ApplyAnimationClock(TranslateTransform.XProperty, clock);
-        double elapsed = Math.Clamp((Environment.TickCount64 - _alertSince!.Value.Since) / 1000d, 0, shown);
-        if (elapsed > 0) clock.Controller!.Seek(TimeSpan.FromSeconds(elapsed), TimeSeekOrigin.BeginTime);
-    }
-
-    // How long a quota notice shows (NoticeCenter.SubmitQuota gives it this duration); a longer notice scrolls once in it.
-    internal static readonly TimeSpan AlertShown = TimeSpan.FromSeconds(5);
     private enum RegionAnchor { Left, Center, Right }
     // Rounded down to whole device pixels, so regions never add up to more than the row.
     private static double SnapDown(double value, double dpi) => DevicePixels.Down(value, dpi);

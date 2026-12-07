@@ -69,12 +69,12 @@ public sealed record IgnoredMediaApp(string AppId = "", string Name = "", string
 // VolcengineArk and BytePlusArk read Coding Plan, Agent Plan (personal, team and enterprise seats) and account balance with an AccessKey ID and Secret Access Key entered by hand, or with an OAuth device sign-in from settings (VolcengineArkUsage).
 // Statistics sources are saved as numbers. 8 and 9 were a short-lived split of Claude and are retired:
 // SettingsMigrations maps them back to Claude, and later members keep their saved numbers.
-public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42 }
+public enum ProviderId { Claude, Codex, Antigravity, Cursor, GlmChina, NewApi, Sub2Api, Custom, ZCode = 10, GlmGlobal = 11, Dsh = 12, DeepSeek = 13, GrokBot = 14, Kimi = 15, KimiApi = 16, OpenCode = 17, OpenCodeGo = 18, OpenRouter = 19, Pi = 20, CodeAgent = 21, CommandCode = 22, CommandCodeApi = 23, WorkBuddy = 24, WorkBuddyAi = 25, MiMo = 26, MiMoApi = 27, MiMoTokenPlan = 28, MiMoLinked = 29, KimiPlatform = 30, Qoder = 31, QoderCn = 32, Qianwen = 33, QwenCloud = 34, QwenWorkCn = 35, QwenWork = 36, Trae = 37, TraeCn = 38, Doubao = 39, Dola = 40, VolcengineArk = 41, BytePlusArk = 42, Hermes = 43 }
 public enum SettingsTheme { System, Light, Dark }
 // Pages are saved as numbers, so new members go at the end; their order in the page switch is DeckSettings.PageOrder.
-public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda }
+public enum DeckPage { Usage, Music, Monitor, Clipboard, Devices, Notices, Agenda, Weather }
 // Hover: the page of the collapsed part under the pointer (MainWindow.Hover.cs); over a part that names none, the last page.
-public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda }
+public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, Hover, Notices, Agenda, Weather }
 // What the mouse wheel does over the expanded panel. Saved as numbers, so new members go at the end.
 public enum MouseWheelAction { None, Pages, Volume }
 // What a double click on an end of the collapsed notch or capsule does: turn its auto width on or off, or start moving it
@@ -92,19 +92,120 @@ public enum EqualizerMode { Flow = 0, Spectrum = 1 }
 // a ring of its own. Single: one 12 DIP ring per application with its highest share, as before there were nested rings. Saved
 // as numbers, so new members go at the end; a file without it, or with a number not listed, is Single.
 public enum QuotaRingStyle { Nested = 0, Single = 1 }
+
+// Weather configuration lives with every other setting in settings.json. City is a saved value, so it belongs here rather
+// than in the UI project: the settings store serializes it as part of DeckSettings.
+// Name is the one and only place name: the full hierarchy as returned by the source ("洪山区 · 武汉市 · 湖北省 · 中国").
+// Nothing else stores province/city/country separately — every view slices the levels it needs out of this single string.
+public sealed record City(string Name, double Latitude, double Longitude, string LocationId = "")
+{
+    public string StorageKey() => FormattableString.Invariant($"city/{Uri.EscapeDataString(Name)}/{Latitude:R}/{Longitude:R}/{Uri.EscapeDataString(LocationId)}");
+
+    public string? TimeZoneId { get; init; }
+    // 层级分隔符与接口返回顺序一致：区县 · 城市 · 省级 · 国家。
+    public const string Separator = " · ";
+    public static string[] SplitLevels(string full)
+        => full.Split(Separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    // 把接口返回的各层级原样拼成完整名称，跳过空段；层级内容不做加工。
+    public static string Compose(params string?[] levels)
+        => string.Join(Separator, levels.Where(level => !string.IsNullOrWhiteSpace(level)));
+
+    [JsonIgnore] public string Brief => BriefOf(Name);
+    public static string BriefOf(string full)
+    {
+        var levels = SplitLevels(full);
+        return levels.Length <= 2 ? full : string.Join(Separator, levels[..2]);
+    }
+    public static string FirstOf(string full)
+    {
+        var levels = SplitLevels(full);
+        return levels.Length == 0 ? "" : levels[0];
+    }
+    // IP 定位只有城市精度：丢掉反查结果里的区县段，不冒充精确到区（洪山区·武汉市·湖北省·中国 → 武汉市·湖北省·中国）。
+    public static string WithoutDistrict(string full)
+    {
+        var levels = SplitLevels(full);
+        return string.Join(Separator, levels.Length >= 4 ? levels[1..] : levels);
+    }
+    // 城市级名称与省级名称：给只认城市级的天气接口用（区县用 LocationId 精确定位，国家不作为省份）。
+    [JsonIgnore] public (string City, string Province) GeoParts => GeoPartsOf(Name);
+    public string? CountryCode { get; init; }
+    public static (string City, string Province) GeoPartsOf(string full)
+    {
+        var levels = SplitLevels(full);
+        if (levels.Length >= 2) levels = levels[..^1];
+        string province = levels.Length >= 2 ? levels[^1] : "";
+        string city = levels.Length >= 3 ? levels[^2] : levels.Length > 0 ? levels[0] : "";
+        return (city, province);
+    }
+}
+
+// Weather domains requested by the aggregator.
+public enum WeatherDomain { Current, Hourly, Daily, Minutely, Warning, Indices, Air, History }
+
+// Which of the right column's three views the weather page shows; the last one chosen is kept.
+public enum WeatherPane { Hours, Days, Details }
+// The temperature unit of the weather page and the collapsed part. Fahrenheit also shows pressure in inHg and distances in miles.
+public enum TemperatureUnit { Celsius, Fahrenheit }
+// How wind speed is written: the Beaufort scale ("东北 3 级"), or a speed.
+public enum WindUnit { Scale, Kmh, Ms, Mph }
+
+// The weather settings (the settings page "天气"): the source, the units, the collapsed part and the two alerts.
+// Source: "auto" (by the place: Xiaomi Weather in China, else Open-Meteo), or "hefeng". Open-Meteo is no longer offered on its
+// own; a file that chose it is read as "auto".
+public sealed class WeatherSettings
+{
+    public const string AutoSource = "auto";
+    public string Source { get; set; } = AutoSource;
+    // Whether the current location is offered in the city menu and shown when no saved city is chosen.
+    public bool UseLocation { get; set; } = true;
+    // The first-use hint (location estimated from the network address) was answered; it does not show again.
+    public bool LocationChosen { get; set; }
+    public TemperatureUnit Temperature { get; set; }
+    public WindUnit Wind { get; set; }
+    public WeatherPane Pane { get; set; }
+    public bool Warnings { get; set; } = true;
+    public bool RainAlerts { get; set; } = true;
+    // The collapsed part: the icon and the temperature always; the place (its last level) and the condition when switched on;
+    // the temperature as measured or as it feels.
+    public bool CompactCity { get; set; }
+    public bool CompactCondition { get; set; }
+    public bool CompactFeelsLike { get; set; }
+    // 「Key 是否已配置」只有一个来源：密钥存储本身，不另存布尔值，避免两者失同步。
+    [JsonIgnore]
+    public bool HeFengKeyConfigured => WeatherSecrets.HasKey;
+    public string HeFengHost { get; set; } = "";
+    [JsonIgnore]
+    public bool HeFengReady => HeFengKeyConfigured && HeFengHost.Trim().Length > 0;
+    // The source asked for: the chosen one, or "auto", which the weather data turns per place into Xiaomi Weather (a place in
+    // China) or Open-Meteo (WeatherRoute). The place does not change the answer: the snapshots of a place are kept under it.
+    public string SourceFor(City? city) => Source is "hefeng" ? Source : AutoSource;
+
+    public WeatherSettings Copy() => (WeatherSettings)MemberwiseClone();
+    public void Normalize()
+    {
+        Source = Source is "hefeng" ? Source : AutoSource;
+        if (!Enum.IsDefined(Temperature)) Temperature = TemperatureUnit.Celsius;
+        if (!Enum.IsDefined(Wind)) Wind = WindUnit.Scale;
+        if (!Enum.IsDefined(Pane)) Pane = WeatherPane.Hours;
+        HeFengHost = (HeFengHost ?? "").Trim();
+    }
+}
+
 // The parts of the collapsed notch and capsule that are put in order, left to right. The cover stays at the left; Music places
 // only the title or lyric. Saved as numbers, so new members go at the end. Agents is no longer a part of its own: the coding
 // agents show within Notices (the notices, MainWindow.CompactAttention.cs); a saved order that names it drops it. Agenda: the
 // planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs).
-public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda }
+public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda, Weather }
 public static class CompactParts
 {
-    // The order of new settings and of restoring the defaults: the equalizer and the clock come last, the clock at the very end.
-    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Equalizer, CompactPart.Clock];
+    // The order of new settings and of restoring the defaults: the weather after the planner, then the equalizer and the clock,
+    // the clock at the very end.
+    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
     // The order in which parts missing from a saved file are added after its own. A file saved before the equalizer and the clock
     // were put in order adds them after its parts, the clock last, where they stood; the devices' batteries (1.3.0) and then the
     // notices' count join last, and after them the planner's part.
-    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda];
+    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather];
     // Each known part once, in the saved order; a part missing from the file takes its place after the others.
     public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part != CompactPart.Agents).Concat(Missing).Distinct()];
 }
@@ -554,8 +655,8 @@ public sealed class DeckSettings
     // The rings' arcs show what is left of each quota instead of what is used. Off by default; a file without it reads as off.
     public bool QuotaRingRemaining { get; set; }
     public bool CapsuleMusic { get; set; } = true;
-    // The notch and the capsule each switch the equalizer on. It shows while a song plays (or is paused), or, with EqualizerAlways,
-    // at all times: then it reads the whole system's sound while no song plays.
+    // The notch and the capsule each switch the equalizer on. It shows while a song is playing, or, with EqualizerAlways,
+    // at all times: then it reads the whole system's sound while nothing plays.
     public bool NotchEqualizer { get; set; } = true;
     public bool CapsuleEqualizer { get; set; } = true;
     public bool EqualizerAlways { get; set; }
@@ -565,12 +666,13 @@ public sealed class DeckSettings
     // color, Cover the playing song's, Custom EqualizerCustomColor. Gradient is not offered and reads as White.
     public ClockColor EqualizerColor { get; set; } = ClockColor.Cover;
     public string EqualizerCustomColor { get; set; } = ClockColors.DefaultCustom;
-    // The notch and the capsule each switch the clock on; its style, color, hour format and seconds are shared.
-    public bool NotchClock { get; set; }
-    public bool CapsuleClock { get; set; }
-    // The file transfer's count on the notch and the capsule; shown only while the file transfer holds files.
-    public bool NotchTransfer { get; set; } = true;
-    public bool CapsuleTransfer { get; set; } = true;
+    // The notch and the capsule each switch the clock on; its style, color, hour format and seconds are shared. Both show it by
+    // default. A file without the switch predates the clock, which then starts as a new part does.
+    public bool NotchClock { get; set; } = true;
+    public bool CapsuleClock { get; set; } = true;
+    // The file transfer's count on the notch and the capsule; shown only while the file transfer holds files. Off by default.
+    public bool NotchTransfer { get; set; }
+    public bool CapsuleTransfer { get; set; }
     public ClockStyle ClockStyle { get; set; }
     public ClockColor ClockColor { get; set; }
     public string ClockCustomColor { get; set; } = ClockColors.DefaultCustom;
@@ -608,6 +710,15 @@ public sealed class DeckSettings
     // page's left edge or be centred.
     public MusicLyricsLayout MusicLyricsLayout { get; set; } = MusicLyricsLayout.Columns;
     public MusicLyricsAlign MusicLyricsAlign { get; set; } = MusicLyricsAlign.Left;
+    // Order of title and artist in merged captions (Settings › Music › General).
+    public MusicCaptionOrder MusicCaptionOrder { get => _musicCaptionOrder; set => _musicCaptionOrder = Enum.IsDefined(value) ? value : MusicCaptionOrder.TitleArtist; }
+    private MusicCaptionOrder _musicCaptionOrder = MusicCaptionOrder.TitleArtist;
+    // Collapsed notch/capsule backdrop while music plays (Settings › Music › When collapsed). Default none keeps the plain surface.
+    public MusicBackdrop MusicCompactBackdrop { get => _musicCompactBackdrop; set => _musicCompactBackdrop = Enum.IsDefined(value) ? value : MusicBackdrop.None; }
+    private MusicBackdrop _musicCompactBackdrop = MusicBackdrop.None;
+    // Expanded music page backdrop: plain surface, soft cover tint, or blurred cover (Settings › Music › When expanded). Default none.
+    public MusicBackdrop MusicBackdrop { get => _musicBackdrop; set => _musicBackdrop = Enum.IsDefined(value) ? value : MusicBackdrop.None; }
+    private MusicBackdrop _musicBackdrop = MusicBackdrop.None;
     // What dragging with the left button over the expanded music page does in each direction, and a two-finger touchpad swipe
     // to either side (MusicGestures). A number not listed does nothing.
     public MusicGestureAction MusicDragLeft { get => _musicDragLeft; set => _musicDragLeft = Gesture(value); }
@@ -777,7 +888,6 @@ public sealed class DeckSettings
     public string? MonitorGpuName { get; set; }
     // Where the graphics adapters' usage comes from, on the page and the collapsed row alike (GpuUsageSource).
     public GpuUsageSource MonitorGpuUsage { get; set; }
-    public MonitorProcessView MonitorProcessView { get; set; }
     // The expanded page shows the temperatures the system reports (Temperatures); off, none are read for it. Off by default: asking
     // a driver for a temperature froze one laptop (SensorStops), so a new user turns them on knowingly.
     public bool MonitorTemperatures { get; set; }
@@ -786,6 +896,21 @@ public sealed class DeckSettings
     // The expanded page shows the whole machine's power draw with its curve, and the machine's own battery when it has one (PowerResolver,
     // BatteryModel); off, neither is read for it. The collapsed row's Power and Charge readings are chosen in its table.
     public bool MonitorPower { get; set; } = true;
+    // The maximum number of saved cities. Kept as one constant so the settings page and Normalize enforce the same limit.
+    public const int MaxWeatherCities = 10;
+    // The weather page: the forecast for the chosen city or the current location (WeatherData). While it does not show, WeatherLive
+    // keeps the collapsed part's reading and the alerts up to date.
+    public bool WeatherPage { get; set; } = true;
+    public double WeatherWidth { get; set; } = 760;
+    public double WeatherHeight { get; set; } = 350;
+    // The weather page's default size the saved one was taken under: 2 is 760 x 350. A file without it was written by a build whose
+    // default was 660 x 360 or 760 x 330 (SettingsMigrations.WeatherDefaultSize).
+    public int WeatherLayout { get; set; } = 2;
+    // Cities, the selected city and the per-domain source schedule are ordinary settings, saved in settings.json like every
+    // other settings page. WeatherData keeps only downloaded snapshots under weather/snapshot/.
+    public List<City> WeatherCities { get; set; } = [];
+    public int WeatherSelected { get; set; } = -1;
+    public WeatherSettings Weather { get; set; } = new();
     // The devices page: the battery of the connected wireless devices (Devices); it reads them only while it shows.
     public bool DevicesPage { get; set; } = true;
     public double DevicesWidth { get; set; } = 460;
@@ -798,9 +923,9 @@ public sealed class DeckSettings
     public AgendaView AgendaView { get; set; }
     public bool AgendaBlocks { get; set; }
     // The notch and the capsule each show the planner's part (CompactPart.Agenda): today's event, to-dos and note, as chosen
-    // below; shown only while there is any. On by default.
-    public bool NotchAgenda { get; set; } = true;
-    public bool CapsuleAgenda { get; set; } = true;
+    // below; shown only while there is any. Off by default.
+    public bool NotchAgenda { get; set; }
+    public bool CapsuleAgenda { get; set; }
     // What the planner's part shows. The three switches choose the kinds it may show; AgendaStripMode, whether one of them at a
     // time (Auto, AgendaStrip.Shown) or all that have something. The event shows its time with or without its title, the to-dos
     // their number or the first one's words.
@@ -837,13 +962,19 @@ public sealed class DeckSettings
     // Remembers recent battery readings on this PC (DeviceBatteryPace / device-battery-pace.json) to estimate time left and
     // time to full on the devices page. Off by default; collects and keeps no readings while off.
     public bool DeviceBatteryEstimates { get; set; }
+    // Plain notices of the devices (DeviceArrivals): one connects; one charging reaches DeviceArrivals.ChargedPercent or one on its
+    // battery falls to LowPercent. They show across the whole island.
+    public bool DeviceConnectNotice { get; set; } = true;
+    public bool DeviceBatteryNotice { get; set; } = true;
     // The notch and the capsule each show the devices' batteries (CompactPart.Devices).
+    public bool NotchWeather { get; set; } = true;
+    public bool CapsuleWeather { get; set; } = true;
     public bool NotchDevices { get; set; }
     public bool CapsuleDevices { get; set; }
     // The notch and the capsule each show the notices (CompactPart.Notices): the unread notices and, with NoticeStripAgents,
-    // the coding agents' sessions; shown only while there is any. On by default.
-    public bool NotchNotices { get; set; } = true;
-    public bool CapsuleNotices { get; set; } = true;
+    // the coding agents' sessions; shown only while there is any. Off by default.
+    public bool NotchNotices { get; set; }
+    public bool CapsuleNotices { get; set; }
     // The coding agents found on this PC the last time the settings looked (AgentHarnesses ids), listed again without looking.
     public List<string> AgentHarnessesFound { get; set; } = [];
     // The coding agents (AgentHarnesses ids) whose approvals, and whose questions, are answered on the island although the tool
@@ -918,7 +1049,7 @@ public sealed class DeckSettings
     public double? SettingsWindowWidth { get; set; }
     public double? SettingsWindowHeight { get; set; }
     public bool SettingsWindowMaximized { get; set; }
-    // Shows the compact notice when a quota rises into the warning or critical level.
+    // A quota that rises into the warning or critical level sends a level-1 notice (QuotaNotices).
     public bool QuotaAlerts { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
@@ -952,6 +1083,10 @@ public sealed class DeckSettings
     // The sessions' icons and the applications' icons stack in one group, the one that most needs the user in front, with one
     // word or number after it; off, two groups side by side, each with its own words.
     public bool NoticeAgentsMerged { get; set; }
+    // With the panel opening on hover, a notice on the notch or the capsule does not open it while the pointer rests on it, so that
+    // the notice's buttons can be clicked (NoticeActions.OnIsland); once the notice is gone the island opens on hover again. Off
+    // by default; the indicator and a notice in one part's place have no buttons and keep opening.
+    public bool NoticeHoverStays { get; set; }
     // Recognises a verification code in a notice and offers a button that copies it, on the island and on the notices page (see
     // NoticeCodes). On by default: the words are read on this machine only, and only a click writes the clipboard.
     public bool NoticeCodeCopy { get; set; } = true;
@@ -970,6 +1105,9 @@ public sealed class DeckSettings
     public bool NoticesPage { get; set; } = true;
     public double NoticesWidth { get; set; } = 460;
     public double NoticesHeight { get; set; } = 280;
+    // The notices page's list column, its share of the page's width in percent: set by dragging the line at its left edge, back
+    // to the default with a double-click on it.
+    public double NoticeListShare { get; set; } = NoticeColumns.DefaultShare;
     public List<NoticeAppRule> NoticeApps { get; set; } = [];
     // The applications listed for a new user (DefaultNoticeApps) have been added: they are added once, so one the user removes
     // stays removed. False in a file saved before the list existed, whose rules then gain them.
@@ -1003,6 +1141,7 @@ public sealed class DeckSettings
     public bool ShowsClock(CompactStyle style) => style switch { CompactStyle.Notch => NotchClock, CompactStyle.Capsule => CapsuleClock, _ => false };
     // The indicator is too thin for readings, as for the clock.
     public bool ShowsMonitor(CompactStyle style) => style switch { CompactStyle.Notch => NotchMonitor, CompactStyle.Capsule => CapsuleMonitor, _ => false };
+    public bool ShowsWeather(CompactStyle style) => style switch { CompactStyle.Notch => NotchWeather, CompactStyle.Capsule => CapsuleWeather, _ => false };
     public bool ShowsDevices(CompactStyle style) => style switch { CompactStyle.Notch => NotchDevices, CompactStyle.Capsule => CapsuleDevices, _ => false };
     // The coding agents show within the notices' part (NoticeStripAgents). The notices' count needs the notices page, which a
     // click on it opens.
@@ -1114,6 +1253,8 @@ public sealed class DeckSettings
         copy.NoticeStyles = (NoticeStyles ?? new()).Copy();
         copy.IgnoredMediaApps = [.. IgnoredMediaApps ?? []];
         copy.DeviceChoices = [.. (DeviceChoices ?? []).Select(device => device.Copy())];
+        copy.WeatherCities = [.. (WeatherCities ?? []).Select(city => city with { })];
+        copy.Weather = (Weather ?? new()).Copy();
         copy.Profiles = [.. (Profiles ?? []).Select(profile => profile.Copy())];
         copy.ProfileRules = [.. (ProfileRules ?? []).Select(rule => rule.Copy())];
         return copy;
@@ -1171,7 +1312,7 @@ public sealed class DeckSettings
         AgendaRemindTimed = AgendaReminders.Normalize(AgendaRemindTimed, false);
         AgendaRemindAllDay = AgendaReminders.Normalize(AgendaRemindAllDay, true);
         if (!AgendaReminders.SnoozeChoices.Contains(AgendaSnoozeMinutes)) AgendaSnoozeMinutes = AgendaReminders.DefaultSnooze;
-        if (!Enum.IsDefined(AgendaLeftTodos)) AgendaLeftTodos = AgendaLeftTodos.Ask;
+        if (!Enum.IsDefined(AgendaLeftTodos)) AgendaLeftTodos = AgendaLeftTodos.Stay;
         if (!Enum.IsDefined(AgendaDoneTodos)) AgendaDoneTodos = AgendaDoneTodos.Stay;
         DeviceChoices = [.. (DeviceChoices ?? []).OfType<DeviceChoice>().Where(device => !string.IsNullOrWhiteSpace(device.Key)).DistinctBy(device => device.Key).Take(256)];
         foreach (var device in DeviceChoices)
@@ -1190,6 +1331,8 @@ public sealed class DeckSettings
         MonitorHeight = double.IsFinite(MonitorHeight) ? Math.Clamp(MonitorHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : MonitorSizes.Default.Height;
         ClipboardWidth = double.IsFinite(ClipboardWidth) ? Math.Clamp(ClipboardWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : ShelfSizes.Default.Width;
         ClipboardHeight = double.IsFinite(ClipboardHeight) ? Math.Clamp(ClipboardHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : ShelfSizes.Default.Height;
+        WeatherWidth = double.IsFinite(WeatherWidth) ? Math.Clamp(WeatherWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 760;
+        WeatherHeight = double.IsFinite(WeatherHeight) ? Math.Clamp(WeatherHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 350;
         if (!Enum.IsDefined(TransferDragOut)) TransferDragOut = TransferDragOut.Copy;
         if (!Enum.IsDefined(ShelfShown)) ShelfShown = ShelfShown.Both;
         if (!Enum.IsDefined(ShelfArrangement)) ShelfArrangement = ShelfArrangement.Split;
@@ -1212,7 +1355,6 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(MonitorGpuUsage)) MonitorGpuUsage = GpuUsageSource.Driver;
         MonitorGpu = string.IsNullOrWhiteSpace(MonitorGpu) ? null : MonitorGpu.Trim();
         MonitorGpuName = MonitorGpu is null || string.IsNullOrWhiteSpace(MonitorGpuName) ? null : MonitorGpuName.Trim();
-        if (!Enum.IsDefined(MonitorProcessView)) MonitorProcessView = MonitorProcessView.Auto;
         if (!Enum.IsDefined(CompactSmoothing)) CompactSmoothing = CompactSmoothing.Ten;
         if (!Enum.IsDefined(CoreDisplay)) CoreDisplay = CoreDisplay.Auto;
         CoreMatrixColumns = CoreMatrix.NormalizeColumns(CoreMatrixColumns);
@@ -1233,6 +1375,9 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(MusicText)) MusicText = CompactMusicText.None;
         if (!Enum.IsDefined(MusicLyricsLayout)) MusicLyricsLayout = MusicLyricsLayout.Columns;
         if (!Enum.IsDefined(MusicLyricsAlign)) MusicLyricsAlign = MusicLyricsAlign.Left;
+        if (!Enum.IsDefined(MusicCaptionOrder)) MusicCaptionOrder = MusicCaptionOrder.TitleArtist;
+        if (!Enum.IsDefined(MusicCompactBackdrop)) MusicCompactBackdrop = MusicBackdrop.None;
+        if (!Enum.IsDefined(MusicBackdrop)) MusicBackdrop = MusicBackdrop.None;
         if (!Enum.IsDefined(ClockStyle)) ClockStyle = ClockStyle.Minimal;
         if (!Enum.IsDefined(ClockColor)) ClockColor = ClockColor.White;
         if (!Enum.IsDefined(ClockDatePosition)) ClockDatePosition = ClockDatePosition.Right;
@@ -1310,6 +1455,23 @@ public sealed class DeckSettings
         DisplayMonitors = (DisplayMonitors ?? []).OfType<ChosenDisplay>().Where(d => !string.IsNullOrWhiteSpace(d.Id))
             .Select(d => d with { Id = d.Id.Trim(), Name = (d.Name ?? "").Trim() }).DistinctBy(d => d.Id).ToList();
         if (Display == DisplayPlacement.Chosen && DisplayMonitors.Count == 0) Display = DisplayPlacement.Primary;
+        // 过滤空白城市时保留原索引：选中项若被删掉就回退到自动定位（-1），不能被后面一座城顶替。
+        int selectedBefore = WeatherSelected;
+        var kept = new List<(int Original, City City)>();
+        var cities = WeatherCities ?? [];
+        for (int i = 0; i < cities.Count; i++)
+        {
+            var city = cities[i];
+            if (city is null || string.IsNullOrWhiteSpace(city.Name)) continue;
+            kept.Add((i, city with { Name = city.Name.Trim(), LocationId = (city.LocationId ?? "").Trim() }));
+        }
+        WeatherCities = kept.Take(MaxWeatherCities).Select(entry => entry.City).ToList();
+        int selectedAt = selectedBefore >= 0 ? kept.FindIndex(entry => entry.Original == selectedBefore) : -1;
+        // 被过滤或超限截断的选中项回退到自动定位，绝不滑到相邻城市。
+        WeatherSelected = selectedAt >= 0 && selectedAt < WeatherCities.Count ? selectedAt : -1;
+        Weather ??= new(); Weather.Normalize();
+        // Without the current location the page shows a saved city: the first one when none is chosen.
+        if (!Weather.UseLocation && WeatherSelected < 0 && WeatherCities.Count > 0) WeatherSelected = 0;
         NoticeWslDistros = (NoticeWslDistros ?? []).Where(name => name is not null).Select(name => name.Trim()).Where(NoticeIntake.IsDistroName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         NoticeStaySeconds = Math.Clamp(NoticeStaySeconds, MinNoticeStay, MaxNoticeStay);
         NoticeStyles ??= new();
@@ -1318,6 +1480,7 @@ public sealed class DeckSettings
         NoticeHistoryHours = Math.Clamp(NoticeHistoryHours, 1, 24 * 30);
         NoticesWidth = double.IsFinite(NoticesWidth) ? Math.Clamp(NoticesWidth, 440, 1200) : 460;
         NoticesHeight = double.IsFinite(NoticesHeight) ? Math.Clamp(NoticesHeight, 140, 400) : 280;
+        NoticeListShare = NoticeColumns.Clamp(NoticeListShare);
         NoticeApps = (NoticeApps ?? []).Where(rule => rule is not null && !string.IsNullOrWhiteSpace(rule.Key)).DistinctBy(rule => rule.Key).Take(500).ToList();
         if (!NoticeAppsListed)
         {
@@ -1331,6 +1494,9 @@ public sealed class DeckSettings
             // The levels are fixed: a level chosen before only says whether the notices show on the island.
             rule.Level = rule.Level == NoticeLevel.Silent ? NoticeLevel.Silent : NoticeLevel.Auto;
             rule.Styles?.Normalize();
+            // Looks put aside are only kept while the general ones are followed.
+            if (rule.Styles is not null) rule.SavedStyles = null;
+            rule.SavedStyles?.Normalize();
         }
         if (!NoticeClockUnlisted)
         {
@@ -1370,14 +1536,15 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
     private JsonObject? _newerFile;
     // Settings this build does not know, from a file saved by the same version (another build of it, such as one with a feature
     // not merged yet). They are written back as they were, so running this build never deletes them. An older version's file
-    // goes through SettingsMigrations instead, and its unknown keys are the ones the migrations retire.
+    // goes through SettingsMigrations instead, and its unknown keys are the ones the migrations retire. They are taken after the
+    // migrations ran: a key a migration removed is not written back, so a migration that runs on every read converts a file once.
     private JsonObject _unknown = [];
     public string DirectoryPath { get; } = directory;
     public string FilePath => Path.Combine(DirectoryPath, "settings.json");
     // Worded when shown, in the language the loaded settings choose.
     private Func<string>? _loadWarning;
     public string? LoadWarning => _loadWarning?.Invoke();
-    // True when the last Load found no settings file, or none it could read, and returned defaults.
+    // True when the last Load found no settings file, or none it could understand, and returned defaults.
     public bool IsFirstStart { get; private set; }
     // Without saved settings the interface follows the Windows display language; saved settings keep their language.
     // Normalized as read settings are: the start relies on what Normalize ensures, such as one current profile (Profiles.Keep).
@@ -1388,13 +1555,26 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
         settings.Normalize();
         return settings;
     }
+    // How long Load waits for a file that another program has open, or that cannot be read for another reason.
+    internal static TimeSpan ReadPatience { get; set; } = TimeSpan.FromSeconds(3);
+    // The file's text, or null when there is no file. A file that is there and cannot be opened says nothing about the settings
+    // in it, so it is never taken for a missing one: after ReadPatience the error is thrown and the file stays as it is.
+    private string? ReadFile()
+    {
+        for (long start = Environment.TickCount64; ;)
+        {
+            try { return File.ReadAllText(FilePath); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && Environment.TickCount64 - start < ReadPatience.TotalMilliseconds) { Thread.Sleep(50); }
+        }
+    }
+    // Throws IOException or UnauthorizedAccessException when the file cannot be opened (ReadFile).
     public DeckSettings Load()
     {
         _snapshots = []; _newerFile = null; _unknown = []; IsFirstStart = false; _loadWarning = null;
+        if (ReadFile() is not { } text) return FirstStart();
         try
         {
-            if (!File.Exists(FilePath)) return FirstStart();
-            var text = File.ReadAllText(FilePath);
             var root = SettingsMigrations.Parse(text);
             var running = ApplicationVersion.Parse(_appVersion);
             var saved = SettingsMigrations.VersionOf(root);
@@ -1416,12 +1596,13 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
             // Keep what an older version saved so that returning to it restores its settings. Files saved before
             // versioning cannot be told apart and are not kept.
             if (saved < running && saved > new Version(0, 0, 0)) _snapshots[saved.ToString(3)] = root.DeepClone();
+            var settings = SettingsMigrations.Read(root, running, out _);
             if (saved == running)
             {
                 var known = JsonSerializer.SerializeToNode(new DeckSettings())!.AsObject();
                 _unknown = new JsonObject(root.Where(pair => !known.ContainsKey(pair.Key)).Select(pair => KeyValuePair.Create(pair.Key, pair.Value?.DeepClone())));
             }
-            return SettingsMigrations.Read(root, running, out _);
+            return settings;
         }
         // Any exception, since a faulty migration step can throw anything. Defaults replace the file at the next save,
         // so the file is copied aside first and can still be restored by hand.
@@ -1447,6 +1628,8 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
     public void Save(DeckSettings settings) => Write(Serialize(settings));
 
     // The file's text for these settings. It normalizes them and reads this store's state, so it runs where the settings live;
@@ -1475,7 +1658,7 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
                 .Select(pair => KeyValuePair.Create(pair.Key, pair.Value!.DeepClone())).ToList();
             if (kept.Count > 0) file[SnapshotsKey] = new JsonObject(kept!);
         }
-        return file.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        return file.ToJsonString(Indented);
     }
 
     public void Write(string text)
@@ -1485,4 +1668,12 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
         File.WriteAllText(temporary, text);
         File.Move(temporary, FilePath, true);
     }
+}
+
+// How the notices page shares its width between the notice in front and the list (DeckSettings.NoticeListShare).
+public static class NoticeColumns
+{
+    // The list's share in percent: about 308 of 760 by default, as the page was laid out before it could be dragged.
+    public const double DefaultShare = 40.5, MinShare = 28, MaxShare = 60;
+    public static double Clamp(double share) => double.IsFinite(share) ? Math.Clamp(Math.Round(share, 1), MinShare, MaxShare) : DefaultShare;
 }

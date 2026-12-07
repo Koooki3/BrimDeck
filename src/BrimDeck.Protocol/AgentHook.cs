@@ -13,8 +13,9 @@ public static class AgentHookFormats
     // OpenCode's BrimDeck plugin hands its events over in Claude Code's words and posts back what the hook prints, which is in
     // OpenCode's own: {"reply":"once|always|reject"} for an approval, {"answers":[["label", ...], ...]} for questions.
     public const string OpenCode = "opencode";
-    // CodeBuddy Code (inside WorkBuddy): Claude Code's input and its approval decision, but a hook can neither add an "always
-    // allow" rule nor answer a question (the question's hook runs only after the user answered in the app).
+    // CodeBuddy Code (inside WorkBuddy and WorkBuddy AI): Claude Code's input and its approval decision, but a hook can neither
+    // add an "always allow" rule nor answer a question (the question's hook runs only after the user answered in the app). While
+    // its question shows, WorkBuddy AI sends a Notification (permission_prompt, "needs your permission to use AskUserQuestion").
     public const string CodeBuddy = "codebuddy";
     // Kimi Code: Claude Code's field names, but its hooks decide nothing. An approval and a question show in Kimi Code at once,
     // so the hook only tells BrimDeck, and PermissionResult says when the approval was answered there.
@@ -185,10 +186,15 @@ public static class AgentHook
                     // OpenCode 2.x asks a question as a form, which its plugin can tell of but not answer.
                     "ask_user_question" when format == AgentHookFormats.OpenCode
                         => scope.Told(AgentSessionStates.Question, Text(input, "title") ?? T("需要你选择", "Needs your choice"), Text(input, "message"), null),
+                    // CodeBuddy Code (WorkBuddy AI) tells of its question while it shows, in words that name the tool only; it is
+                    // answered in the app, and the question's PostToolUse closes the notice. An approval comes with
+                    // PermissionRequest, so no other prompt it tells of is shown.
+                    "permission_prompt" when format == AgentHookFormats.CodeBuddy && Text(input, "message")?.EndsWith(" " + QuestionTool, StringComparison.Ordinal) == true
+                        => scope.Told(AgentSessionStates.Question, T("需要你选择", "Needs your choice"), null, null),
                     _ => new()
                 };
             case "permissionrequest" when format != AgentHookFormats.Cursor:
-                if (tool != QuestionTool) return Approval(scope, input, tool ?? "", args);
+                if (tool != QuestionTool) return BypassedAsk(scope, input) ? new() : Approval(scope, input, tool ?? "", args);
                 // The Qoder IDE shows its question only once this hook returned, and how it would read answers is not known: the
                 // island tells of the question, and the IDE asks it at once.
                 if (scope.Ide) return scope.Told(AgentSessionStates.Question, Header(args) ?? T("需要你选择", "Needs your choice"), FirstQuestion(args), null, Stamp(tool, args));
@@ -204,6 +210,13 @@ public static class AgentHook
             default: return new();
         }
     }
+
+    // Claude Code skipping its permission prompts (bypassPermissions) still asks for a removal its safety check flags. The Claude
+    // desktop app shows no prompt for it and refuses it once the hooks returned without a decision; while one waits, the session
+    // stops with nothing in its window (seen in the app 2.1.330, 2026-11-29). Such a request is left to Claude Code at once, as
+    // without the hook. Auto mode refuses such a removal without waiting for the hook (seen the same day).
+    private static bool BypassedAsk(Scope scope, JsonElement input)
+        => scope.Format == AgentHookFormats.Claude && scope.Id == "claude" && Text(input, "permission_mode") == "bypassPermissions";
 
     // What Antigravity reads from a hook that decides nothing: an empty object, and for Stop a decision that lets the loop end.
     // Before a tool runs it reads a decision; with nothing printed it goes on as it would without the hook (seen in its app),
@@ -361,8 +374,10 @@ public static class AgentHook
         };
         // What the tool itself offers beyond allowing once, each a button of its own (Claude Code, CodeAgent, the Qoder app and
         // CLI: a rule for the command, a folder for the session, a mode), given back alone when picked. OpenCode lists the
-        // patterns "always" adds, which its reply adds all at once. Codex, ZCode and the Qoder IDE give none here; what their
-        // own prompt offers beyond once (similar commands, a mode) stays with the terminal button.
+        // patterns "always" adds, which its reply adds all at once. Claude Code's switch to auto mode (AutoMode) and ZCode's rule
+        // for the command (ZCodeRule) come with no suggestion and are added. Codex, the Qoder IDE and Command Code give none, and
+        // their hooks take no such reply (5.26 of the live tests): what their own prompt offers beyond once (similar commands, a
+        // session or a project, a mode) stays with the terminal, as do ZCode's modes.
         var suggestions = format is AgentHookFormats.Claude or AgentHookFormats.OpenCode && input.TryGetProperty("permission_suggestions", out var given)
             && given.ValueKind == JsonValueKind.Array ? given.EnumerateArray().Select(s => s.Clone()).ToList() : [];
         var offered = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -373,13 +388,21 @@ public static class AgentHook
                 actions.Add(new() { Key = AlwaysAllow, Label = patterns.Count > 0 ? Cut(T($"总是允许 {string.Join(" ", patterns)}", $"Always allow {string.Join(" ", patterns)}"), OfferLimit) : T("总是允许", "Always allow") });
         }
         else
-            foreach (var suggestion in suggestions)
+        {
+            void Add(JsonElement suggestion, string scopeWords = "")
             {
-                if (offered.Count == MaxOffers || Offer(suggestion, T) is not { } label || actions.Any(a => a.Label == label)) continue;
+                if (Offer(suggestion, T) is not { } offer) return;
+                string label = offer + scopeWords;
+                if (actions.Any(a => a.Label == label)) return;
                 string key = offered.Count == 0 ? AlwaysAllow : AlwaysAllow + ":" + offered.Count.ToString(CultureInfo.InvariantCulture);
                 offered[key] = suggestion;
                 actions.Add(new() { Key = key, Label = label });
             }
+            foreach (var suggestion in suggestions)
+                if (offered.Count < MaxOffers) Add(suggestion);
+            if (AutoMode(scope, input, suggestions) is { } auto) Add(auto);
+            if (suggestions.Count == 0 && ZCodeRule(scope, input, tool, args) is { } rule) Add(rule, T("（本项目）", " (this project)"));
+        }
         // A tool that holds its own prompt back while the island waits shows it once the hook returned with nothing: this button
         // hands the approval back to it. A tool whose prompt shows beside the hook can be answered there at any time, so it has none.
         bool holds = ApprovalHolds(format, scope.Id, scope.Ide);
@@ -423,11 +446,57 @@ public static class AgentHook
                 => T("总是允许 ", "Always allow ") + Cut(string.Join(", ", rules.EnumerateArray().Select(r => Text(r, "ruleContent") ?? Text(r, "toolName")).OfType<string>()), RuleLimit),
             "addDirectories" when suggestion.TryGetProperty("directories", out var folders) && folders.ValueKind == JsonValueKind.Array && folders.GetArrayLength() > 0
                 => T("允许访问 ", "Allow access to ") + Tail(string.Join(", ", folders.EnumerateArray().Where(f => f.ValueKind == JsonValueKind.String).Select(f => f.GetString())), FolderLimit),
-            "setMode" when Text(suggestion, "mode") is { } mode => T("切换到 ", "Switch to ") + Cut(mode, 20) + T(" 模式", " mode"),
+            "setMode" when Text(suggestion, "mode") is { } mode => T("允许并切换到" + ModeName(mode, T) + "模式", "Allow and switch to " + ModeName(mode, T) + " mode"),
             _ => null
         };
         return what is null ? null : what + scope;
     }
+
+    // Claude Code's prompt also offers "Yes, and switch to auto mode", which comes with no suggestion: the island offers it as the
+    // update its hooks page documents for it (setMode auto, kept for the session only). Only from the modes that ask before
+    // commands (default, acceptEdits; plan mode is left alone), and only for Claude Code itself: the tools built on its hooks
+    // name their modes otherwise.
+    private static JsonElement? AutoMode(Scope scope, JsonElement input, List<JsonElement> suggestions)
+    {
+        if (scope.Format != AgentHookFormats.Claude || scope.Id != "claude" || Text(input, "permission_mode") is not ("default" or "acceptEdits")) return null;
+        if (suggestions.Any(s => Text(s, "type") == "setMode" && Text(s, "mode") == "auto")) return null;
+        return JsonDocument.Parse("""{"type":"setMode","mode":"auto","destination":"session"}""").RootElement.Clone();
+    }
+
+    // ZCode's "Always allow this command" (its own agent, zcode.cjs of 4.0.0): its PermissionRequest input carries no
+    // suggestions, but its hook reply takes decision.updatedPermissions of addRules entries ({type, behavior, rules: [{toolName,
+    // ruleContent}]}, nothing else), which it keeps as the project's permission, as its own prompt does. The rule is the one its
+    // prompt falls back to: the tool, and the first of the input's command, url, file_path, path, pattern, matched whole (a "*"
+    // in it matches anything). Not in guarded mode, where ZCode refuses a rule on a request it lets be answered once only. Its
+    // "Allow and switch to" mode has nothing in the reply, so it stays with ZCode's own prompt.
+    private static JsonElement? ZCodeRule(Scope scope, JsonElement input, string tool, JsonElement args)
+    {
+        if (scope.Format != AgentHookFormats.Claude || scope.Id != "zcode" || tool.Length == 0) return null;
+        if (Text(input, "mode") == "guarded" || Text(input, "permission_mode") == "guarded") return null;
+        if (new[] { "command", "url", "file_path", "path", "pattern" }.Select(name => Text(args, name)).FirstOrDefault(v => v is { } s && s.Trim().Length > 0) is not { } content) return null;
+        using var buffer = new MemoryStream();
+        using (var json = new Utf8JsonWriter(buffer))
+        {
+            json.WriteStartObject();
+            json.WriteString("type", "addRules");
+            json.WriteString("behavior", "allow");
+            json.WriteStartArray("rules");
+            json.WriteStartObject();
+            json.WriteString("toolName", tool);
+            json.WriteString("ruleContent", content);
+            json.WriteEndObject();
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return JsonDocument.Parse(buffer.ToArray()).RootElement.Clone();
+    }
+
+    // A mode's name on a button.
+    private static string ModeName(string mode, Func<string, string, string> T) => mode switch
+    {
+        "auto" => T("自动", "auto"), "acceptEdits" => T("自动接受编辑", "accept edits"), "plan" => T("计划", "plan"), "default" or "manual" => T("默认", "default"),
+        _ => Cut(mode, 20)
+    };
 
     // A path's end, which names the folder, where the whole is too long.
     private static string Tail(string text, int limit) => text.Length <= limit ? text : "…" + text[^(limit - 1)..];

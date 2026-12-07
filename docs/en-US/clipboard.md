@@ -4,14 +4,14 @@ The "Clipboard and file transfer" page of the open panel has two columns: the cl
 
 Under Settings › Page layout › Show the page can show only the clipboard or only the file transfer, which then fills the page. While only the clipboard shows, files dragged onto the panel are not added to the file transfer, and the collapsed view does not show their number. The arrangements below apply only while both columns show.
 
-Drag the divider between the columns to change their widths; double-click it to go back to 60% for the clipboard and 40% for the file transfer. Under Settings › Page layout the columns can also be stacked as two cards, the one behind showing only a side strip with its icon, name and number of entries. Click that strip, the title of the card in front, or the page's button once more to switch cards. Three more ways of switching can be turned on under Settings › Page layout: turning the wheel over the strip (either way switches), a middle click (on by default), and a two-finger sideways swipe on a touchpad (on by default, either way switches).
+Drag the divider between the columns to change their widths; double-click it to go back to 60% for the clipboard and 40% for the file transfer. Under Settings › Page layout the columns can also be stacked: the active column sits directly on the panel with the same margins as side by side, while the other collapses into a narrow sidebar showing its icon, vertical name and entry count, separated by a hairline divider. Click that sidebar, the active column's title, or the page's button once more to switch columns. Three more ways of switching can be turned on under Settings › Page layout: turning the wheel over the sidebar (either way switches), a middle click (on by default), and a two-finger sideways swipe on a touchpad (on by default, either way switches).
 
 Each column can show its entries in several ways, chosen for each under Settings › Page layout and combined freely. By default the clipboard shows one line an entry and the file transfer two:
 
 - Clipboard: one line; three lines (each entry three lines high, with up to three lines of its text at the left and, at the right, when it was copied, its characters or a picture's size, and the application it came from); blocks (in as many columns as the width holds, a picture filling its block).
 - File transfer: one line; two lines (a large icon at the left, the size and the date changed under the name); grid (large icons over the names, in as many columns as the width holds); row (a single row, scrolled sideways with the wheel); column (a single column, suited to a narrow file transfer).
 
-In the grid, the row, the column and on two lines, picture files show a thumbnail. With the pointer on a file, four buttons appear: open, show in folder, remove, and details.
+In the grid, the row, the column and on two lines, picture files show a thumbnail. With the pointer on a file, three buttons appear: show in folder, remove, and details.
 
 ## Clipboard
 
@@ -49,7 +49,8 @@ A phrase is text you write directly, without copying it first: choose "New phras
 The file transfer holds files you will need shortly. It keeps only where each file is, never a copy, and the original files are not touched.
 
 - **Put in**: drag files or folders onto the notch, the capsule or the open panel. Dragged onto the collapsed panel, it opens on this page; move away without dropping and the panel goes back to how it was. You can also drop onto a category's name.
-- **Click**: pastes the file into the current window. It becomes an attachment in a chat window, and a copy in the current folder in File Explorer.
+- **Click**: pastes the file into the current window. It becomes an attachment in a chat window, and a copy in the current folder in File Explorer. The paste happens once the system's double-click time has passed.
+- **Double-click**: opens the file or folder with its default program, without pasting.
 - **Select several**: hold Ctrl or Shift and click to select several files, then paste, share, drag out or remove them together.
 - **Right-click**: Paste, Share, Open, Show in folder, Copy path, Details, Add to category, Remove from the file transfer, Delete the original.
 - **Share**: choose "Share" in the right-click menu or in a file's details to open the Windows share sheet and send files to WeChat, mail, a nearby PC and so on. Which apps it lists depends on the installed apps that accept shares. Folders and shortcuts cannot be shared.
@@ -61,6 +62,11 @@ The file transfer holds files you will need shortly. It keeps only where each fi
 
 - The clipboard and the file transfer each have their own categories, made, renamed, reordered and deleted under Settings › Clipboard and Settings › File transfer. An entry or a file can be in several categories.
 - Each category can have a rule for what goes in by itself. The clipboard's conditions cover the kind of content, the text (contains, starts with, ends with, a built-in format or a regular expression), a link's domain and the app it was copied from; the file transfer's cover the file type, extension, file name and folder. Several conditions can require any or all of them.
+- The clipboard's kinds of content are text, emoji, symbol, formula, link, code, color and picture, and each entry is exactly one of them:
+  - **Emoji**: the whole entry is emoji, 50 at most, such as "😀👍". Text with emoji in it is still text.
+  - **Symbol**: the whole entry is symbols, 32 at most, such as "→", "★", "℃", "①" or "±". A "+" or "-" alone, or another mark on the keyboard, is not one. Emoji and symbols together are emoji.
+  - **Formula**: LaTeX (such as `$x^2 + y^2 = r^2$` or `\frac{a}{b}`), MathML, and formulas written with mathematical characters (such as "a² + b² = c²" or "x ≥ 0"). One typed with keyboard characters alone (such as "y = 2x + 1") cannot be told from a setting or code, and is not taken as a formula.
+  - **Text**: not emoji, symbols or formulas.
 - A clipboard category can be set to "Kept"; otherwise what is in it is cleared with the rest of the history, and its label shows "Cleared on exit" or the length kept.
 - The search button at the top right of the page searches the clipboard and the file transfer together.
 

@@ -187,10 +187,19 @@ public partial class SettingsWindow
         AutomationProperties.SetName(add, side == ShelfSide.Clipboard ? Loc.T("新建剪贴板分类", "New clipboard category") : Loc.T("新建文件中转分类", "New file transfer category"));
         Target.Children.Add(add);
     }
-    private string CountText(ShelfSide side, Guid id)
+    // A category's count in its row. Up to 999 it is the number; above, "999+" and the number in the tooltip. The cell also lays
+    // out, hidden, the widest it can be ("999+"), so it is as wide in every row and the labels before it stay in one column.
+    private const int CountShown = 999;
+    private Grid CountCell(ShelfSide side, Guid id)
     {
         int count = side == ShelfSide.Clipboard ? ShelfData.Clips.Count(clip => clip.Categories.Contains(id)) : ShelfData.Files.Count(file => file.Categories.Contains(id));
-        return side == ShelfSide.Clipboard ? Loc.T($"{count} 条", count == 1 ? "1 entry" : $"{count} entries") : Loc.T($"{count} 个", count == 1 ? "1 file" : $"{count} files");
+        string Words(string number, bool one) => side == ShelfSide.Clipboard ? Loc.T($"{number} 条", one ? "1 entry" : $"{number} entries") : Loc.T($"{number} 个", one ? "1 file" : $"{number} files");
+        string most = CountShown.ToString(CultureInfo.InvariantCulture) + "+";
+        var shown = TextLine(count > CountShown ? Words(most, false) : Words(count.ToString(CultureInfo.InvariantCulture), count == 1), 12, TextTertiary);
+        shown.HorizontalAlignment = HorizontalAlignment.Right;
+        if (count > CountShown) shown.ToolTip = Words(count.ToString("N0", CultureInfo.CurrentCulture), false);
+        var widest = TextLine(Words(most, false), 12, TextTertiary); widest.Visibility = Visibility.Hidden;
+        return new Grid { Children = { widest, shown }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
     }
     // "常用": no handle, no color and no delete; it is always first.
     private Grid FavoritesRow()
@@ -203,7 +212,7 @@ public partial class SettingsWindow
         Grid.SetColumn(name, 2); Grid.SetColumnSpan(name, 2); row.Children.Add(name);
         var always = AlwaysKept();
         Grid.SetColumn(always, 4); row.Children.Add(always);
-        var count = TextLine(CountText(ShelfSide.Clipboard, ShelfData.Favorites), 12, TextTertiary); count.VerticalAlignment = VerticalAlignment.Center; count.Margin = new Thickness(12, 0, 0, 0);
+        var count = CountCell(ShelfSide.Clipboard, ShelfData.Favorites);
         Grid.SetColumn(count, 5); row.Children.Add(count);
         return row;
     }
@@ -260,7 +269,7 @@ public partial class SettingsWindow
             var keep = KeepSwitch(category);
             Grid.SetColumn(keep, 4); row.Children.Add(keep);
         }
-        var count = TextLine(CountText(side, category.Id), 12, TextTertiary); count.VerticalAlignment = VerticalAlignment.Center; count.Margin = new Thickness(12, 0, 0, 0);
+        var count = CountCell(side, category.Id);
         Grid.SetColumn(count, 5); row.Children.Add(count);
         bool open = _openCategory == category.Id;
         var options = CategoryOptionsButton(side, category, open);

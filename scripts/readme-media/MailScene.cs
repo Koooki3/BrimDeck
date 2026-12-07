@@ -33,7 +33,11 @@ internal sealed partial class Renderer
         Program.SetProperty(app, "Mail", center);
         _settings.MailAccounts = [];
         var themes = new[] { (SettingsTheme.Light, "light"), (SettingsTheme.Dark, "dark") };
-        foreach (var (theme, name) in themes) await SettingsPage("mail-settings-empty-" + name, 22, height: 560, tips: theme == SettingsTheme.Light, theme: theme);
+        foreach (var (theme, name) in themes) await SettingsPage("mail-settings-empty-" + name, 22, height: 760, tips: theme == SettingsTheme.Light, theme: theme);
+        // Codes not recognized: hiding them is off as well.
+        _settings.NoticeCodeCopy = false;
+        await SettingsPage("mail-settings-codes-off-light", 22, height: 760, theme: SettingsTheme.Light);
+        _settings.NoticeCodeCopy = true;
 
         var entries = (IDictionary)Program.Field(center, "_entries")!;
         var entryType = centerType.GetNestedType("Entry", Program.Any)!;
@@ -63,11 +67,11 @@ internal sealed partial class Renderer
         Add(MailProviders.ICloud, "paperboat@icloud.com", new(MailState.Connecting));
         Add(MailProviders.Exmail, "zhang.wei@studio-with-a-very-long-company-domain-name.example.com", new(MailState.Watching));
         _settings.NoticeApps.Add(new() { Key = gmail.AppKey, Name = "Gmail", Level = NoticeLevel.Silent });
-        void Open(SettingsWindow window) => ((HashSet<Guid>)Program.Field(window, "_mailOpen")!).Add(company.Id);
-        foreach (var (theme, name) in themes) await SettingsPage("mail-settings-" + name, 22, height: 980, theme: theme, prepare: Open);
-        await SettingsPage("mail-settings-narrow-light", 22, height: 980, width: 840, theme: SettingsTheme.Light, prepare: Open);
+        void Open(SettingsWindow window) { var open = (HashSet<Guid>)Program.Field(window, "_mailOpen")!; open.Add(qq.Id); open.Add(company.Id); }
+        foreach (var (theme, name) in themes) await SettingsPage("mail-settings-" + name, 22, height: 1180, theme: theme, prepare: Open);
+        await SettingsPage("mail-settings-narrow-light", 22, height: 1180, width: 840, theme: SettingsTheme.Light, prepare: Open);
         _settings.NoticeIsland = false; _settings.NoticesPage = false;
-        await SettingsPage("mail-settings-notices-off-light", 22, height: 980, theme: SettingsTheme.Light);
+        await SettingsPage("mail-settings-notices-off-light", 22, height: 1180, theme: SettingsTheme.Light);
         _settings.NoticeIsland = true; _settings.NoticesPage = true;
 
         var shellType = typeof(SettingsWindow).GetNestedType("MailDialogShell", Program.Any)!;

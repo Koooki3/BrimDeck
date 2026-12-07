@@ -1,8 +1,8 @@
 namespace BrimDeck.Core.Notices;
 
 // What may briefly take the collapsed island: an arriving notice, a summary of notices that arrived while BrimDeck kept
-// quiet, a quota alert, or a track change.
-public enum AttentionKind { Notice, Summary, Quota, Track }
+// quiet, or a track change.
+public enum AttentionKind { Notice, Summary, Track }
 
 public sealed class AttentionItem
 {
@@ -27,7 +27,7 @@ public sealed class AttentionItem
     // How strongly a notice shows (NoticeLevels.Resolve); an update in place brings the notice's level of then.
     public NoticeLevel Level { get; set; } = NoticeLevel.Lively;
     // How a notice of its level looks (NoticeLevelStyles.Of: the application's own, else the settings'); null for an item that is
-    // not a notice (a quota alert, a track change), which plays as its level always did.
+    // not a notice (a track change), which plays as its level always did.
     public NoticeStyle? Style { get; set; }
     // Stays until it is handled: it ends only when the user clicks or closes it, the panel opens, it is withdrawn (its
     // source no longer has it), or after PersistentLimit.
@@ -41,12 +41,12 @@ public sealed class AttentionItem
     internal DateTimeOffset SubmittedAt { get; set; }
     internal DateTimeOffset StartedAt { get; set; }
     internal TimeSpan Remaining { get; set; }
-    // Lower comes first: high priority notices, then other notices and summaries, then quota alerts, then track changes.
+    // Lower comes first: high priority notices, then other notices and summaries, then track changes.
     // The user's own interaction (rank 1 in the design) is not an item: it holds the lane instead.
     public int Rank => Kind switch
     {
         AttentionKind.Notice or AttentionKind.Summary => Priority == NoticePriority.High ? 2 : 3,
-        AttentionKind.Quota => 4, _ => 5
+        _ => 4
     };
     // A track change is only worth showing as it happens; everything else can wait its turn.
     public bool Queueable => Kind != AttentionKind.Track;
@@ -68,7 +68,7 @@ public readonly record struct AttentionChange(string Lane, AttentionItem? Ended,
 // keep flashing. Urgent ones (an alarm) are never subdued and are held back beyond UrgentLimit per UrgentWindow. A notice
 // shown on several lanes counts once.
 //
-// A notice takes over a quota alert or a track change at once; the alert resumes later. While suppressed (locked, paused,
+// A notice takes over a track change at once. While suppressed (locked, paused,
 // in a focus session) nothing shows and arriving notices are only counted, so that one summary can follow. The coordinator
 // keeps no timer: the caller ticks it at NextDeadline.
 public sealed class AttentionCoordinator
@@ -145,7 +145,7 @@ public sealed class AttentionCoordinator
         if (item.Urgent)
         {
             // Only when it can start now and the user is not working with the card: else it changes in place, as before.
-            if (lane.Current is { Urgent: false } quiet && quiet.Key == item.Key && !lane.Held && CanStart(item, now)) End(lane, now, changes, requeue: false);
+            if (lane.Current is { Urgent: false } quiet && quiet.Key == item.Key && !lane.Held && CanStart(item, now)) End(lane, now, changes);
             lane.Queue.RemoveAll(q => q.Key == item.Key && !q.Urgent);
         }
         if (lane.Current is { } current && current.Key == item.Key)
@@ -193,10 +193,9 @@ public sealed class AttentionCoordinator
         item.SubmittedAt = now; item.Remaining = item.Duration;
         if (lane.Busy)
         {
-            // The open panel shows notices on its own page; a quota alert waits for the panel to close. So does a notice that
-            // arrives once the pointer has left the panel: no one is looking at the page any more, and it shows from the
-            // island once the panel has closed.
-            if (item.Kind == AttentionKind.Quota || lane.Leaving && item.IsNotice) Enqueue(lane, item);
+            // The open panel shows notices on its own page. A notice that arrives once the pointer has left the panel waits for
+            // it to close: no one is looking at the page any more, and it shows from the island once the panel has closed.
+            if (lane.Leaving && item.IsNotice) Enqueue(lane, item);
             return changes;
         }
         // The panel of another screen is open: the user sees the notice there, so this island does not show it either.
@@ -209,10 +208,10 @@ public sealed class AttentionCoordinator
         }
         if (!lane.Current.IsNotice)
         {
-            // A quota alert or a track change gives way at once; the alert resumes later with the time it had left.
+            // A track change gives way at once.
             if (!lane.Held && item.Rank < lane.Current.Rank && CanStart(item, now))
             {
-                End(lane, now, changes, requeue: true);
+                End(lane, now, changes);
                 Start(lane, item, now, changes);
             }
             else if (item.Queueable) Enqueue(lane, item);
@@ -233,7 +232,7 @@ public sealed class AttentionCoordinator
         Forget(now);
         foreach (var lane in _lanes.Values)
         {
-            if (lane.Current is not null && !lane.Held && now >= lane.Ends) End(lane, now, changes, requeue: false);
+            if (lane.Current is not null && !lane.Held && now >= lane.Ends) End(lane, now, changes);
             lane.Queue.RemoveAll(item => Stale(item, now));
             if (lane.Current is not null) TakeOver(lane, now, changes);
             else if (!lane.Busy) StartNext(lane, now, changes);
@@ -295,9 +294,9 @@ public sealed class AttentionCoordinator
         return changes;
     }
 
-    // The lane's panel is open. Its notices are on the panel's notices page; what was showing ends (a quota alert waits).
+    // The lane's panel is open. Its notices are on the panel's notices page; what was showing ends.
     // The user has opened a panel: the notices that show or wait on the other panels end as well, whatever this panel showed
-    // (another notice, nothing because its profile shows no notices). Their quota alerts and track changes stay.
+    // (another notice, nothing because its profile shows no notices). Their track changes stay.
     public IReadOnlyList<AttentionChange> SetBusy(string laneName, bool busy, DateTimeOffset now)
     {
         var changes = new List<AttentionChange>();
@@ -307,15 +306,15 @@ public sealed class AttentionCoordinator
         if (busy)
         {
             lane.Held = false;
-            if (lane.Current is not null) End(lane, now, changes, requeue: lane.Current.Kind == AttentionKind.Quota);
-            lane.Queue.RemoveAll(item => item.Kind != AttentionKind.Quota);
+            if (lane.Current is not null) End(lane, now, changes);
+            lane.Queue.Clear();
             foreach (var other in _lanes.Values)
             {
                 if (other == lane) continue;
                 other.Queue.RemoveAll(item => item.IsNotice);
                 if (other.Current is { IsNotice: true })
                 {
-                    End(other, now, changes, requeue: false);
+                    End(other, now, changes);
                     if (!other.Busy) StartNext(other, now, changes);
                 }
             }
@@ -334,14 +333,14 @@ public sealed class AttentionCoordinator
         if (!leaving) lane.Queue.RemoveAll(item => item.IsNotice);
     }
 
-    // Ends the lane's current item (its panel cannot show it, or the user closed a quota alert). It is not shown again
+    // Ends the lane's current item (its panel cannot show it, or the user closed it). It is not shown again
     // there; the same notice on another lane stays (Withdraw ends it everywhere).
     public IReadOnlyList<AttentionChange> Dismiss(string laneName, DateTimeOffset now)
     {
         var changes = new List<AttentionChange>();
         if (!_lanes.TryGetValue(laneName, out var lane) || lane.Current is null) return changes;
         lane.Held = false;
-        End(lane, now, changes, requeue: false);
+        End(lane, now, changes);
         if (!lane.Busy) StartNext(lane, now, changes);
         return changes;
     }
@@ -358,7 +357,7 @@ public sealed class AttentionCoordinator
         foreach (var lane in _lanes.Values)
         {
             lane.Queue.RemoveAll(item => match(item));
-            if (lane.Current is { } current && match(current)) { lane.Held = false; End(lane, now, changes, requeue: false); if (!lane.Busy) StartNext(lane, now, changes); }
+            if (lane.Current is { } current && match(current)) { lane.Held = false; End(lane, now, changes); if (!lane.Busy) StartNext(lane, now, changes); }
         }
         return changes;
     }
@@ -377,7 +376,7 @@ public sealed class AttentionCoordinator
             foreach (var lane in _lanes.Values)
             {
                 lane.Held = false;
-                if (lane.Current is not null) End(lane, now, changes, requeue: false);
+                if (lane.Current is not null) End(lane, now, changes);
                 // Notices that were waiting count toward the summary; nothing else is kept.
                 foreach (var item in lane.Queue.Where(item => item.Kind == AttentionKind.Notice && _suppressedKeys.Add(item.Key))) SuppressedCount += item.Count;
                 lane.Queue.Clear();
@@ -434,7 +433,7 @@ public sealed class AttentionCoordinator
         lane.Queue.RemoveAll(item => Stale(item, now) || Ready(item) && CanShow?.Invoke(item) == false);
         if (lane.Queue.FirstOrDefault(Ready) is not { } next) return;
         lane.Queue.Remove(next);
-        End(lane, now, changes, requeue: false);
+        End(lane, now, changes);
         Start(lane, next, now, changes);
     }
 
@@ -497,19 +496,11 @@ public sealed class AttentionCoordinator
         changes.Add(new(item.Lane, null, item, null));
     }
 
-    private static void End(Lane lane, DateTimeOffset now, List<AttentionChange> changes, bool requeue)
+    private static void End(Lane lane, DateTimeOffset now, List<AttentionChange> changes)
     {
         var item = lane.Current!;
         lane.Current = null; lane.Held = false;
         changes.Add(new(item.Lane, item, null, null));
-        if (!requeue || !item.Queueable) return;
-        item.Remaining = Positive(lane.Ends - now);
-        // Taken over with time left: it resumes later with that time, ahead of others of its rank.
-        if (item.Remaining >= TimeSpan.FromSeconds(1))
-        {
-            int index = lane.Queue.FindIndex(queued => queued.Rank >= item.Rank);
-            if (index < 0) lane.Queue.Add(item); else lane.Queue.Insert(index, item);
-        }
     }
 
     private void StartNext(Lane lane, DateTimeOffset now, List<AttentionChange> changes)
@@ -524,14 +515,13 @@ public sealed class AttentionCoordinator
         }
     }
 
-    // How long an item may wait before it is no longer worth showing: normal notices and quota alerts briefly, high priority
+    // How long an item may wait before it is no longer worth showing: normal notices briefly, high priority
     // notices longer. A summary of notices held back waits as long as needed (there is only ever one), and so does a notice
     // that stays until handled (its owner withdraws it when there is nothing left to handle).
     private static TimeSpan? StaleAfter(AttentionItem item) => item.Kind switch
     {
         AttentionKind.Notice when item.Persistent => null,
         AttentionKind.Notice => item.Priority == NoticePriority.High ? HighStaleness : Staleness,
-        AttentionKind.Quota => Staleness,
         _ => null
     };
     private static bool Stale(AttentionItem item, DateTimeOffset now) => StaleAfter(item) is { } limit && now - item.SubmittedAt > limit;

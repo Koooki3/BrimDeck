@@ -50,8 +50,9 @@ public sealed record AgentPlugin(string Marker, Func<string, string> Text)
 }
 
 // One hook BrimDeck adds: the event, its matcher (null: every one), and whether the tool waits for it (an approval, a question)
-// or runs it in the background (a state report).
-public sealed record HookEntry(string Event, string? Matcher, bool Waits);
+// or runs it in the background (a state report). Inline: a report the tool runs in place even when "async" asks for the
+// background, so none is written. Timeout: the seconds a report may take, within what the tool allows for the event.
+public sealed record HookEntry(string Event, string? Matcher, bool Waits, bool Inline = false, int Timeout = 10);
 
 // Where a tool's approval, or its question, is answered, as the settings page's table says it.
 public enum AgentAnswer
@@ -74,7 +75,7 @@ public sealed record AgentForm(Func<string>? Name, AgentAnswer Approvals, AgentA
 // A coding agent ("harness") whose hooks BrimDeck can install: where its settings are, how they hold hooks, and which events
 // it reports. Tools that share one settings file are one harness (the Claude desktop app and the Claude Code CLI; the
 // Antigravity app, IDE and CLI). Only tools whose sessions BrimDeck can connect are listed: one it cannot (DeepSeek Harness and
-// QwenWork have no hooks a settings file could hold, WorkBuddy AI reads none from its own) is not looked for, and so never shown.
+// QwenWork have no hooks a settings file could hold) is not looked for, and so never shown.
 // Components: the apps the hooks cover, in a few words, under the tool's name in the settings page.
 public sealed record AgentHarness(
     string Id, string Name, string Format, Func<string> Components,
@@ -158,11 +159,14 @@ public static class AgentHarnesses
     ];
 
     // Codex ends a session with SessionEnd (and each run of "codex exec" with it), a turn the user stopped with Interrupt in
-    // place of Stop, and shows its question (request_user_input, in plan mode) once the hook before it returned.
+    // place of Stop, and shows its question (request_user_input, in plan mode) once the hook before it returned. It gives
+    // SessionEnd and Interrupt at most 3 seconds and runs SessionEnd in place, warning of a hook that asks otherwise
+    // (codex-rs/hooks/src/engine/discovery.rs).
     private static readonly HookEntry[] CodexHooks =
     [
-        new("SessionStart", null, false), new("UserPromptSubmit", null, false), new("PostToolUse", null, false), new("Stop", null, false), new("SessionEnd", null, false),
-        new("Interrupt", null, false), new("PreToolUse", "request_user_input", false), new("PermissionRequest", null, true)
+        new("SessionStart", null, false), new("UserPromptSubmit", null, false), new("PostToolUse", null, false), new("Stop", null, false),
+        new("SessionEnd", null, false, Inline: true, Timeout: 3), new("Interrupt", null, false, Timeout: 3),
+        new("PreToolUse", "request_user_input", false), new("PermissionRequest", null, true)
     ];
 
     private static readonly HookEntry[] CursorHooks =
@@ -228,12 +232,13 @@ public static class AgentHarnesses
     // What to do in a tool that loads its hooks or plugins only when it starts.
     private static Func<string>[] Restart(string name) => [() => Loc.T($"重新启动 {name}。", $"Restart {name}.")];
 
-    // WorkBuddy: the CodeBuddy Code inside reads its hooks from the app's own folder and runs them through Git Bash, one at a
-    // time. (WorkBuddy AI hands its CodeBuddy Code settings of its own making and reads no hooks from its folder.)
-    private static AgentHarness WorkBuddy(string id, string name, Func<string> components, string folder)
+    // WorkBuddy and WorkBuddy AI: the CodeBuddy Code inside reads its hooks from the app's own folder and runs them through Git
+    // Bash, one at a time; the app adds hooks of its own, which do not replace them (WorkBuddy AI 5.11.7). WorkBuddy AI tells
+    // of a question with a Notification while its prompt shows (AgentHook); WorkBuddy has not been seen to.
+    private static AgentHarness WorkBuddy(string id, string name, Func<string> components, string folder, AgentForm[]? forms = null)
         => new(id, name, AgentHookFormats.CodeBuddy, components, p => Path.Combine(p.Home, folder, "settings.json"),
             p => [Path.Combine(p.Home, folder, "settings.json"), Path.Combine(p.Home, folder, "projects")],
-            HookFileShape.Nested, HookCommandStyle.Shell, CodeBuddyHooks, Approvals: true, Questions: false, Async: false);
+            HookFileShape.Nested, HookCommandStyle.Shell, CodeBuddyHooks, Approvals: true, Questions: false, Async: false, Forms: forms);
 
     // TRAE and TRAE CN: each reads hooks.json of its own folder, in Claude Code's nesting with a version, and runs a command
     // through PowerShell. Its global hooks run only once the user switched them on in TRAE's settings, and only when hook
@@ -278,6 +283,8 @@ public static class AgentHarnesses
         ClaudeLike("qoder-cn", "Qoder CN", QoderCovers, ".qoder-cn", "QODERCN_CONFIG_DIR",
             p => [Path.Combine(p.Under("QODERCN_CONFIG_DIR", ".qoder-cn"), "bin"), Path.Combine(p.Under("QODERCN_CONFIG_DIR", ".qoder-cn"), "settings.json")], QoderForms()),
         WorkBuddy("workbuddy", "WorkBuddy", () => Loc.T("桌面版（内置 CodeBuddy Code）", "Desktop app (with CodeBuddy Code)"), ".workbuddy"),
+        WorkBuddy("workbuddy-ai", "WorkBuddy AI", () => Loc.T("桌面版（内置 CodeBuddy Code）", "Desktop app (with CodeBuddy Code)"), ".workbuddy-ai",
+            [new(null, AgentAnswer.Choice, AgentAnswer.Notice)]),
         new("opencode", "OpenCode", AgentHookFormats.OpenCode, () => Loc.T("命令行、桌面版", "CLI, desktop app"),
             p => Path.Combine(p.Under("XDG_CONFIG_HOME", ".config", "opencode", "plugins"), OpenCodePlugin.FileName),
             p => [p.Under("XDG_CONFIG_HOME", ".config", "opencode"), Path.Combine(p.Home, ".local", "share", "opencode", "opencode.db"), .. p.OnPath("opencode.cmd"), .. p.OnPath("opencode.exe")],
@@ -308,6 +315,17 @@ public static class AgentHarnesses
     ];
 
     public static AgentHarness? Find(string id) => All.FirstOrDefault(h => h.Id == id);
+
+    // A hook's first report marks the tool connected in every profile. A later edit from a cached panel
+    // copies its global fields back into the settings (Profiles.Store), so it must carry the mark too.
+    public static bool MarkSeen(string id, DeckSettings current, IEnumerable<DeckSettings> cached)
+    {
+        if (current.AgentHarnessesSeen.Contains(id) || Find(id) is null) return false;
+        current.AgentHarnessesSeen.Add(id);
+        foreach (var settings in cached)
+            if (!settings.AgentHarnessesSeen.Contains(id)) settings.AgentHarnessesSeen.Add(id);
+        return true;
+    }
 
     public static bool Detected(AgentHarness harness, AgentPaths paths, Func<string, bool> exists) => harness.Evidence(paths).Any(exists);
 
@@ -438,7 +456,7 @@ public static class AgentHarnesses
             handler["type"] = "process";
             handler["command"] = brim;
             handler["args"] = new JsonArray([.. Arguments(harness).Select(a => (JsonNode)JValue.Create(a)!)]);
-            handler["timeoutMs"] = (entry.Waits ? WaitingTimeoutSeconds : 10) * 1000;
+            handler["timeoutMs"] = (entry.Waits ? WaitingTimeoutSeconds : entry.Timeout) * 1000;
             return handler;
         }
         if (harness.Style == HookCommandStyle.Exec)
@@ -448,8 +466,8 @@ public static class AgentHarnesses
         }
         else handler["command"] = CommandLine(harness, brim);
         if (entry.Waits) handler["timeout"] = WaitingTimeoutSeconds;
-        else if (harness.Shape == HookFileShape.Nested && harness.Async) { handler["async"] = true; handler["timeout"] = 10; }
-        else handler["timeout"] = 10;
+        else if (harness.Shape == HookFileShape.Nested && harness.Async && !entry.Inline) { handler["async"] = true; handler["timeout"] = entry.Timeout; }
+        else handler["timeout"] = entry.Timeout;
         if (entry.Matcher is not null && harness.Shape == HookFileShape.Flat) handler["matcher"] = entry.Matcher;
         return handler;
     }
@@ -578,7 +596,7 @@ internal static class TomlHooks
     private static List<string[]> Tables(AgentHarness harness, string brim) => [.. harness.Hooks.Select(entry => (string[])
     [
         "[[hooks]]", "event = " + Basic(entry.Event), .. entry.Matcher is { } matcher ? new[] { "matcher = " + Basic(matcher) } : [],
-        "command = " + Basic(AgentHarnesses.CommandLine(harness, brim)), "timeout = " + (entry.Waits ? Math.Min(600, AgentHarnesses.WaitingTimeoutSeconds) : 10)
+        "command = " + Basic(AgentHarnesses.CommandLine(harness, brim)), "timeout = " + (entry.Waits ? Math.Min(600, AgentHarnesses.WaitingTimeoutSeconds) : entry.Timeout)
     ])];
 
     // The [[hooks]] tables whose command is BrimDeck's, as ranges of lines: the header and the keys that follow it.

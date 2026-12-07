@@ -39,7 +39,7 @@ public sealed partial class SettingsWindow
 
         SectionTitle(Loc.T("日程", "Events"));
         var lengths = AgendaCalendar.EventLengths;
-        Group(Row(Loc.T("新日程的默认时长", "A new event lasts"), ProfileCombo(Loc.T("新日程的默认时长", "A new event lasts"), [.. lengths.Select(LengthText)],
+        Group(Row(Loc.T("新日程的默认时长", "A new event lasts"), ProfileCombo(Loc.T("新日程的默认时长", "A new event lasts"), [.. lengths.Select(AgendaText.Length)],
             Math.Max(0, lengths.ToList().IndexOf(S.AgendaEventMinutes)), index => Change(s => s.AgendaEventMinutes = lengths[index]), 150)));
 
         SectionTitle(Loc.T("提醒", "Reminders"));
@@ -52,9 +52,9 @@ public sealed partial class SettingsWindow
 
         SectionTitle(Loc.T("待办", "To-dos"));
         Group(MusicChoice(Loc.T("以前未完成的待办", "Unfinished to-dos of earlier days"), S.AgendaLeftTodos,
-                [(AgendaLeftTodos.Ask, Loc.T("提示后移动", "Ask, then move")), (AgendaLeftTodos.Move, Loc.T("自动移到今天", "Move to today"))],
-                value => Change(s => s.AgendaLeftTodos = value), width: 260,
-                help: Loc.T("提示：今天的待办顶部出现“移到今天”。", "Ask: \"Move to today\" shows at the top of today's to-dos.")),
+                [(AgendaLeftTodos.Stay, Loc.T("留在原来那天", "Stay on their day")), (AgendaLeftTodos.Move, Loc.T("自动移到今天", "Move to today"))],
+                value => Change(s => s.AgendaLeftTodos = value), width: 280,
+                help: Loc.T("留在原来那天：月历上那天显示空心圈，在那一条上点“改日期”移动。", "Stay on their day: the day shows a ring in the month; move one with \"Change date\" on it.")),
             MusicChoice(Loc.T("已完成的待办", "Ticked to-dos"), S.AgendaDoneTodos,
                 [(AgendaDoneTodos.Stay, Loc.T("留在原处", "Stay in place")), (AgendaDoneTodos.Last, Loc.T("移到末尾", "Move to the end")), (AgendaDoneTodos.Hidden, Loc.T("不显示", "Hide"))],
                 value => Change(s => s.AgendaDoneTodos = value), width: 324));
@@ -144,14 +144,6 @@ public sealed partial class SettingsWindow
         var controls = new StackPanel { Orientation = Orientation.Horizontal };
         controls.Children.Add(segments); controls.Children.Add(toggle);
         return Row(title, controls, help: () => help);
-    }
-
-    // "15 分钟", "1 小时", "1.5 小时".
-    private static string LengthText(int minutes)
-    {
-        if (minutes < 60) return Loc.T($"{minutes} 分钟", Loc.Count(minutes, "minute", "minutes"));
-        string hours = (minutes / 60.0).ToString("0.#", CultureInfo.InvariantCulture);
-        return Loc.T($"{hours} 小时", minutes == 60 ? "1 hour" : hours + " hours");
     }
 
     // A new event's reminder: none, or one of the kind's choices (AgendaReminders), in the words the event's form uses.

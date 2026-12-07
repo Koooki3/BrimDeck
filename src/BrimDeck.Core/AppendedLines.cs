@@ -19,11 +19,17 @@ internal static class AppendedLines
     public static void Read(Stream stream, ref long offset, int chunk, int maxLine, byte[][] keys, Line line, Action dropped)
     {
         // The last bytes of a piece stay in the buffer, so a key split between two reads is still found.
-        int keyTail = keys.Max(key => key.Length) - 1;
+        int keyTail = 0;
+        foreach (var key in keys) if (key.Length > keyTail) keyTail = key.Length;
+        keyTail = Math.Max(0, keyTail - 1);
+        long remaining = stream.Length - offset;
+        if (remaining <= 0) return;
         stream.Seek(offset, SeekOrigin.Begin);
         // capacity is how much of the buffer is used: the pool may hand out a larger array than asked for, and a line is measured
-        // against maxLine, not against the array.
-        int capacity = Math.Min(chunk, maxLine);
+        // against maxLine, not against the array. Keep pooled buffers in SOH (<= 64 KB) and sized to remaining bytes; longer lines grow below.
+        int maxChunk = Math.Min(Math.Min(chunk, maxLine), 64 << 10);
+        int minChunk = Math.Min(4096, maxChunk);
+        int capacity = (int)Math.Clamp(remaining, minChunk, maxChunk);
         var pooled = ArrayPool<byte>.Shared.Rent(capacity);
         var buffer = pooled;
         // The bytes passed over so far of a line over the limit.

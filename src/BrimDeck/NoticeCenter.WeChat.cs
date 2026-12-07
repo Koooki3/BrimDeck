@@ -12,19 +12,22 @@ internal sealed partial class NoticeCenter
 {
     private WeChatSource? _wechat;
     private CallWindowWatch? _wechatCalls;
+    // Whether its calls show ("提示来电"); off, the windows are still watched (OnFlash) but nothing is shown.
+    private bool _wechatCallsShown = true;
 
     // What the reading of WeChat's chat list is doing, for the settings page and the notices page; Off while it is not chosen.
     public WeChatState WeChatState => _wechat?.State ?? WeChatState.Off;
     public WeChatGateResult WeChatRefusal => _wechat?.Gate ?? WeChatGateResult.Open;
 
-    private void ApplyWeChat(bool read)
+    private void ApplyWeChat(bool read, bool calls = true)
     {
+        _wechatCallsShown = calls;
         string folder = _app.Store.DirectoryPath;
         if (read)
         {
             _wechat ??= new WeChatSource(_dispatcher, folder, input => { if (_enabled && !_disposed) Receive(WithIcon(input)); },
                 key => { if (!_disposed) Hub.SourceRemoved(key); }, () => { if (!_disposed) Changed?.Invoke(); });
-            _wechatCalls ??= new CallWindowWatch(CallWindowWatch.WeChat, input => { if (_enabled && !_disposed) Receive(WithIcon(input)); },
+            _wechatCalls ??= new CallWindowWatch(CallWindowWatch.WeChat, input => { if (_enabled && !_disposed && _wechatCallsShown) Receive(WithIcon(input)); },
                 key => { if (!_disposed) Hub.SourceRemoved(key); });
             return;
         }
@@ -47,9 +50,10 @@ internal sealed partial class NoticeCenter
         Receive(WithIcon(input));
     }
 
-    // A watched chat names no icon itself; its notices carry its program's (ChatAppIcons), else its built-in one (AppBrandIcons).
+    // A watched chat names no icon itself; NoticeIcons resolves its installed program icon off-thread ("chat:<appKey>"), falling back to AppBrandIcons.
     private static NoticeInput WithIcon(NoticeInput input)
-        => input.IconRef is null && (ChatAppIcons.Ref(input.AppKey) ?? AppBrandIcons.Ref(input.AppKey)) is { } icon ? input with { IconRef = icon } : input;
+        => input.IconRef is null && (input.AppKey.StartsWith("flash:", StringComparison.Ordinal) ? "chat:" + input.AppKey : AppBrandIcons.Ref(input.AppKey)) is { } icon
+            ? input with { IconRef = icon } : input;
 
     // Brings WeChat's window forward and, for a notice that names a chat, opens that chat.
     private async Task<bool> OpenWeChatAsync(Notice notice)

@@ -48,7 +48,7 @@ public sealed partial class SettingsWindow
 
     private static void AttachSettingHelp(FrameworkElement info, string title, Func<string> help)
     {
-        var description = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 320 };
+        var description = new BrowserLabel { TextWrapping = TextWrapping.Wrap, MaxWidth = 320 };
         var tooltip = new ToolTip { Content = description, PlacementTarget = info, Placement = PlacementMode.Bottom, HorizontalOffset = -4, VerticalOffset = 4 };
         // Made while the app's own fonts are asked for (the font row, or the whole window with the switch off), the description keeps them too.
         if (Fonts.IsPlain) tooltip.FontFamily = Fonts.Panel;
@@ -194,7 +194,7 @@ public sealed partial class SettingsWindow
         dialog.Content = ConfirmFrame(dialog, title, message, action, danger, subject, chosen => { confirmed = chosen; dialog.Close(); }, out var cancel);
         // Cancel has the focus, so Enter alone does not delete.
         dialog.Loaded += (_, _) => cancel.Focus();
-        dialog.ShowDialog();
+        dialog.ShowModal();
         return confirmed;
     }
 

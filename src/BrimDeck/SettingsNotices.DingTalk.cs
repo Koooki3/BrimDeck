@@ -30,7 +30,7 @@ public sealed partial class SettingsWindow
         read.Checked += (_, _) =>
         {
             var ask = ChatReadWindow.DingTalk(S.Theme); ask.Owner = this;
-            if (ask.ShowDialog() == true) EditRule(DingTalkPopups.AppKey, name, r => r.ReadContent = true);
+            if (ask.ShowModal() == true) EditRule(DingTalkPopups.AppKey, name, r => r.ReadContent = true);
             ShowPage(_page);
         };
         panel.Children.Add(flash); panel.Children.Add(read);

@@ -56,6 +56,9 @@ public readonly record struct BatteryRead(int? Percent, bool Charging = false, B
 {
     // Earbuds' own parts (left, right, case) where a read gives them; null for a device of one battery.
     public IReadOnlyList<PartBattery>? Parts { get; init; }
+    // The model the read found behind a receiver several models share (BrandWay.Identify, a Converse read's own question);
+    // null where it was not asked or not answered: the family's DisplayName then stands.
+    public string? Model { get; init; }
 }
 
 // Windows reports some vendor pages with their two bytes swapped (a descriptor's 0xFF00 read back as 0x00FF), so a page a
@@ -174,8 +177,11 @@ public static class Hidpp
         return step is { } percent ? new(percent, OnCharger(status[2]), BatteryAccuracy.Steps) : null;
     }
 
-    // 0x1000 function 0: the level 1 to 100 (any other byte is no reading) and the status in byte 2.
-    public static BatteryRead? Status(byte[] reply) => reply[0] is > 0 and <= 100 ? new(reply[0], OnCharger(reply[2])) : null;
+    // 0x1000 function 0: the level 1 to 100 (any other byte is no reading) and the status in byte 2. At status 3 (charge
+    // complete) the device reports a level of 0 and the battery is full: 100 %, as the Linux driver takes it
+    // (hid-logitech-hidpp.c, hidpp20_batterylevel_map_status_capacity).
+    public static BatteryRead? Status(byte[] reply) => reply[2] == 3 ? new(100, true)
+        : reply[0] is > 0 and <= 100 ? new(reply[0], OnCharger(reply[2])) : null;
 
     // 0x1001 (bit 7 of the flags: charging) and the G headsets' 0x1F20 (bit 0: the headset is connected, without it no reading;
     // bit 1: charging), function 0: millivolts big endian, then the flags. Below 2500 mV the figure is not a battery's voltage:
@@ -224,12 +230,14 @@ public static class Hidpp
     // hidpp10; AGPL, facts only); null when the bytes carry no level. Register 0x0D (battery charge): the percentage 1 to 100, and
     // byte 2's top nibble, 0x3 discharging, 0x5 recharging, 0x9 full (on the charger, so charging too).
     public static BatteryRead? Mileage(byte[] reply) => reply[0] is > 0 and <= 100 ? new(reply[0], (reply[2] & 0xF0) is 0x50 or 0x90) : null;
-    // Register 0x07 (battery status): a level, 7 full 90 %, 5 good 50 %, 3 low 20 %, 1 critical 5 % (any other is no reading), and a
-    // charging byte whose 0x21 bits mean recharging and 0x22 bits full on the charger.
+    // Register 0x07 (battery status), as the Linux driver reads it (hid-logitech-hidpp.c, hidpp10_battery_status_map_level and
+    // _status): the level 7 high 90 %, 5 and 6 normal 50 %, 3 and 4 low 20 %, 1 and 2 critical 5 % (any other is no reading);
+    // the charging byte 0x21 charging, 0x24 fast, 0x25 slow, 0x22 complete and 0x26 topping (both full on the charger, so
+    // charging too). 0x23 is a charging error, not charging.
     public static BatteryRead? Level(byte[] reply)
     {
-        int? percent = reply[0] switch { 7 => 90, 5 => 50, 3 => 20, 1 => 5, _ => null };
-        bool charging = (reply[1] & 0x21) == 0x21 || (reply[1] & 0x22) == 0x22;
+        int? percent = reply[0] switch { 7 => 90, 5 or 6 => 50, 3 or 4 => 20, 1 or 2 => 5, _ => null };
+        bool charging = reply[1] is 0x21 or 0x22 or 0x24 or 0x25 or 0x26;
         return percent is { } level ? new(level, charging, BatteryAccuracy.Steps) : null;
     }
 
@@ -264,28 +272,29 @@ public static class Razer
         if (bytes.Length != ReportLength || Checksum(bytes) != bytes[88] || bytes[6] != command.Class || bytes[7] != command.Id) return null;
         return (bytes[0], bytes[9]);
     }
-    // The level 0 to 255 rounded to a percentage, round(raw / 255 * 100), as myfinder-device-battery's razer.py scales it (AGPL;
-    // facts only). Its razer_v4.py writes the Viper V4 Pro's as (raw * 100 + 127) // 255: the same value for every raw, since
-    // raw * 100 / 255 never falls on a half.
-    public static int Percent(byte raw) => (raw * 100 + 127) / 255;
+    // Scaled as Razer's own web configurator (synapse.razer.com) scales a mouse's level: Math.floor(raw / 255 * 100) (the Viper
+    // V4 Pro's page; only its two screen-device classes round).
+    public static int Percent(byte raw) => raw * 100 / 255;
 
     // The catalog: the transaction id each model answers to, the interface to use, and how long to wait between the request and
-    // the reply (microseconds). Values from razer-battery-report's catalog (derived from openrazer). Every model is asked the
-    // charging state (0x84) after its level, as myfinder-device-battery's razer.py asks every model it reads, but the Viper V4
-    // Pro, whose charging state its razer_v4.py leaves unknown. The Orochi V2 over Bluetooth (0095) is not listed: Windows gives
-    // its level (razer_profiles.py).
+    // the reply (microseconds). Values from razer-battery-report's catalog (derived from openrazer). The charging state (0x84) is
+    // asked after the level, except of the mice openrazer never asks (NoCharging). The Orochi V2 over Bluetooth (0095) is not
+    // listed: Windows gives its level (razer_profiles.py).
     // The keyboards at its end (Kind Keyboard) are OpenRazer's keyboard driver's values as HaloBattery's protocols.md lists them:
     // 0x9F on the HyperSpeed receiver, 0x1F (the BlackWidow V3 Pro 0x3F) on the cable, each on its USB interface; only the
     // DeathStalker V2 Pro TKL is confirmed on hardware there. Their wait is the mice' usual one.
     public sealed record Model(int Product, string Name, byte Transaction, int Interface, int WaitMicroseconds, DeviceKind Kind = DeviceKind.Mouse);
-    public static bool AsksCharging(Model model) => !IsViperV4(model.Product);
+    // The wireless mice that run on AA batteries and have no charging state: openrazer's razermouse_driver.c answers 0 for them
+    // without asking the device ("Wireless mice that don't support is_charging"), so they are not asked here either.
+    public static readonly IReadOnlySet<int> NoCharging = new HashSet<int> { 0x0062, 0x0083, 0x0094, 0x0095, 0x00E0, 0x009C, 0x00B4, 0x00B8, 0x00B9, 0x00D3, 0x00D4 };
 
     // The Viper V4 Pro (00E5 on its cable, 00E6 on its receiver), as myfinder-device-battery's razer_v4.py reads it (AGPL; facts
     // only; one user's receiver in its issue #646, raw 184): only its interface 3 collection of usage 000C:0001 whose one
     // feature report is unnumbered and 91 bytes long (the report id's place included). The battery request (transaction 0x1F)
     // is set once; the reply is got back 65 ms later and, while it is not the answer, at most twice more 10 ms apart. The
     // answer: report id 0, status 02, transaction 1F, size 02, class 07, command 80, the level at 10 (9 of the 90 bytes); a level
-    // of 0 is no reading. The charging state is not asked.
+    // of 0 is no reading. The charging state (0x84) is asked after a level the same way, as razer-battery-report asks the model;
+    // its answer the same header with class 07, command 84, the state at 10, not 0 charging.
     public const int ViperV4Gets = 3, ViperV4GapMs = 10;
     public static bool IsViperV4(int product) => product is 0x00E5 or 0x00E6;
     public static bool ViperV4Collection(int iface, int usagePage, int usage, int featureLength, IReadOnlySet<byte> featureIds)
@@ -293,6 +302,9 @@ public static class Razer
     public static int? ViperV4Level(byte[] reply)
         => reply.Length == ReportLength + 1 && reply[0] == 0 && reply[1] == Success && reply[2] == 0x1F && reply[6] == 0x02 && reply[7] == 0x07
             && reply[8] == 0x80 && reply[10] != 0 ? Percent(reply[10]) : null;
+    public static bool? ViperV4Charging(byte[] reply)
+        => reply.Length == ReportLength + 1 && reply[0] == 0 && reply[1] == Success && reply[2] == 0x1F && reply[6] == 0x02 && reply[7] == 0x07
+            && reply[8] == 0x84 ? reply[10] != 0 : null;
 
     // Razer's devices not in the catalog, as myfinder-device-battery's razer.py reads them (AGPL; facts only): only those whose
     // product name has one of these words, since a wired Razer keyboard (the Huntsman V2) answers the battery request too, with
@@ -310,7 +322,7 @@ public static class Razer
             && UnlistedWords.Any(word => name.Contains(word, StringComparison.OrdinalIgnoreCase));
     public static IEnumerable<int> HeadsetProducts() => RazerHeadsets.Status2020.Concat(RazerHeadsets.Pa).Append(RazerHeadsets.BarracudaPro)
         .Concat(RazerHeadsets.MtkModels.Select(model => model.Product)).Concat(RazerHeadsets.V3x)
-        .Concat([RazerBlackSharkV3.Cable, RazerBlackSharkV3.Dongle, RazerBlackSharkV3.ProCable, RazerBlackSharkV3.ProDongle]);
+        .Concat(RazerBlackSharkV3.Products);
     public static int UnlistedOrder(int usagePage, int iface) => (usagePage is 0x0001 or 0xFF00 ? 0 : 1000) + (iface < 0 ? 999 : iface);
     // The stable name of the read with a transaction id (kept in device-reads.json).
     public static string UnlistedWay(byte transaction) => $"razer.tid-{transaction:x2}";
@@ -397,12 +409,14 @@ public static class Dongles
     // it asks with 06 at 4; asked with 00 here, it may not answer with it). A code not known leaves the
     // receiver's own name. The level comes in the push 13 0A 01 00 04 05 <percent> <flags> or the answer 13 4A 01 00 02
     // <percent> <flags>, every frame checksummed (byte 19 the low byte of the sum of the nineteen before it, MouseDock's check):
-    // the flags' high nibble is charging (0x10 on the cable, measured on the F99 Pro), its low nibble full, which is not; each
-    // read as M HUB reads it (ByFlags), so a keyboard whose code is not in the table shows no charging.
+    // the flags' high nibble is charging (0x10 on the cable, measured on the F99 Pro), its low nibble full, which is not; an
+    // MCHOSE keyboard's flags as M HUB reads them (ByFlags).
     public static readonly (byte[] Code, string Name)[] AulaModels =
     [
         ([0x03, 0x00, 0x00, 0x00, 0x01, 0x58], "AULA F99 Pro"), ([0x03, 0x00, 0x00, 0x00, 0x02, 0x12], "LINGBAO K98"),
         ([0x03, 0x00, 0x00, 0x00, 0x01, 0x15], "MCHOSE G75 Pro"),
+        // The AULA F75's code, as reported in #425 (not measured by us).
+        ([0x03, 0x00, 0x00, 0x00, 0x00, 0xCD], "AULA F75"),
         ([0x03, 0x00, 0x00, 0x00, 0x03, 0xA2], "KZZI K75 V2"), ([0x03, 0x00, 0x00, 0x00, 0x01, 0xC7], "MCHOSE KX75"),
         // NaoCoding/ShowMeTheConnection's kzzi_k75_lite.py (MIT), from KZZI's own driver (asked with 06 at 4 there as well).
         ([0x03, 0x00, 0x00, 0x00, 0x01, 0x44], "KZZI K75 Lite"),
@@ -443,16 +457,15 @@ public static class Dongles
     }
     // The keyboard an answer to 13 05 names; null for another report or a code not known.
     public static string? AulaModel(byte[] r) => AulaIdentity(r)?.Name;
-    // model: the keyboard the answer to 13 05 named. An MCHOSE keyboard's flags as M HUB reads them (ByFlags); the AULA F99 Pro's
-    // high nibble charging (0x10 on its cable, measured); any other keyboard's level alone, its flags not read (M HUB reads the
-    // flags of its own models only).
+    // model: the keyboard the answer to 13 05 named. An MCHOSE keyboard's flags as M HUB reads them (ByFlags); any other
+    // keyboard's high nibble charging (0x10 on the AULA F99 Pro's cable, measured).
     public static BatteryRead? AulaBattery(byte[] r, string? model)
     {
         if (!AulaChecked(r) || r[2] != 0x01 || r[3] != 0x00) return null;
         int at = r[1] == 0x0A && r[4] == 0x04 && r[5] == 0x05 ? 6 : r[1] == 0x4A && r[4] == 0x02 ? 5 : -1;
         if (at < 0 || r[at] > 100) return null;
         if (IsMchoseModel(model)) return ByFlags(r[at], r[at + 1], modelKnown: true);
-        return model == "AULA F99 Pro" ? new(r[at], (r[at + 1] & 0xF0) != 0) : new(r[at]);
+        return new(r[at], (r[at + 1] & 0xF0) != 0);
     }
     public static bool IsMchoseModel(string? model) => model is not null && model.StartsWith("MCHOSE ", StringComparison.Ordinal);
 
@@ -482,9 +495,9 @@ public static class Dongles
     // ATK / VXE's NANO receiver (373B:1216, usage page 0xFF05 usage 1, a 64-byte output report 8): the same battery request to
     // the mouse behind it (target 1), sent once. The vendor's listener checks no reply id and no 0x72 marker, so the reply is the
     // collection's one input report, its id as the descriptor declares it (8 to 64 bytes with the id): after the id, status 0
-    // at 1, the command 0x07 at 4, a data length at 5 of at least 1 that fits the report, the percent at 6. Charging is not asked
-    // (the vendor reads it with another command), so it is unknown. myfinder-device-battery's pulsar.py and
-    // upstream-protocols.md (AGPL; facts only; not measured by us).
+    // at 1, the command 0x07 at 4, a data length at 5 of at least 1 that fits the report, the percent at 6 (myfinder-device-
+    // battery's pulsar.py and upstream-protocols.md, AGPL; facts only; not measured by us). Charging is then asked with command
+    // 0x0F, as for the other BitMouse receivers, its answer in the same layout, 1 at 6 charging.
     public const int AtkNano = 0x1216;
     // The input report id the reply comes on: the collection's only one, with a report of 8 to 64 bytes; null otherwise.
     public static byte? AtkNanoInput(int inputLength, IReadOnlySet<byte> inputIds) => inputLength is >= 8 and <= 64 && inputIds.Count == 1 ? inputIds.First() : null;
@@ -493,6 +506,12 @@ public static class Dongles
         int payload = reply.Length - 1;
         if (payload is < 7 or > 63 || reply[0] != inputId || reply[2] != 0 || reply[5] != 0x07 || reply[6] < 1 || reply[6] > payload - 6 || reply[7] > 100) return null;
         return new(reply[7]);
+    }
+    public static bool? AtkNanoCharging(byte[] reply, byte inputId)
+    {
+        int payload = reply.Length - 1;
+        if (payload is < 7 or > 63 || reply[0] != inputId || reply[2] != 0 || reply[5] != 0x0F || reply[6] < 1 || reply[6] > payload - 6) return null;
+        return reply[7] == 1;
     }
 
     // Compx receivers, report 0x08, 17 bytes: [0x08, command, status, address high, address low, length, data × 10, checksum],
@@ -513,7 +532,7 @@ public static class Dongles
         => reply.Length >= 8 && reply[0] == 0x08 && reply[1] == 0x04 && reply[6] <= 100 ? new(reply[6], reply[7] == 1) : null;
 
     // VGN 2.4 GHz keyboards (320F:5088, usage page 0xFF1C, report 0x04, 64 bytes): command 0x1A; the reply echoes 1A at byte 3
-    // and 06 at byte 4, the percentage at 8; charging is not read. An exact echo of the request is no reading. The receiver
+    // and 06 at byte 4, the percentage at 8 and charging at 9 (not 0). An exact echo of the request is no reading. The receiver
     // answers about 1.03 s after the request (VgnWaitMs). With the keyboard asleep or away it answers 04 00 00 FF 06 ...
     // instead (myfinder-device-battery's maintainer, fifteen times on a 5088; its vgn_keyboard.py and upstream-protocols.md,
     // AGPL; facts only).
@@ -523,7 +542,7 @@ public static class Dongles
     {
         if (KeyboardAsleep(reply)) return new(null, Asleep: true);
         if (reply.Length < 10 || reply[0] != 0x04 || reply[3] != 0x1A || reply[4] != 0x06 || reply[8] > 100 || reply.AsSpan().SequenceEqual(VgnRequest())) return null;
-        return new(reply[8]);
+        return new(reply[8], reply[9] != 0);
     }
     private static bool KeyboardAsleep(byte[] reply) => reply.Length >= 10 && reply[0] == 0x04 && reply[1] == 0x00 && reply[2] == 0x00 && reply[3] == 0xFF && reply[4] == 0x06;
     // Evision's keyboards on the same frame (ATK's, below, and Machenike's G7): the percentage at 8, charging when byte 9 is not
@@ -568,18 +587,29 @@ public static class Dongles
 
     // Nordic's own receivers (VID 0x1915, usage page 0xFFA0, feature 0x05, 32 bytes): 05 15 00 00 01, then the reply read back
     // ~90 ms later: the percentage at 9, charging at 10, full at 11, the mouse online at 12. 0x1915 is the chip maker's id, which
-    // unrelated products also carry (the HP Prime wireless kit, Crazyradio), so only the Ninjutso Sora V2's receiver and cable
-    // (NinjutsoProducts, from Fan4Metal's mouse_tray, facts only) are sent to. Offline, or 0 %, is the mouse asleep. The Sora V2
-    // on AE8A (verified upstream) and the Sora V2 8K on AE8C (not measured) take the same 32-byte read: MouseDock's profiles (MIT).
+    // unrelated products also carry (the HP Prime wireless kit, Crazyradio), so only the Ninjutso Sora V2 / V2 8K receivers and
+    // cables (NinjutsoProducts, from NinjaForce's web driver and Fan4Metal's mouse_tray, facts only) and the Sprime PM1 receivers
+    // and cables (SprimeProducts, from HaloBattery's providers/ninjutso_sprime.py, MIT) are sent to. Through a receiver, offline
+    // or 0 % (unless full) is the mouse asleep; on a USB cable, byte 12 is 0 while connected and the mouse is on USB power
+    // (charging unless full, and 0 % with charging or full means 100 %; an all-zero echoed request is rejected).
     public const int NordicVendor = 0x1915;
-    public static readonly int[] NinjutsoProducts = [0xAE1C, 0xAE11, 0xAE8A, 0xAE8C];
+    public static readonly int[] NinjutsoProducts = [0xAE1C, 0xAE11, 0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16, 0xAE8A, 0xAE8C];
+    public static readonly int[] SprimeProducts = [0xAC1C, 0xAD8C, 0xAC11, 0xAC12, 0xAC13];
+    public static bool IsSprime(int product) => SprimeProducts.Contains(product);
+    public static bool IsNordic(int product) => NinjutsoProducts.Contains(product) || SprimeProducts.Contains(product);
+    public static bool IsNordicCable(int product) => product is 0xAE11 or 0xAE12 or 0xAE13 or 0xAE14 or 0xAE15 or 0xAE16 or 0xAC11 or 0xAC12 or 0xAC13;
     public static byte[] NordicRequest(int length) { var frame = new byte[Math.Max(5, length)]; frame[0] = 0x05; frame[1] = 0x15; frame[4] = 0x01; return frame; }
-    public static BatteryRead? NordicBattery(byte[] reply)
+    public static BatteryRead? NordicBattery(byte[] reply, bool cable = false)
     {
         if (reply.Length < 13 || reply[0] != 0x05 || reply[9] > 100) return null;
-        if (reply[12] == 0 || reply[9] == 0) return new(null, Asleep: true);
         bool full = reply[11] != 0;
-        return new(full ? 100 : reply[9], reply[10] != 0 && !full);
+        if (!cable && reply[12] == 0) return new(null, Asleep: true);
+        if (reply[9] == 0 && !full)
+        {
+            if (!cable) return new(null, Asleep: true);
+            return reply[10] != 0 ? new(100, true) : null;
+        }
+        return new(full ? 100 : reply[9], (reply[10] != 0 || cable) && !full);
     }
 
     // The Sora V2 on AE1C whose collection is the legacy one (0xFFA0 / usage 1, its product string exactly "Ninjutso Sora V2",
@@ -703,9 +733,9 @@ public static class Dongles
         (0x391D, 0x101D), (0x391D, 0x1A1A), (0x391D, 0x1034), (0x391D, 0x1A2F), (0x391D, 0x1032), (0x391D, 0x102D), (0x391D, 0x1036),
         (0x391D, 0x1A31), (0x391D, 0x1035), (0x391D, 0x1A30), (0x391D, 0x1038), (0x391D, 0x1A32), (0x391D, 0x1039), (0x391D, 0x1A33),
         // Pulsar's web driver (bbb.pulsar.gg, its "cMouse" list; 3554:F40A there is an update-mode id and is left out, and so
-        // are 3710:F004 and F005, whose role no source says). Its receivers 5502, 5504, 5407, 5601 and 5603 are left out too:
-        // no collection of theirs is on record (myfinder-device-battery's upstream-protocols.md, AGPL; facts only).
-        (0x3710, 0x5501), (0x3710, 0x5503), (0x3710, 0x3415),
+        // are 3710:F004 and F005, whose role no source says). Its receivers 5407, 5501 to 5504, 5601 and 5603 are in the same
+        // list (bbb.pulsar.gg/cfg.json, "/cMouse"); the driver picks their collection by its one input and one output report 8.
+        (0x3710, 0x5603), (0x3710, 0x5601), (0x3710, 0x5407), (0x3710, 0x5501), (0x3710, 0x5502), (0x3710, 0x5503), (0x3710, 0x5504), (0x3710, 0x3415),
         (0x3710, 0x3501), (0x3710, 0x3502), (0x3710, 0x3503), (0x3710, 0x3504), (0x3710, 0x3505), (0x3710, 0x3506), (0x3710, 0x3507),
         (0x3710, 0x3508), (0x3710, 0x3509), (0x3710, 0x3510), (0x3710, 0x3511), (0x3710, 0x3512), (0x3710, 0x3513), (0x3710, 0x3514),
         (0x3710, 0x3515), (0x3710, 0x3516), (0x3710, 0x3517), (0x3710, 0x3518), (0x3710, 0x3519), (0x3710, 0x3520), (0x3710, 0x3521),
@@ -732,6 +762,8 @@ public static class Dongles
         (0x3554, 0xF54B), (0x3554, 0xF575), (0x3554, 0xF548), (0x3554, 0xF577), (0x3554, 0xF576), (0x3554, 0xF549),
         // Machenike's L7 Air 4K (machenike.com, its driver 1.0.0.4): the mouse F54D and its receivers F54C and F54F.
         (0x3554, 0xF54D), (0x3554, 0xF54C), (0x3554, 0xF54F),
+        // Xiberia EX (controlhub.top/XIBERIA/cfg.json): wireless receiver FB1E and cable FB1D.
+        (0x3554, 0xFB1E), (0x3554, 0xFB1D),
     ];
     private static readonly HashSet<(int, int)> CompxOfficialSet = [.. CompxOfficial];
     public static bool IsCompxOfficial(int vendor, int product) => CompxOfficialSet.Contains((vendor, product));
@@ -754,10 +786,13 @@ public static class Dongles
     public static bool CompxFramedCollection(int usagePage, int usage, int inputLength, int outputLength)
         => usagePage == 0xFF02 && usage == 0x0002 && inputLength == 17 && outputLength == 17;
     // A reply counts only when its checksum holds and it answers command 0x04: the receivers push 0x03 frames of their own on
-    // the same collection, and some echo the request back (its checksum right, every byte from 2 to 15 zero).
-    public static BatteryRead? CompxFrame(byte[] reply)
+    // the same collection, and some echo the request back (its checksum right, every byte from 2 to 15 zero). On Pulsar's
+    // receivers (vendor 0x3710) the status at 2 must be 0: Pulsar's web driver (bbb.pulsar.gg, cMouse) reads a reply only then.
+    // The other brands' drivers are not checked for it, so it is not required of them.
+    public const int PulsarVendor = 0x3710;
+    public static BatteryRead? CompxFrame(byte[] reply, bool pulsar = false)
     {
-        if (reply.Length < 17 || reply[0] != 0x08 || reply[1] != 0x04 || reply[6] > 100) return null;
+        if (reply.Length < 17 || reply[0] != 0x08 || reply[1] != 0x04 || pulsar && reply[2] != 0x00 || reply[6] > 100) return null;
         int sum = 0; for (int i = 0; i < 17; i++) sum += reply[i];
         if ((byte)sum != 0x55) return null;
         bool echo = true; for (int i = 2; i < 16; i++) echo &= reply[i] == 0;
@@ -815,7 +850,10 @@ public static class Dongles
     // BrandOnly: Name is the brand alone (the model unknown), so the product string names the device where it has one.
     public sealed record F83Model(int Vendor, int Product, string Name, bool Cable, F83Exchange Exchange = F83Exchange.New, bool Strict = false,
         bool Clamp = false, int Interface = -1, int Receiver = -1, bool BrandOnly = false);
-    public const int WlmouseVendor = 0x36A7, GwolvesVendor = 0x33E4;
+    public const int WlmouseVendor = 0x36A7, GwolvesVendor = 0x33E4, LamzuVendor = 0x37B0;
+    // Dedicated bootloader-only PIDs on LAMZU's 0x37B0 (lamzu.net/Config/env-models.json): never polled.
+    public static readonly IReadOnlySet<int> LamzuBootloaderProducts = new HashSet<int>
+        { 0x0002, 0x0004, 0x0006, 0x0008, 0x000A, 0x0012, 0x0018, 0x002F, 0x0033, 0x0037, 0x0041, 0x0043 };
     public static readonly IReadOnlyList<F83Model> F83Models = BuildF83();
     private static List<F83Model> BuildF83()
     {
@@ -851,13 +889,27 @@ public static class Dongles
             // The shared 8K receiver does not say which mouse is behind it.
             new(GwolvesVendor, 0x3854, "G-Wolves", false, Strict: true),
         };
-        // LAMZU's other receivers (the 4K and 8K ones, and the 1K ones 37B0:000B to 002B and 373E:001D), from LAMZU's web driver
-        // (its 0x83 class), on interface 2 as the Maya X and Inca; not measured by us.
-        // Left out: 000C (the Tachi's, which HaloBattery took off its list), and 0048 and 0054 (the LM20 receivers, whose
-        // firmware-update mode keeps the same id, so a receiver being updated would be asked).
-        foreach (var product in new[] { 0x0015, 0x000E, 0x001B, 0x0023, 0x001E, 0x0027, 0x002A, 0x002E, 0x0032, 0x0036, 0x003B, 0x003F,
-            0x000B, 0x000F, 0x0013, 0x000D, 0x0019, 0x0003, 0x002B })
-            models.Add(new(0x37B0, product, "LAMZU", false, Interface: 2, BrandOnly: true));
+        // LAMZU Aurora receivers and cables (lamzu.net/Config/env-models.json v1.0.40, its 0x83 class `sm`), on interface 2 as the
+        // Maya X and Inca. Shared receivers keep BrandOnly: true so Windows' USB product string (e.g. "LAMZU Orbital 8K Dongle")
+        // names the device; LM20 models (0048/0054 and cables) do in-app updates on their normal PIDs and are normal operational
+        // IDs, while dedicated bootloader-only PIDs are excluded in LamzuBootloaderProducts.
+        foreach (var product in new[] { 0x0001, 0x0003, 0x000B, 0x000C, 0x000D, 0x000E, 0x000F, 0x0013, 0x0015, 0x0019, 0x001B,
+            0x001E, 0x0023, 0x0027, 0x002A, 0x002B, 0x002E, 0x0032, 0x0036, 0x003B, 0x003F, 0x0048, 0x0054 })
+            models.Add(new(LamzuVendor, product, "LAMZU", false, Interface: 2, BrandOnly: true));
+        foreach (var (product, receiver, name) in new[]
+        {
+            (0x0005, 0x000C, "LAMZU Tachi"), (0x0007, 0x000E, "LAMZU Paro"), (0x0011, 0x0015, "LAMZU Maya"),
+            (0x0017, 0x001B, "LAMZU Thorn"), (0x001C, 0x001E, "LAMZU Tachi Lite"), (0x001F, -1, "LAMZU Maya X V2"),
+            (0x0021, 0x0023, "LAMZU Thorn V2"), (0x0025, 0x0027, "LAMZU Atlantis OG Champion"), (0x0028, 0x002A, "LAMZU Atlantis Mini"),
+            (0x002C, 0x002E, "LAMZU Maya M"), (0x0030, 0x0032, "LAMZU Thorn V2"), (0x0034, 0x0036, "LAMZU"),
+            (0x0038, 0x0036, "LAMZU"), (0x003A, 0x003B, "LAMZU Maya X"), (0x003C, 0x0036, "LAMZU Maya"),
+            (0x003E, 0x003F, "LAMZU Atlantis Mini"), (0x0040, 0x002E, "LAMZU Thorn V2"), (0x0042, 0x0036, "LAMZU Orcus"),
+            (0x0044, 0x0048, "LAMZU Maya X"), (0x0046, 0x0054, "LAMZU Atlantis Mini"), (0x0050, 0x0048, "LAMZU Maya"),
+            (0x0052, 0x0048, "LAMZU Maya M"), (0x0056, 0x0048, "LAMZU Orcus V2"), (0x0058, 0x0048, "LAMZU LX11"),
+            (0x005A, 0x0048, "LAMZU Inca V2"),
+        })
+            models.Add(new(LamzuVendor, product, name, true, Interface: 2, Receiver: receiver, BrandOnly: true));
+        // 0x373E is X-Valley's shared ODM VID (also carries WLmouse 373E:0065): strict per-PID allowlist only.
         models.Add(new(0x373E, 0x0016, "LAMZU", false, Interface: 2, BrandOnly: true));
         models.Add(new(0x373E, 0x001D, "LAMZU", false, Interface: 2, BrandOnly: true));
         // The mice on the shared receiver, on their cables (G-Wolves' web driver's PIDWired).
@@ -884,13 +936,20 @@ public static class Dongles
         return models;
     }
     public static F83Model? F83Find(int vendor, int product) => F83Models.FirstOrDefault(model => model.Vendor == vendor && model.Product == product)
-        ?? (vendor == WlmouseVendor && product is >= 0xA800 and <= 0xA8FF ? new(WlmouseVendor, product, "WLmouse", false, BrandOnly: true) : null);
+        ?? (vendor == WlmouseVendor && product is >= 0xA800 and <= 0xA8FF ? new(WlmouseVendor, product, "WLmouse", false, BrandOnly: true)
+            : vendor == LamzuVendor && !LamzuBootloaderProducts.Contains(product) ? new(LamzuVendor, product, "LAMZU", false, Interface: 2, BrandOnly: true) : null);
     public static bool IsWlmouseF83(F83Model model) => model.Vendor == WlmouseVendor || (model.Vendor == 0x373E && model.Product == 0x0065);
+    public static bool IsLamzuF83(F83Model model) => model.Vendor == LamzuVendor || (model.Vendor == 0x373E && model.Product is 0x0016 or 0x001C or 0x001D or 0x001E);
     public static bool F83Collection(F83Model model, int iface, int usagePage, int featureLength, string productName = "")
         => model.Vendor == GwolvesVendor ? featureLength == 65
         // Reject WLmouse's 512-byte LCD feature collection (featureLength == 513) and DFU/Boot modes.
         : IsWlmouseF83(model)
             ? usagePage == 0xFFFF && featureLength == 65
+              && !productName.Contains("DFU", StringComparison.OrdinalIgnoreCase) && !productName.Contains("Boot", StringComparison.OrdinalIgnoreCase)
+        // LAMZU Aurora: 65-byte feature report 0 on vendor-defined collection; 0x373E (Maya X) is verified on MI_02 only,
+        // while 0x37B0 allows MI_01/MI_02 (excluding MI_00 mouse and DFU/Boot modes).
+        : IsLamzuF83(model)
+            ? (model.Vendor == LamzuVendor ? iface != 0 : iface == 2) && featureLength == 65 && UsagePages.Vendor(usagePage)
               && !productName.Contains("DFU", StringComparison.OrdinalIgnoreCase) && !productName.Contains("Boot", StringComparison.OrdinalIgnoreCase)
         : usagePage == 0xFFFF && featureLength >= 65 && (model.Interface < 0 || iface == model.Interface);
 
@@ -912,7 +971,7 @@ public static class Dongles
             byte marker = reply[at];
             bool shaped = model.Exchange == F83Exchange.Old
                 ? reply[at + 1] == 0x02 && reply[at + 2] == 0x8F
-                : reply[at + 4] == 0x00 && reply[at + 5] == 0x83;
+                : (reply[at + 4] == 0x00 || IsLamzuF83(model) && reply[at + 3] == 0x02) && reply[at + 5] == 0x83;
             if (!shaped || marker is not (0xA1 or 0xA2)) continue;
             if (marker == 0xA2 && (model.Strict || model.Exchange == F83Exchange.Old)) return new(null, Asleep: true);
             if (marker == 0xA2 && model.Clamp) continue;
@@ -1022,7 +1081,7 @@ public static class Dongles
     // that answers is kept for the device (HidBatteries), and the others are no longer sent to it. 0x3837 is
     // MCHOSE's alone, so every firmware behind it is MCHOSE's; the chip makers' and shared ids keep their lists (Gmouse's
     // 0xA8A5, the A5 Pro Max's 0x2023, the 41E4 keyboards), and 0x5253 gets the RealTek exchange only.
-    public enum MchoseRead { Realtek, Status, Audio, Frame4D, Gmouse, Config, Qhw, By, Battery03 }
+    public enum MchoseRead { Realtek, Status, Audio, Frame4D, Gmouse, Config, Qhw, By }
     // The kind by the name, else for the products whose name does not say it: the V9 Turbo's dongle and headset and the X9
     // headset, the G98 V3 keyboard (which does not answer the RealTek exchange, HaloBattery #362) and the keyboards' 3033
     // receiver and their cables, whose names do not say it, and M HUB's BY keyboard on 201B. The MagDock (1012) and the ids M
@@ -1053,7 +1112,6 @@ public static class Dongles
         // The A5 V2 Ultra's receiver gets its RealTek read alone (myfinder-device-battery's mchose.py: no other read follows it).
         MchoseRead[] order = MchoseUpdateProducts.Contains(product) ? []
             : product == MchoseA5V2Receiver ? [MchoseRead.Realtek]
-            : product == MchoseConfigReceiver && IsK99V3(name) ? [MchoseRead.Battery03]
             : MchoseConfigProducts.Contains(product) ? [MchoseRead.Config]
             : MchoseQhwProducts.Contains(product) ? [MchoseRead.Qhw, MchoseRead.Status]
             : product == 0x201B ? [MchoseRead.By]
@@ -1084,7 +1142,6 @@ public static class Dongles
             MchoseRead.Frame4D => usagePage is 0xFF01 or 0xFF0B && usage != 0x0010 && Output(0x4D),
             MchoseRead.Gmouse => usagePage == 0xFF01 && usage == 0x0010 && outputLength >= 65 && Output(0x00),
             MchoseRead.Config => MchoseConfigProducts.Contains(product) && usagePage == 0x0001 && usage == 0x0000 && outputLength >= 65 && Output(0x00),
-            MchoseRead.Battery03 => product == MchoseConfigReceiver && usagePage == 0x0001 && usage == 0x0000 && outputLength >= 65 && Output(0x00),
             MchoseRead.Qhw => MchoseQhwProducts.Contains(product) && !name.Contains("CH585", StringComparison.OrdinalIgnoreCase)
                 && usagePage == 0xFF80 && usage == 0x0001 && outputLength >= 9 && Output(0x4D),
             MchoseRead.By => product == 0x201B && usagePage == 0xFF02 && outputLength >= 20 && Output(0x13),
@@ -1117,13 +1174,9 @@ public static class Dongles
         new byte[] { 0x00, 0x55, 0x05, 0x00, 0x38, 0x38, 0x00, 0x00, 0x00 }.CopyTo(frame, 0);
         return frame;
     }
-    // The K99 V3 behind the same receiver (its product string "MCHOSE K99 V3 2.4G") answers command 03 instead: 00 55 03 00 38 38,
-    // answered AA 03 ... with the percent at 8 (without the zero report id); no charging state is known. arutkowski00's
-    // mchose-hid-bridge, from a capture of the keyboard (its fixture at 40 %, its README at 100 %), as myfinder-device-battery's
-    // mchose_k99v3.py gives it (AGPL; facts only). The K87S's command 05 above is measured on the K87S alone.
-    public static bool IsK99V3(string name) => name.Trim().Equals("MCHOSE K99 V3 2.4G", StringComparison.OrdinalIgnoreCase);
-    public static byte[] MchoseBattery03Request() => BrandFamilies.Frame(65, 0x00, 0x55, 0x03, 0x00, 0x38, 0x38);
-    public static BatteryRead? MchoseBattery03(byte[] r) => r.Length >= 9 && r[0] == 0xAA && r[1] == 0x03 && r[8] is > 0 and <= 100 ? new(r[8]) : null;
+    // The K99 V3 is read so too: the web driver reads the battery of all four from the configuration (its glw SDK's
+    // getFuncConfig, rf_battery = config[32] & 0x7F, charging bit 7). Command 03 is the driver's getInfo, whose first data
+    // bytes are the firmware versions, not a level: read as one, it showed a fixed 52 % on a user's K99 V3 (1.4.0).
     public static BatteryRead? MchoseConfig(byte[] r)
     {
         if (r.Length < 41 || r[0] != 0xAA || r[1] != 0x05 || r[5] != 0x00 || r[6] != 0x00) return null;
@@ -1205,19 +1258,20 @@ public static class Dongles
     }
 
     // MCHOSE keyboards on the 2.4 GHz receiver 41E4:2001 (a G87 in marsuyone/mchose-battery-tray's notes and
-    // kmizmal/mchose-battery's G87Protocol.cs, a K87 in HaloBattery's mchose_kb.py; each measured its own), usage page 0xFF02,
+    // kmizmal/mchose-battery's G87Protocol.cs, a K87 in HaloBattery's mchose_kb.py; each measured its own) and the
+    // G98 V2 on 41E4:2004 (measured in #387), usage page 0xFF02,
     // the collection that declares report 0x13: the output report 13 4A 01 00, zeros, and at 19 the low byte of the sum of
     // the nineteen bytes before it (5E): getBattery's wireless command as M HUB, the vendor's web driver, sends it
     // (kmizmal/mchose-battery, from M HUB's code and measured on a G87). The answer is the input report 13 4A 01 00 02
     // <percent> <flags>, with the same sum at 19 (HaloBattery's K87 answer: 13 4A 01 00 02 64 01 00 .. C5). Byte 4 (02 in every
     // answer, 00 in the request) tells the answer from the request read back. A keyboard asleep does not answer. The flags are
     // M HUB's fullStatus (low nibble) and chargeStatus (high nibble): 01 on a full keyboard off its cable (HaloBattery,
-    // kmizmal), 10 on the cable (kmizmal). Each nibble is 0 or 1, or the frame is none; charging is the high nibble 1 below
-    // 100 %, and only on a keyboard whose model is known (myfinder-device-battery's mchose_by_keyboard.py, AGPL; facts only,
-    // from M HUB's parser). The model: the 41E4 receiver's answer to 13 05 names it as the 3554:FA09 receiver's does
+    // kmizmal), 10 on the cable (kmizmal). On a keyboard whose model is known, each nibble is 0 or 1, or the frame is none, and
+    // charging is the high nibble 1 below 100 % (myfinder-device-battery's mchose_by_keyboard.py, AGPL; facts only, from M HUB's
+    // parser); on any other keyboard the high nibble set is charging. The model: the 41E4 receiver's answer to 13 05 names it as the 3554:FA09 receiver's does
     // (AulaIdentity); 3837:201B is the G87 V2 1K by M HUB's device table. The receiver's feature report 0x06 on 0xFF04 is not
     // read. Facts only from marsuyone's notes (no license); HaloBattery is MIT, kmizmal/mchose-battery GPL (facts only).
-    public const int MchoseKeyboardVendor = 0x41E4, MchoseKeyboardReceiver = 0x2001;
+    public const int MchoseKeyboardVendor = 0x41E4, MchoseKeyboardReceiver = 0x2001, MchoseG98V2Receiver = 0x2004;
     // The A5 V2 Ultra on its cable, 41E4:1101: the RealTek exchange on its 0xFF01 collection (WanCixiong/MCHOSE-Tray-Indicator,
     // MIT, measured; its receiver is 3837:100C).
     public const int MchoseA5Cable = 0x1101;
@@ -1234,7 +1288,7 @@ public static class Dongles
     // A level of 0 is no reading (a keyboard that answers is not empty), as is a frame whose sum does not hold.
     public static BatteryRead? MchoseKeyboardBattery(byte[] reply, bool modelKnown)
         => reply.Length >= 20 && reply[0] == 0x13 && reply[1] == 0x4A && reply[4] > 0 && reply[5] is > 0 and <= 100 && reply[19] == MchoseKeyboardSum(reply)
-            ? ByFlags(reply[5], reply[6], modelKnown) : null;
+            ? modelKnown ? ByFlags(reply[5], reply[6], modelKnown) : new(reply[5], (reply[6] & 0xF0) != 0) : null;
     // M HUB's flags byte of the 13-frame keyboards (above): each nibble 0 or 1, else null.
     public static BatteryRead? ByFlags(int level, byte flags, bool modelKnown)
         => (flags & 0x0F) > 1 || flags >> 4 > 1 ? null : new(level, modelKnown && flags >> 4 == 1 && level < 100);
@@ -1335,7 +1389,7 @@ public static class Dongles
     // the input report is given once per request, the answer (01 01 2C, 44 %) when got 50 ms to 1 s after it, busy when got
     // within about 30 ms, and every later get fails until the request is sent again.
     public static bool RapooQueryCollection(int product, int usagePage, int usage, int outputLength, IReadOnlySet<byte>? outputIds)
-        => !RapooGen1Products.Contains(product) && !Pushes.RapooProducts.Contains(product) && !Pushes.RapooKeyboards.Contains(product)
+        => !RapooGen1Products.Contains(product) && !Pushes.RapooProducts.Contains(product) && !Pushes.RapooListenedKeyboard(product)
         && UsagePages.Vendor(usagePage) && outputLength >= 8 && (outputIds is null ? usage == 0x000E : outputIds.Contains(RapooGen1Report));
     // The status of an input report got back: true OK, false busy, null another report.
     public static bool? RapooGen1Status(byte[] reply)
@@ -1359,7 +1413,13 @@ public static class Dongles
         void Pair(int vendor, int receiver, int cable) => twins.Add((Devices.Hardware(vendor, receiver), Devices.Hardware(vendor, cable)));
         foreach (var cable in F83Models.Where(model => model.Receiver >= 0)) Pair(cable.Vendor, cable.Receiver, cable.Product);
         Pair(0x2023, 0xF013, 0xF019); Pair(0x2023, 0xF015, 0xF019);
-        Pair(NordicVendor, 0xAE1C, 0xAE11);
+        foreach (int receiver in new[] { 0xAE1C, 0xAE8A, 0xAE8C })
+            foreach (int cable in new[] { 0xAE11, 0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16 })
+                Pair(NordicVendor, receiver, cable);
+        foreach (int receiver in new[] { 0xAC1C, 0xAD8C })
+            foreach (int cable in new[] { 0xAC11, 0xAC12, 0xAC13 })
+                Pair(NordicVendor, receiver, cable);
+        foreach (var (receiver, cable) in NinjutsoMice.Pairs) Pair(NinjutsoMice.Vendor, receiver, cable);
         foreach (var cable in CompxSplit.Where(model => model.Receiver >= 0)) Pair(cable.Vendor, cable.Receiver, cable.Product);
         Pair(0x1E71, 0x2101, 0x2129);
         // myfinder-device-battery (AGPL; facts only): its users' diagnostics show both entries of these mice while they charge,
@@ -1367,16 +1427,27 @@ public static class Dongles
         // charging), and EWEADN's receiver 089D:062F with the mouse on its cable 088D:062E (server.py's CHARGING_TWINS).
         Pair(AtkVendor, 0x1278, 0x1293);
         twins.Add((Devices.Hardware(0x089D, 0x062F), Devices.Hardware(0x088D, 0x062E)));
-        // VGN's Dragonfly3 Pro Max: its receiver and the mouse on its cable (RongyuanStatus).
-        Pair(0x391D, 0x1A04, 0x1004);
         foreach (var (receiver, cable) in Asus.Pairs) Pair(Asus.Vendor, receiver, cable);
         foreach (var (receiver, cable) in SteelSeriesMice.Pairs) Pair(Headsets.SteelSeries, receiver, cable);
+        foreach (var (receiver, cable) in AulaMice.Twins) Pair(AulaMice.Vendor, receiver, cable);
         foreach (var cable in F83Models.Where(model => model.Vendor == WlmouseVendor && model.Cable))
         {
             Pair(WlmouseVendor, 0xA882, cable.Product);
             twins.Add((Devices.Hardware(0x373E, 0x0065), Devices.Hardware(WlmouseVendor, cable.Product)));
         }
         Pair(WlmouseVendor, 0xA887, 0xA884);
+        // LAMZU secondary 1K/shared receivers and Maya X V2 cross-VID pair (lamzu.net/Config/env-models.json).
+        foreach (var (receiver, cable) in new[] { (0x000B, 0x0005), (0x000D, 0x0007), (0x000F, 0x0009), (0x0013, 0x0011),
+            (0x0019, 0x0017), (0x002B, 0x0028), (0x0032, 0x0040) })
+            Pair(LamzuVendor, receiver, cable);
+        Pair(0x373E, 0x001D, 0x001C);
+        twins.Add((Devices.Hardware(0x373E, 0x0016), Devices.Hardware(LamzuVendor, 0x001F)));
+        // Xiberia / CROCIRIS wireless mice (hub.crociris.com, hub.xiberia.net, controlhub.top/XIBERIA).
+        foreach (var (receiver, cable) in new[] { (0xAA20, 0xAA10), (0xAA20, 0xAA23), (0xAA20, 0xAA25), (0xAA22, 0xAA21),
+            (0xAA22, 0xAA27), (0xAA22, 0xAA28), (0xAA06, 0xAA05), (0xAA09, 0xAA05), (0xAA06, 0xAA02), (0xAA09, 0xAA02),
+            (0xAA06, 0xAA03), (0xAA09, 0xAA03), (0xAA04, 0xAA02), (0xAA04, 0xAA03) })
+            Pair(Xiberia.Vendor, receiver, cable);
+        Pair(0x3554, 0x1112, 0x1111); Pair(0x3554, 0xFB1E, 0xFB1D);
         return [.. twins.Distinct()];
     }
     // A dongle and the same headset/device on its cable that both answer while both are plugged in: the dongle's entry is left
@@ -1393,16 +1464,17 @@ public static class Dongles
             (Devices.Hardware(WobRainy.Vendor, WobRainy.RdrReceiver), Devices.Hardware(WobRainy.Vendor, 0x3004)),
             (Devices.Hardware(WobRainy.Vendor, WobRainy.RdrReceiver), Devices.Hardware(WobRainy.Vendor, 0x3009)),
             (Devices.Hardware(WobRainy.Vendor, WobRainy.RdrReceiver), Devices.Hardware(WobRainy.Vendor, 0x3025)),
-            (Devices.Hardware(RazerBlackSharkV3.Vendor, RazerBlackSharkV3.Dongle), Devices.Hardware(RazerBlackSharkV3.Vendor, RazerBlackSharkV3.Cable)),
-            (Devices.Hardware(RazerBlackSharkV3.Vendor, RazerBlackSharkV3.ProDongle), Devices.Hardware(RazerBlackSharkV3.Vendor, RazerBlackSharkV3.ProCable)),
             (Devices.Hardware(RazerHeadsets.Vendor, 0x0565), Devices.Hardware(RazerHeadsets.Vendor, 0x056E)),
             (Devices.Hardware(RazerHeadsets.Vendor, 0x0568), Devices.Hardware(RazerHeadsets.Vendor, 0x0567)),
             (Devices.Hardware(RazerHeadsets.Vendor, 0x0588), Devices.Hardware(RazerHeadsets.Vendor, 0x0587)),
             (Devices.Hardware(NuPhy.Vendor, 0x8F01), Devices.Hardware(NuPhy.Vendor, 0xA011)),
+            (Devices.Hardware(NuPhy.Vendor, 0x8F01), Devices.Hardware(NuPhy.Vendor, 0x6139)),
             // The HyperX Cloud II Core Wireless: its dongle 0995 and its second id 0795 both answer, with the same level, while
             // it charges (HaloBattery's hyperx_cloud3.py, from the reporter's diagnostics, #155).
             (Devices.Hardware(Headsets.HyperXHp, 0x0995), Devices.Hardware(Headsets.HyperXHp, 0x0795)),
         };
+        foreach (var model in RazerBlackSharkV3.Models)
+            pairs.Add((Devices.Hardware(RazerBlackSharkV3.Vendor, model.Dongle), Devices.Hardware(RazerBlackSharkV3.Vendor, model.Cable)));
         foreach (var product in NuPhy.KnownNames.Keys)
             if (product is >= 0x1026 and <= 0x10FF)
                 pairs.Add((Devices.Hardware(NuPhy.Vendor, NuPhy.U1Dongle), Devices.Hardware(NuPhy.Vendor, product)));
@@ -1437,7 +1509,7 @@ public static class Dongles
         if (hardware == Devices.Hardware(NuPhy.Vendor, NuPhy.U1Dongle))
             return devices.Any(other => !other.Asleep && other.Percent is not null && other.Hardware is { } h
                 && TryParseHardware(h, out int v, out int p) && v == NuPhy.Vendor
-                && p is (>= 0x1026 and <= 0x10FF) or 0xA011 && !NuPhy.IsExcluded(p));
+                && p is (>= 0x1026 and <= 0x10FF) or 0xA011 or 0x6139 && !NuPhy.IsExcluded(p));
         return false;
     }
 
@@ -1671,13 +1743,13 @@ public static class Dongles
                     || N87Ids.Contains((vendor, product)) && outputLength >= 64 && outputIds?.Contains(0xF0) == true)
                 ? Protocol.Gmouse : null;
         if (CompxSplitFind(vendor, product) is not null) return CompxSplitCommand(usagePage, usage, featureLength) ? Protocol.CompxSplit : null;
-        if (vendor == NordicVendor && NinjutsoProducts.Contains(product)) return usagePage == 0xFFA0 && featureLength >= 32 ? Protocol.Nordic : null;
+        if (vendor == NordicVendor && IsNordic(product)) return usagePage == 0xFFA0 && featureLength >= 32 ? Protocol.Nordic : null;
         // MCHOSE: on 0x5253 the 7 series' exchange on its configuration collection; on 0x3837 whichever of the brand's reads
         // the collection's shape takes (MchoseReads).
         if (vendor == MchoseRealtek) return usagePage == 0xFF01 && featureLength >= 21 ? Protocol.MchoseRealtek : null;
         if (vendor == MchoseVendor) return MchoseReads(product, productName, usagePage, usage, featureLength, outputLength).Count > 0 ? Protocol.Mchose : null;
         if (vendor == MchoseKeyboardVendor && product is MchoseA5Cable or MchoseRealtekV2Receiver) return usagePage == 0xFF01 && featureLength >= 21 ? Protocol.MchoseRealtek : null;
-        if (vendor == MchoseKeyboardVendor && product == MchoseKeyboardReceiver)
+        if (vendor == MchoseKeyboardVendor && product is MchoseKeyboardReceiver or MchoseG98V2Receiver)
             return usagePage == 0xFF02 && inputLength >= 20 && outputLength >= 20 && (outputIds is null || outputIds.Contains(0x13)) ? Protocol.MchoseKeyboard : null;
         if (vendor == 0x3151 && product == 0x402D) return iface == 2 && usagePage == 0xFFFF && usage == 0x0002 && featureLength == 65 ? Protocol.Lingbao : null;
         if (vendor == 0x1E71 && product is 0x2101 or 0x2129) return usagePage == 0xFFCA && usage == 0x0001 && outputLength >= 64 ? Protocol.Nzxt : null;
@@ -1921,9 +1993,9 @@ public static class SteelSeriesMice
 // that carries only the charging state or the link keeps the level that came before.
 // - Beken receivers (Attack Shark 1D57:FA60 and the X6's FA62, interface 2, usage page 0x000A): 03 <device id> 40 <state>
 //   <level>, about every 2 s (the V6 sends 41 for 40: 03 24 41 01 64, krisgfx9's Wireless-Device-Battery-Monitor #260; the
-//   vendor's web driver takes both); misaka310 verified the frame on an X1 (mouse-battery-tray). A level of 0 is no reading,
-//   and the state byte is not read as charging: the programs sharing these receivers give 02 and 03 different meanings
-//   (myfinder-device-battery's fa6x_passive.py and upstream-protocols.md, AGPL; facts only). The device id names the mouse as
+//   vendor's web driver takes both); state 02, 03 or 80 is charging on its dock (incconutwo's and misaka310's
+//   mouse-battery-tray; misaka310 verified the frame on an X1). A level of 0 is no reading (myfinder-device-battery's
+//   fa6x_passive.py and upstream-protocols.md, AGPL; facts only). The device id names the mouse as
 //   the vendor's web driver's model table lists it (store.mouseNum, which JSjuan/LinShark's protocol.py copies; GPL, facts
 //   only: the ids and names).
 //   0x10 is the R1 there, but X3s send it too (measured here: 03 10 40 01 09 from an X3 its own X3 driver shows at 90 %;
@@ -1932,9 +2004,9 @@ public static class SteelSeriesMice
 //   0x4E in HaloBattery #228, the V3 Pro 0xE5, the V6), and the rest are taken as a percent too. The table's other brands
 //   on the same receiver (Inphic, DELUX) are named for theirs.
 // - DELUX M900 Pro (1D57:FA65, usage page 0x000A): 03 30 40 <state> <percent>, 03 charging, 02 full, as vigil-watt documents
-//   it. Inphic ZHEN on the same receiver id (usage page 0xFF00 usage 1): 03 76 41 <state> <percent> (vigil-watt), the percent
-//   1 to 100 and the state not read as charging, as for the Beken receivers above.
-// - Rapoo's second generation (24AE, usage page 0xFF00 usage 2, input report 0x07 of 19 bytes, every ~3 s while the mouse
+//   it. Inphic ZHEN on the same receiver id (usage page 0xFF00 usage 1): 03 76 41 <state> <percent>, 03 charging (vigil-watt),
+//   the percent 1 to 100.
+// - Rapoo's second generation (24AE, usage page 0xFF00 usage 2, input report 0x07 of 19 bytes, 13 on the VT2 MAX, every ~3 s while the mouse
 //   moves, silent at rest): the connection in the low nibble of 1 (0 the receiver, 2 the cable), bit 7 of 18 the radio link
 //   (receiver only), as vigil-watt (measured) and Iris-0109's rapoo-tray read it; the percent at 8, 0 to 100, and the state at
 //   7, 2 or 3 charging, 1 not, 0 unknown, as Rapoo's A HUB shows them (myfinder-device-battery's rapoo.py, AGPL; facts only).
@@ -1955,18 +2027,47 @@ public static class SteelSeriesMice
 //   model list is needed): the listed products on 0xFF00 / usage 2 as before, and any other on the collection vigil-watt
 //   takes for it (measured on Windows): 0xFF00 as its usage page or its usage (Rapoo puts it in either), 19-byte input
 //   reports. Not the first generation (RapooGen1Products, asked with 0xBA).
-// - Rapoo V700DIY-98 keyboard (24AE:1924 on its receiver, 4824 on its cable): its receiver pushes BD 01 .. with the state at 7
-//   (1 on battery, 2 charging) and the level at 8, which Rapoo's own device layer reads (HaloBattery's rapoo.py, captured on
-//   the reporter's keyboard); report 0x07 is taken on it as well, as that layer does. Its vendor collections are listened to.
+// - Rapoo V700DIY-98 Long Battery Edition keyboard (24AE:1924 on its receiver, 4824 on its cable): its receiver pushes BD 01 ..
+//   with the state at 7 (1 on battery, 2 charging) and the level at 8, which Rapoo's own device layer reads (HaloBattery's
+//   rapoo.py, captured on the reporter's keyboard); report 0x07 is taken on it as well, as that layer does. Its vendor
+//   collections are listened to. Rapoo's web driver (hub.rapoo.cn, read 2026-12-02; facts only) has the same layout (its
+//   "V700" user data: config, effect, speed, brightness, colour, state, level after the 01) for the V700DIY-98, 87 and 75
+//   (1905, 1906, 1907 their receivers, 4805, 4806, 4807 their cables), and takes a state above 2 as no reading.
+// - Rapoo's other Telink keyboards in that driver, the A83 Air (1914, 4814) and the V700DIY-75 Long Battery Edition (7204, 6204;
+//   its entry there is the series' template, with the general layout): the same 01 user data in its general layout, the level
+//   at 7 after the 01 and the state in bits 14 and 15 of the little-endian word at 8 (bits 6 and 7 of byte 11 with the report
+//   id), at least 15 bytes after the 01 or the state is taken as none. The driver does not check the report id; 0xBD as on the
+//   captured V700DIY is assumed (same driver class, collection FF00:000E and receiver), so another id is missed, never misread.
+//   State, as the driver shows it for every Rapoo device: 1 on battery, 2 and 3 charging, 0 no reading. Not measured by us.
+// - Rapoo VT68 (24AE:4832, the GCOME_AP driver; collection 1:0): 64-byte frames without a report id, AA <command> <key>
+//   <checksum> <length> <address, 2> <reserved>, then up to 56 bytes of data; every byte from 3 on is XORed with the key, and
+//   the checksum is the sum of bytes 4 on through the data. The keyboard sends FA FB 07 .. <charging> <level> unasked
+//   (charging 0 not, 1 charging, 2 fast, 3 slow, 4 charged; the driver counts any but 0 as charging) and FA FB 06 <1 linked,
+//   0 not>; the driver also reads an unframed report so. It answers the keyboard's C1 probe by nothing (its reply is never
+//   called), so nothing is written here either. Not measured.
 public static class Pushes
 {
-    public enum Kind { Beken, Delux, InphicZhen, Rapoo, AulaG9, SteamPuck, Jbl, Pulse3D, CloudFlight2, RapooKeyboard }
+    public enum Kind { Beken, Delux, InphicZhen, Rapoo, AulaG9, SteamPuck, Jbl, Pulse3D, CloudFlight2, RapooKeyboard, RapooTelink, RapooGcome }
     // The listed ones also on a longer report; then VT0 Air Max (14A1, measured by pedro3z0) and VT3 PRO V2 (14A5) from
     // vigil-watt's rapoo.md, VT7 (1413 receiver, 4613 cable, measured) and VT9 Pro V2 (14A9) from HaloBattery's rapoo.py, and
-    // VT9S V2 (1453, MouseDock's profile verified upstream). (The VT2 MAX's report 7 is 13 bytes, without the link byte at 18.)
+    // VT9S V2 (1453, MouseDock's profile verified upstream). The other mice of Rapoo's table (RapooMice) on a report of 9 bytes
+    // or more: the VT2 MAX's report 7 is 13 bytes, without the link byte at 18, and Rapoo's web driver (A HUB, hid.rapoo.cn)
+    // parses every field after the level only when the report is long enough for it.
     public static readonly int[] RapooProducts = [0x1412, 0x4612, 0x1B13, 0x4B13, 0x1460, 0x4660, 0x1406, 0x4606, 0x1410, 0x1411, 0x1417,
         0x14A1, 0x14A5, 0x1413, 0x4613, 0x14A9, 0x1453];
-    public static readonly int[] RapooKeyboards = [0x1924, 0x4824];
+    public static readonly int[] RapooKeyboards = [0x1924, 0x4824, 0x1905, 0x4805, 0x1906, 0x4806, 0x1907, 0x4807];
+    public static readonly int[] RapooTelinkKeyboards = [0x1914, 0x4814, 0x7204, 0x6204];
+    public const int RapooVt68 = 0x4832;
+    // The keyboards listened to, which are sent nothing (their 0xBA is the keyboard's control channel, not the mice's query).
+    public static bool RapooListenedKeyboard(int product) => RapooKeyboards.Contains(product) || RapooTelinkKeyboards.Contains(product) || product == RapooVt68;
+    private static readonly Dictionary<int, string> RapooKeyboardNames = new()
+    {
+        [0x1905] = "Rapoo V700DIY-98", [0x4805] = "Rapoo V700DIY-98", [0x1906] = "Rapoo V700DIY-87", [0x4806] = "Rapoo V700DIY-87",
+        [0x1907] = "Rapoo V700DIY-75", [0x4807] = "Rapoo V700DIY-75",
+        [0x1924] = "Rapoo V700DIY-98 Long Battery Edition", [0x4824] = "Rapoo V700DIY-98 Long Battery Edition",
+        [0x7204] = "Rapoo V700DIY-75 Long Battery Edition", [0x6204] = "Rapoo V700DIY-75 Long Battery Edition",
+        [0x1914] = "Rapoo A83 Air", [0x4814] = "Rapoo A83 Air", [RapooVt68] = "Rapoo VT68",
+    };
     // Rapoo's mice by the id they show up under: each model's receiver and the mouse itself on its cable (VT7: 1413, 4613), from
     // the device table of Rapoo's web driver (hub.rapoo.cn) as pedro3z0's rapoo-software-linux extracted it (MIT; MyFinder's
     // Rapoo list names the same receivers alike). Its keyboards, docks and wired-only mice are left out. Another id: "Rapoo Mouse".
@@ -2000,6 +2101,7 @@ public static class Pushes
     public static bool RapooStatus(int product, int usagePage, int usage, int inputLength)
         => !Dongles.RapooGen1Products.Contains(product)
         && (RapooProducts.Contains(product) && usagePage == 0xFF00 && usage == 0x0002 && inputLength >= 19
+            || RapooMice.ContainsKey(product) && (UsagePages.Is(usagePage, 0xFF00) || usage == 0xFF00) && inputLength >= 9
             || (UsagePages.Is(usagePage, 0xFF00) || usage == 0xFF00) && inputLength == 19);
     public static Kind? Find(int vendor, int product, int usagePage, int usage, int iface, int inputLength) => (vendor, product) switch
     {
@@ -2007,6 +2109,8 @@ public static class Pushes
         (0x1D57, 0xFA65) when usagePage == 0x000A => Kind.Delux,
         (0x1D57, 0xFA65) when usagePage == 0xFF00 && usage == 0x0001 => Kind.InphicZhen,
         (0x24AE, _) when RapooKeyboards.Contains(product) && (UsagePages.Vendor(usagePage) || usage == 0xFF00) && inputLength >= 9 => Kind.RapooKeyboard,
+        (0x24AE, _) when RapooTelinkKeyboards.Contains(product) && (UsagePages.Vendor(usagePage) || usage == 0xFF00) && inputLength >= 17 => Kind.RapooTelink,
+        (0x24AE, RapooVt68) when usagePage == 0x0001 && usage == 0x0000 && inputLength >= 65 => Kind.RapooGcome,
         (0x24AE, _) when RapooStatus(product, usagePage, usage, inputLength) => Kind.Rapoo,
         (0x38A6, 0x0030) when usagePage == 0xFFAB => Kind.AulaG9,
         (0x28DE, 0x1304 or 0x1305) when iface is >= 2 and <= 5 && usagePage >= 0xFF00 => Kind.SteamPuck,
@@ -2049,7 +2153,7 @@ public static class Pushes
             case Kind.Beken when r.Length >= 5 && r[0] == 0x03 && r[2] is 0x40 or 0x41:
                 bool tenths = BekenTenths.Contains(r[1]) && r[4] is > 0 and <= 10;
                 int level = tenths ? r[4] * 10 : r[4];
-                return level is > 0 and <= 100 ? new(level, Accuracy: tenths ? BatteryAccuracy.Steps : BatteryAccuracy.Exact) : null;
+                return level is > 0 and <= 100 ? new(level, r[3] is 0x02 or 0x03 or 0x80, Accuracy: tenths ? BatteryAccuracy.Steps : BatteryAccuracy.Exact) : null;
             case Kind.Delux when r.Length >= 5 && r[0] == 0x03 && r[1] == 0x30 && r[2] == 0x40 && r[4] <= 100:
                 return new(r[3] == 0x02 ? 100 : r[4], r[3] == 0x03);
             // The older Inphic IN10 on the same collection, 03 93 40 <state> <percent>: Inphic's native program shows state 2 as
@@ -2058,13 +2162,23 @@ public static class Pushes
             case Kind.Delux when r.Length >= 5 && r[0] == 0x03 && r[1] == 0x93 && r[2] == 0x40 && r[3] is not (0x02 or 0x03) && r[4] is > 0 and <= 100:
                 return new(r[4]);
             case Kind.InphicZhen when r.Length >= 5 && r[0] == 0x03 && InphicFa65Names.ContainsKey(r[1]) && r[2] is 0x40 or 0x41 && r[4] is > 0 and <= 100:
-                return new(r[4]);
-            case Kind.Rapoo or Kind.RapooKeyboard when r.Length >= 19 && r[0] == 0x07:
-                if ((r[1] & 0x0F) == 0 && (r[18] & 0x80) == 0) return (last ?? new(null)) with { Charging = false, Asleep = true };
-                // 0 and 1 come for a moment as the cable goes in (vigil-watt, measured): no reading.
+                return new(r[4], r[3] == 0x03);
+            case Kind.Rapoo or Kind.RapooKeyboard when r.Length >= (kind == Kind.Rapoo ? 9 : 19) && r[0] == 0x07:
+                // The link byte at 18 only where the report reaches it (the VT2 MAX's is 13 bytes).
+                if (r.Length >= 19 && (r[1] & 0x0F) == 0 && (r[18] & 0x80) == 0) return (last ?? new(null)) with { Charging = false, Asleep = true };
+                // A mouse's battery status at 7: 1 on battery, 2 and 3 charging; 0 is no battery reading (Rapoo's web driver,
+                // A HUB: a status of 0 gives no level; its parser is the mice's, so the keyboards keep the earlier rule). 0 and
+                // 1 % come for a moment as the cable goes in (vigil-watt, measured): no reading.
+                if (kind == Kind.Rapoo && r[7] is not (>= 1 and <= 3)) return null;
                 return r[8] is >= 2 and <= 100 ? new(r[8], r[7] is 0x02 or 0x03) : null;
             case Kind.RapooKeyboard when r.Length >= 9 && r[0] == 0xBD && r[1] == 0x01 && r[7] is 1 or 2 && r[8] <= 100:
                 return new(r[8], r[7] == 2);
+            case Kind.RapooTelink when r.Length >= 17 && r[0] == 0xBD && r[1] == 0x01 && (r[11] >> 6) is >= 1 and <= 3 && r[9] <= 100:
+                return new(r[9], r[11] >> 6 >= 2);
+            case Kind.RapooGcome when GcomeData(r) is { Length: >= 4 } data && data[0] == 0xFA && data[1] == 0xFB:
+                if (data[2] == 0x07 && data.Length >= 6 && data[4] <= 4 && data[5] <= 100) return new(data[5], data[4] > 0);
+                if (data[2] == 0x06 && data[3] is 0 or 1) return last is { } linked ? linked with { Asleep = data[3] == 0 } : null;
+                return null;
             case Kind.AulaG9 when r.Length >= 8 && r[0] == 0xAB && r[1] == 0x47 && r[2] == 0x4D && r[3] == 0x86 && r[6] <= 100 && (r[6] != 0 || r[7] != 0):
                 return new(r[6], r[7] == 0x02);
             case Kind.SteamPuck when r.Length >= 15 && r[0] == 0x43 && r[1] is 1 or 2 or 4 && r[2] <= 100:
@@ -2094,6 +2208,21 @@ public static class Pushes
     }
     public static BatteryRead? Battery(Kind kind, byte[] r) => Apply(kind, null, r);
 
+    // A GCOME_AP report's data: the frame (after the 0 report id Windows puts first) unmasked and checked, else, as the driver
+    // falls back to, the report as it came.
+    public static byte[]? GcomeData(byte[] r)
+    {
+        var frame = r.Length == 65 && r[0] == 0x00 ? r[1..] : r;
+        if (frame.Length != 64) return null;
+        var s = (byte[])frame.Clone();
+        if (s[2] != 0) for (int i = 3; i < s.Length; i++) s[i] ^= s[2];
+        int length = s[4];
+        if (s[0] != 0xAA || length > 56) return frame;
+        int sum = 0;
+        for (int i = 4; i < 8 + length; i++) sum = (sum + s[i]) & 0xFF;
+        return sum == s[3] ? s[8..(8 + length)] : frame;
+    }
+
     // The device's name: a Beken report names its mouse, a Rapoo mouse is named by its product id (RapooMice); the rest are fixed.
     public static string Name(Kind kind, byte[]? report, int product = 0) => kind switch
     {
@@ -2103,14 +2232,14 @@ public static class Pushes
         Kind.InphicZhen => report is { Length: > 1 } && InphicFa65Names.TryGetValue(report[1], out var inphic) ? inphic : "Inphic ZHEN",
         Kind.AulaG9 => "AULA G9",
         Kind.Jbl => "JBL Quantum 910 Wireless", Kind.Pulse3D => "PULSE 3D Wireless Headset", Kind.CloudFlight2 => "HyperX Cloud Flight 2",
-        Kind.RapooKeyboard => "Rapoo V700DIY-98", _ => "Steam Controller"
+        Kind.RapooKeyboard or Kind.RapooTelink or Kind.RapooGcome => RapooKeyboardNames.GetValueOrDefault(product, "Rapoo Keyboard"), _ => "Steam Controller"
     };
     // Whether a report names the device (a Beken or Inphic report carries its mouse's id).
     public static bool Names(Kind kind) => kind is Kind.Beken or Kind.InphicZhen or Kind.Delux;
     public static DeviceKind KindOf(Kind kind) => kind switch
     {
         Kind.AulaG9 or Kind.Jbl or Kind.Pulse3D or Kind.CloudFlight2 => DeviceKind.Headphones, Kind.SteamPuck => DeviceKind.Controller,
-        Kind.RapooKeyboard => DeviceKind.Keyboard, _ => DeviceKind.Mouse
+        Kind.RapooKeyboard or Kind.RapooTelink or Kind.RapooGcome => DeviceKind.Keyboard, _ => DeviceKind.Mouse
     };
     public static DeviceSource Source(Kind kind) => kind switch { Kind.CloudFlight2 => DeviceSource.HyperX, Kind.Pulse3D => DeviceSource.Sony, _ => DeviceSource.Hid };
 }
@@ -2444,7 +2573,11 @@ public static class HidBattery
 {
     // 0x85/0x64 is the Battery System page's RelativeStateOfCharge (a percent), which myfinder-device-battery's standardhid.py
     // also reads.
-    public static bool IsBattery(int page, int usage) => (page, usage) is (0x06, 0x20) or (0x0D, 0x3B) or (0x85, 0x64) or (0x85, 0x65) or (0x85, 0x66);
+    public static ReadOnlySpan<ushort> Usages(int page) => page switch
+    {
+        0x06 => [0x20], 0x0D => [0x3B], 0x85 => [0x64, 0x65, 0x66], _ => [],
+    };
+    public static bool IsBattery(int page, int usage) => usage is >= 0 and <= ushort.MaxValue && Usages(page).Contains((ushort)usage);
     public static int? Percent(int value, int logicalMin, int logicalMax)
     {
         if (logicalMax <= logicalMin) logicalMax = logicalMin + 100;
@@ -2485,6 +2618,31 @@ public static class AppleAdvert
         var plain = name.Trim();
         return product is not null && System.Text.RegularExpressions.Regex.IsMatch(plain, @"^AirPods( Pro| Max)?( \d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
             && product.StartsWith(plain, StringComparison.OrdinalIgnoreCase) ? product : name;
+    }
+
+    // Whether a connected Bluetooth device is AirPods or Beats, whose advertisement is read for it: by its name, or, for one the
+    // user renamed ("My earbuds - Find My"), by Apple's company id (0x004C) in its Bluetooth node's vendor id together with an
+    // earbuds or headphones kind, so that Apple's trackpad, keyboard or a phone is never taken for it.
+    public static bool Owns(DeviceBattery device) => device.Address is not null && (Family(device.Name) is not null
+        || device.Kind is DeviceKind.Earbuds or DeviceKind.Headphones && device.Hardware is { } hardware && hardware.StartsWith($"{Company:X4}:", StringComparison.Ordinal));
+
+    // The family a name tells, "AirPods" or "Beats" ("Powerbeats Pro" is Beats); null for a name that tells neither.
+    public static string? Family(string name) => name.Contains("AirPods", StringComparison.OrdinalIgnoreCase) ? "AirPods"
+        : name.Contains("Beats", StringComparison.OrdinalIgnoreCase) ? "Beats" : null;
+
+    // Whether an advertisement of this model (Model) is the device's: a known model's family must be the one the device's name
+    // tells. A model not in the table, or a name that tells no family (renamed), takes it.
+    public static bool Fits(string? model, string name) => model is null || Family(name) is not { } family || Family(model) == family;
+
+    // What the advertisement's model is, for the icon: a device the user renamed is otherwise only "headphones", from its
+    // Bluetooth class. Over-ear: AirPods Max, Beats Solo, Solo Pro, Studio and Studio Pro; every other known model goes in the
+    // ear (the neckband BeatsX and Flex, and Powerbeats 3, too). A model not in the table is earbuds when it carries two buds,
+    // and unknown (null) when it carries one level only (IsLone).
+    public static DeviceKind? Kind(byte[] data)
+    {
+        if (!IsProximity(data)) return null;
+        if (((data[3] << 8) | data[4]) is 0x0A20 or 0x1F20 or 0x0620 or 0x0C20 or 0x0920 or 0x1720) return DeviceKind.Headphones;
+        return Model(data) is not null || !IsLone(data) ? DeviceKind.Earbuds : null;
     }
 
     private static bool IsProximity(byte[] data) => data.Length >= 8 && data[0] == 0x07 && data[1] == 0x19;

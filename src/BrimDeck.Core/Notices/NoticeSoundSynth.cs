@@ -79,7 +79,15 @@ public static class NoticeSoundSynth
         Kalimba = [(1, 1, .45), (2, .16, .22), (3, .07, .12), (5.42, .14, .035)],
         Glass = [(1, 1, .38), (2, .1, .2), (3, .03, .1)],
         Wood = [(1, 1, .055), (2.57, .35, .03), (5.2, .15, .015)],
-        Trill = [(1, 1, .07), (2, .3, .045), (3, .12, .03)];
+        Trill = [(1, 1, .07), (2, .3, .045), (3, .12, .03)],
+        // A plucked string: every harmonic, the higher ones softer and dying away sooner.
+        Plucked = [(1, 1, .45), (2, .45, .28), (3, .25, .18), (4, .14, .12), (5, .08, .08), (6, .05, .05)],
+        // An almost pure tone, for a soft ping.
+        Sine = [(1, 1, .3), (2, .06, .15)],
+        // A struck wine glass: few partials, far from the harmonics.
+        Tink = [(1, 1, .3), (2.32, .35, .14), (4.25, .18, .07), (6.63, .08, .035)],
+        // An electronic blip: the odd harmonics of a square wave, cut off at the seventh so that it does not buzz.
+        Blip = [(1, 1, .06), (3, .3, .045), (5, .15, .03), (7, .08, .02)];
 
     // One note: each partial a sine that starts from nothing within 3 ms and dies away; a higher note dies away sooner. stretch
     // makes every partial ring longer or shorter.
@@ -136,6 +144,31 @@ public static class NoticeSoundSynth
             level *= decay; bend *= bendDecay; strike *= strikeDecay;
             track.Add(first + i, value * left, value * right);
         }
+    }
+
+    // A pad: two sines a few cents apart (so that it slowly beats) and a soft double, swelling in over attack seconds and then
+    // dying away (to 37 % in lasts seconds).
+    private static void Pad(Track track, double at, double freq, double attack, double lasts, double gain, double pan)
+    {
+        var (left, right) = Pan(gain, pan);
+        long first = (long)Math.Round(at * Rate);
+        int rise = Math.Max(1, (int)(attack * Rate)), count = rise + (int)(lasts * 6.9 * Rate);
+        double low = 2 * Math.PI * freq * Math.Pow(2, -4 / 1200.0) / Rate, high = 2 * Math.PI * freq * Math.Pow(2, 4 / 1200.0) / Rate;
+        double level = 1, decay = Math.Exp(-1 / (lasts * Rate));
+        for (int i = 0; i < count; i++)
+        {
+            double shape = i < rise ? .5 - .5 * Math.Cos(Math.PI * i / rise) : level;
+            if (i >= rise) level *= decay;
+            double value = (.5 * Math.Sin(low * i) + .5 * Math.Sin(high * i) + .12 * Math.Sin(2 * low * i)) * shape;
+            track.Add(first + i, value * left, value * right);
+        }
+    }
+
+    // A plucked note: the click of the pick, then the string.
+    private static void Pluck(Track track, double at, double freq, double gain, double pan, int seed, double stretch = 1)
+    {
+        Tap(track, at, gain * .12, seed);
+        Tone(track, at, freq, gain, pan, Plucked, stretch);
     }
 
     // A steady tone with soft edges (8 ms each), for an alarm clock's beep.
@@ -245,6 +278,62 @@ public static class NoticeSoundSynth
             int[] notes = [72, 79, 84, 88];
             for (int i = 0; i < notes.Length; i++) Key(track, i * .025, Hz(notes[i]), .7, -.3 + i * .2, .28);
         }, .45, .65),
+        // A string plucked twice, a fifth apart, upwards: something is ready.
+        "pluck" => new(.12, track =>
+        {
+            Pluck(track, 0, Hz(76), .85, -.15, 3, .6);
+            Pluck(track, .12, Hz(83), 1, .15, 5, .65);
+        }, .35, .7),
+        // Two almost pure tones, a fourth apart, downwards: a quiet close.
+        "soft" => new(.1, track =>
+        {
+            Tone(track, 0, Hz(86), .65, -.1, Sine, .8);
+            Tone(track, .1, Hz(81), 1, .1, Sine, .85); Tone(track, .1, Hz(69), .25, .1, Sine, .85);
+        }, .4, .6),
+        // A wine glass struck twice, the second a fourth higher.
+        "glass" => new(.11, track =>
+        {
+            Tone(track, 0, Hz(93), .85, -.2, Tink);
+            Tone(track, .11, Hz(98), 1, .2, Tink);
+        }, .45, .65),
+        // Three quick electronic blips going up a C major chord.
+        "blip" => new(.14, track =>
+        {
+            int[] notes = [84, 88, 91];
+            for (int i = 0; i < notes.Length; i++) Tone(track, i * .07, Hz(notes[i]), .8 + i * .1, -.2 + i * .2, Blip);
+        }, .25, .6),
+        // A soft chord that swells in and fades, its notes coming in one after another, with a bell above it.
+        "bloom" => new(.06, track =>
+        {
+            int[] notes = [60, 67, 71, 74, 79];
+            for (int i = 0; i < notes.Length; i++) Pad(track, i * .015, Hz(notes[i]), .06, .24, i == 0 ? .7 : .5, -.4 + i * .2);
+            Tone(track, .05, Hz(91), .3, .2, Bell, .5);
+        }, .5, .6),
+        // A finished turn: two electric piano notes going up a fourth to the key note, which settles, with a soft ping an
+        // octave and a fifth above it.
+        "finish" => new(.13, track =>
+        {
+            Key(track, 0, Hz(79), .75, -.15, .26);
+            Key(track, .13, Hz(84), 1, .15, .3);
+            Tone(track, .13, Hz(91), .2, .15, Sine, .8);
+        }, .4, .7),
+        // An approval asked for: a marimba calling twice, a third down each time, the second call softer.
+        "request" => new(.41, track =>
+        {
+            foreach (var (start, gain) in new[] { (0.0, 1.0), (.3, .72) })
+            {
+                Tone(track, start, Hz(84), gain, -.15, Marimba, .8);
+                Tone(track, start + .11, Hz(79), gain * .9, .15, Marimba, .8);
+            }
+        }, .3, .7),
+        // A question asked: two glassy notes going up a fifth and stopping on the higher one, as a voice rises at a question,
+        // the second answered softly.
+        "query" => new(.36, track =>
+        {
+            Tone(track, 0, Hz(76), .75, -.2, Glass, .8);
+            Tone(track, .14, Hz(83), 1, .2, Glass, .85);
+            Tone(track, .36, Hz(83), .3, .3, Glass, .7);
+        }, .4, .7),
         // ----- Level 3: loops -----
         // Two bars of eighth notes at 120 beats a minute: C major, then F major.
         "marimba" => new(4, track =>
@@ -285,6 +374,54 @@ public static class NoticeSoundSynth
         {
             for (int i = 0; i < 4; i++) Beep(track, i * .13, Hz(91), .075, 1);
         }, .12, .5),
+        // A sonar: one long ping and its two echoes, from the middle to the right and the left, every 2.4 seconds.
+        "sonar" => new(2.4, track =>
+        {
+            Tone(track, 0, Hz(79), 1, 0, Sine, 2.6);
+            Tone(track, .32, Hz(79), .32, .5, Sine, 2); Tone(track, .64, Hz(79), .14, -.5, Sine, 1.6);
+        }, .6, .6),
+        // A question: two electric piano notes going up a fifth, the second answered softly, then quiet.
+        "ask" => new(2.4, track =>
+        {
+            Key(track, 0, Hz(74), .8, -.2, .4);
+            Key(track, .18, Hz(81), 1, .2, .5);
+            Key(track, .9, Hz(81), .3, .3, .45);
+        }, .45, .65),
+        // Someone at the door: three knocks, then quiet.
+        "door" => new(2.6, track =>
+        {
+            int[] notes = [60, 62, 60];
+            for (int i = 0; i < notes.Length; i++)
+            {
+                double at = i * .17;
+                Tap(track, at, .3, 13 + i); Tone(track, at, Hz(notes[i]), i == 2 ? 1 : .85, -.1 + i * .1, Wood); Tone(track, at, Hz(notes[i] + 12), .4, -.1 + i * .1, Wood);
+            }
+        }, .2, .75),
+        // Two runs of three soft electronic blips, the second quieter, then quiet.
+        "pager" => new(2, track =>
+        {
+            int[] notes = [88, 91, 96];
+            foreach (var (start, gain) in new[] { (0.0, 1.0), (.5, .65) })
+                for (int i = 0; i < notes.Length; i++) Tone(track, start + i * .09, Hz(notes[i]), gain * (.8 + i * .1), -.2 + i * .2, Blip, 1.2);
+        }, .25, .55),
+        // A plucked harp: a run up A minor, then one up F major, each followed by quiet.
+        "harp" => new(3.2, track =>
+        {
+            int[][] runs = [[69, 72, 76, 81], [65, 69, 72, 77]];
+            for (int r = 0; r < runs.Length; r++)
+                for (int i = 0; i < runs[r].Length; i++) Pluck(track, r * 1.6 + i * .11, Hz(runs[r][i]), .7 + i * .1, -.3 + i * .2, 17 + 4 * r + i, 1.2);
+        }, .45, .65),
+        // Waiting: two soft chords that swell in and out, F major seven and G six, each with a bell above it.
+        "waiting" => new(4, track =>
+        {
+            int[][] chords = [[53, 60, 64, 69], [55, 62, 67, 71]];
+            int[] bells = [84, 86];
+            for (int c = 0; c < chords.Length; c++)
+            {
+                for (int i = 0; i < chords[c].Length; i++) Pad(track, c * 2 + i * .02, Hz(chords[c][i]), .25, .7, i == 0 ? .7 : .5, -.3 + i * .2);
+                Tone(track, c * 2 + .1, Hz(bells[c]), .35, c == 0 ? .3 : -.3, Bell, 1.4);
+            }
+        }, .5, .6),
         // "drop", and the fallback for a name that is not known.
         _ => new(.2, track =>
         {

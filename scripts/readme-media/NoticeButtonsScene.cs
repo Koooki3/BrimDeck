@@ -74,6 +74,20 @@ internal sealed partial class Renderer
             Shot("Hover after 600 ms: buttons show", Made(ask, command, allow, deny), click: false, delay: 600);
             Shot("Hover at once: no buttons, the notices page has them", Made(ask, command, allow, deny), click: false, delay: 0);
             Shot("Click to expand: a notice without buttons is as before", Made(Loc.T("产品群", "Product team"), Loc.T("收到", "Got it")));
+            // A coding agent's approval and question (ReplaceKey agent:<tool>:<session>): their buttons show with the panel opening on hover at once.
+            Notice Agent(Notice notice) { notice.ReplaceKey = "agent:claude:s1"; return notice; }
+            NoticeAction always2 = new("always", Loc.T("总是允许 dotnet test:*（本项目）", "Always allow dotnet test:* (this project)"));
+            Shot("Agent approval, hover at once: allow and deny on the island", Agent(Made(ask, command, allow, deny, always2)), click: false, delay: 0);
+            BrimDeck.Protocol.NoticeQuestion Q(bool multi, params string[] labels) => new()
+            {
+                Id = "0", Question = Loc.T("用哪种颜色？", "Which color?"), MultiSelect = multi, AllowOther = true,
+                Options = [.. labels.Select((label, i) => new BrimDeck.Protocol.NoticeOption { Key = i.ToString(CultureInfo.InvariantCulture), Label = label })]
+            };
+            Notice Asked(params BrimDeck.Protocol.NoticeQuestion[] questions) { var n = Agent(Made(Loc.T("需要你选择", "Needs your choice"), questions[0].Question)); n.Questions = questions; return n; }
+            Shot("Agent question, hover at once: two options", Asked(Q(false, Loc.T("红色", "Red"), Loc.T("蓝色", "Blue"))), click: false, delay: 0);
+            Shot("Agent question, hover at once: three options", Asked(Q(false, Loc.T("红色", "Red"), Loc.T("蓝色", "Blue"), Loc.T("绿色", "Green"))), click: false, delay: 0);
+            Shot("Agent question, hover at once: several picks, answered on the page", Asked(Q(true, Loc.T("红色", "Red"), Loc.T("蓝色", "Blue"))), click: false, delay: 0);
+            Shot("Agent question, hover at once: options too long for the island", Asked(Q(false, Loc.T("先重构数据库访问层再加测试", "Refactor the data layer first, then add tests"), Loc.T("直接补测试，之后再重构", "Add the tests now, refactor later"))), click: false, delay: 0);
             Program.SetField(window, "_item", null);
             window.Close();
             double width = Math.Max(420, shots.Max(shot => shot.Size.Width)) + 2 * pad, height = shots.Sum(shot => shot.Size.Height + labelHeight + pad) + pad;

@@ -45,12 +45,13 @@ public static class AtkHeadsets
         return r[3] is 0x02 or 0x03 or 0x04 && r[2] <= 100 ? new(r[2], r[3] == 0x03) : null;
     }
 
-    // The N9 V2 ULTRA's dongle (12D6), which ATK HUB (its "BOLUTEK" headsets) asks with the same frame as the Ultimate's; not
-    // measured by us. The N9 V2 PRO's (12D4) is not asked: myfinder-device-battery leaves it out for want of its interface's
-    // description (upstream-protocols.md; AGPL, facts only).
-    public static readonly (int Product, string Name)[] Receivers = [(N9V2Ultimate, "ATK N9 V2 Ultimate"), (0x12D6, "ATK N9 V2 ULTRA")];
+    // ATK HUB's BOLUTEK headsets. Select the status interface by its descriptor on either connection.
+    private static readonly (int Product, string Name)[] Models =
+        [(N9V2Ultimate, "ATK N9 V2 Ultimate"), (0x1261, "ATK N9 V2 Ultimate"),
+         (0x12D4, "ATK N9 V2 PRO"), (0x12D3, "ATK N9 V2 PRO"), (0x12D6, "ATK N9 V2 ULTRA"), (0x12D5, "ATK N9 V2 ULTRA")];
+    public static string? CableName(int product) => product is 0x1261 or 0x12D3 or 0x12D5 ? Models.First(d => d.Product == product).Name : null;
 
-    private static bool Takes(HidShape s) => s.Vendor == Vendor && Receivers.Any(d => d.Product == s.Product) && HeadsetPages.Is(s, 0xFF90) && s.Usage == 0x0001
+    private static bool Takes(HidShape s) => s.Vendor == Vendor && Models.Any(d => d.Product == s.Product) && HeadsetPages.Is(s, 0xFF90) && s.Usage == 0x0001
         && s.InputLength is >= InputMin and <= InputMax && s.OutputLength >= 64;
 
     public static IEnumerable<BrandFamily> Families =>
@@ -58,6 +59,6 @@ public static class AtkHeadsets
         // Also where Windows lists report 0x55 as an input report alone, as on the MCHOSE V9 PRO's receiver, which also carries a
         // 0xFF82 and a 0xFF90 collection (BrandWay.Undeclared; not measured on these dongles).
         new("ATK Headset", Takes, _ => [new BrandWay("atk-headset.state", WayTransport.Output, Request(), StateBattery) { TimeoutMs = 1000, Undeclared = true }])
-        { Kind = _ => DeviceKind.Headphones, Prefix = "atk-headset", DisplayName = s => Receivers.First(d => d.Product == s.Product).Name },
+        { Kind = _ => DeviceKind.Headphones, Prefix = "atk-headset", DisplayName = s => Models.First(d => d.Product == s.Product).Name },
     ];
 }

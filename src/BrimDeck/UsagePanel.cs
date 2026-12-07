@@ -22,8 +22,9 @@ public partial class MainWindow
         // moves: faded out, it would close (and hand activation back to the panel) in the middle of the page's move, and the
         // page would be built twice, once by the pop-up's closing and once here. Closed now, its closing builds the page once,
         // with the motion set above, and the call below finds it built.
-        if (_detailPopup is { } popup) { _popupAtOnce = true; try { popup.Close(); } finally { _popupAtOnce = false; } }
-        RenderUsage();
+        bool closedPopup = false;
+        if (_detailPopup is { } popup) { _popupAtOnce = true; try { popup.Close(); closedPopup = true; } finally { _popupAtOnce = false; } }
+        if (!closedPopup || _usageDirty || _usageHandover != Handover.None) RenderUsage();
     }
 
     private const double ColumnTopInset = 2, EdgeInset = 6;
@@ -37,17 +38,17 @@ public partial class MainWindow
 
     // Every size is a whole DIP so text stays crisp; the panel steps between tiers instead of scaling continuously.
     private sealed record Layout(Tier Tier, double Name, double Number, double Label, double Reset, double Foot, double Plan, double Segment,
-        double Head, double LabelRow, double QuotaGap, double RowGap, double Track, double ColumnPad, double Toolbar, double FootTop, double FootBottom, double Bottom, bool Footer, bool UsedWord)
+        double Head, double LabelRow, double QuotaGap, double RowGap, double Track, double ColumnPad, double FootTop, double FootBottom, double Bottom, bool Footer, bool UsedWord)
     {
         // Small panels prioritize quotas; the bottom inset keeps the final row off the edge.
         public static Layout For(Tier tier) => tier switch
         {
-            Tier.Grand => new(tier, 20, 40, 15, 13, 14.5, 12.5, 12, 32, 20, 26, 8, 8, 24, 40, 10, 8, 20, true, true),
-            Tier.Roomy => new(tier, 18, 30, 14, 12.5, 14, 12, 12, 28, 18, 16, 6, 6, 20, 40, 8, 7, 18, true, true),
-            Tier.Default => new(tier, 15, 20, 12, 11, 12, 10.5, 10.5, 24, 16, 10, 4, 4, 14, 36, 8, 7, 16, true, true),
-            Tier.Dense => new(tier, 14, 18, 11.5, 10.5, 11, 10.5, 10.5, 22, 15, 8, 3, 4, 10, 36, 6, 5, 14, true, true),
-            Tier.Compact => new(tier, 13, 16, 11, 10, 11, 9.5, 9.5, 20, 13, 4, 2, 3, 10, 32, 0, 0, 12, false, true),
-            _ => new(tier, 12, 15, 10.5, 10, 10, 9.5, 9.5, 18, 13, 4, 2, 3, 8, 28, 0, 0, 10, false, false)
+            Tier.Grand => new(tier, 20, 40, 15, 13, 14.5, 12.5, 12, 32, 20, 26, 8, 8, 24, 10, 8, 20, true, true),
+            Tier.Roomy => new(tier, 18, 30, 14, 12.5, 14, 12, 12, 28, 18, 16, 6, 6, 20, 8, 7, 18, true, true),
+            Tier.Default => new(tier, 17, 20, 12, 11, 12, 11, 10.5, 28, 16, 10, 4, 4, 14, 8, 7, 16, true, true),
+            Tier.Dense => new(tier, 16, 18, 11.5, 10.5, 11, 10.5, 10.5, 26, 15, 8, 3, 4, 10, 6, 5, 14, true, true),
+            Tier.Compact => new(tier, 16, 16, 11, 10, 11, 10, 9.5, 24, 13, 4, 2, 3, 10, 0, 0, 12, false, true),
+            _ => new(tier, 14, 15, 10.5, 10, 10, 9.5, 9.5, 20, 13, 4, 2, 3, 8, 0, 0, 10, false, false)
         };
         // Totals row: a fixed caption column keeps the token figures of both rows on one vertical line.
         // Wide enough for "今日" and "七日", or for "Today" and "Week".
@@ -67,22 +68,41 @@ public partial class MainWindow
 
     // Until a layout is fitted (or without one: no apps, model details) the header uses the inset the content will most likely get.
     private PanelHeader UnfittedHeader(double panelHeight) =>
-        _details ? PanelHeader.ForPanel(panelHeight) : PanelHeader.For(PanelHeader.ToolbarFor(panelHeight), EdgeInset + Layout.For(panelHeight < 150 ? Tier.Tiny : Tier.Default).ColumnPad);
+        _details ? PanelHeader.ForPanel(panelHeight) : PanelHeader.For(ColumnsTop(panelHeight), EdgeInset + Layout.For(panelHeight < 150 ? Tier.Tiny : Tier.Default).ColumnPad);
+
+    // The columns start this far from the panel's top: a gap below the page switch's bottom edge, so the titles and the
+    // separators between columns keep clear of the toolbar at every size.
+    private double ColumnsTop(double panelHeight)
+    {
+        var shared = SharedHeader();
+        return shared.SwitchTop + shared.SwitchHeight + (panelHeight < 150 ? 4 : 6);
+    }
 
     // The layout is fitted to everything the panel can show, not to the page on screen, so switching application pages or
     // quota pages never changes column widths, sizes or spacing. Each page contains at most two quotas, regardless of the
     // panel's height.
-    private (Layout Layout, bool Inline, bool Wide, int Count, double ColumnWidth, List<QuotaView> Views) FitColumns(IReadOnlyList<DashboardColumn> columns, double width, double height)
+    private sealed record ColumnFit(IReadOnlyList<DashboardColumn> Columns, Layout Layout, bool Inline, bool Wide, int Count,
+        int PageSize, double ColumnWidth, List<QuotaView> Views, double Top)
     {
+        public string Form { get; } = $"{Layout.Tier}|{Layout.Footer}|{Layout.Name}|{Inline}|{Wide}|{Count}";
+    }
+
+    private ColumnFit? FitColumns()
+    {
+        if (_details || !Settings.UsagePage) return null;
+        var columns = DashboardUsage.Columns(Settings, Snapshots);
+        if (columns.Count == 0) return null;
+        double width = ContentCanvas.Width, height = ContentCanvas.Height;
         int pageSize = Math.Max(1, (int)((width - 40) / AppPresets.MinimumColumnWidth));
         int count = Math.Min(columns.Count, pageSize);
         double columnWidth = (width - EdgeInset * 2) / count;
         var views = columns.Select(x => Quotas(x.Entry, x.Quota)).ToList();
-        var (layout, inline, wide) = Fit(count, views.Max(view => view.Slots), columnWidth, height);
-        return (layout, inline, wide, count, columnWidth, views);
+        double top = ColumnsTop(height);
+        var (layout, inline, wide) = Fit(count, views.Max(view => view.Slots), columnWidth, height, top);
+        return new ColumnFit(columns, layout, inline, wide, count, pageSize, columnWidth, views, top);
     }
 
-    private static (Layout Layout, bool Inline, bool Wide) Fit(int count, int slots, double columnWidth, double panelHeight)
+    private static (Layout Layout, bool Inline, bool Wide) Fit(int count, int slots, double columnWidth, double panelHeight, double top)
     {
         bool wide = count == 1 && columnWidth >= 480 && slots <= 2;
         // Width limits the tier first; extra height only enlarges columns that are wide enough for it.
@@ -93,10 +113,12 @@ public partial class MainWindow
             var layout = Layout.For(tier); if (wide) layout = layout.Wide();
             // Totals sit side by side only when a column is wide enough for both groups at that tier's size.
             bool inline = columnWidth >= (tier == Tier.Grand ? 440 : tier == Tier.Roomy ? 400 : tier == Tier.Default ? 340 : 300) && count <= 2;
-            double available = panelHeight - layout.Toolbar - layout.Bottom - ColumnTopInset;
+            double available = panelHeight - top - layout.Bottom - ColumnTopInset;
             // Narrow columns pick a small tier for their width alone; they keep the totals whenever the height still has room.
             var candidates = panelHeight < 200 ? [layout with { Footer = false }]
-                : layout.Footer ? new[] { layout } : [layout with { Footer = true, FootTop = 4, FootBottom = 3 }, layout];
+                : layout.Footer ? new[] { layout } : [layout with { Footer = true, FootTop = 4, FootBottom = 3 },
+                    // Where only that is short, a smaller title keeps the totals.
+                    layout with { Footer = true, FootTop = 4, FootBottom = 3, Name = Math.Min(layout.Name, 14), Head = Math.Min(layout.Head, 22) }, layout];
             foreach (var candidate in candidates)
                 if (candidate.Required(wide ? 1 : slots, inline) <= available) return (candidate, inline, wide);
         }
@@ -140,48 +162,100 @@ public partial class MainWindow
     // page instead of building it again: a drag that stays within a size step, a return from another page, the sync button.
     // The screen's and the panel's scales are part of it, as the title rows are placed on the screen's pixels (TitlePlaces).
     private UsageBuild? _usageBuilt;
+    private bool _usageDirty;
     private PanelHeader _usageHeaderBuilt = PanelHeader.For(36, 20);
-    private sealed record UsageBuild(string Form, object Snapshots, object Settings, int ApplicationPage, string QuotaPages, int Theme, string Language, long Minute, double Dpi, double Scale);
+    private abstract record UsageBuild;
+    private sealed record ColumnsUsageBuild(string Form, object Snapshots, object Settings, int ApplicationPage, string QuotaPages, int Theme, string Language, long Minute, double Dpi, double Scale) : UsageBuild;
+    private sealed record ModelDetailsBuild(object Snapshots, object Settings, UsageDateRange Range, string Apps, bool Chart, bool TrendCost, bool TrendHourly,
+        (bool Expanded, bool Compact, bool Tiny) Tiers, double Header, int Theme, string Language, bool Refreshing, bool FirstReadEnded) : UsageBuild;
 
-    private UsageBuild? ColumnsBuild()
+    private UsageBuild? CurrentBuild(ColumnFit? fit)
     {
-        if (_details || !Settings.UsagePage || Settings.EnabledApps.Count == 0) return null;
-        var columns = DashboardUsage.Columns(Settings, Snapshots);
-        if (columns.Count == 0) return null;
-        var fit = FitColumns(columns, ContentCanvas.Width, ContentCanvas.Height);
-        return new UsageBuild($"{fit.Layout.Tier}|{fit.Layout.Footer}|{fit.Inline}|{fit.Wide}|{fit.Count}", Snapshots, Settings, _applicationPage,
+        if (_details && Settings.UsagePage && Settings.EnabledApps.Count > 0)
+        {
+            var apps = string.Join(",", _modelApps.Order());
+            return new ModelDetailsBuild(Snapshots, Settings, ModelRange, apps, _modelChart, _trendCost, _trendHourly,
+                ModelTiers, PanelHeader.ToolbarFor(ContentCanvas.Height), Look.Generation, Loc.Language, Refreshing, _firstReadEnded);
+        }
+        if (fit is null) return null;
+        return new ColumnsUsageBuild(fit.Form, Snapshots, Settings, _applicationPage,
             string.Join(",", _quotaPages.OrderBy(page => page.Key).Select(page => $"{page.Key:N}:{page.Value}")), Look.Generation, Loc.Language,
             DateTime.Now.Ticks / TimeSpan.TicksPerMinute, VisualTreeHelper.GetDpi(this).DpiScaleY, _scale);
     }
 
-    public void RenderUsage()
+    internal void OnUsagePageExpanded()
+    {
+        if (_usageDirty || UsageContent.Children.Count == 0)
+        {
+            _usageDirty = false;
+            RenderUsage();
+        }
+        else RenderSyncButton();
+    }
+
+    internal void ReleaseUsagePageState()
+    {
+        StopSyncRing();
+        _modelTiersBuilt = null;
+        _modelToolbarFits = default;
+        _backToolTip = null;
+        _usageBuilt = null;
+        _usageForm = "";
+        _modelScroll = null;
+        _usageDirty = true;
+        ModelToolbar.Children.Clear();
+        UsageContent.Children.Clear();
+        ApplicationPages.Children.Clear();
+        ApplicationPages.Visibility = Visibility.Collapsed;
+    }
+
+    internal static void ClearUsagePanelCaches()
+    {
+        SegmentFills.Clear();
+        EntryFilters.Clear();
+    }
+
+    public void RenderUsage() => RenderUsage(resizingColumns: false);
+    private void RenderUsage(bool resizingColumns)
     {
         if (UsageContent is null) return;
+        if (IsWeatherPage) { RenderWeather(); return; }
         if (CurrentPage == DeckPage.Notices) { RenderNoticesPage(); return; }
         if (IsMusicPage) { RenderMusic(); return; }
         if (IsMonitorPage) { RenderMonitor(); return; }
         if (IsShelfPage) { RenderShelf(lazy: true); return; }
         if (CurrentPage == DeckPage.Devices) { RenderDevices(); return; }
         if (CurrentPage == DeckPage.Agenda) { RenderAgendaPage(); return; }
+        if (!_expanded && !_preview)
+        {
+            _usageDirty = true;
+            StopSyncRing();
+            return;
+        }
+        _usageDirty = false;
+        var fit = FitColumns();
+        var build = CurrentBuild(fit);
+        bool cacheHit = build is not null && Equals(build, _usageBuilt) && (!_details || ModelDetailsFit());
+        if (resizingColumns && cacheHit) return;
         // Only a page that was on screen hands over; one that arrives by the page switch or with the panel opening comes in whole.
         bool shown = UsageContent.IsVisible && _expanded && !_preview;
-        MusicContent.Visibility = Visibility.Collapsed; MonitorContent.Visibility = Visibility.Collapsed; ShelfContent.Visibility = Visibility.Collapsed; DevicesContent.Visibility = Visibility.Collapsed; AgendaContent.Visibility = Visibility.Collapsed; NoticesContent.Visibility = Visibility.Collapsed; UsageContent.Visibility = Visibility.Visible;
+        ShowPageContent(DeckPage.Usage);
         if (!Settings.UsagePage) _details = false;
         RefreshStatus();
         if (_detailPopup is not null) { _flippedColumn = null; return; }
-        var build = ColumnsBuild();
-        if (build is not null && build == _usageBuilt && _usageHandover == Handover.None && UsageContent.Children.Count > 0)
+        if (cacheHit && _usageHandover == Handover.None && UsageContent.Children.Count > 0)
         {
             // The page as it was built; another page may have taken the header meanwhile.
             ApplyPageHeader(_usageHeaderBuilt);
-            ClockLabel.Visibility = Visibility.Visible; ModelToolbar.Visibility = Visibility.Collapsed;
-            ApplicationPages.Visibility = ApplicationPages.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ClockLabel.Visibility = _details ? Visibility.Collapsed : Visibility.Visible;
+            ModelToolbar.Visibility = _details ? Visibility.Visible : Visibility.Collapsed;
+            ApplicationPages.Visibility = !_details && ApplicationPages.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             return;
         }
         var motion = _usageHandover; _usageHandover = Handover.None;
         string form = _usageForm;
         _handover.Hold(UsageContent);
-        RenderUsagePage();
+        RenderUsagePage(fit);
         _usageBuilt = build; _usageHeaderBuilt = _header;
         if (motion == Handover.None && form.Length > 0 && form != _usageForm) motion = Handover.Morph;
         if (!shown) motion = Handover.None;
@@ -194,7 +268,7 @@ public partial class MainWindow
         foreach (var part in new UIElement[] { ModelToolbar, PageSwitch, ClockLabel }) PageHandover.Arrive(part, motion);
     }
 
-    private void RenderUsagePage()
+    private void RenderUsagePage(ColumnFit? fit)
     {
         if (_modelScroll is { IsLoaded: true }) _modelScrollOffset = _modelScroll.VerticalOffset;
         _modelScroll = null;
@@ -206,11 +280,10 @@ public partial class MainWindow
         ModelToolbar.Visibility = _details ? Visibility.Visible : Visibility.Collapsed;
 
         // The compact rings may keep the data current while the AI usage page itself is switched off.
-        IReadOnlyList<AppEntry> apps = Settings.UsagePage ? Settings.EnabledApps : [];
         IReadOnlyList<ProviderId> statistics = Settings.UsagePage ? Settings.StatisticsProviders : [];
         SynchronizeModelSelection(statistics);
         if (_details) RenderModelToolbar(statistics);
-        if (apps.Count == 0)
+        if (fit is null && !(_details && Settings.UsagePage && Settings.EnabledApps.Count > 0))
         {
             _usageForm = "empty";
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -224,7 +297,7 @@ public partial class MainWindow
         // Totals of the previous run (UsageLastSeen) are dimmed row by row in the details (RenderModels), never the page itself, whose
         // opacity the page hand-over animates.
         if (_details) { _usageForm = "details"; RenderModels(DashboardUsage.Statistics(Settings, Snapshots)); }
-        else RenderColumns(DashboardUsage.Columns(Settings, Snapshots));
+        else RenderColumns(fit!);
     }
 
     // A joined switch: one rounded strip, the selected segment filled. Buttons carry accessible names. With a glide key the fill
@@ -305,9 +378,9 @@ public partial class MainWindow
         return new QuotaView(pages[page], pages.Count, page, slots);
     }
 
-    private void RenderColumns(IReadOnlyList<DashboardColumn> columns)
+    private void RenderColumns(ColumnFit fit)
     {
-        int pageSize = Math.Max(1, (int)((ContentCanvas.Width - 40) / AppPresets.MinimumColumnWidth));
+        var (columns, layout, inline, wide, count, pageSize, columnWidth, views, top) = fit;
         int pages = Math.Max(1, (columns.Count + pageSize - 1) / pageSize);
         _applicationPage = Math.Clamp(_applicationPage, 0, pages - 1);
         if (pages > 1)
@@ -326,18 +399,16 @@ public partial class MainWindow
             ApplicationPages.Children.Add(controls); ApplicationPages.Visibility = Visibility.Visible;
         }
         // See FitColumns. A short last page leaves its remaining columns empty.
-        var (layout, inline, wide, count, columnWidth, views) = FitColumns(columns, ContentCanvas.Width, ContentCanvas.Height);
-        _usageForm = $"{layout.Tier}|{layout.Footer}|{inline}|{wide}|{count}";
+        _usageForm = fit.Form;
         int first = _applicationPage * pageSize;
-        columns = columns.Skip(first).Take(pageSize).ToList(); views = views.Skip(first).Take(pageSize).ToList();
-        ApplyPageHeader(PanelHeader.For(layout.Toolbar, EdgeInset + layout.ColumnPad));
+        ApplyPageHeader(PanelHeader.For(top, EdgeInset + layout.ColumnPad));
         UsageContent.Margin = new Thickness(EdgeInset, 0, EdgeInset, layout.Bottom);
         // Spare height is always split evenly above and below the quotas, so resizing moves them smoothly
         // instead of pinning them under the title until a threshold is crossed.
         const bool center = true;
         var grid = new UniformGrid { Columns = count, Rows = 1 };
-        for (int i = 0; i < columns.Count; i++)
-            grid.Children.Add(Column(columns[i].Entry, columns[i].Quota, columns[i].Usage, views[i], layout, inline, wide, center, i > 0, columnWidth - layout.ColumnPad * 2 - (i > 0 ? 1 : 0)));
+        for (int i = first; i < Math.Min(first + pageSize, columns.Count); i++)
+            grid.Children.Add(Column(columns[i].Entry, columns[i].Quota, columns[i].Usage, views[i], layout, inline, wide, center, i > first, columnWidth - layout.ColumnPad * 2 - (i > first ? 1 : 0)));
         UsageContent.Children.Add(grid);
     }
 
@@ -389,7 +460,10 @@ public partial class MainWindow
         {
             var marker = UI.Text(UsageLastSeen.Label(seenAt, DateTimeOffset.Now), Math.Max(10, layout.Reset), Look.Tertiary);
             marker.FontFamily = UI.PanelFont; marker.HorizontalAlignment = HorizontalAlignment.Right; marker.VerticalAlignment = VerticalAlignment.Top;
-            marker.Margin = new Thickness(8, nameTop, 0, 0); marker.TextTrimming = TextTrimming.CharacterEllipsis; marker.ToolTip = snapshot.Status;
+            // The smaller marker sits on the name's baseline, not at its top.
+            double screen = VisualTreeHelper.GetDpi(this).DpiScaleY * _scale;
+            double markerTop = Math.Round((nameTop + UI.Baseline(layout.Name) - UI.Baseline(marker.FontSize)) * screen) / screen;
+            marker.Margin = new Thickness(8, markerTop, 0, 0); marker.TextTrimming = TextTrimming.CharacterEllipsis; marker.ToolTip = snapshot.Status;
             Grid.SetColumn(marker, 2); head.Children.Add(marker);
             marker.Measure(new Size(double.PositiveInfinity, layout.Head)); occupied += marker.DesiredSize.Width + 8;
         }
@@ -568,7 +642,7 @@ public partial class MainWindow
                 Background = UI.Brush(Look.Fill), VerticalAlignment = VerticalAlignment.Center };
         label.HorizontalAlignment = HorizontalAlignment.Left;
         block.Children.Add(label);
-        var number = new TextBlock { FontFamily = UI.DisplayFont, LineHeight = layout.NumberRow, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = layout.NumberRow,
+        var number = new BrowserLabel { FontFamily = UI.DisplayFont, LineHeight = layout.NumberRow, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = layout.NumberRow,
             TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
         number.Inlines.Add(new Run("—%") { FontSize = layout.Number, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(Look.Tertiary) });
         Grid.SetRow(number, 2); block.Children.Add(number);
@@ -582,8 +656,9 @@ public partial class MainWindow
     // slot is the quota's place in its column: a bar keeps its place's last share (QuotaBar), so a new reading eases the same bar
     // and a quota page flip eases each bar from the quota it replaces, as the monitor page's values move.
     // remaining (DeckSettings.QuotaRingRemaining): a quota with a share shows what is left: the bar's length, a percentage as the big
-    // number ("58% 剩余") and the share at the label's right; an amount (a balance, an amount spent) keeps its figure. The colors
-    // still follow the used share, so warning and critical mean the same either way.
+    // number ("58% 剩余") and the share at the label's right; a count (credits, tool calls) counts what is left of its grant
+    // ("1,800 / 3,000") rather than what is spent, and the tooltips lead with what is left; an amount (a balance, an amount spent)
+    // keeps its figure. The colors still follow the used share, so warning and critical mean the same either way.
     private Grid QuotaBlock(AppEntry entry, UsageMetric quota, Layout layout, int slot, bool remaining = false)
     {
         double used = Math.Clamp(quota.UsedPercent ?? 100, 0, 100);
@@ -601,7 +676,7 @@ public partial class MainWindow
         // The number always shows in full; the countdown at the right is what gives way in a narrow column.
         var numbers = new Grid(); numbers.ColumnDefinitions.Add(new ColumnDefinition()); numbers.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetRow(numbers, 2);
-        var number = new TextBlock { FontFamily = UI.DisplayFont, LineHeight = layout.NumberRow, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = layout.NumberRow,
+        var number = new BrowserLabel { FontFamily = UI.DisplayFont, LineHeight = layout.NumberRow, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = layout.NumberRow,
             TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
         // A custom item without a value leaves the row empty; the row keeps its height so blocks stay aligned.
         if (valueText.Length > 0) number.Inlines.Add(new Run(valueText) { FontSize = layout.Number, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(level > 0 ? color : Look.Primary) });
@@ -614,13 +689,13 @@ public partial class MainWindow
                     : Loc.T(" · 总额 " + quota.AmountText(total), " · " + quota.AmountText(total) + " total") : ""),
             MetricKind.Spend => Loc.T("已用 " + quota.ValueText, quota.ValueText + " used") + (quota.Unlimited ? Loc.T(" · 无上限", " · no limit") : "")
                 + (quota.Total is { } goal && quota.TotalIsTarget ? Loc.T(" · 目标金额 " + quota.AmountText(goal), " · target " + quota.AmountText(goal)) : ""),
-            MetricKind.Count => CountTooltip(quota),
-            _ => MetricPercentTooltip(quota)
+            MetricKind.Count => CountTooltip(quota, left),
+            _ => MetricPercentTooltip(quota, left)
         };
         numbers.Children.Add(number);
         var resetText = UI.ShortReset(quota.ResetAt);
         var expiryText = quota.ExpiresAt is { } expiry ? (expiry <= DateTimeOffset.Now ? Loc.T("已到期", "Expired") : Loc.T(UI.ShortReset(expiry) + "到期", "expires " + UI.ShortReset(expiry))) : "";
-        var countText = CountLabel(quota);
+        var countText = CountLabel(quota, left);
         var sideText = countText.Length > 0 ? countText : quota.Kind is MetricKind.Balance or MetricKind.Spend && quota.UsedPercent is { } percent
             ? left ? Loc.T($"{100 - used:0.#}% 剩余", $"{100 - used:0.#}% left") : Loc.T($"{Math.Max(0, percent):0.#}% 已用", $"{Math.Max(0, percent):0.#}% used") : quota.Unlimited ? Loc.T("无上限", "No limit") : "";
         // Times sit beside the number, next to the track; shares, counts and "无上限" sit at the label's right.
@@ -639,7 +714,7 @@ public partial class MainWindow
             var reset = UI.Fixed(upperText, layout.Reset, layout.LabelRow, Look.Tertiary);
             reset.HorizontalAlignment = HorizontalAlignment.Right; reset.Margin = new Thickness(6, 0, 0, 0);
             reset.ToolTip = text ? null : offPeak ? OffPeakTooltip(entry) : expiryAbove ? quota.ExpiresAt!.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss")
-                : countText.Length > 0 ? CountTooltip(quota) : MetricPercentTooltip(quota);
+                : countText.Length > 0 ? CountTooltip(quota, left) : MetricPercentTooltip(quota, left);
             Grid.SetColumn(reset, 1); labelRow.Children.Add(reset);
         }
         // A quota spent only in busy or idle hours (CodeAgent) shows when its hours next start, or end while they are on, in place of
@@ -691,21 +766,30 @@ public partial class MainWindow
     private static string OffPeakTooltip(AppEntry entry) => Loc.T("低峰时间：", "Off-peak time: ") + string.Join(Loc.T("、", ", "), entry.OffPeak.Select(period =>
         OffPeakPeriod.Format(period.Start) + " – " + (period.End <= period.Start ? Loc.T("次日 ", "next day ") : "") + OffPeakPeriod.Format(period.End)));
 
-    // A rounded share hides small usage of a large grant, so counts show the exact amounts.
-    private static string? CountTooltip(UsageMetric metric)
+    // A rounded share hides small usage of a large grant, so counts show the exact amounts. With what is left chosen the figure
+    // that comes first is what is left, as the number and the bar show it.
+    private static string? CountTooltip(UsageMetric metric, bool left = false)
     {
-        if (metric is not { Used: { } used, Total: { } total }) return MetricPercentTooltip(metric);
+        if (metric is not { Used: { } used, Total: { } total }) return MetricPercentTooltip(metric, left);
         var unit = metric.Unit.Length > 0 ? " " + Loc.Label(metric.Unit) : "";
-        return Loc.T($"已用 {used:N0}{unit} · 剩余 {Math.Max(0, total - used):N0}{unit}\n总额 {total:N0}{unit}",
-            $"{used:N0}{unit} used · {Math.Max(0, total - used):N0}{unit} left\n{total:N0}{unit} total");
+        string usedText = $"{used:N0}{unit}", leftText = $"{Math.Max(0, total - used):N0}{unit}", totalText = $"{total:N0}{unit}";
+        return left
+            ? Loc.T($"剩余 {leftText} · 已用 {usedText}\n总额 {totalText}", $"{leftText} left · {usedText} used\n{totalText} total")
+            : Loc.T($"已用 {usedText} · 剩余 {leftText}\n总额 {totalText}", $"{usedText} used · {leftText} left\n{totalText} total");
     }
 
-    // Counts in the hundreds of thousands, such as token grants, are abbreviated so the title keeps its room.
-    private static string CountLabel(UsageMetric metric) => metric is { Kind: MetricKind.Count, Used: { } used, Total: { } total }
-        ? total >= 100_000 ? $"{UI.Number((long)used)} / {UI.Number((long)total)}" : metric.CountText : "";
+    // Counts in the hundreds of thousands, such as token grants, are abbreviated so the title keeps its room. remaining: the figure
+    // counts what is left of the grant, as the big number ("58% 剩余") does.
+    private static string CountLabel(UsageMetric metric, bool left) => metric is { Kind: MetricKind.Count, Total: { } total }
+        ? total >= 100_000
+            ? $"{UI.Number((long)(left ? metric.CountLeft : metric.Used ?? 0))} / {UI.Number((long)total)}"
+            : metric.CountFigure(left)
+        : "";
 
-    private static string? MetricPercentTooltip(UsageMetric metric) => metric.UsedPercent is { } percent
-        ? Loc.T($"已用 {Math.Max(0, percent):0.#}% · 剩余 {Math.Max(0, 100 - percent):0.#}%", $"{Math.Max(0, percent):0.#}% used · {Math.Max(0, 100 - percent):0.#}% left") : null;
+    private static string? MetricPercentTooltip(UsageMetric metric, bool left = false) => metric.UsedPercent is { } percent
+        ? left
+            ? Loc.T($"剩余 {Math.Max(0, 100 - percent):0.#}% · 已用 {Math.Max(0, percent):0.#}%", $"{Math.Max(0, 100 - percent):0.#}% left · {Math.Max(0, percent):0.#}% used")
+            : Loc.T($"已用 {Math.Max(0, percent):0.#}% · 剩余 {Math.Max(0, 100 - percent):0.#}%", $"{Math.Max(0, percent):0.#}% used · {Math.Max(0, 100 - percent):0.#}% left") : null;
 
     private static string? QuotaTooltip(ProviderSnapshot snapshot)
     {

@@ -32,7 +32,7 @@ public static class NoticeLevels
     }
 
     // What the island plays. subdued: the notice shows beyond the rate limit, so it shows as a plain one. liquid: the style of a
-    // notice's level asks for the liquid (NoticeStyle.Liquid); null for an item without a style (a quota alert, a track change),
+    // notice's level asks for the liquid (NoticeStyle.Liquid); null for an item without a style (a track change),
     // where Lively plays the liquid and Glow the backlight alone. light: the style asks for the backlight (NoticeStyle.Light);
     // false with the liquid plays the liquid alone. The indicator has no room for words: a plain notice lights its line once,
     // without the bloom.

@@ -3,9 +3,9 @@ namespace BrimDeck.Core;
 // How much BrimDeck keeps in memory between uses (DeckSettings.MemoryMode). Saver gives back as much as it can soon after use, keeps
 // giving it back while nothing is used, and does less work while the panel is collapsed, saving processor time as well, without
 // slowing what is on screen while it is used; Balanced gives back what has not been used for a few minutes, less often; Smooth
-// gives nothing back while the panel is collapsed, keeps readings, captures and caches longer and prepares the pages' code at
-// start, so the panel and its pages open without waiting; it still stops the readings and captures that have not been used for a
-// while. In every mode, what a page switched off in the settings built and read with is let go a while after (ReleaseAfter).
+// keeps what it uses while the panel is collapsed (only the heap's room that nothing uses any longer is given back, TidyEvery),
+// keeps readings, captures and caches longer and prepares the pages' code at start, so the panel and its pages open without
+// waiting; it still stops the readings and captures that have not been used for a while. In every mode, what a page switched off in the settings built and read with is let go a while after (ReleaseAfter).
 public enum MemoryMode { Saver, Balanced, Smooth }
 
 // What a mode does. App.Memory.cs, the samplers, the media sessions and the panels read it.
@@ -41,13 +41,21 @@ public sealed record MemoryPlan
     // The longest pause between checks of the pointer while it is far from the collapsed surface. The pause shrinks as the pointer
     // nears, so the panel opens as promptly either way; a longer one checks less often while the pointer is far away.
     public int PointerFarMilliseconds { get; init; }
-    // No full collection runs while a panel is open, unless memory runs low (GCLatencyMode.LowLatency).
-    public bool QuietWhileOpen { get; init; }
     // The system readings' counters, and the code that builds the pages, are prepared at start, so the first opening does not wait.
     public bool WarmAtStart { get; init; }
     // How often the collapsed row's system readings are taken while no monitor page is open; null keeps the interval chosen in the
     // settings (DeckSettings.MonitorInterval). An open monitor page always takes the chosen interval.
     public int? CollapsedSeconds { get; init; }
+    // How often the heap is checked for room it no longer uses while the panels sit collapsed, in a mode that does not clean up
+    // (TrimWhenIdle false); null for never. Between full collections the heap's old generations keep what died in them, and the
+    // collector seldom runs one on its own: the smooth mode's heap was measured at 110 MB holding 60 MB that was still used
+    // (2026-12-04). The check compacts the heap and hands the room back to Windows once that room is TidyAbove or more, without
+    // taking the pages still used out of the working set, so nothing opens more slowly afterwards.
+    public TimeSpan? TidyEvery { get; init; }
+    public const long TidyAbove = 12L << 20;
+    // In Smooth mode (TrimWhenIdle false), how long with no keyboard/mouse input (GetLastInputInfo) before an invisible
+    // deep release runs (also triggered when the display turns off or the session locks). Null for modes that already trim on idle.
+    public TimeSpan? DeepReleaseIdle { get; init; }
 
     // The interval the system readings are taken at, in seconds.
     public int ReadingSeconds(int chosen, bool pageOpen) => pageOpen || CollapsedSeconds is not { } collapsed ? chosen : Math.Max(chosen, collapsed);
@@ -73,19 +81,20 @@ public sealed record MemoryPlan
     {
         TrimWhenIdle = true, TrimAfter = TimeSpan.FromSeconds(45), TrimEvery = TimeSpan.FromMinutes(2), ReleaseAfter = TimeSpan.FromSeconds(30),
         ReadingsLinger = TimeSpan.FromSeconds(3), LingerExtras = false, KeepCaches = false, MediaLinger = TimeSpan.Zero, RecentCovers = 4,
-        PointerFarMilliseconds = 320, QuietWhileOpen = false, WarmAtStart = false, CollapsedSeconds = 2
+        PointerFarMilliseconds = 320, WarmAtStart = false, CollapsedSeconds = 2
     };
     public static readonly MemoryPlan Balanced = new()
     {
         TrimWhenIdle = true, TrimAfter = TimeSpan.FromMinutes(3), TrimEvery = TimeSpan.FromMinutes(5), ReleaseAfter = TimeSpan.FromMinutes(2),
         ReadingsLinger = TimeSpan.FromSeconds(10), LingerExtras = true, KeepCaches = false, MediaLinger = TimeSpan.FromSeconds(5), RecentCovers = 16,
-        PointerFarMilliseconds = 160, QuietWhileOpen = false, WarmAtStart = false
+        PointerFarMilliseconds = 160, WarmAtStart = false
     };
     public static readonly MemoryPlan Smooth = new()
     {
         TrimWhenIdle = false, ReleaseAfter = TimeSpan.FromMinutes(5),
         ReadingsLinger = TimeSpan.FromMinutes(1), LingerExtras = true, KeepCaches = true, MediaLinger = TimeSpan.FromSeconds(30), RecentCovers = 32,
-        PointerFarMilliseconds = 160, QuietWhileOpen = true, WarmAtStart = true
+        PointerFarMilliseconds = 160, WarmAtStart = true, TidyEvery = TimeSpan.FromMinutes(3),
+        DeepReleaseIdle = TimeSpan.FromMinutes(10)
     };
 
     public static MemoryPlan For(MemoryMode mode) => mode switch { MemoryMode.Saver => Saver, MemoryMode.Smooth => Smooth, _ => Balanced };
