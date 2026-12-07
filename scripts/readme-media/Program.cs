@@ -44,6 +44,7 @@ internal static class Program
         Dispatcher.CurrentDispatcher.UnhandledException += (_, e) => { if (e.Exception is StartupSkipped) e.Handled = true; };
         // The one setting OnStartup applies before anything else: the narrow scroll bars of the panel and settings.
         app.Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
+        AnimateWhateverWindowsSays();
         Dispatcher.CurrentDispatcher.BeginInvoke(async () =>
         {
             try { await new Renderer(app, output, language, args.Length > 2 ? args[2].Split(',') : []).RunAsync(); }
@@ -52,6 +53,19 @@ internal static class Program
         });
         Dispatcher.Run();
         return exit;
+    }
+
+    // With Windows' "animation effects" off (Settings › Accessibility › Visual effects; remote sessions and power saving can turn
+    // them off too), the panel switches pages without motion (Soft.For) and the README's animation loses its transitions. The
+    // pictures show the panel as most people see it: WPF keeps the setting in SystemParameters' cache once read, and the cached
+    // answer is set to "on". Nothing is written to Windows.
+    private static void AnimateWhateverWindowsSays()
+    {
+        if (SystemParameters.ClientAreaAnimation) return;
+        (typeof(SystemParameters).GetField("_clientAreaAnimation", Any) ?? throw new MissingFieldException(nameof(SystemParameters), "_clientAreaAnimation"))
+            .SetValue(null, true);
+        if (!SystemParameters.ClientAreaAnimation) throw new InvalidOperationException("Windows' animation effects are off and could not be turned on for the renderer.");
+        Console.Error.WriteLine("Windows' animation effects are off; the renderer animates the panel anyway.");
     }
 
     internal static object? Field(object target, string name) => target.GetType().GetField(name, Any)!.GetValue(target);
@@ -93,9 +107,9 @@ internal sealed partial class Renderer(App app, string output, string language, 
     private Action<double>? _onFrame;
     private readonly Dictionary<string, object> _marks = [];
     private double _clock;
-    // The scale of the README's pictures: four times the panel's size, so that the README, which shows them at a little under
-    // half their width, still has more pixels than a high-resolution screen shows them at. compose.py's SCALE is the same.
-    private const double ReadmeScale = 4;
+    // The scale of the README's pictures: twice the panel's size, more pixels than the README shows them at even on a 200 % screen.
+    // At four times the size (1.4.0) the README downloaded about four times as much for no sharper picture. compose.py's SCALE is the same.
+    private const double ReadmeScale = 2;
     // The music page's width in the README: wide enough for the eight page buttons at their full width left of the clock
     // (MainWindow.FitPageSwitch); at the default 440 they narrowed or went into the more button.
     private const double MusicReadmeWidth = 640, MusicReadmeHeight = 325;
@@ -909,8 +923,9 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // animations, which run on the clip's own time (AnimationTime) while the frames are captured.
     private async Task Hero()
     {
-        // At four times the panel's size, so the README, scaled down to the page's width, shows the text without jagged edges.
-        const double scale = 4;
+        // At 1.5 times the panel's size (1500 × 510 pixels), as before 1.4.0: as sharp as larger frames at the README's width. At four
+        // times the size the frames took about ten times as long to decode and the animation stuttered on slower computers.
+        const double scale = 1.5;
         _frames.Clear(); _clock = 0;
         // App.Exiting from the start: the open panel then ignores presses on this computer's screen (MainWindow.OutsidePress.cs),
         // which closed it in the middle of the recording whenever someone clicked elsewhere; it also keeps the real samplers off.
@@ -919,6 +934,20 @@ internal sealed partial class Renderer(App app, string output, string language, 
         await ReadmeData();
         bool weather = _settings.NotchWeather;
         _settings.NotchWeather = true;
+        // The page sizes of the clip. The music, weather, notices and planner are lower than their pictures, nearer the
+        // other pages, so the panel changes its height less from page to page; each still shows its content whole. The sizes the
+        // other scenes left are put back afterwards.
+        var s = _settings;
+        double[] sizes = [s.Width, s.Height, s.MusicWidth, s.MusicHeight, s.MonitorWidth, s.MonitorHeight, s.ClipboardWidth, s.ClipboardHeight,
+            s.DevicesWidth, s.DevicesHeight, s.WeatherWidth, s.WeatherHeight, s.NoticesWidth, s.NoticesHeight, s.AgendaWidth, s.AgendaHeight];
+        (s.Width, s.Height) = (760, 240);
+        (s.MusicWidth, s.MusicHeight) = (640, 280);
+        (s.MonitorWidth, s.MonitorHeight) = MonitorSizes.Default;
+        (s.ClipboardWidth, s.ClipboardHeight) = ShelfSizes.Default;
+        (s.DevicesWidth, s.DevicesHeight) = (760, 240);
+        (s.WeatherWidth, s.WeatherHeight) = (760, 280);
+        (s.NoticesWidth, s.NoticesHeight) = (760, 300);
+        (s.AgendaWidth, s.AgendaHeight) = (760, 280);
         Program.SetProperty(_deck, "ReadingShown", ReadmeReading());
         _deck.SetExpanded(false, true);
         // The weather part joins the row with its own motion; the recording starts once it has settled.
@@ -940,7 +969,6 @@ internal sealed partial class Renderer(App app, string output, string language, 
 
         // As in Monitor(): App.Exiting (set above) keeps the real sampler from starting. The page gets the invented reading as soon
         // as it is built and draws it without easing, as a page that opens on the latest reading does.
-        _settings.MonitorWidth = MonitorSizes.Default.Width; _settings.MonitorHeight = MonitorSizes.Default.Height;
         _marks["monitorButton"] = Point(_deck.FindName("MonitorPageButton"));
         _marks["monitorSwitch"] = _clock;
         SelectPage(DeckPage.Monitor);
@@ -957,9 +985,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
         await Record(1.8, scale);
         _onFrame = null;
 
-        // The clipboard and file transfer at its default size, then the devices at the usage page's size, where each device has
-        // its ring; in the page switch's order.
-        (_settings.ClipboardWidth, _settings.ClipboardHeight) = ShelfSizes.Default;
+        // The clipboard and file transfer, then the devices, where each device has its ring; in the page switch's order.
         _marks["shelfButton"] = Point(_deck.FindName("ShelfPageButton"));
         _marks["shelfSwitch"] = _clock;
         SelectPage(DeckPage.Clipboard);
@@ -967,7 +993,6 @@ internal sealed partial class Renderer(App app, string output, string language, 
         _marks["shelfPanel"] = Bounds();
         await Record(1.6, scale, fps: 4);
 
-        _settings.DevicesWidth = 760; _settings.DevicesHeight = 240;
         _marks["devicesButton"] = Point(_deck.FindName("DevicesPageButton"));
         _marks["devicesSwitch"] = _clock;
         SelectPage(DeckPage.Devices);
@@ -975,9 +1000,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
         _marks["devicesPanel"] = Bounds();
         await Record(1.6, scale, fps: 4);
 
-        // The weather, the notices with a mail in front, and the planner, with the data of the README's pages (ReadmeData), as high
-        // as their pictures (ReadmePages); all fit compose.py's 340.
-        _settings.WeatherHeight = 310; _settings.NoticesHeight = 330; _settings.AgendaHeight = 300;
+        // The weather, the notices with a mail in front, and the planner, with the data of the README's pages (ReadmeData).
         foreach (var (page, name, button) in new[] { (DeckPage.Weather, "weather", "WeatherPageButton"), (DeckPage.Notices, "notices", "NoticesPageButton"), (DeckPage.Agenda, "agenda", "AgendaPageButton") })
         {
             _marks[name + "Button"] = Point(_deck.FindName(button));
@@ -990,7 +1013,6 @@ internal sealed partial class Renderer(App app, string output, string language, 
             await Record(1.6, scale, fps: 4);
             if (page == DeckPage.Agenda && Environment.GetEnvironmentVariable("HERO_DEBUG") == "1") await Save("dbg-hold", scale);
         }
-        _settings.WeatherHeight = 350; _settings.NoticesHeight = 330; _settings.AgendaHeight = 330;
 
         _marks["collapse"] = _clock;
         _deck.SetExpanded(false);
@@ -998,6 +1020,10 @@ internal sealed partial class Renderer(App app, string output, string language, 
         await Record(1.0, scale);
         _marks["end"] = _clock;
         _time.Dispose(); _time = null;
+        (s.Width, s.Height, s.MusicWidth, s.MusicHeight, s.MonitorWidth, s.MonitorHeight, s.ClipboardWidth, s.ClipboardHeight) =
+            (sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], sizes[6], sizes[7]);
+        (s.DevicesWidth, s.DevicesHeight, s.WeatherWidth, s.WeatherHeight, s.NoticesWidth, s.NoticesHeight, s.AgendaWidth, s.AgendaHeight) =
+            (sizes[8], sizes[9], sizes[10], sizes[11], sizes[12], sizes[13], sizes[14], sizes[15]);
         SelectPage(DeckPage.Usage);
         Program.SetProperty(app, "Exiting", false);
         _settings.NotchWeather = weather;
@@ -1246,7 +1272,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // read them (two pills, the GPU sort shown as CPU); an app's card with the GPU, before it is read, and without it.
     private async Task ProcessGpuScene()
     {
-        const double scale = 2;
+        const double scale = 1.5;
         Program.SetProperty(app, "Exiting", true);
         _settings.Animations = false;
         var sample = MonitorSample();
@@ -1303,7 +1329,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // at 820 and at 480 the arrangement is the same, the tiles scaled with the page.
     private async Task MonitorGrid()
     {
-        const double scale = 2;
+        const double scale = 1.5;
         Program.SetProperty(app, "Exiting", true);
         _settings.Animations = false;
         var snapshot = MonitorSample();
@@ -1367,7 +1393,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // the page so low that memory and the network share a line, and the notch with every reading.
     private async Task MonitorFree()
     {
-        const double scale = 2;
+        const double scale = 1.5;
         Program.SetProperty(app, "Exiting", true);
         _settings.Animations = false;
         var snapshot = MonitorSample();
@@ -1446,7 +1472,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // time's; then the collapsed row with the earlier ones among the read.
     private async Task DevicesEarlier()
     {
-        const double scale = 2;
+        const double scale = 1.5;
         Program.SetProperty(app, "Exiting", true);
         _settings.Animations = false;
         var all = _roster.All;
@@ -1495,7 +1521,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // are collected; the first loses only 1 % in that time, so its estimate runs to days.
     private async Task DevicesEstimates()
     {
-        const double scale = 2;
+        const double scale = 1.5;
         Program.SetProperty(app, "Exiting", true);
         _settings.Animations = false;
         _settings.DeviceBatteryEstimates = true;
@@ -1810,7 +1836,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
 
     private async Task ShelfLayouts()
     {
-        const double scale = 2;
+        const double scale = 1.5;
         void Build() => Program.Call(_deck, "RenderShelf", [typeof(bool)], false);
         void Front(ShelfSide side) => Program.SetField(_deck, "_shelfFront", side);
         _settings.Animations = false;

@@ -169,6 +169,7 @@ internal static class WeatherDotSkyTests
             copied.Style == WeatherViewStyle.DotMatrix && !copied.DotSkyAnimate && copied.CompactDotGlyph
             && roundTrip.Style == WeatherViewStyle.DotMatrix && !roundTrip.DotSkyAnimate && roundTrip.CompactDotGlyph
             && bad.Style == WeatherViewStyle.Standard);
+
         // 7. City clock only shown for different time zones (avoid duplicating island toolbar clock)
         check("DotSky: city clock hides in same timezone and shows in different timezone",
             !WeatherDotSky.ShouldShowCityClock(new DateTimeOffset(2026, 11, 30, 22, 34, 0, TimeSpan.FromHours(8)), TimeSpan.FromHours(8))
@@ -204,6 +205,6 @@ internal static class WeatherDotSkyTests
                     allThemesValid = false;
             }
         }
-        check("DotSky: all 14+ built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
+        check("DotSky: all built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
     }
 }

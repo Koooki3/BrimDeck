@@ -41,6 +41,21 @@ internal sealed partial class WeatherView
         _dotSkyCanvas?.RefreshMotion();
     }
 
+    private void ReleaseDotMatrix()
+    {
+        _dotSkyCanvas?.Stop();
+        _dotSkyCanvas = null;
+        if (_dotClockTimer is not null)
+        {
+            _dotClockTimer.Stop();
+            _dotClockTimer.Tick -= DotClockTick;
+            _dotClockTimer = null;
+        }
+        _dotClockText = null;
+        _dotLiveLabel = null;
+        _dotPalette = null;
+    }
+
     private void RefreshDotClock()
     {
         if (!IsDotMatrixStyle || _dotClockText is null || _snapshot is not { } snap) return;

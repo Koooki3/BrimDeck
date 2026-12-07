@@ -254,6 +254,7 @@ public partial class App
         StartMedia(); UpdateMonitorExtras();
         Shelf.Apply(ShelfSettings());
         SyncActivitySettings();
+        _clipboardNotices?.ApplySettings();
         if (data) { _dataKey = DataKey(); _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true); }
     }
     private string _dataKey = "";

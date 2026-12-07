@@ -8,6 +8,7 @@ internal static class NoticeGlyphTests
     {
         check("Notice glyphs: all glyphs have screen-reader names, kind overrides category, and source badges map non-native origins",
             NoticeGlyphs.All.All(glyph => NoticeGlyphs.Name(glyph) is { Length: > 0 } name && name != glyph.ToString() || glyph == NoticeGlyph.Linux)
+            && NoticeGlyphs.Kind("clipboard") == NoticeGlyph.Clipboard
             && NoticeGlyphs.Kind("frobnicate") is null && NoticeGlyphs.Kind(null) is null
             && NoticeGlyphs.Status(NoticeCategory.Message, "alarm") == NoticeGlyph.Alarm
             && NoticeGlyphs.Status(NoticeCategory.Error, "unknown-kind") == NoticeGlyph.Error

@@ -17,7 +17,8 @@ public enum NoticeGlyph
     // Devices, for BrimDeck's own device notices (the devices page's icons, DeviceIcons), and a low battery state.
     Mouse, Keyboard, Headphones, Earbuds, Controller, Pen, Speaker, Device, BatteryLow,
     // The phone of the devices page (DeviceKind.Phone), apart from Phone, the source glyph of Windows' phone apps.
-    DevicePhone
+    DevicePhone,
+    Clipboard
 }
 
 // How a glyph is colored: with the text colors, the accent, or the state colors, all made readable on the theme's surface.
@@ -72,6 +73,7 @@ public static class NoticeGlyphs
         [NoticeGlyph.Speaker] = OfDevice(DeviceKind.Speaker), [NoticeGlyph.Device] = OfDevice(DeviceKind.Other),
         [NoticeGlyph.DevicePhone] = OfDevice(DeviceKind.Phone),
         [NoticeGlyph.BatteryLow] = "M3.75,6 H14.5 Q15.75,6 15.75,7.25 V12.75 Q15.75,14 14.5,14 H3.75 Q2.5,14 2.5,12.75 V7.25 Q2.5,6 3.75,6 Z M17.5,8.5 V11.5 M5,8.5 V11.5",
+        [NoticeGlyph.Clipboard] = "M7.5,4.5 H5.5 Q4,4.5 4,6 V16 Q4,17.5 5.5,17.5 H14.5 Q16,17.5 16,16 V6 Q16,4.5 14.5,4.5 H12.5 M8.5,2.5 H11.5 Q12.5,2.5 12.5,3.5 V5 Q12.5,6 11.5,6 H8.5 Q7.5,6 7.5,5 V3.5 Q7.5,2.5 8.5,2.5 Z M7.25,10 H12.75 M7.25,13.5 H11",
     };
 
     // A device's icon from its 24 unit grid onto this one: 2..22 becomes 2..18, the span the glyphs keep their lines in.
@@ -116,6 +118,7 @@ public static class NoticeGlyphs
         ["earbuds"] = NoticeGlyph.Earbuds, ["controller"] = NoticeGlyph.Controller, ["gamepad"] = NoticeGlyph.Controller, ["pen"] = NoticeGlyph.Pen,
         ["stylus"] = NoticeGlyph.Pen, ["speaker"] = NoticeGlyph.Speaker, ["device"] = NoticeGlyph.Device, ["smartphone"] = NoticeGlyph.DevicePhone,
         ["battery-low"] = NoticeGlyph.BatteryLow, ["low-battery"] = NoticeGlyph.BatteryLow,
+        ["clipboard"] = NoticeGlyph.Clipboard,
     };
     public static NoticeGlyph? Kind(string? name) => name is { Length: > 0 } && Kinds.TryGetValue(name.Trim(), out var glyph) ? glyph : null;
 
@@ -248,7 +251,8 @@ public static class NoticeGlyphs
         NoticeGlyph.Code => Loc.T("代码", "Code"), NoticeGlyph.Mouse => Loc.T("鼠标", "Mouse"), NoticeGlyph.Keyboard => Loc.T("键盘", "Keyboard"),
         NoticeGlyph.Headphones => Loc.T("耳机", "Headphones"), NoticeGlyph.Earbuds => Loc.T("入耳式耳机", "Earbuds"), NoticeGlyph.Controller => Loc.T("手柄", "Controller"),
         NoticeGlyph.Pen => Loc.T("触控笔", "Pen"), NoticeGlyph.Speaker => Loc.T("音箱", "Speaker"), NoticeGlyph.Device => Loc.T("设备", "Device"), NoticeGlyph.DevicePhone => Loc.T("手机", "Phone"),
-        NoticeGlyph.BatteryLow => Loc.T("电量低", "Low battery"), _ => glyph.ToString()
+        NoticeGlyph.BatteryLow => Loc.T("电量低", "Low battery"),
+        NoticeGlyph.Clipboard => Loc.T("剪贴板", "Clipboard"), _ => glyph.ToString()
     };
 }
 

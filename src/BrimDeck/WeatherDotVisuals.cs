@@ -403,6 +403,13 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
 
     internal void RefreshMotion() => SyncMotion();
 
+    internal void Stop()
+    {
+        _paused = true;
+        StopMotion();
+        _buffer = null;
+    }
+
     private bool ShouldAnimate()
     {
         if (!IsLoaded || !IsVisible || _paused || !_animate) return false;
