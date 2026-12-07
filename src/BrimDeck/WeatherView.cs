@@ -127,6 +127,7 @@ internal sealed partial class WeatherView : Grid
 
     private void Pause()
     {
+        PauseDotMatrix();
         _timer.Stop(); _minute.Stop();
         _refreshTurn?.BeginAnimation(RotateTransform.AngleProperty, null);
         _refreshTurn = null;
@@ -140,6 +141,7 @@ internal sealed partial class WeatherView : Grid
     {
         NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
         Pause();
+        ReleaseDotMatrix();
         _summaryCache = default;
         _snapshot = null;
         _hover = null; MoveNow = null; _hoursHead = null; _hoursStep = null; _moveHours = null;
@@ -342,7 +344,7 @@ internal sealed partial class WeatherView : Grid
                 rain is not null ? string.Join(",", rain.Bars.Select(bar => bar.ToString("0.##", CultureInfo.InvariantCulture))) : "");
         }
         return string.Join('|', _width, _height, _panelHeight, Look.Generation, Loc.Language, s?.GetHashCode() ?? 0, s?.FetchedAt.Ticks ?? 0, timed,
-            s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.LocationChosen, HasPlace, state.Selected,
+            s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.Style, Prefs.DotSkyAnimate, _dotDetails, Soft.At(this), Prefs.LocationChosen, HasPlace, state.Selected,
             WeatherData.Located, WeatherData.LocatedByWindows, SystemParameters.HighContrast);
     }
 
@@ -352,7 +354,11 @@ internal sealed partial class WeatherView : Grid
         // The hours are moving: drawn once they settle (WeatherView.Hours.cs), with whatever changed meanwhile.
         if (_chartMoving) return;
         string key = ShownKey();
-        if (!force && key == _drawnKey) return;
+        if (!force && key == _drawnKey)
+        {
+            ResumeDotMatrix();
+            return;
+        }
         _drawnKey = key;
         _refreshTurn?.BeginAnimation(RotateTransform.AngleProperty, null);
         _refreshTurn = null;
@@ -362,7 +368,9 @@ internal sealed partial class WeatherView : Grid
         Children.Clear(); RowDefinitions.Clear(); ColumnDefinitions.Clear();
         try
         {
-            if (_snapshot is not { } s) { Children.Add(Empty()); return; }
+            if (_snapshot is not { } s) { PauseDotMatrix(); Children.Add(Empty()); return; }
+            if (IsDotMatrixStyle) { BuildDotMatrix(s); return; }
+            PauseDotMatrix();
             if (Narrow) BuildNarrow(s);
             else BuildWide(s);
         }

@@ -322,6 +322,17 @@ public partial class MainWindow
         return true;
     }
 
+    internal void OpenClipboardPage(bool byKey = true)
+    {
+        if (!DeckPages.Shown(Settings, DeckPage.Clipboard)) { OpenFromHotkey(byKey: byKey); return; }
+        _shelfFront = ShelfSide.Clipboard;
+        if (_expanded) { SelectPage(DeckPage.Clipboard); RenderShelf(); return; }
+        SelectPage(DeckPage.Clipboard, remember: false);
+        if (_shelfStale || ShelfContent.Children.Count == 0 || _shelfBuiltFront != ShelfSide.Clipboard) RenderShelf();
+        _keepPageOnOpen = true;
+        try { OpenFromHotkey(byKey: byKey); } finally { _keepPageOnOpen = false; }
+    }
+
     // Opens the panel on the notices page, as the expand hotkey opens it: it stays open until the pointer has been in it.
     // byKey: the notices hotkey, rather than the pointer resting on a notice on the island. focus: the notice to put in front.
     internal void OpenNoticesPage(bool byKey = true, string? focus = null)

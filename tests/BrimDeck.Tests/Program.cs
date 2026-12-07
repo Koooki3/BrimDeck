@@ -11,6 +11,7 @@ try
     ClipboardSyncTests.Run(Check);
     await WeatherCacheTests.Run(Check);
     WeatherPageTests.Run(Check);
+    WeatherDotSkyTests.Run(Check);
     await PlaceSearchTests.Run(Check);
     await PiUsageTests.Run(root, Check);
     await HermesUsageTests.Run(root, Check);
@@ -62,6 +63,7 @@ try
     EqualizerModeTests.Run(root, Check);
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
+    ClipboardNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
     QuotaRingTests.Run(root, Check);
     PanelThemeTests.Run(root, Check);

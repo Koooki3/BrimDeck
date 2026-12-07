@@ -83,3 +83,11 @@ The clipboard history, the file transfer's list and the categories are stored in
 Settings › File transfer › Drag files out has two choices: "Left copies, right moves" (the default) and "Left moves, right copies". A right drag does its action directly, without the shell's drop menu. A right click without dragging still opens the entry menu.
 
 The optional remove-after-copy/link setting defaults off. When enabled, a moving drag successfully accepted as Copy or Link by an external application removes its transfer entries without deleting the original files. Canceled or rejected drops, Explorer, internal drops and Ctrl-copy gestures retain entries. Success means the target reported accepting the drop, not that an attachment finished uploading. Other file managers reporting Copy are also subject to this option.
+
+### Copy notices
+
+Settings › Clipboard › Notify on the island when copying is on by default. After text or an image is copied, the unified [notices](notices.md) system briefly shows "Copied" with a text summary or image dimensions on the collapsed island as a level-1 (plain) notice; it is not kept in notice history.
+
+- Text longer than the island scrolls automatically; rapid copies update the active notice in place so only the latest shows. The indicator brightens once.
+- Clicking or hovering the notice opens the clipboard page.
+- Copy notices require clipboard recording, the clipboard page, and island notices enabled, respecting excluded apps, clipboard privacy markers, and BrimDeck's own clipboard writes. File copies are excluded.

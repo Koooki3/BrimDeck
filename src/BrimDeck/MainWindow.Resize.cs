@@ -36,6 +36,7 @@ public partial class MainWindow
     private (double Width, double Height) _resizeFrom;
     private Spring _springWidth, _springHeight;
     private CompactStyle _resizeStyle;
+    private WeatherViewStyle _resizeWeatherStyle;
     private TimeSpan _springTime;
     // How far inside the open panel, in DIPs, its handles start to show as the pointer nears an edge; how far outside its grips a
     // pointer that left the panel still counts as reaching for them, and how long at most the panel keeps waiting while the pointer
@@ -259,12 +260,12 @@ public partial class MainWindow
             _springWidth = new Spring(_resizeFrom.Width); _springHeight = new Spring(_resizeFrom.Height);
             _resizeChanged = false;
         }
-        _resizeCompact = compact; _resizeStyle = EffectiveStyle; _resizePage = CurrentPage; Island.SettledClip = false;
+        _resizeCompact = compact; _resizeStyle = EffectiveStyle; _resizePage = CurrentPage; _resizeWeatherStyle = Settings.Weather.Style; Island.SettledClip = false;
         return settling;
     }
 
     // A resize of this form, and of the page or style still shown, is settling.
-    private bool SettlingHere(bool compact) => _resizeSettling && _resizeCompact == compact && (compact ? EffectiveStyle == _resizeStyle : CurrentPage == _resizePage);
+    private bool SettlingHere(bool compact) => _resizeSettling && _resizeCompact == compact && (compact ? EffectiveStyle == _resizeStyle : CurrentPage == _resizePage && (CurrentPage != DeckPage.Weather || Settings.Weather.Style == _resizeWeatherStyle));
 
     private string SizeLabel(double width, double height) => _resizeCompact ? $"{width:0}" : $"{width:0} × {height:0}";
 
@@ -306,7 +307,7 @@ public partial class MainWindow
     // ends where it is and the size reached so far is kept; it is never applied to the other form or page.
     private bool ResizeOvertaken()
     {
-        if (!Resizing || _resizeCompact != _expanded && (_resizeCompact ? EffectiveStyle == _resizeStyle : CurrentPage == _resizePage)) return false;
+        if (!Resizing || _resizeCompact != _expanded && (_resizeCompact ? EffectiveStyle == _resizeStyle : CurrentPage == _resizePage && (CurrentPage != DeckPage.Weather || Settings.Weather.Style == _resizeWeatherStyle))) return false;
         StopSpring();
         _resizeEdge = ResizeEdges.None; _resizeSettling = true;
         if (_grips.IsMouseCaptured) _grips.ReleaseMouseCapture();

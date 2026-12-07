@@ -55,7 +55,10 @@ public static class DeckPages
         width = Math.Clamp(width, minWidth, Math.Max(minWidth, maxWidth)); height = Math.Clamp(height, minHeight, maxHeight);
         switch (page)
         {
-            case DeckPage.Weather: settings.WeatherWidth = width; settings.WeatherHeight = height; break;
+            case DeckPage.Weather:
+                if (settings.Weather.Style == WeatherViewStyle.DotMatrix) { settings.WeatherDotWidth = width; settings.WeatherDotHeight = height; }
+                else { settings.WeatherWidth = width; settings.WeatherHeight = height; }
+                break;
             case DeckPage.Music: settings.MusicWidth = width; settings.MusicHeight = height; break;
             case DeckPage.Monitor: settings.MonitorWidth = width; settings.MonitorHeight = height; break;
             case DeckPage.Devices: settings.DevicesWidth = width; settings.DevicesHeight = height; break;
@@ -68,7 +71,9 @@ public static class DeckPages
 
     public static (double Width, double Height) Size(DeckSettings settings, DeckPage page) => page switch
     {
-        DeckPage.Weather => (settings.WeatherWidth, settings.WeatherHeight),
+        DeckPage.Weather => settings.Weather.Style == WeatherViewStyle.DotMatrix
+            ? (settings.WeatherDotWidth, settings.WeatherDotHeight)
+            : (settings.WeatherWidth, settings.WeatherHeight),
         DeckPage.Music => (settings.MusicWidth, settings.MusicHeight),
         DeckPage.Monitor => (settings.MonitorWidth, settings.MonitorHeight),
         DeckPage.Devices => (settings.DevicesWidth, settings.DevicesHeight),
