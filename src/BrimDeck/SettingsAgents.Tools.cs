@@ -341,21 +341,30 @@ public sealed partial class SettingsWindow
                 update.Padding = new Thickness(14, 6, 14, 6); update.HorizontalAlignment = HorizontalAlignment.Left; update.Margin = new Thickness(0, 2, 0, 0);
                 return StatusWithCard(harness, Loc.T("需要更新", "Needs update"), true, Loc.T("Hooks 需要更新", "The hooks need an update"),
                     [Paragraph(Loc.T("BrimDeck 的位置或 Hooks 的内容已变化，原有的 Hooks 已失效。", "BrimDeck moved or the hooks changed, so the old hooks no longer run.")), update]);
-            case HookState.Installed when target.NeedsWslNotices(S):
-                var enable = ActionButton(Loc.T($"开启 {target.Wsl!.Distro} 通知", $"Turn on {target.Wsl!.Distro} notices"), () => EnableWslDistro(target.Wsl!.Distro), primary: true);
-                enable.Padding = new Thickness(14, 6, 14, 6); enable.HorizontalAlignment = HorizontalAlignment.Left; enable.Margin = new Thickness(0, 2, 0, 0);
-                string noticeHint = target.Wsl!.Home == "/root"
-                    ? Loc.T($"Hooks 已写入 {target.Wsl!.Distro}（root）。请先在“通知 › WSL”中开启该发行版以转发会话；若该发行版默认用户不是 root，还需将默认用户的 ~/.local/bin/brim 链接或复制到 {target.Wsl!.BrimPath}。",
-                        $"Hooks were added in {target.Wsl!.Distro} (root). Turn on this distribution under Notices › WSL to relay sessions; if its default user is not root, also symlink or copy the default user’s ~/.local/bin/brim to {target.Wsl!.BrimPath}.")
-                    : Loc.T($"Hooks 已写入 {target.Wsl!.Distro}，还需在“通知 › WSL”中开启该发行版，为默认用户安装 ~/.local/bin/brim 并转发会话。",
-                        $"Hooks were added in {target.Wsl!.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim is installed for its default user and sessions can reach BrimDeck.");
-                return StatusWithCard(harness, Loc.T("需开启 WSL 通知", "Needs WSL notices"), false, Loc.T("需先开启 WSL 通知", "Turn on WSL notices first"),
-                    [Paragraph(noticeHint), enable]);
-            case HookState.Installed when target.Wsl is { } wslNoBrim && _agentWslHasBrim.TryGetValue(target.Key, out var hasBrim) && !hasBrim && !S.AgentHarnessesSeen.Contains(target.SeenKey):
-                return StatusWithCard(harness, Loc.T("缺少 brim", "brim missing"), true, Loc.T("未找到此用户的 brim 入口", "brim was not found for this WSL user"),
-                    [Paragraph(Loc.T($"Hooks 指向 {wslNoBrim.BrimPath}，但该路径尚未存在。WSL 通知默认只为发行版的默认用户安装 ~/.local/bin/brim；若在当前用户（如 root）下使用，请将默认用户的 brim 链接或复制到该路径。",
-                        $"Hooks invoke {wslNoBrim.BrimPath}, which does not exist yet. WSL notices install ~/.local/bin/brim only for the distribution’s default user; to use this tool under another user (such as root), symlink or copy the default user’s brim to that path.")), PathLine(wslNoBrim.BrimPath)]);
-            case HookState.Installed when S.AgentHarnessesSeen.Contains(target.SeenKey):
+            case HookState.Installed when target.Wsl is { } wslTarget
+                && WslAgentHarnesses.InstalledStatus(
+                    target.NeedsWslNotices(S),
+                    _agentWslHasBrim.TryGetValue(target.Key, out var present) ? present : null,
+                    S.AgentHarnessesSeen.Contains(target.SeenKey)) is var wslStatus
+                && wslStatus != WslInstalledState.Ready:
+                if (wslStatus == WslInstalledState.NeedsNotices)
+                {
+                    var enable = ActionButton(Loc.T($"开启 {wslTarget.Distro} 通知", $"Turn on {wslTarget.Distro} notices"), () => EnableWslDistro(wslTarget.Distro), primary: true);
+                    enable.Padding = new Thickness(14, 6, 14, 6); enable.HorizontalAlignment = HorizontalAlignment.Left; enable.Margin = new Thickness(0, 2, 0, 0);
+                    string noticeHint = wslTarget.Home == "/root"
+                        ? Loc.T($"Hooks 已写入 {wslTarget.Distro}（root）。请先在“通知 › WSL”中开启该发行版；WSL 通知仅为发行版的默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent，若默认用户不是 root，请改在默认用户下运行该工具，或将该发行版的默认用户切换为 root 后重新开启通知。",
+                            $"Hooks were added in {wslTarget.Distro} (root). Turn on this distribution under Notices › WSL; WSL notices deploy ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent only for the distribution’s default user. If its default user is not root, run this tool as the default user or switch the distribution’s default user to root and re-enable notices.")
+                        : Loc.T($"Hooks 已写入 {wslTarget.Distro}，还需在“通知 › WSL”中开启该发行版，为默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent 并转发会话。",
+                            $"Hooks were added in {wslTarget.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent are deployed for its default user and sessions can reach BrimDeck.");
+                    return StatusWithCard(harness, Loc.T("需开启 WSL 通知", "Needs WSL notices"), false, Loc.T("需先开启 WSL 通知", "Turn on WSL notices first"),
+                        [Paragraph(noticeHint), enable]);
+                }
+                if (wslStatus == WslInstalledState.MissingRuntime)
+                    return StatusWithCard(harness, Loc.T("缺少 brim", "brim missing"), true, Loc.T("未找到此用户的 brim 运行时", "brim runtime not found for this WSL user"),
+                        [Paragraph(Loc.T($"Hooks 指向 {wslTarget.BrimPath}，但该用户目录下缺少完整的 brim / brimdeck-agent 运行时（仅复制包装脚本无法运行）。WSL 通知仅自动部署到发行版的默认用户目录；请改在默认用户下使用该工具，或将该发行版默认用户切换为当前用户后重新开启 WSL 通知。",
+                            $"Hooks invoke {wslTarget.BrimPath}, but this user’s home is missing the brim / brimdeck-agent runtime (copying the wrapper script alone will not run). WSL notices deploy only to the distribution’s default user; use this tool under the default user, or switch the distribution’s default user to this user and re-enable WSL notices.")), PathLine(wslTarget.BrimPath), PathLine(wslTarget.AgentPath)]);
+                return (StatusLabel(Loc.T("已连接", "Connected"), AnswerDot(true, _palette.Positive), TextSecondary, null), null);
+            case HookState.Installed when !target.IsWsl && S.AgentHarnessesSeen.Contains(target.SeenKey):
                 return (StatusLabel(Loc.T("已连接", "Connected"), AnswerDot(true, _palette.Positive), TextSecondary, null), null);
             case HookState.Installed when harness.Steps.Count > 0:
                 string steps = harness.Steps.Count == 1 ? Loc.T("还需完成一步", "One more step") : Loc.T("还需完成两步", "Two more steps");

@@ -7,6 +7,7 @@ public sealed record WslAgentEntry(string HarnessId, string Distro, string Home)
 {
     [JsonIgnore] public string Key => $"wsl:{Distro}:{Home}:{HarnessId}";
     [JsonIgnore] public string BrimPath => Home.TrimEnd('/') + "/.local/bin/brim";
+    [JsonIgnore] public string AgentPath => Home.TrimEnd('/') + "/.local/share/brimdeck/brimdeck-agent";
 
     public string UncHome(string? wslRoot = null)
     {
@@ -16,13 +17,34 @@ public sealed record WslAgentEntry(string HarnessId, string Distro, string Home)
     }
 
     public AgentPaths Paths(string? wslRoot = null) => new(UncHome(wslRoot), "", "", _ => null);
+
+    // Both ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent must exist in this user's own home,
+    // because the brim wrapper executes "$HOME/.local/share/brimdeck/brimdeck-agent".
+    public bool HasBrimRuntime(string? wslRoot = null, Func<string, bool>? fileExists = null)
+    {
+        fileExists ??= File.Exists;
+        string home = UncHome(wslRoot);
+        return fileExists(Path.Combine(home, ".local", "bin", "brim"))
+            && fileExists(Path.Combine(home, ".local", "share", "brimdeck", "brimdeck-agent"));
+    }
 }
+
+public enum WslInstalledState { Ready, NeedsNotices, MissingRuntime, Connected }
 
 // Discovers and manages BrimDeck hooks for AI coding tools installed inside WSL distributions.
 // Never probes Windows-only paths (%LOCALAPPDATA%, ProgramFiles, Windows PATH) when scanning a WSL home.
 public static class WslAgentHarnesses
 {
     public static string SeenKey(string distro, string harnessId) => $"wsl:{distro}:{harnessId}";
+
+    // Status precedence for an installed WSL hook row: distro notices off > missing per-user runtime > seen session > ready.
+    // MissingRuntime precedes Connected so another user's session in the same distro cannot mask a user lacking brim/brimdeck-agent.
+    public static WslInstalledState InstalledStatus(bool needsWslNotices, bool? hasBrimRuntime, bool seen)
+    {
+        if (needsWslNotices) return WslInstalledState.NeedsNotices;
+        if (hasBrimRuntime == false) return WslInstalledState.MissingRuntime;
+        return seen ? WslInstalledState.Connected : WslInstalledState.Ready;
+    }
 
     public static bool TryParseSeenKey(string key, out string distro, out string harnessId)
     {

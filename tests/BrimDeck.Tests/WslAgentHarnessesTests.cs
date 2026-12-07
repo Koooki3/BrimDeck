@@ -237,5 +237,25 @@ internal static class WslAgentHarnessesTests
         var prepared = ConfigBackup.Prepare(pkg, current, new Dictionary<string, BackupDisplay?>(), _ => false);
         check("WSL hooks: ConfigBackup.Prepare keeps current PC's AgentWslFound",
             prepared.AgentWslFound.Count == 1 && prepared.AgentWslFound[0].Distro == "Ubuntu-26.04");
+
+        // Runtime check requires both brim wrapper and brimdeck-agent binary; default-user SeenKey must not mask /root MissingRuntime
+        var aliceEntry = new WslAgentEntry("claude", "Ubuntu-26.04", "/home/alice");
+        var rootEntry = new WslAgentEntry("claude", "Ubuntu-26.04", "/root");
+        var fakeRoot = Path.Combine(Path.GetTempPath(), "bd-wsl-fake");
+        var existingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(aliceEntry.UncHome(fakeRoot), ".local", "bin", "brim"),
+            Path.Combine(aliceEntry.UncHome(fakeRoot), ".local", "share", "brimdeck", "brimdeck-agent"),
+            Path.Combine(rootEntry.UncHome(fakeRoot), ".local", "bin", "brim"), // wrapper alone without brimdeck-agent
+        };
+        bool aliceHasRuntime = aliceEntry.HasBrimRuntime(fakeRoot, existingFiles.Contains);
+        bool rootHasRuntime = rootEntry.HasBrimRuntime(fakeRoot, existingFiles.Contains);
+        bool distroSeen = true; // default user already reported a session sharing SeenKey("Ubuntu-26.04", "claude")
+        check("WSL hooks: HasBrimRuntime requires brim + brimdeck-agent and MissingRuntime is not masked by another user's SeenKey",
+            aliceHasRuntime && !rootHasRuntime
+            && WslAgentHarnesses.InstalledStatus(needsWslNotices: false, aliceHasRuntime, distroSeen) == WslInstalledState.Connected
+            && WslAgentHarnesses.InstalledStatus(needsWslNotices: false, rootHasRuntime, distroSeen) == WslInstalledState.MissingRuntime
+            && WslAgentHarnesses.InstalledStatus(needsWslNotices: true, rootHasRuntime, distroSeen) == WslInstalledState.NeedsNotices
+            && WslAgentHarnesses.InstalledStatus(needsWslNotices: false, aliceHasRuntime, seen: false) == WslInstalledState.Ready);
     }
 }
