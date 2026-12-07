@@ -110,8 +110,9 @@ public static class Profiles
         var all = JsonSerializer.SerializeToNode(settings)!.AsObject();
         if (values is not null)
         {
-            foreach (var (key, value) in Defaults.Value)
-                if (!values.ContainsKey(key)) all[key] = value?.DeepClone();
+            // Missing profile settings use DeckSettings defaults, including nullable properties omitted by serialization.
+            foreach (var key in all.Select(pair => pair.Key).Where(IsProfileKey).ToArray())
+                all.Remove(key);
             foreach (var (key, value) in values)
                 if (IsProfileKey(key)) all[key] = value?.DeepClone();
         }

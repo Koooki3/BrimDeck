@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BrimDeck.Core;
 
 // The background transparency setting (DeckSettings.SurfaceTransparency): opaque by default and in files saved before it existed,
@@ -29,9 +30,24 @@ internal static class SurfaceTransparencyTests
         check("independent settings preserve explicit zero and full transparency through a settings round trip",
             imported.PanelBackgroundTransparency(false, false) == 0 && imported.PanelBackgroundTransparency(true, true) == 100
             && imported.PanelRimTransparency(false) == 0 && imported.PanelRimTransparency(true) == 75);
+        var legacy = new DeckProfile { Name = "Legacy", Values = JsonNode.Parse("{\"SurfaceTransparency\":35}")!.AsObject() };
+        imported.Profiles.Add(legacy);
+        var shown = Profiles.For(imported, legacy.Id);
+        var switched = Profiles.Switch(imported, legacy.Id);
+        check("a legacy profile on another display or selected by the user uses its own background and rims",
+            LegacyOpacity(shown) && LegacyOpacity(switched));
+        var back = Profiles.Switch(switched, imported.CurrentProfile);
+        check("returning to the newer profile restores its four overrides",
+            back.CollapsedBackgroundTransparency == 0 && back.ExpandedBackgroundTransparency == 100
+            && back.CollapsedRimTransparency == 0 && back.ExpandedRimTransparency == 75);
         imported.ResetPanelTransparency();
         check("reset clears independent overrides and the legacy background", imported.SurfaceTransparency == 0
             && imported.CollapsedBackgroundTransparency is null && imported.ExpandedBackgroundTransparency is null
             && imported.CollapsedRimTransparency is null && imported.ExpandedRimTransparency is null);
+
+        static bool LegacyOpacity(DeckSettings settings) => settings.PanelBackgroundTransparency(false, false) == 35
+            && settings.PanelBackgroundTransparency(true, false) == 35 && settings.PanelBackgroundTransparency(false, true) == 0
+            && settings.PanelBackgroundTransparency(true, true) == 0 && settings.PanelRimTransparency(false) == 0
+            && settings.PanelRimTransparency(true) == 0;
     }
 }
