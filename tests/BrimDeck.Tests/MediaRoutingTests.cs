@@ -114,6 +114,8 @@ internal static class MediaRoutingTests
             && MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7", "YouTube Live", "", true, false)
             && MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7 (LIVE)", "Channel", "", false, false)
             && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "Ordinary Video", "Channel", "", false, false)
+            && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "Twitch", "Some Artist", "Some Album", true, false)
+            && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "Song (Live)", "Artist", "Album", true, false)
             && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7 (LIVE)", "Channel", "", false, true)
             && !MediaRouting.IsLiveStream("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "Apple Music", "Song (Live)", "Artist", "Album", false, false)
             && !MediaRouting.IsLiveStream("cloudmusic.exe", "网易云音乐", "春雪 (Live)", "周深", "", false, false)

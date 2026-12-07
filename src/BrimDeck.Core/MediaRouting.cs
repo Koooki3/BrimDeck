@@ -204,7 +204,10 @@ public static class MediaRouting
     }
 
     private static readonly string[] DedicatedMusicSources = ["QQ 音乐", "网易云音乐", "酷狗音乐", "Apple Music", "Spotify", LyricsService.QueMusicSource, LyricsService.SodaSource];
-    private static readonly string[] LivePlatformMarkers = ["哔哩哔哩直播", "bilibili live", "斗鱼", "douyu", "虎牙", "huya", "twitch", "抖音直播", "快手直播", "youtube live", "tiktok live"];
+    // Explicit live-broadcast phrases that remain unambiguous across source and title metadata.
+    private static readonly string[] ExplicitLiveMarkers = ["哔哩哔哩直播", "bilibili live", "抖音直播", "快手直播", "youtube live", "tiktok live"];
+    // Platform names matched only against source/channel metadata (not bare song titles such as a track named "Twitch").
+    private static readonly string[] LivePlatformSources = ["斗鱼", "douyu", "虎牙", "huya", "twitch"];
     private static readonly string[] UntimedLiveMarkers = ["正在直播", "直播中", " - live", " [live]", " (live)", "【直播】"];
 
     // Identifies explicit live-stream sources without misclassifying dedicated music players or ordinary media whose timeline
@@ -214,8 +217,11 @@ public static class MediaRouting
         if (timelinePending) return false;
         if (DedicatedMusicSources.Any(s => string.Equals(s, source, StringComparison.OrdinalIgnoreCase)) || IsAppleMusic(appId) || IsSodaMusic(appId)) return false;
         string combined = $"{appId}\n{source}\n{title}\n{artist}\n{album}";
-        foreach (var marker in LivePlatformMarkers)
+        foreach (var marker in ExplicitLiveMarkers)
             if (combined.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
+        string channel = $"{appId}\n{source}\n{artist}\n{album}";
+        foreach (var marker in LivePlatformSources)
+            if (channel.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
         if (!hasTimeline)
         {
             string meta = $"{title}\n{artist}\n{album}";
