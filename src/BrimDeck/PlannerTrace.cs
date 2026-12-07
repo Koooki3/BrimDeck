@@ -7,56 +7,64 @@ using BrimDeck.Native;
 
 namespace BrimDeck;
 
-// What closes the planner's event form and the panel around it (issue 326: the form, then the panel, closed with the pointer on
-// them). Written only from the form's opening until a while after it closes, to planner-trace.log in the data folder (a full file is
-// moved to planner-trace.1.log): each event with the foreground app, whether the panel is active, the pointer and, for a closing,
-// the calls that led to it. Nothing is written while no form is open.
+// Issue 326's diagnostic log, planner-trace.log in the data folder (at 1 MB it moves to planner-trace.1.log): why a box of the planner
+// would not take typing, and what closes the panel and the planner's editor. Each line has the time, the event, the foreground window
+// (process and class, never a title), where this thread's keyboard focus is (ThreadFocus) and the pointer; a closing also has the
+// calls that led to it. What is typed is never written, only what kind of key arrived and how long the words are.
+//
+// Only in a test build made for a report (PLANNER_TRACE, BrimDeck.csproj: -p:PlannerTrace=true), where it writes from the start. In
+// every other build the calls to it, and the words built for them, are not compiled in (Conditional), and Watching is false.
 internal static class PlannerTrace
 {
-    private static readonly TimeSpan After = TimeSpan.FromSeconds(15);
-    private const long Limit = 262144;
-    private static bool _open, _headed;
-    private static DateTime _until;
+#if PLANNER_TRACE
+    private const long Limit = 1048576;
+    private static bool _headed;
 
-    public static bool Watching => _open || DateTime.UtcNow < _until;
+    public static bool Watching => true;
+#else
+    public static bool Watching => false;
+#endif
 
-    public static void FormOpened(string what) { _open = true; Note("form opened: " + what); }
+    [Conditional("PLANNER_TRACE")]
+    public static void FormOpened(string what) => Note("editor opened: " + what);
 
     // why: who closed it; the calls behind it are written too.
-    public static void FormClosed(string why)
-    {
-        if (!_open) return;
-        Note("form closed: " + why, stack: true);
-        _open = false;
-        _until = DateTime.UtcNow + After;
-    }
+    [Conditional("PLANNER_TRACE")]
+    public static void FormClosed(string why) => Note("editor closed: " + why, stack: true);
 
+    [Conditional("PLANNER_TRACE")]
     public static void Note(string what, bool stack = false)
     {
-        if (!Watching) return;
+#if PLANNER_TRACE
         try
         {
             var line = new StringBuilder();
             line.Append(DateTime.Now.ToString("HH:mm:ss.fff")).Append("  ").Append(what);
-            line.Append(" | fg=").Append(Foreground());
+            var foreground = GetForegroundWindow();
+            line.Append(" | fg=").Append(Window(foreground));
+            var focus = ThreadFocus.Current;
+            line.Append(" | focus=").Append(focus == IntPtr.Zero ? "none" : focus == foreground ? "foreground" : Window(focus));
             var cursor = WindowsHost.Cursor();
             line.Append(" | cursor=").Append((int)cursor.X).Append(',').Append((int)cursor.Y);
             if (stack) line.Append(" | by ").Append(Calls());
             Write(line.ToString());
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { }
+#endif
     }
 
-    // The foreground window's process and class (no title).
-    private static string Foreground()
+#if PLANNER_TRACE
+    // A window as the log names it: its process and class, its handle where it is one of BrimDeck's (there is one panel per display),
+    // and whether it is maximized. Never its title.
+    public static string Window(IntPtr window)
     {
-        var window = GetForegroundWindow();
         if (window == IntPtr.Zero) return "none";
         GetWindowThreadProcessId(window, out var pid);
-        string name = pid == Environment.ProcessId ? "BrimDeck" : AppIdentity.NameAndPath((int)pid).Name is { Length: > 0 } found ? found : "pid " + pid;
+        bool own = pid == Environment.ProcessId;
+        string name = own ? "BrimDeck" : AppIdentity.NameAndPath((int)pid).Name is { Length: > 0 } found ? found : "pid " + pid;
         var type = new StringBuilder(64);
         GetClassName(window, type, type.Capacity);
-        return $"{name} ({type})" + (IsZoomed(window) ? " maximized" : "");
+        return $"{name} ({type})" + (own ? $" 0x{window.ToInt64():x}" : "") + (IsZoomed(window) ? " maximized" : "");
     }
 
     // BrimDeck's own calls that led here, nearest first.
@@ -86,7 +94,7 @@ internal static class PlannerTrace
             {
                 _headed = true;
                 var version = typeof(PlannerTrace).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "?";
-                File.AppendAllText(file, $"---- BrimDeck {version}, {DateTime.Now:yyyy-MM-dd} ----" + Environment.NewLine);
+                File.AppendAllText(file, $"---- BrimDeck {version}, Windows {Environment.OSVersion.Version}, {DateTime.Now:yyyy-MM-dd} ----" + Environment.NewLine);
             }
             File.AppendAllText(file, line + Environment.NewLine);
         }
@@ -97,4 +105,5 @@ internal static class PlannerTrace
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int size);
     [DllImport("user32")] private static extern bool IsZoomed(IntPtr window);
+#endif
 }

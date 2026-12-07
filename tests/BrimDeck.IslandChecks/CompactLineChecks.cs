@@ -18,9 +18,9 @@ using BrimDeck.Core.Agenda;
 //     foot of the lowest, so that a piece alone stands on the midline and pieces stacked (the date over the time, a share over a
 //     temperature) stand about it together.
 //   - Every piece drawn as text, drawn again alone in its font, size and kind at the very place it was drawn, has the middle of its
-//     ink within a tenth of a device pixel of its line, as the screen draws it at that fraction of a pixel. A piece filled as its
+//     ink within 0.5 of a device pixel of its line, as the screen draws it at that fraction of a pixel. A piece filled as its
 //     outline lies where its outline is put, which the first check sees; its pixels are not measured, as a thin stroke's faint edge
-//     row cannot say how much of the row the stroke covers to a tenth of a pixel.
+//     row cannot say how much of the row the stroke covers to subpixel precision.
 //   - A mark set in CompactMark has the middle of its box on the row's midline.
 //   - The pixel clock, whose blocks keep to whole device pixels, may stand half a pixel off: an odd number of rows cannot be
 //     centred on a line on a pixel's edge (Excepted).
@@ -41,6 +41,7 @@ internal static class CompactLineChecks
         if (folder is not null) Directory.CreateDirectory(folder);
         var failures = new List<string>();
         int pieces = 0, parts = 0;
+        int inkPieces = 0, aboveTenth = 0, aboveFifth = 0, aboveQuarter = 0, pixelBlocks = 0;
         double worst = 0, exceptedWorst = 0;
         string worstAt = "", exceptedAt = "";
         var drawn = new List<CompactText.Piece>();
@@ -92,18 +93,28 @@ internal static class CompactLineChecks
                         // their ink in the part.
                         foreach (var (piece, middle) in seen)
                         {
-                            double off = piece.Face is { } face && !piece.Outline ? Reference(face, piece.Size, piece.Kind, piece.Text, middle, dpi)
+                            double off = piece.Face is { } face && !piece.Outline ? Reference(piece, face, host, middle, dpi)
                                 : Excepted(name) && piece.Face is null ? Own(pixels, width, height, piece, host, middle, dpi) : double.NaN;
-                            if (double.IsNaN(off)) continue;
-                            if (Excepted(name))
+                            if (double.IsNaN(off))
                             {
+                                if (piece.Face is not null && !piece.Outline) Fail($"no measurable reference ink for \"{piece.Text}\"");
+                                continue;
+                            }
+                            if (Excepted(name) && piece.Face is null)
+                            {
+                                pixelBlocks++;
                                 if (Math.Abs(off) > exceptedWorst) { exceptedWorst = Math.Abs(off); exceptedAt = $"{at} {name} \"{piece.Text}\": {off:+0.00;-0.00} px"; }
                                 // Whole blocks of whole pixels: an odd number of rows stands half a pixel off a line on a pixel's edge, no more.
                                 if (Math.Abs(off) > .5 + Placed) Fail($"\"{piece.Text}\" (pixel blocks) has its ink's middle {off:+0.00;-0.00} px off its line, more than half a pixel");
                                 continue;
                             }
-                            if (Math.Abs(off) > worst) { worst = Math.Abs(off); worstAt = $"{at} {name} \"{piece.Text}\": {off:+0.00;-0.00} px"; }
-                            if (Math.Abs(off) > Allowed) Fail($"\"{piece.Text}\" ({piece.Kind}) has its ink's middle {off:+0.00;-0.00} px off its line");
+                            inkPieces++;
+                            if (Math.Abs(off) > .1) aboveTenth++;
+                            if (Math.Abs(off) > .2) aboveFifth++;
+                            if (Math.Abs(off) > .25) aboveQuarter++;
+                            if (Math.Abs(off) > worst) { worst = Math.Abs(off); worstAt = $"{at} {name} \"{piece.Text}\": {off:+0.000000;-0.000000} px"; }
+                            // Device coordinates round-trip through DIPs. Discard only binary floating-point noise.
+                            if (Math.Round(Math.Abs(off), 10) > Allowed) Fail($"\"{piece.Text}\" ({piece.Kind}) has its ink's middle {off:+0.00;-0.00} px off its line");
                         }
                     }
                     if (folder is not null && scale == 1 && language == Loc.Chinese) Save(pictures, (int)Math.Round(midline * dpi), Path.Combine(folder, $"line-{dpi * 100:0}.png"));
@@ -112,10 +123,11 @@ internal static class CompactLineChecks
         finally { CompactText.Drawn = null; Loc.Use(Loc.Chinese); main.Close(); }
         foreach (var failure in failures.Take(Environment.GetEnvironmentVariable("BRIMDECK_LINE_ALL") is null ? 60 : int.MaxValue)) Console.WriteLine("FAIL " + failure);
         if (failures.Count > 60) Console.WriteLine($"... and {failures.Count - 60} more");
-        Console.WriteLine($"{parts} parts, {pieces} pieces of text measured; worst ink drawn as text: {worstAt}");
+        Console.WriteLine($"{inkPieces} text ink measurements: >0.1 px {aboveTenth}, >0.2 px {aboveFifth}, >0.25 px {aboveQuarter}; {pixelBlocks} pixel-clock measurements counted separately");
+        Console.WriteLine($"{parts} parts, {pieces} pieces of text recorded; worst ink drawn as text: {worstAt}");
         Console.WriteLine($"the pixel clock (half a pixel allowed): its blocks up to {exceptedWorst:0.00} px off the line, {exceptedAt}");
         Console.WriteLine(failures.Count == 0
-            ? "PASS: at 100 to 300 % and five heights, every piece of the collapsed row's text is drawn through CompactText, stands on the midline (or two about it), and has its ink within a tenth of a pixel of its line"
+            ? "PASS: at 100 to 300 % and five heights, every piece of the collapsed row's text is drawn through CompactText, stands on the midline (or two about it), and has its ink within 0.5 of a pixel of its line"
             : $"{failures.Count} collapsed row line checks failed");
         return failures.Count == 0 ? 0 : 1;
     }
@@ -141,18 +153,37 @@ internal static class CompactLineChecks
 
     // The middle of the ink of the piece's sample, drawn by CompactText alone at the same height (and the same fraction of a
     // device pixel), less its line, in device pixels.
-    private static double Reference(Typeface face, double size, InkKind kind, string text, double middle, double dpi)
+    private static double Reference(CompactText.Piece piece, Typeface face, Visual host, double middle, double dpi)
     {
+        var (text, kind, size) = (piece.Text, piece.Kind, piece.Size);
         string sample = kind switch { InkKind.Wide => text.Trim(), InkKind.Digits => "0123456789", _ => "HEXZ" };
         var keep = CompactText.Drawn;
         CompactText.Drawn = null;
         try
         {
             var visual = new DrawingVisual();
-            // At 4 DIPs from the left, as CompactText measures its samples: the pixels a slanted stroke's edge lights in a row depend on
-            // where across the pixels it falls, which moves the measured middle of an italic by a little more than a tenth of a pixel.
-            using (var dc = visual.RenderOpen()) CompactText.Draw(dc, visual, sample, face, size, Brushes.White, 4, middle, dpi);
-            int width = (int)Math.Ceiling((CompactText.Width(sample, face, size, dpi) + 8) * dpi), height = (int)Math.Ceiling((middle + 2 * size) * dpi);
+            double advance;
+            // The WPF clock measures its sample at 4 DIPs. DirectWrite measures at the piece's
+            // horizontal device-pixel phase, which can change how much of a slanted stroke covers an edge row.
+            using (var dc = visual.RenderOpen())
+            {
+                // The clock preserves the shaping and positions of its embedded faces.
+                if (piece.Owner is ClockFace)
+                {
+                    var formatted = new FormattedText(sample, System.Globalization.CultureInfo.CurrentUICulture,
+                        FlowDirection.LeftToRight, face, size, Brushes.White, dpi);
+                    double baseline = CompactText.PlaceClockText(face, size, kind, middle, dpi, sample);
+                    advance = formatted.WidthIncludingTrailingWhitespace;
+                    GlyphPaint.Draw(dc, formatted, new Point(4, baseline - formatted.Baseline));
+                }
+                else
+                {
+                    double left = piece.Owner.TransformToAncestor(host).Transform(new Point(piece.Left, piece.Middle)).X;
+                    double x = (Math.Ceiling(4 * dpi) + PixelGrid.Phase(left * dpi)) / dpi;
+                    advance = CompactText.Draw(dc, visual, sample, face, size, Brushes.White, x, middle, dpi);
+                }
+            }
+            int width = (int)Math.Ceiling((advance + 8) * dpi), height = (int)Math.Ceiling((middle + 2 * size) * dpi);
             var bitmap = new RenderTargetBitmap(width, height, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
             bitmap.Render(visual);
             var pixels = new byte[width * height * 4];

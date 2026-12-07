@@ -139,7 +139,7 @@
     <Setter Property="Cursor" Value="IBeam"/><Setter Property="FocusVisualStyle" Value="{DynamicResource SettingsGlyphFocus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
       <Border Background="Transparent" Padding="4,0">
-        <TextBlock x:Name="Text" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{TemplateBinding Foreground}"
+        <local:BrowserLabel x:Name="Text" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{TemplateBinding Foreground}"
           FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -178,7 +178,7 @@
       <!-- The text is 16 DIP tall; a transparent edge 4 DIP above and below makes the link 24 DIP to the pointer (SW-08) without
            moving it or anything around it. -->
       <Border Background="Transparent" Margin="0,-4" Padding="0,4"><Border Background="Transparent" Padding="{TemplateBinding Padding}">
-        <TextBlock x:Name="Text" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
+        <local:BrowserLabel x:Name="Text" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
       </Border></Border>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Text" Property="TextDecorations" Value="Underline"/></Trigger>
@@ -222,7 +222,7 @@
           <ContentPresenter x:Name="Preview" HorizontalAlignment="Stretch"/>
         </Border>
         <Grid Height="30" Margin="8,4,8,0">
-          <TextBlock Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <local:BrowserLabel Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           <Border x:Name="Selection" Width="14" Height="14" CornerRadius="7" Background="{DynamicResource SettingsAccent}" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Hidden">
             <Path Data="M 3.5,7 L 6,9.5 L 10.5,4.5" Stroke="White" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
           </Border>
@@ -250,7 +250,7 @@
           </Border>
         </Border>
         <Grid Height="30" Margin="8,4,8,0">
-          <TextBlock Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <local:BrowserLabel Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
       </StackPanel>
       <ControlTemplate.Triggers>
@@ -274,7 +274,7 @@
           </Border>
         </Border>
         <Grid Height="30" Margin="8,4,8,0">
-          <TextBlock Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <local:BrowserLabel Text="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
       </StackPanel>
       <ControlTemplate.Triggers>

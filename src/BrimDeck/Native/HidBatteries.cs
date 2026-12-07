@@ -38,8 +38,9 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     private volatile bool _disposed;
     private DeviceWatcher? _arrivals;
     private int _generation;
-    // The worker's own: each collection's attributes by path, and what each Logitech device slot was found to be.
+    // The worker's own: each collection's attributes by path, Bluetooth paths already known to be non-spoken, and what each Logitech device slot was found to be.
     private readonly Dictionary<string, HidInfo> _infos = [];
+    private readonly HashSet<string> _ignoredBluetooth = new(StringComparer.OrdinalIgnoreCase);
     private readonly LogitechReader _logitech = new();
     private readonly Dictionary<string, (DeviceBattery Device, int Missed)> _lastRead = [];
     // Set once a pass over the collections has finished since the start.
@@ -83,7 +84,8 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     public void Dispose()
     {
         _disposed = true; _demand = DeviceDemand.None;
-        StopArrivals(); StopListeners();
+        StopArrivals();
+        _events?.Dispose(); _pushes?.Dispose(); _corsair?.Dispose();
         Wake();
     }
     private void StopListeners() { _events?.Stop(); _pushes?.Stop(); _corsair?.Stop(); }
@@ -291,7 +293,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         else
         {
             // _seen and _readAs stay: a device there when the page closed has not arrived anew when it opens again.
-            _infos.Clear(); _logitech.Clear(); _lastRead.Clear(); _slow.Clear(); _current.Clear(); _pending.Clear(); _indices = []; _hardware = new(StringComparer.OrdinalIgnoreCase);
+            _infos.Clear(); _ignoredBluetooth.Clear(); _logitech.Clear(); _lastRead.Clear(); _slow.Clear(); _current.Clear(); _pending.Clear(); _indices = []; _hardware = new(StringComparer.OrdinalIgnoreCase);
             _side.Clear(); _sideQueue.Clear(); _silentAt.Clear(); _readGroup.Clear();
             _listed = false; _scanned = false; _followUps = 0; _logitechAt = _askAt = _listenAt = Never;
             StopListeners();
@@ -356,22 +358,32 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             int same = list.FindIndex(known => known.Key == device.Key);
             if (same < 0) list.Add(device);
             else if (list[same].Asleep && !device.Asleep) list[same] = device;
+            else if (device.Source == DeviceSource.Hid && !device.Asleep && !list[same].Asleep && (device.Percent is null || list[same].Percent is null))
+            {
+                var prior = list[same];
+                var measured = prior.Percent is not null ? prior : device;
+                list[same] = measured with { Charging = prior.Charging || device.Charging };
+            }
         }
         var paths = Hid.Paths();
         // Windows listing no HID collection at all (a machine always has some) is a listing that failed: the last readings stay,
         // and no device counts as gone or come.
         if (paths.Count == 0 && _infos.Count > 0) throw new IOException("No HID collection was listed.");
-        foreach (var gone in _infos.Keys.Except(paths).ToList()) _infos.Remove(gone);
-        var infos = new List<HidInfo>();
+        var present = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        if (_infos.Count > 0)
+            foreach (var gone in _infos.Keys.Where(path => !present.Contains(path)).ToList()) _infos.Remove(gone);
+        if (_ignoredBluetooth.Count > 0) _ignoredBluetooth.IntersectWith(present);
+        var infos = new List<HidInfo>(paths.Count);
         foreach (var path in paths)
         {
+            if (_ignoredBluetooth.Contains(path)) continue;
             if (!_infos.TryGetValue(path, out var info))
             {
                 // A Bluetooth collection no reader here speaks to is not opened at all (its level comes from Windows). One that
                 // is has its name and serial read as on USB: the serial keeps two pads of one model apart (a classic Bluetooth
                 // path carries no address).
                 bool bluetooth = Hid.IsBluetooth(path);
-                if (bluetooth && !Spoken(Hid.Ids(path))) continue;
+                if (bluetooth && !Spoken(Hid.Ids(path))) { _ignoredBluetooth.Add(path); continue; }
                 // A collection that could not be opened (its driver still starting) is tried again next time.
                 info = Hid.Query(path, batteries: !bluetooth);
                 if (info is not null) _infos[path] = info;
@@ -418,13 +430,23 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         // (ListUnread).
         var answered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unanswered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reportedZeros = new HashSet<string>();
         // One collection asked by its brand's reader. The device each reading came through is kept with its key (_readGroup).
         // A reader that gave none counts as unanswered only if a request went out: Family sends none to a device whose reads
         // are used up, stopped or not this collection's.
         void AskBrand(HidInfo info, Func<IEnumerable<DeviceBattery>> reader)
         {
             _familyCalls = _familyAsks = 0;
-            try { foreach (var device in reader()) { Add(device); _readGroup[device.Key] = info.Group; } }
+            try
+            {
+                foreach (var device in reader())
+                {
+                    var direct = UsbCable(info) is not null;
+                    if (direct && device.Percent == 0) reportedZeros.Add(device.Key);
+                    Add(direct && device.Asleep ? device with { Asleep = false } : device);
+                    _readGroup[device.Key] = info.Group;
+                }
+            }
             catch { }
             if (claimed.Contains(info.Path)) answered.Add(info.Group);
             else if (_familyCalls == 0 || _familyAsks > 0) unanswered.Add(info.Group);
@@ -475,7 +497,6 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         }
         // Every pass, so a device turned off is never carried over with its last level by a pass of another kind.
         ListOff(found);
-        HashSet<string> silent = ask ? ListUnread(infos, claimed, unanswered, found) : [];
         // The receivers that send their battery unasked are listened to all the time (PushEvents), and Corsair's receivers are
         // read on a thread of their own (CorsairReader): this pass only hands them their collections, and lists the readings
         // they have given, while their collections are there.
@@ -504,13 +525,22 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         // So are power devices (a UPS on the Power Device or Battery System page, 0x84 and 0x85), which are not wireless
         // devices and often count their charge in capacity units rather than percent.
         long now = Environment.TickCount64;
-        foreach (var info in infos.Where(info => ask && info.FeatureBatteries.Count > 0 && !claimed.Contains(info.Path) && !info.Bluetooth && info.UsagePage is not (0x84 or 0x85)
+        foreach (var info in infos.Where(info => ask && info.HasStandardBattery && !Off(info) && !claimed.Contains(info.Path)
             && (!_slow.TryGetValue(info.Path, out var until) || now >= until)))
         {
-            try { foreach (var device in ReadUsage(info)) Add(device); }
+            try
+            {
+                if (ReadUsage(info) is { } device)
+                {
+                    if (device.Percent == 0) reportedZeros.Add(device.Key);
+                    Add(device);
+                }
+            }
             catch (TimeoutException) { _slow[info.Path] = now + 10 * 60_000; }
             catch { }
         }
+        // A standard report may supply the level even when the vendor's interface has no battery command.
+        HashSet<string> silent = ask ? ListUnread(infos, claimed, unanswered, found) : [];
         // A mouse on its cable is not listed a second time through its receiver, which finds it asleep (Dongles.AjazzShadowed,
         // Dongles.Shadowed).
         void DropShadowed()
@@ -536,7 +566,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             if (!found.TryGetValue(source, out var list)) continue;
             for (int i = list.Count - 1; i >= 0; i--)
             {
-                if (list[i] is { Percent: 0, Charging: false } placeholder)
+                if (list[i] is { Percent: 0, Charging: false } placeholder && !reportedZeros.Contains(placeholder.Key))
                     list[i] = _lastRead.TryGetValue(placeholder.Key, out var last) && last.Device.Percent > 0
                         ? last.Device with { Charging = false, Asleep = true } : placeholder with { Percent = null, Asleep = true };
                 else if (list[i] is { Percent: null, Asleep: true } asleep)
@@ -610,15 +640,15 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     // entry per device (GroupKey), under its own name. unanswered: the devices (GroupKey) a reader sent its request to this pass
     // that gave no reading. Returns the keys of the levels read through those since the page opened: Scan keeps each of them
     // rather than have its device listed here without one.
-    private HashSet<string> ListUnread(List<HidInfo> infos, HashSet<string> claimed, HashSet<string> unanswered, Dictionary<DeviceSource, List<DeviceBattery>> found)
+    internal HashSet<string> ListUnread(List<HidInfo> infos, HashSet<string> claimed, HashSet<string> unanswered, Dictionary<DeviceSource, List<DeviceBattery>> found)
     {
         var silent = new HashSet<string>();
         var read = found.Values.SelectMany(list => list).Select(device => device.Hardware).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var groups = infos.Where(info => !info.Bluetooth && (info.Dongle is not null || info.Brand is not null)).GroupBy(info => info.Group)
+        var groups = infos.Where(info => !info.Bluetooth && (info.Dongle is not null || info.Brand is not null || info.HasStandardBattery || UsbCable(info) is not null)).GroupBy(info => info.Group)
             .Where(group => !group.Any(info => claimed.Contains(info.Path))).ToList();
         // First the silent ones with a level read through them: their hardware counts as listed, so no other device of the same
         // vendor and product (a second receiver of the kind) is listed under the key that level stands under.
-        foreach (var group in groups.Where(group => unanswered.Contains(group.Key)))
+        foreach (var group in groups.Where(group => unanswered.Contains(group.Key) && UsbCable(group.First()) is null))
         {
             var kept = _lastRead.Where(last => last.Value.Device.Percent is not null && _readGroup.TryGetValue(last.Key, out var through)
                 && string.Equals(through, group.Key, StringComparison.OrdinalIgnoreCase)).Select(last => last.Key).ToList();
@@ -629,24 +659,52 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         }
         foreach (var group in groups)
         {
-            var info = group.First();
+            var info = group.FirstOrDefault(each => !string.IsNullOrWhiteSpace(each.ProductName)) ?? group.First();
+            var cable = UsbCable(info);
             string hardware = Devices.Hardware(info.Vendor, info.Product);
             // A reading of the device from the last pass is carried through this one (Scan) rather than replaced.
-            if (read.Contains(hardware) || _lastRead.Values.Any(last => last.Missed == 0 && last.Device.Percent is not null && last.Device.Hardware == hardware)) continue;
+            if (read.Contains(hardware) || cable is null && _lastRead.Values.Any(last => last.Missed == 0 && last.Device.Percent is not null && last.Device.Hardware == hardware)) continue;
             // Under the key, name and kind it was read under, this run or an earlier one (DeviceReadSwitches.Remembered), so it
             // stays the device the user knows, with its place and choices, while it gives no reading.
             DeviceBattery? before = _readAs.TryGetValue(hardware, out var known) ? known : null;
             var remembered = before is null ? DeviceReadSwitches.Remembered(hardware) : null;
             string key = before?.Key ?? remembered?.Key ?? Key("hid", info);
-            var kind = before?.Kind ?? remembered?.Kind ?? (info.Vendor == Dongles.MchoseVendor ? Dongles.MchoseKind(info.Product, info.ProductName)
+            var kind = before?.Kind ?? remembered?.Kind ?? cable?.Kind ?? (info.Vendor == Dongles.MchoseVendor ? Dongles.MchoseKind(info.Product, info.ProductName)
                 : Devices.Named(info.ProductName) ?? group.Select(each => each.Brand?.Family.Kind(Shape(each))).FirstOrDefault(each => each is not null)) ?? DeviceKind.Other;
-            string name = before?.Name ?? remembered?.Name ?? NameOf(info, hardware);
+            string name = before?.Name ?? remembered?.Name ?? cable?.Model ?? NameOf(info, cable is null ? hardware : Devices.KindName(kind) + " (" + hardware + ")");
             if (!found.TryGetValue(DeviceSource.Hid, out var list)) found[DeviceSource.Hid] = list = [];
             list.Add(new DeviceBattery(key, name, kind, DeviceSource.Hid, null) { Hardware = hardware });
             read.Add(hardware);
         }
+        // The MK870 in #397 has no collection that a battery reader claims. FL's driver lists its
+        // yzw_k210 on the keyboard collection itself. This descriptor is shared with other keyboards,
+        // so list the USB product name and send no vendor command. A real reading above takes priority.
+        var listedKeyboards = new HashSet<string>();
+        foreach (var info in infos.Where(info => !info.Bluetooth && info is
+            { Vendor: 0x05AC, Product: 0x024F, UsagePage: 1, Usage: 6, FeatureLength: 65 }))
+        {
+            string hardware = Devices.Hardware(info.Vendor, info.Product);
+            string key = Key("hid", info);
+            if (read.Contains(hardware) || claimed.Contains(info.Path) || !listedKeyboards.Add(key)) continue;
+            if (!found.TryGetValue(DeviceSource.Hid, out var list)) found[DeviceSource.Hid] = list = [];
+            string name = NameOf(info, Devices.KindName(DeviceKind.Keyboard) + " (" + hardware + ")");
+            list.Add(new DeviceBattery(key, name, DeviceKind.Keyboard, DeviceSource.Hid, null) { Hardware = hardware });
+        }
         return silent;
     }
+
+    // These USB IDs identify the peripheral itself even if the firmware exposes no battery interface.
+    // FL's V2 driver assigns 3151:4015 to many keyboards. Use the product string for its model.
+    private static (DeviceKind Kind, string? Model)? UsbCable(HidInfo info) => (info.Vendor, info.Product) switch
+    {
+        (0x3151, 0x4015) => (DeviceKind.Keyboard, null),
+        (0x0BDA, KeychronMice.L7MixCable) => (DeviceKind.Mouse, KeychronMice.L7MixName),
+        (AulaMice.Sc380Vendor, 0x0136) => (DeviceKind.Mouse, "AULA SC380 Pro"),
+        (0x391D, var product) when KeychronMice.VgnCables.TryGetValue(product, out var model) => (DeviceKind.Mouse, model),
+        (AtkHeadsets.Vendor, var product) when AtkHeadsets.CableName(product) is { } model => (DeviceKind.Headphones, model),
+        (NvidiaShield.Vendor, NvidiaShield.Product2015) => (DeviceKind.Controller, "NVIDIA SHIELD Controller"),
+        _ => null,
+    };
     // How long a device behind a receiver that is still here may be silent before its kept level reads asleep (Scan): two
     // intervals of asking, so the third pass in a row without an answer, however many passes a device plugged in or pulled
     // out adds in between.
@@ -684,7 +742,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         => $"{prefix}:{info.Vendor:X4}:{info.Product:X4}" + (info.Serial.Length > 0 ? ":" + info.Serial : AddressOf(info) is { } address ? ":" + address : "");
     // Every collection of one device has the same (HidInfo.Group caches it).
     internal static string GroupKey(string path) => Hid.Group(path);
-    private static string NameOf(HidInfo info, string fallback) => info.ProductName.Length > 0 ? info.ProductName : fallback;
+    private static string NameOf(HidInfo info, string fallback) => string.IsNullOrWhiteSpace(info.ProductName) ? fallback : info.ProductName;
     private static string? AddressOf(HidInfo info) => info.Bluetooth ? Devices.AddressIn(info.Path) : null;
 
     // ----- Razer (razer-battery-report's flow: the battery, then charging) -----
@@ -712,7 +770,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             {
                 var battery = RazerQuery(device, model, Razer.Battery);
                 if (battery is null) continue;
-                bool charging = RazerQuery(device, model, Razer.ChargingState) is { } state && state != 0;
+                bool charging = !Razer.NoCharging.Contains(model.Product) && RazerQuery(device, model, Razer.ChargingState) is { } state && state != 0;
                 foreach (var each in collections) claimed.Add(each.Path);
                 yield return new DeviceBattery(Key("razer", info), model.Name, model.Kind, DeviceSource.Razer, Razer.Percent(battery.Value))
                 { Charging = charging, Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) };
@@ -1435,7 +1493,6 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                     Dongles.MchoseRead.Status => (Fixed(Dongles.MchoseStatusRequest(), status), 2, 400),
                     Dongles.MchoseRead.Audio => (Fixed(Dongles.MchoseAudioRequest(), Dongles.MchoseAudio), 2, 400),
                     Dongles.MchoseRead.Config => (Fixed(Dongles.MchoseConfigRequest(), Dongles.MchoseConfig), 2, 400),
-                    Dongles.MchoseRead.Battery03 => (Fixed(Dongles.MchoseBattery03Request(), Dongles.MchoseBattery03), 2, 400),
                     Dongles.MchoseRead.Qhw => ((Func<(byte[], Func<byte[], BatteryRead?>)>)(() =>
                     {
                         byte sequence = (byte)Interlocked.Increment(ref _qhwSequence);
@@ -1448,7 +1505,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                     // that answer before it came.
                     _ => (Fixed(Dongles.MchoseRequest(), Dongles.MchoseBattery), 1, 1500)
                 };
-                using var device = new HidDevice(info) { StripZero = read is Dongles.MchoseRead.Config or Dongles.MchoseRead.Battery03 };
+                using var device = new HidDevice(info) { StripZero = read is Dongles.MchoseRead.Config };
                 for (int attempt = 0; attempt < attempts; attempt++)
                 {
                     if (attempt > 0) Thread.Sleep(30);
@@ -1485,7 +1542,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     private static IEnumerable<DeviceBattery> CompxFramed(HidInfo info, HashSet<string> claimed)
     {
         using var device = new HidDevice(info);
-        var read = Hid.Transact<object>([device], () => device.Write(Dongles.CompxRequest(0x04)), r => Dongles.CompxFrame(r) is { } b ? b : null, 600);
+        var read = Hid.Transact<object>([device], () => device.Write(Dongles.CompxRequest(0x04)), r => Dongles.CompxFrame(r, info.Vendor == Dongles.PulsarVendor) is { } b ? b : null, 600);
         if (read is not BatteryRead battery) return [];
         claimed.Add(info.Path);
         // An ATK mouse listed from ATK HUB was read with BitMouse on its 0xFF05 collection before (key "atk:"); it keeps that key
@@ -1689,7 +1746,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
         return null;
     }
 
-    // The MCHOSE keyboards on 41E4:2001 (Dongles.MchoseKeyboardRequest): the command written, the answer read off the input
+    // The MCHOSE keyboards on 41E4:2001 and 41E4:2004 (Dongles.MchoseKeyboardRequest): the command written, the answer read off the input
     // reports, given the 1.5 seconds mchose-battery-tray waits for it. Before that, the identity request 13 05 that the
     // 3554:FA09 receivers take (Dongles.AulaIdentity), waited on for 500 ms: M HUB names the keyboard behind 41E4:2001 the same
     // way (myfinder-device-battery's upstream-protocols.md, AGPL; facts only). An answer is kept for 30 minutes (another
@@ -1888,20 +1945,42 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
 
     // ----- The standard battery usages -----
 
-    private static IEnumerable<DeviceBattery> ReadUsage(HidInfo info)
+    private static DeviceBattery? ReadUsage(HidInfo info)
     {
         using var device = new HidDevice(info, readWrite: false);
-        foreach (var battery in info.FeatureBatteries)
+        return StandardBattery(info, field => Hid.BatteryValue(device, field, info));
+    }
+
+    internal static DeviceBattery? StandardBattery(HidInfo info, Func<HidBatteryField, int?> read)
+    {
+        BatteryReportType? timedOut = null;
+        int? percent = null;
+        bool? charging = null;
+        foreach (var battery in info.BatteryFields)
         {
-            if (Hid.FeatureValue(device, battery, info.FeatureLength) is not { } value || HidBattery.Percent(value, battery.Min, battery.Max) is not { } percent) continue;
-            var kind = (info.UsagePage, info.Usage) switch
+            if (battery.Type == timedOut || (battery.Charging ? charging.HasValue : percent.HasValue)) continue;
+            int? raw;
+            try { raw = read(battery); }
+            catch (TimeoutException) { timedOut = battery.Type; continue; }
+            if (raw is not { } value) continue;
+            if (battery.Charging)
             {
-                (0x01, 0x06) => DeviceKind.Keyboard, (0x01, 0x02) => DeviceKind.Mouse, (0x01, 0x04 or 0x05) => DeviceKind.Controller, (0x0D, _) => DeviceKind.Pen, _ => DeviceKind.Other
-            };
-            return [new DeviceBattery(Key("hid", info), NameOf(info, Devices.KindName(kind)), Devices.Named(info.ProductName) ?? kind, DeviceSource.Hid, percent)
-                { Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) }];
+                if (value is 0 or 1) charging = value == 1;
+            }
+            else percent = HidBattery.Percent(value, battery.Min, battery.Max);
         }
-        return [];
+        if (percent is null && charging != true)
+        {
+            if (timedOut is not null) throw new TimeoutException();
+            return null;
+        }
+        var cable = UsbCable(info);
+        var kind = cable?.Kind ?? Devices.Named(info.ProductName) ?? (info.UsagePage, info.Usage) switch
+        {
+            (0x01, 0x06) => DeviceKind.Keyboard, (0x01, 0x02) => DeviceKind.Mouse, (0x01, 0x04 or 0x05) => DeviceKind.Controller, (0x0D, _) => DeviceKind.Pen, _ => DeviceKind.Other
+        };
+        return new DeviceBattery(Key("hid", info), cable?.Model ?? NameOf(info, Devices.KindName(kind)), kind, DeviceSource.Hid, percent)
+            { Charging = charging == true, Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) };
     }
 
     // ----- Logitech HID++ (device-battery-viewer's LogitechHidpp, ported) -----

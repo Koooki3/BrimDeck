@@ -214,17 +214,15 @@ public sealed class IslandBorder : Border
     {
         if (_ring is not null && ReferenceEquals(_ringOutline, outline) && _ringWidth == RimWidth && _ringOpenTop == openTop) return _ring;
         var widened = rimOutline.GetWidenedPathGeometry(new Pen(Brushes.Black, RimWidth * 2));
-        var ring = Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null);
-        ring.Freeze();
+        // As a stream geometry: the island's bounds are worked out again whenever anything in it changes (StreamedGeometry).
+        var ring = StreamedGeometry.From(Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null));
         _ring = ring; _ringOutline = outline; _ringWidth = RimWidth; _ringOpenTop = openTop;
         return ring;
     }
     private Geometry TopRing(Geometry outline, Geometry topEdge)
     {
         var widened = topEdge.GetWidenedPathGeometry(new Pen(Brushes.Black, RimWidth * 2));
-        var ring = Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null);
-        ring.Freeze();
-        return ring;
+        return StreamedGeometry.From(Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null));
     }
     private RectangleGeometry? _bounds;
     private Geometry Bounds()

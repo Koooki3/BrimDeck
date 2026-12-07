@@ -1105,6 +1105,9 @@ public sealed class DeckSettings
     public bool NoticesPage { get; set; } = true;
     public double NoticesWidth { get; set; } = 460;
     public double NoticesHeight { get; set; } = 280;
+    // The notices page's list column, its share of the page's width in percent: set by dragging the line at its left edge, back
+    // to the default with a double-click on it.
+    public double NoticeListShare { get; set; } = NoticeColumns.DefaultShare;
     public List<NoticeAppRule> NoticeApps { get; set; } = [];
     // The applications listed for a new user (DefaultNoticeApps) have been added: they are added once, so one the user removes
     // stays removed. False in a file saved before the list existed, whose rules then gain them.
@@ -1477,6 +1480,7 @@ public sealed class DeckSettings
         NoticeHistoryHours = Math.Clamp(NoticeHistoryHours, 1, 24 * 30);
         NoticesWidth = double.IsFinite(NoticesWidth) ? Math.Clamp(NoticesWidth, 440, 1200) : 460;
         NoticesHeight = double.IsFinite(NoticesHeight) ? Math.Clamp(NoticesHeight, 140, 400) : 280;
+        NoticeListShare = NoticeColumns.Clamp(NoticeListShare);
         NoticeApps = (NoticeApps ?? []).Where(rule => rule is not null && !string.IsNullOrWhiteSpace(rule.Key)).DistinctBy(rule => rule.Key).Take(500).ToList();
         if (!NoticeAppsListed)
         {
@@ -1624,6 +1628,8 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
     public void Save(DeckSettings settings) => Write(Serialize(settings));
 
     // The file's text for these settings. It normalizes them and reads this store's state, so it runs where the settings live;
@@ -1652,7 +1658,7 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
                 .Select(pair => KeyValuePair.Create(pair.Key, pair.Value!.DeepClone())).ToList();
             if (kept.Count > 0) file[SnapshotsKey] = new JsonObject(kept!);
         }
-        return file.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        return file.ToJsonString(Indented);
     }
 
     public void Write(string text)
@@ -1662,4 +1668,12 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
         File.WriteAllText(temporary, text);
         File.Move(temporary, FilePath, true);
     }
+}
+
+// How the notices page shares its width between the notice in front and the list (DeckSettings.NoticeListShare).
+public static class NoticeColumns
+{
+    // The list's share in percent: about 308 of 760 by default, as the page was laid out before it could be dragged.
+    public const double DefaultShare = 40.5, MinShare = 28, MaxShare = 60;
+    public static double Clamp(double share) => double.IsFinite(share) ? Math.Clamp(Math.Round(share, 1), MinShare, MaxShare) : DefaultShare;
 }

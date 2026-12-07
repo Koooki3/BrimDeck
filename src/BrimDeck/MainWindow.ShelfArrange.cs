@@ -48,19 +48,19 @@ public partial class MainWindow
         return true;
     }
 
-    private FrameworkElement ShelfColumns(ShelfLayout layout)
+    private FrameworkElement ShelfColumns(ShelfLayout layout, List<ClipEntry> visibleClips, List<TransferFile> visibleFiles)
     {
-        if (layout.Stacked) return StackedColumns(layout);
+        if (layout.Stacked) return StackedColumns(layout, visibleClips, visibleFiles);
         _deck = null; _shelfBuiltFront = null;
         // One column only (DeckSettings.ShelfShown): it takes the whole page, with no divider.
-        if (Settings.ShelfShown == ShelfShown.Clipboard) return ClipColumn(layout);
-        if (Settings.ShelfShown == ShelfShown.Files) return FileColumn(layout);
+        if (Settings.ShelfShown == ShelfShown.Clipboard) return ClipColumn(layout, visibleClips);
+        if (Settings.ShelfShown == ShelfShown.Files) return FileColumn(layout, visibleFiles);
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.Gap) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.FileColumn) });
-        var clips = ClipColumn(layout);
-        var files = FileColumn(layout);
+        var clips = ClipColumn(layout, visibleClips);
+        var files = FileColumn(layout, visibleFiles);
         Grid.SetColumn(files, 2);
         var divider = ShelfDivider();
         Grid.SetColumn(divider, 1);
@@ -185,6 +185,7 @@ public partial class MainWindow
         public required SolidColorBrush Fill, Ink, Faint;
         public required double BottomPad, Gap, IconBoxHeight, NameLength, CountSize;
         public required bool Counted;
+        public Func<FrameworkElement>? BuildBody;
     }
     private sealed class Deck
     {
@@ -249,7 +250,7 @@ public partial class MainWindow
     private bool CanQuickSwitchShelf => _expanded && !_preview && IsShelfPage && Settings.ShelfStacked()
         && _shelfDetail is null && _shelfEdit is null && !_dropping && _shelfMenu?.IsOpen != true;
 
-    private FrameworkElement StackedColumns(ShelfLayout layout)
+    private FrameworkElement StackedColumns(ShelfLayout layout, List<ClipEntry> visibleClips, List<TransferFile> visibleFiles)
     {
         var front = ShelfFront;
         // Built as they stood last, so a change of the column in front (files dragged in, a text to edit) is drawn as the change.
@@ -263,8 +264,12 @@ public partial class MainWindow
         var faintLit = Look.ColorOf("textSecondary");
 
         var host = new Grid();
-        var clips = DeckSideFor(ShelfSide.Clipboard, ClipColumn(layout), layout, restFill, ink, faint);
-        var files = DeckSideFor(ShelfSide.Files, FileColumn(layout), layout, restFill, ink, faint);
+        bool buildClipsNow = shown == ShelfSide.Clipboard || front == ShelfSide.Clipboard;
+        bool buildFilesNow = shown == ShelfSide.Files || front == ShelfSide.Files;
+        var clips = DeckSideFor(ShelfSide.Clipboard, buildClipsNow ? ClipColumn(layout, visibleClips) : null,
+            buildClipsNow ? null : () => ClipColumn(layout, visibleClips), visibleClips.Count, layout, restFill, ink, faint);
+        var files = DeckSideFor(ShelfSide.Files, buildFilesNow ? FileColumn(layout, visibleFiles) : null,
+            buildFilesNow ? null : () => FileColumn(layout, visibleFiles), visibleFiles.Count, layout, restFill, ink, faint);
         var dividerShift = new TranslateTransform();
         var divider = new Border
         {
@@ -308,10 +313,9 @@ public partial class MainWindow
 
     // One column and its collapsed sidebar: icon vertically centered with the front column's title row (layout.Header), vertical
     // name directly below (Chinese upright, English turned 90 degrees clockwise), and entry count at the bottom (omitted when 0).
-    private DeckSide DeckSideFor(ShelfSide side, FrameworkElement column, ShelfLayout layout, Color restFill, Color ink, Color faint)
+    private DeckSide DeckSideFor(ShelfSide side, FrameworkElement? column, Func<FrameworkElement>? buildBody, int count, ShelfLayout layout, Color restFill, Color ink, Color faint)
     {
         bool left = side == ShelfSide.Clipboard, compact = layout.Tier == ShelfTier.Compact;
-        int count = left ? VisibleClips().Count : VisibleFiles().Count;
         string name = left ? Loc.T("剪贴板", "Clipboard") : Loc.T("文件中转", "Files");
         string full = left ? Loc.T("剪贴板", "Clipboard") : Loc.T("文件中转", "File transfer");
         double iconSize = compact ? 15 : 16, nameSize = layout.Tier switch { ShelfTier.Compact => 11.5, ShelfTier.Standard => 12, _ => 12.5 };
@@ -335,19 +339,19 @@ public partial class MainWindow
             double step = nameSize + (compact ? 1 : 2);
             var letters = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             foreach (char letter in name)
-                letters.Children.Add(new TextBlock { Text = letter.ToString(), FontFamily = UI.PanelFont, FontSize = nameSize, FontWeight = FontWeights.SemiBold, Foreground = inkBrush,
+                letters.Children.Add(new BrowserLabel { Text = letter.ToString(), FontFamily = UI.PanelFont, FontSize = nameSize, FontWeight = FontWeights.SemiBold, Foreground = inkBrush,
                     TextAlignment = TextAlignment.Center, Height = step, LineHeight = step, LineStackingStrategy = LineStackingStrategy.BlockLineHeight });
             label = letters; length = step * name.Length;
         }
         else
         {
-            label = new TextBlock { Text = name, FontFamily = UI.PanelFont, FontSize = nameSize, FontWeight = FontWeights.SemiBold, Foreground = inkBrush,
+            label = new BrowserLabel { Text = name, FontFamily = UI.PanelFont, FontSize = nameSize, FontWeight = FontWeights.SemiBold, Foreground = inkBrush,
                 HorizontalAlignment = HorizontalAlignment.Center, LayoutTransform = new RotateTransform(90) };
             length = Math.Ceiling(TextWidth(name, nameSize, FontWeights.SemiBold));
         }
         label.Margin = new Thickness(0, gap, 0, 0); label.VerticalAlignment = VerticalAlignment.Top;
 
-        var number = new TextBlock { Text = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture), FontFamily = UI.PanelFont, FontSize = countSize, Foreground = faintBrush,
+        var number = new BrowserLabel { Text = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture), FontFamily = UI.PanelFont, FontSize = countSize, Foreground = faintBrush,
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, compact ? 4 : 6, 0, 0) };
         Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
 
@@ -370,8 +374,18 @@ public partial class MainWindow
         {
             Side = side, Body = body, Strip = strip, IconBox = iconBox, Count = number,
             Fill = fillBrush, Ink = inkBrush, Faint = faintBrush,
-            BottomPad = bottomPad, Gap = gap, IconBoxHeight = layout.Header, NameLength = length, CountSize = Math.Ceiling(countSize * 1.35), Counted = count > 0
+            BottomPad = bottomPad, Gap = gap, IconBoxHeight = layout.Header, NameLength = length, CountSize = Math.Ceiling(countSize * 1.35), Counted = count > 0,
+            BuildBody = buildBody
         };
+    }
+
+    private static void EnsureDeckSideBuilt(DeckSide side)
+    {
+        if (side.Body.Child is null && side.BuildBody is { } build)
+        {
+            side.BuildBody = null;
+            side.Body.Child = build();
+        }
     }
 
     // Hover fills the sidebar with the theme's translucent hover color (pressed with pressed) and brightens its text/icon.
@@ -481,6 +495,7 @@ public partial class MainWindow
     private void PlaceDeck()
     {
         if (_deck is not { } deck) return;
+        EnsureDeckSideBuilt(deck.SideOf(deck.Front));
         var layout = _shelfLayout;
         bool sameSide = Settings.ShelfSameSideStack;
         double inner = deck.Host.ActualWidth > 0 ? deck.Host.ActualWidth : Math.Max(0, ContentCanvas.Width - 2 * layout.Side);
@@ -539,6 +554,7 @@ public partial class MainWindow
     {
         var previous = deck.Front;
         deck.Front = front;
+        EnsureDeckSideBuilt(deck.SideOf(front));
         int slide = ++deck.Slide;
         if (!animate || !_expanded || _preview) { deck.Moving = false; PlaceDeck(); return; }
         deck.Moving = true;

@@ -11,7 +11,7 @@ namespace BrimDeck;
 // (DeviceBattery.Earlier). The icon tells the devices apart, so it stays whatever the state. It draws itself once
 // per reading; a device more or fewer builds the row again (Holds), as it changes the part's width. In the column of a notch on a
 // side edge (MainWindow.CompactColumn) the devices stand one below the other instead, a line each (Stack).
-internal sealed class DeviceStrip : FrameworkElement
+internal sealed class DeviceStrip : RasterTextElement
 {
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
@@ -65,11 +65,14 @@ internal sealed class DeviceStrip : FrameworkElement
         {
             var middle = new Point(x + ring / 2, center);
             if (device.Earlier) drawing.PushOpacity(DevicesView.EarlierOpacity);
+            double badge = Math.Round(7.5 * _scale, MidpointRounding.AwayFromZero);
+            bool cut = DevicesView.PushBadgeCut(drawing, device.Charging, middle, (ring - stroke) / 2, badge, Look);
             DevicesView.Ring(drawing, middle, ring, stroke, device.Percent is { } p ? Devices.Clamp(p) / 100.0 : null, device.Ring, look: Look);
             if (device.Percent is null) drawing.PushOpacity(.5);
             DeviceGlyphs.Draw(drawing, device.Kind, new Rect(middle.X - icon / 2, middle.Y - icon / 2, icon, icon), Look.Primary);
             if (device.Percent is null) drawing.Pop();
-            if (device.Charging) DevicesView.Badge(drawing, middle, (ring - stroke) / 2, Math.Round(7.5 * _scale, MidpointRounding.AwayFromZero), device.Ring, look: Look);
+            if (cut) drawing.Pop();
+            if (device.Charging) DevicesView.Badge(drawing, middle, (ring - stroke) / 2, badge, device.Ring, look: Look);
             if (_devices.Figures)
             {
                 CompactText.Draw(drawing, this, Devices.Figure(device.Percent), Fonts.Face(UiFontRole.Panel), _font, UI.Brush(device.Percent is null ? Look.Tertiary : device.Figure),
@@ -88,12 +91,12 @@ internal sealed class DeviceStrip : FrameworkElement
             : device.Level == MemoryLevel.Critical ? Loc.T("，低电量", ", low") : device.Level == MemoryLevel.Elevated ? Loc.T("，电量偏低", ", getting low") : ""))));
 }
 
-// A device as the collapsed row shows it: its name (spoken only), its kind for the icon, its lowest charge, whether it charges (only
-// with a charge), its level, its ring's and figure's colors (DeviceInks), and whether the reading is the last time's.
+// A device as the collapsed row shows it: its name (spoken only), its kind for the icon, its lowest charge, whether it is charging,
+// its level, its ring's and figure's colors (DeviceInks), and whether the reading is the last time's.
 internal readonly record struct StripDevice(string Name, DeviceKind Kind, int? Percent, bool Charging, MemoryLevel Level, string Ring, string Figure, bool Earlier = false)
 {
     public static StripDevice Of(DeviceBattery device, DeviceInks inks)
-        => new(device.Name, device.Kind, device.Lowest, device.Charging && device.Lowest is not null, inks.Level(device), inks.Ring(device), inks.Figure(device), device.Earlier);
+        => new(device.Name, device.Kind, device.Lowest, device.Charging, inks.Level(device), inks.Ring(device), inks.Figure(device), device.Earlier);
 }
 // The devices the collapsed row shows, and whether each shows its figure after its ring.
 internal sealed record StripDevices(IReadOnlyList<StripDevice> Devices, bool Figures)

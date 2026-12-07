@@ -298,38 +298,46 @@ internal sealed class ViewportStack : Panel
 // time, preview.
 internal sealed class NoticeRowTexts : Panel
 {
-    private bool _beside;
     private FitLine? _title, _preview;
 
     protected override Size MeasureOverride(Size available)
     {
-        var (title, time, preview) = (Children[0], Children[1], Children[2]);
-        _title ??= new FitLine(title); _preview ??= new FitLine(preview);
-        time.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double width = double.IsInfinity(available.Width) ? _title.Natural + NoticeLines.Gap + time.DesiredSize.Width : available.Width;
-        _beside = NoticeLines.TimeBesideTitle(width);
-        double timeWidth = time.DesiredSize.Width + NoticeLines.Gap;
-        _title.Measure(_beside ? Math.Max(0, width - timeWidth) : width, NoticeLines.RowTitleLine);
-        _preview.Measure(_beside ? width : Math.Max(0, width - timeWidth), NoticeLines.RowPreviewLine);
+        // The two line heights are fixed. An auto scrollbar can measure the list
+        // at two widths before arranging it once. Only shape text at the final width.
+        double width = available.Width;
+        if (double.IsPositiveInfinity(width))
+        {
+            var time = Children[1];
+            time.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            _title ??= new FitLine(Children[0]);
+            width = _title.Natural + NoticeLines.Gap + time.DesiredSize.Width;
+        }
         return new Size(width, NoticeLines.RowTitleLine + NoticeLines.RowGap + NoticeLines.RowPreviewLine);
     }
 
     protected override Size ArrangeOverride(Size final)
     {
-        var (time, title, preview) = (Children[1], _title!, _preview!);
+        var time = Children[1];
+        var title = _title ??= new FitLine(Children[0]);
+        var preview = _preview ??= new FitLine(Children[2]);
+        time.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double timeWidth = time.DesiredSize.Width;
         double secondY = NoticeLines.RowTitleLine + NoticeLines.RowGap;
-        if (_beside)
+        bool beside = NoticeLines.TimeBesideTitle(final.Width);
+        double remaining = Math.Max(0, final.Width - timeWidth - NoticeLines.Gap);
+        title.Measure(beside ? remaining : final.Width, NoticeLines.RowTitleLine);
+        preview.Measure(beside ? final.Width : remaining, NoticeLines.RowPreviewLine);
+        if (beside)
         {
             time.Arrange(new Rect(Math.Max(0, final.Width - timeWidth), 0, timeWidth, NoticeLines.RowTitleLine));
-            title.Arrange(new Rect(0, 0, Math.Max(0, final.Width - timeWidth - NoticeLines.Gap), NoticeLines.RowTitleLine));
+            title.Arrange(new Rect(0, 0, remaining, NoticeLines.RowTitleLine));
             preview.Arrange(new Rect(0, secondY, final.Width, NoticeLines.RowPreviewLine));
         }
         else
         {
             title.Arrange(new Rect(0, 0, final.Width, NoticeLines.RowTitleLine));
             time.Arrange(new Rect(0, secondY, timeWidth, NoticeLines.RowPreviewLine));
-            preview.Arrange(new Rect(timeWidth + NoticeLines.Gap, secondY, Math.Max(0, final.Width - timeWidth - NoticeLines.Gap), NoticeLines.RowPreviewLine));
+            preview.Arrange(new Rect(timeWidth + NoticeLines.Gap, secondY, remaining, NoticeLines.RowPreviewLine));
         }
         return final;
     }

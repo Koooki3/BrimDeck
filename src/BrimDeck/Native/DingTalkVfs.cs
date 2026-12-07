@@ -31,6 +31,8 @@ internal static unsafe class DingTalkVfs
     private static bool s_registered;
     // The account being read now: set under Gate for the one query that is running.
     private static byte[] s_key = [];
+    private static Aes? s_aes;
+    private static byte[] s_pages = new byte[DingTalkStore.PageSize];
     private static DingTalkStore.Log? s_log;
 
     // Runs one query against DingTalk's store. key is the account's key (DingTalkStore.Key) and log the account's
@@ -41,6 +43,13 @@ internal static unsafe class DingTalkVfs
         {
             if (!Register()) return null;
             s_key = key; s_log = log;
+            if (key.Length > 0)
+            {
+                s_aes = Aes.Create();
+                s_aes.Mode = CipherMode.ECB;
+                s_aes.Padding = PaddingMode.None;
+                s_aes.Key = key;
+            }
             nint handle = 0;
             try
             {
@@ -52,6 +61,9 @@ internal static unsafe class DingTalkVfs
             finally
             {
                 if (handle != 0) sqlite3_close(handle);
+                s_aes?.Dispose(); s_aes = null;
+                if (s_pages.Length > DingTalkStore.PageSize * 4) s_pages = new byte[DingTalkStore.PageSize];
+                else CryptographicOperations.ZeroMemory(s_pages);
                 s_key = []; s_log = null;
             }
         }
@@ -162,17 +174,16 @@ internal static unsafe class DingTalkVfs
         // and SQLite's first read of a database is its 100-byte header.
         long first = offset / DingTalkStore.PageSize, last = (offset + amount - 1) / DingTalkStore.PageSize;
         int span = (int)(last - first + 1) * DingTalkStore.PageSize;
-        var pages = new byte[span];
+        if (s_pages.Length < span) s_pages = new byte[span];
+        var pages = s_pages;
         try
         {
             fixed (byte* start = pages)
             {
                 int result = read(shim->Real, (nint)start, span, first * DingTalkStore.PageSize);
                 if (result != Ok && result != ShortRead) return result;
-                var key = s_key;
-                if (key.Length == 0) return ShortRead;
-                using var aes = Aes.Create();
-                aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.None; aes.Key = key;
+                var aes = s_aes;
+                if (aes is null || s_key.Length == 0) return ShortRead;
                 for (int at = 0; at + DingTalkStore.PageSize <= span; at += DingTalkStore.PageSize)
                 {
                     var page = pages.AsSpan(at, DingTalkStore.PageSize);
@@ -183,7 +194,7 @@ internal static unsafe class DingTalkVfs
             return Ok;
         }
         catch (CryptographicException) { return ShortRead; }
-        finally { CryptographicOperations.ZeroMemory(pages); }
+        finally { CryptographicOperations.ZeroMemory(pages.AsSpan(0, span)); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

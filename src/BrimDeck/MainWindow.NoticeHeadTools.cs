@@ -85,7 +85,7 @@ public partial class MainWindow
         // A height to start from: FitHeight changes one it is given and leaves an unset (NaN) height alone.
         var face = new Border { CornerRadius = new CornerRadius(6), Background = rest is null ? Brushes.Transparent : UI.Brush(rest), Padding = new Thickness(8, 0, 8, 0), Height = NoticeLines.HeadLine, Child = words };
         words.FitHeight(face, NoticeLines.HeadLine, name);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 2, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 2, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
         Feel(button, (over, down) =>
         {
             face.Background = down ? UI.Brush(Look.Hex("pressed")) : rest is not null ? UI.Brush(rest) : over ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent;
@@ -140,7 +140,7 @@ public partial class MainWindow
     private Button HeadMoreButton(NoticeCenter center, bool sessions)
     {
         string name = Loc.T("更多操作", "More");
-        var glyph = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = UI.Brush(UI.Secondary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var glyph = new BrowserLabel { Text = "", FontFamily = NoticeIconFont, FontSize = 12, Foreground = UI.Brush(UI.Secondary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         Button? self = null;
         bool Open() => self is not null && _shelfMenu is { IsOpen: true } open && ReferenceEquals(open.PlacementTarget, self);
         var (button, face) = HeadButton(glyph, Open);
@@ -224,7 +224,7 @@ public partial class MainWindow
     private (Button Button, Border Face) HeadButton(UIElement content, Func<bool> held)
     {
         var face = new Border { CornerRadius = new CornerRadius(6), Width = 24, Height = NoticeLines.HeadLine, Background = Brushes.Transparent, Child = content };
-        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
         Feel(button, (over, down) => face.Background = down || held() ? UI.Brush(Look.Hex("pressed")) : over ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent);
         return (button, face);
     }

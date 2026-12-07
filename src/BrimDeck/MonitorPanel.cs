@@ -14,6 +14,8 @@ public partial class MainWindow
 {
     private MonitorView? _monitorView;
     private string _monitorKey = "";
+    private (int Drives, bool Small, int Power, double Width, double Height, int LookGen, string Lang, bool HasBattery, MonitorPalette Palette, MonitorMain Main, bool Temps, CoreDisplay Display, bool Free, int MatrixCols) _lastMonitorCheck;
+    private bool _monitorCheckValid;
     private MonitorStrip? _compactStrip;
     // Which readings the collapsed row shows and how far each has come in or gone out, kept while the row is built again.
     private readonly StripPresence _stripPresence = new();
@@ -23,7 +25,7 @@ public partial class MainWindow
 
     private void InitializeMonitor()
     {
-        IsVisibleChanged += (_, _) => UpdateMonitorDemand();
+        HoverZone.IsVisibleChanged += (_, _) => UpdateMonitorDemand();
         // Pressed anywhere in the window, not only on the page: the page's blank room takes no clicks of its own.
         PreviewMouseLeftButtonDown += (_, _) => _monitorView?.WindowPressed();
         _app.MonitorUpdated += MonitorUpdated;
@@ -45,11 +47,14 @@ public partial class MainWindow
         // only hidden for now (the panel open) keeps its temperatures read while the sampler runs (App.UpdateMonitorExtras). A row
         // whose only chosen reading is the battery reads the devices (UpdateDevicesDemand), not the system.
         bool heldStrip = StripNeedsSystem && (_compactStrip is not null || StripAwaits()) && IsVisible && !IsSuppressed && !DisplayPower.Off && EffectiveStyle != CompactStyle.Line;
-        bool strip = heldStrip && !_expanded;
+        // A notice covers the row for a few seconds only: the row keeps being read under it, so it shows current figures again as the
+        // notice goes instead of dashes while a paused sampler starts over. It takes no readings while covered (MonitorUpdated), only
+        // the newest one as it shows again.
+        bool strip = heldStrip && !_expanded, stripShown = strip && !_islandCovered;
         // The line that opens into the capsule or the notch keeps the readings that style shows current, as that style does, so they
         // show as soon as it opens (MainWindow.Peek.cs); the line that opens the panel reads none.
         bool ahead = StripNeedsSystem && LineIsland is { } island && Settings.ShowsMonitor(island) && EffectiveStyle == CompactStyle.Line
-            && !_expanded && IsVisible && !IsSuppressed && !DisplayPower.Off;
+            && !_expanded && SurfaceOnScreen;
         if (!shown)
         {
             // A list that is not on screen cannot be under the pointer, and a closed page keeps no card open.
@@ -64,8 +69,8 @@ public partial class MainWindow
         // Neither took readings while hidden: they show the current ones, or dashes once the sampler has paused, never the
         // figures they showed last time.
         if (page && !_monitorShowing) _monitorView?.Update(_app.Monitor?.Latest ?? WaitingSnapshot, motion: false);
-        if (strip && !_stripShowing) UpdateCompactStrips(_app.Monitor?.Latest, motion: false);
-        _monitorShowing = page; _stripShowing = strip;
+        if (stripShown && !_stripShowing) UpdateCompactStrips(_app.Monitor?.Latest, motion: false);
+        _monitorShowing = page; _stripShowing = stripShown;
         // The devices page and the collapsed battery reading ask on the same occasions.
         UpdateDevicesDemand();
     }
@@ -104,7 +109,7 @@ public partial class MainWindow
             // The drives or the battery got their first figure: the row is built again with them, and they come in with the row's own
             // entrance while the others slide aside. Until then the row did not show them, so nothing else changes. A temperature or
             // a letter that joins or leaves changes its reading's width, and the row is built again for it.
-            if (admitted) return;
+            if (admitted || _islandCovered) return;
             // A row still waiting for its first figures stops asking for readings once its sensors turn out to be missing.
             if (_compactStrip is null) { if (EffectiveStyle != CompactStyle.Line) UpdateMonitorDemand(); return; }
             UpdateCompactStrips(snapshot, MonitorMotion && Settings.CompactSmoothing != CompactSmoothing.Off); return;
@@ -112,9 +117,7 @@ public partial class MainWindow
         if (!IsMonitorPage || _monitorView is null) return;
         if (Settings.ExpandedCustomCards)
         {
-            var (tiles, columns) = ExpandedGrid.Trim(CurrentMonitorGridTiles());
-            var gridLayout = CurrentMonitorGridLayout();
-            if (MonitorGridKey(gridLayout, tiles, columns) != _monitorKey)
+            if (GridNeedsRebuild(snapshot))
             {
                 // A seeded grid may gain volume tiles after storage discovery. Saved tiles stay put when a volume is absent.
                 RenderMonitor(); return;
@@ -123,6 +126,13 @@ public partial class MainWindow
         }
         // The sensors and the layout step are worked out once for each reading; the key and what the page was built for follow from them.
         var sensors = MonitorSensors();
+        var check = (sensors.Drives, sensors.Small, sensors.Power, ContentCanvas.Width, ContentCanvas.Height, Look.Generation, Loc.Language,
+            Native.BatteryProvider.SystemHasBattery, Settings.MonitorPalette, Settings.MonitorMain, Settings.MonitorTemperatures,
+            Settings.CoreDisplay, Settings.MonitorShowFree, Settings.CoreMatrixColumns);
+        if (_monitorCheckValid && check == _lastMonitorCheck)
+        {
+            _monitorView.Update(snapshot, MonitorMotion); return;
+        }
         var layout = CurrentMonitorPlan(sensors);
         if (MonitorKey(layout, sensors.Small) != _monitorKey)
         {
@@ -130,6 +140,7 @@ public partial class MainWindow
             if (BuiltSensors(layout, sensors.Small) != _monitorSensors) _monitorFade = true;
             RenderMonitor(); return;
         }
+        _lastMonitorCheck = check; _monitorCheckValid = true;
         _monitorView.Update(snapshot, MonitorMotion);
     }
 
@@ -236,6 +247,10 @@ public partial class MainWindow
         var sensors = MonitorSensors();
         var layout = CurrentMonitorPlan(sensors);
         var key = MonitorKey(layout, sensors.Small);
+        _lastMonitorCheck = (sensors.Drives, sensors.Small, sensors.Power, ContentCanvas.Width, ContentCanvas.Height, Look.Generation, Loc.Language,
+            Native.BatteryProvider.SystemHasBattery, Settings.MonitorPalette, Settings.MonitorMain, Settings.MonitorTemperatures,
+            Settings.CoreDisplay, Settings.MonitorShowFree, Settings.CoreMatrixColumns);
+        _monitorCheckValid = true;
         if (_monitorView is not null && key == _monitorKey && MonitorContent.Children.Contains(_monitorView))
         {
             _monitorPlan = layout;

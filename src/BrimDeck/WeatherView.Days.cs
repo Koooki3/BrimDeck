@@ -30,21 +30,25 @@ internal sealed partial class WeatherView
         double min = lows.Count > 0 ? lows.Min() : 0, max = highs.Count > 0 ? highs.Max() : 1;
         if (max - min < 1) max = min + 1;
         string todayKey = WeatherClock.DateKey(now.DateTime);
+        var cold = (Color)ColorConverter.ConvertFromString(Look.Accent);
+        var warm = (Color)ColorConverter.ConvertFromString(Look.Hex("caution"));
+        var middle = (Color)ColorConverter.ConvertFromString(AgendaDraw.Mix(Look.Accent, Look.Hex("caution"), .5));
+        var rangeColors = (Cold: Color.FromRgb(cold.R, cold.G, cold.B), Middle: Color.FromRgb(middle.R, middle.G, middle.B), Warm: Color.FromRgb(warm.R, warm.G, warm.B));
         var list = new StackPanel();
         var hovers = new List<Action>();
-        foreach (var day in days) list.Children.Add(DayLine(s, day, day.Date == todayKey, min, max, width, hovers));
+        foreach (var day in days) list.Children.Add(DayLine(s, day, day.Date == todayKey, min, max, width, rangeColors, hovers));
         HoverDay = index => { if (index >= 0 && index < hovers.Count) hovers[index](); };
         var scroll = new ScrollViewer
         {
             Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Focusable = false, Background = Brushes.Transparent, Margin = new Thickness(-8, 0, -8, 0)
         };
-        FadeFoot(scroll);
+        NoticeFade.Foot(scroll, 16);
         scroll.MouseLeave += (_, _) => SetNote(null);
         return scroll;
     }
 
-    private FrameworkElement DayLine(WeatherSnapshot s, DayPoint day, bool isToday, double min, double max, double width, List<Action> hovers)
+    private FrameworkElement DayLine(WeatherSnapshot s, DayPoint day, bool isToday, double min, double max, double width, (Color Cold, Color Middle, Color Warm) rangeColors, List<Action> hovers)
     {
         var date = DateTime.ParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
         var grid = new Grid { Height = DayRow };
@@ -65,7 +69,7 @@ internal sealed partial class WeatherView
         if (day.RainProb is { } chance && chance >= 30) Put(Right(OnLine(Text(WeatherText.Percent(chance), 11.5, Look.Accent))), 8);
         Put(Right(OnLine(Text(Degree(day.LowC), 12.5, Look.Secondary))), 10);
         double barWidth = roomy ? BarWidth : NarrowBar(width);
-        Put(RangeBar(day, isToday ? s.Temperature : null, min, max, barWidth), 12);
+        Put(RangeBar(day, isToday ? s.Temperature : null, min, max, barWidth, rangeColors), 12);
         Put(Right(OnLine(Text(Degree(day.HighC), 12.5, Look.Primary, FontWeights.SemiBold))), 14);
         var face = new Border { Height = DayRow, CornerRadius = new CornerRadius(Look.Corner(8)), Padding = new Thickness(8, 0, 8, 0), Child = grid, Background = Brushes.Transparent };
         string note = (isToday ? Loc.T("今天", "Today") : WeatherText.Weekday(date.DayOfWeek)) + "  " + DayNote(s, day);
@@ -75,24 +79,6 @@ internal sealed partial class WeatherView
         face.MouseLeave += (_, _) => face.Background = Brushes.Transparent;
         System.Windows.Automation.AutomationProperties.SetName(face, string.Join(", ", new[] { isToday ? Loc.T("今天", "Today") : WeatherText.Weekday(date.DayOfWeek), WeatherText.DayCondition(day), Degree(day.LowC), Degree(day.HighC) }.Where(text => text.Length > 0)));
         return face;
-    }
-
-    // A scrolled list's foot fades out over 16 while there is more below, so a row cut by the edge reads as more to come.
-    private static void FadeFoot(ScrollViewer scroll)
-    {
-        void Fade()
-        {
-            bool more = scroll.ScrollableHeight > 0 && scroll.VerticalOffset < scroll.ScrollableHeight - .5;
-            if (!more) { scroll.OpacityMask = null; return; }
-            double h = Math.Max(1, scroll.ActualHeight);
-            var mask = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-            mask.GradientStops.Add(new GradientStop(Colors.Black, 0));
-            mask.GradientStops.Add(new GradientStop(Colors.Black, Math.Max(0, 1 - 16 / h)));
-            mask.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
-            scroll.OpacityMask = mask;
-        }
-        scroll.ScrollChanged += (_, _) => Fade();
-        scroll.SizeChanged += (_, _) => Fade();
     }
 
     // A day's wind and air quality, as far as the source gives them: "东南风 3 级 · 空气 良". The day's air is the source's daily
@@ -108,7 +94,7 @@ internal sealed partial class WeatherView
     }
 
     // The range bar: a track of the width, the day's span on it in the gradient that runs over the whole track, today's dot.
-    private FrameworkElement RangeBar(DayPoint day, double? now, double min, double max, double width)
+    private FrameworkElement RangeBar(DayPoint day, double? now, double min, double max, double width, (Color Cold, Color Middle, Color Warm) colors)
     {
         var canvas = new Canvas { Width = width, Height = 8 };
         var track = new Border { Width = width, Height = 4, CornerRadius = new CornerRadius(2), Background = UI.Brush(AgendaDraw.Tint(Look.Primary, .1)) };
@@ -118,17 +104,36 @@ internal sealed partial class WeatherView
         {
             double left = X(low), right = Math.Max(left + 4, X(high));
             right = Math.Min(width, right); left = Math.Min(left, right - 4);
-            var cold = (Color)ColorConverter.ConvertFromString(Look.Accent);
-            var warm = (Color)ColorConverter.ConvertFromString(Look.Hex("caution"));
-            var middle = (Color)ColorConverter.ConvertFromString(AgendaDraw.Mix(Look.Accent, Look.Hex("caution"), .5));
             var brush = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(-left, 0), EndPoint = new Point(width - left, 0) };
-            brush.GradientStops.Add(new GradientStop(Color.FromRgb(cold.R, cold.G, cold.B), 0));
-            brush.GradientStops.Add(new GradientStop(Color.FromRgb(middle.R, middle.G, middle.B), .55));
-            brush.GradientStops.Add(new GradientStop(Color.FromRgb(warm.R, warm.G, warm.B), 1));
-            Add(canvas, new Border { Width = right - left, Height = 4, CornerRadius = new CornerRadius(2), Background = brush }, left, 2);
+            brush.GradientStops.Add(new GradientStop(colors.Cold, 0));
+            brush.GradientStops.Add(new GradientStop(colors.Middle, .55));
+            brush.GradientStops.Add(new GradientStop(colors.Warm, 1));
+            brush.Freeze();
+            var span = new Border { Width = right - left, Height = 4, CornerRadius = new CornerRadius(2), Background = brush };
+            Add(canvas, span, left, 2);
             if (now is { } current)
-                Add(canvas, new Ellipse { Width = 8, Height = 8, Fill = UI.Brush(Look.Primary), Stroke = UI.Brush(Look.Hex("surface")), StrokeThickness = 2 }, Math.Clamp(X(current), left, right) - 4, 0);
+            {
+                double at = Math.Clamp(X(current), left, right);
+                var dot = new Ellipse { Width = 8, Height = 8, Fill = UI.Brush(Look.Primary), Stroke = UI.Brush(Look.Hex("surface")), StrokeThickness = 2 };
+                // The dot stands clear of the bar by an outline of the surface's color. Over a see-through surface that color would
+                // show as a dark ring: there the track and the span are cut away round the dot instead.
+                if (Look.Translucent)
+                {
+                    dot.Stroke = null; dot.Width = dot.Height = 4;
+                    track.Clip = Hole(width, at, 2);
+                    span.Clip = Hole(right - left, at - left, 2);
+                }
+                Add(canvas, dot, at - dot.Width / 2, 4 - dot.Height / 2);
+            }
         }
         return canvas;
+    }
+
+    // A bar 4 high less a round 8 across centred at x on its midline: where today's dot and its outline lie.
+    private static Geometry Hole(double width, double x, double middle)
+    {
+        var clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-8, -8, width + 16, 20)), new EllipseGeometry(new Point(x, middle), 4, 4));
+        clip.Freeze();
+        return clip;
     }
 }

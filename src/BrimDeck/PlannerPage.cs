@@ -37,6 +37,11 @@ internal sealed partial class PlannerPage : Grid
     private AgendaLayout _layout;
     private string _frameKey = "", _shownKey = "", _lookKey = "";
     private double _width, _height, _cell = AgendaCalendar.CellHeight;
+    private (int Revision, DateOnly Month, DateOnly Day, DateOnly Today, AgendaWeekStart First, double Cell)? _calendarDrawn;
+    private sealed record CalendarCell(Action<bool> Select, Action<double> Resize);
+    private readonly Dictionary<DateOnly, CalendarCell> _calendarCells = [];
+    private (AgendaWeekStart First, string Language, int LookGen)? _weekdaysDrawn;
+    private (string BaseKey, string BlockState)? _blocksFast;
 
     // The frame's parts; their contents are set by Show.
     private Grid _monthHead = null!, _monthGrid = null!, _dayHead = null!, _week = null!;
@@ -86,7 +91,7 @@ internal sealed partial class PlannerPage : Grid
         // the width or height where the layout changes is such a press).
         bool rebuilt = frame != _frameKey;
         if (rebuilt) { _frameKey = frame; BuildFrame(); _shownKey = ""; }
-        else if (cellChanged && _layout == AgendaLayout.Wide && _shownKey.Length > 0) ShowMonth();
+        else if (cellChanged && _layout == AgendaLayout.Wide && _shownKey.Length > 0) ShowCalendar();
         if (_layout == AgendaLayout.Wide && ColumnDefinitions.Count == 3)
         {
             var (month, divider) = AgendaCalendar.WideColumns(panelWidth);
@@ -96,15 +101,19 @@ internal sealed partial class PlannerPage : Grid
         Show(force: rebuilt);
     }
 
-    // What the page shows besides its frame; a change of any of it draws the page's contents again.
-    private string ShownKey()
+    private string ShownBaseKey()
     {
-        var now = Now;
         var habits = AgendaCenter.Habits;
+        return string.Join('|', Book.Revision, _day, _month, _view, _blocks, Today, Center.ReadState, Center.SaveFailed, _marked,
+            _editorFor, _editingTodo, _addDayPicked, _addDay, _noteTyping, habits.AgendaWeekStart, habits.AgendaDoneTodos);
+    }
+
+    // What the page shows besides its frame; a change of any of it draws the page's contents again.
+    private string ShownKey(string baseKey, DateTime now)
+    {
         bool timed = _view == AgendaView.Events && _day == Today;
         // Today's events follow the time by the minute; a finer key drew the whole page again on every step of a resize.
-        return string.Join('|', Book.Revision, _day, _month, _view, _blocks, Today, timed ? now.Ticks / TimeSpan.TicksPerMinute : 0, Center.ReadState, Center.SaveFailed, _marked,
-            _editorFor, _editingTodo, _addDayPicked, _addDay, _noteTyping, habits.AgendaWeekStart, habits.AgendaDoneTodos);
+        return baseKey + "|" + (timed ? now.Ticks / TimeSpan.TicksPerMinute : 0);
     }
 
     // Draws the contents again if anything they show changed.
@@ -112,20 +121,33 @@ internal sealed partial class PlannerPage : Grid
     {
         if (!_started || _body is null) return;
         if (_marked is not null && _markedDay != _day) { _marked = null; _markTimer.Stop(); }
-        string key = ShownKey();
+        var now = Now;
+        string baseKey = ShownBaseKey();
+        string key = ShownKey(baseKey, now);
         if (!force && key == _shownKey) return;
         // While a press is under way (the button down, or a pressed button holding the mouse), changed contents wait for its end.
         if (!force && _pressing && (Mouse.LeftButton == MouseButtonState.Pressed || Mouse.Captured is not null)) { _showAfterPress = true; return; }
+        if (!force && _view == AgendaView.Events && _blocks && _day == Today && _blocksFast is { } fast && fast.BaseKey == baseKey
+            && _blockScroll?.Content is PlannerTimeline timeline && BlocksState(Book.Segments(_day), now) == fast.BlockState)
+        {
+            timeline.MoveNow(now.TimeOfDay.TotalMinutes);
+            _shownKey = key;
+            return;
+        }
         _shownKey = key;
         if (_view != AgendaView.Note) SaveNote();
         ShowHeads();
         ShowStatus();
-        ShowBody();
+        ShowBody(baseKey, now);
         ShowFooter();
     }
 
     private void BuildFrame()
     {
+        _calendarDrawn = null;
+        _calendarCells.Clear();
+        _weekdaysDrawn = null;
+        _blocksFast = null;
         Children.Clear(); RowDefinitions.Clear(); ColumnDefinitions.Clear();
         _monthHead = new Grid { Height = 24 };
         _dayHead = new Grid { Height = 24 };
@@ -213,7 +235,7 @@ internal sealed partial class PlannerPage : Grid
             case AgendaLayout.Wide:
                 Head(_monthHead, Title(AgendaText.Month(_month.Year, _month.Month)), null, _month != new DateOnly(today.Year, today.Month, 1), Loc.T("上个月", "Previous month"), Loc.T("下个月", "Next month"), -1, false);
                 Head(_dayHead, DayTitle(), Switches(), false, null, null, 0, false);
-                ShowMonth();
+                ShowCalendar();
                 break;
             case AgendaLayout.Narrow when _noteTyping:
                 // Typing in the note: the week folds away and the head names the day, with "完成" to stop typing.
@@ -227,7 +249,7 @@ internal sealed partial class PlannerPage : Grid
                 _week.Visibility = Visibility.Visible;
                 var first = AgendaCenter.Habits.AgendaWeekStart;
                 Head(_monthHead, Title(AgendaText.Month(_day.Year, _day.Month)), null, AgendaCalendar.WeekStart(_day, first) != AgendaCalendar.WeekStart(today, first), Loc.T("上一周", "Previous week"), Loc.T("下一周", "Next week"), -7, true);
-                ShowWeek();
+                ShowCalendar();
                 break;
             default:
                 Head(_dayHead, DayTitle(), null, _day != today, Loc.T("前一天", "Previous day"), Loc.T("后一天", "Next day"), -1, true, days: true);
@@ -418,17 +440,53 @@ internal sealed partial class PlannerPage : Grid
 
     // ---- The month and the week ----
 
-    private void ShowMonth()
+    // Changing the day's view, editing a row, or ticking to the next minute leaves the calendar cells in place.
+    // Picking another day within the same month (or same week in narrow layout) updates only the old and new selected cells.
+    // A new layout, theme or language builds a new frame, which clears _calendarDrawn.
+    private void ShowCalendar()
     {
+        var first = AgendaCenter.Habits.AgendaWeekStart;
+        var today = Today;
+        var key = (Book.Revision, Month: _month, Day: _day, Today: today, First: first, Cell: _cell);
+        if (_calendarDrawn == key) return;
+        if (_calendarDrawn is { } prev && prev.Revision == key.Revision && prev.Month == key.Month && prev.Today == key.Today && prev.First == key.First
+            && _calendarCells.Count > 0
+            && (_layout == AgendaLayout.Wide || AgendaCalendar.WeekStart(prev.Day, first) == AgendaCalendar.WeekStart(_day, first)))
+        {
+            if (_layout == AgendaLayout.Wide && prev.Cell != key.Cell)
+            {
+                // All 42 dates and their marks stay the same as the grip changes the row height.
+                foreach (var row in _monthGrid.RowDefinitions) row.Height = new GridLength(_cell);
+                foreach (var cell in _calendarCells.Values) cell.Resize(_cell);
+            }
+            if (prev.Day != _day)
+            {
+                if (_calendarCells.TryGetValue(prev.Day, out var oldCell)) oldCell.Select(false);
+                if (_calendarCells.TryGetValue(_day, out var newCell)) newCell.Select(true);
+            }
+            _calendarDrawn = key;
+            return;
+        }
+        if (_layout == AgendaLayout.Wide) ShowMonth(first);
+        else ShowWeek(first);
+        _calendarDrawn = key;
+    }
+
+    private void ShowMonth(AgendaWeekStart weekStart)
+    {
+        _calendarCells.Clear();
         _monthGrid.Children.Clear(); _monthGrid.RowDefinitions.Clear(); _monthGrid.ColumnDefinitions.Clear();
         for (int i = 0; i < 7; i++) _monthGrid.ColumnDefinitions.Add(new ColumnDefinition());
         for (int i = 0; i < 6; i++) _monthGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(_cell) });
-        var weekStart = AgendaCenter.Habits.AgendaWeekStart;
-        if (_weekdays is not null) FillWeekdays(_weekdays, weekStart);
+        if (_weekdays is not null)
+        {
+            var weekKey = (weekStart, Loc.Language, Look.Generation);
+            if (_weekdaysDrawn != weekKey) { FillWeekdays(_weekdays, weekStart); _weekdaysDrawn = weekKey; }
+        }
         var first = AgendaCalendar.FirstShown(_month.Year, _month.Month, weekStart);
-        int rows = AgendaCalendar.Rows(_month.Year, _month.Month, weekStart);
-        var marks = Book.Marks(first, rows * 7);
-        for (int i = 0; i < rows * 7; i++)
+        // Always six weeks, the month's days padded with the days before and after it, so every month fills the column alike.
+        var marks = Book.Marks(first, 42);
+        for (int i = 0; i < 42; i++)
         {
             var cell = DayCell(marks[i], marks[i].Day.Month == _month.Month, _cell, week: false);
             Grid.SetRow(cell, i / 7); Grid.SetColumn(cell, i % 7);
@@ -436,10 +494,11 @@ internal sealed partial class PlannerPage : Grid
         }
     }
 
-    private void ShowWeek()
+    private void ShowWeek(AgendaWeekStart weekStart)
     {
+        _calendarCells.Clear();
         _week.Children.Clear(); _week.ColumnDefinitions.Clear();
-        var start = AgendaCalendar.WeekStart(_day, AgendaCenter.Habits.AgendaWeekStart);
+        var start = AgendaCalendar.WeekStart(_day, weekStart);
         var marks = Book.Marks(start, 7);
         for (int i = 0; i < 7; i++)
         {
@@ -464,7 +523,6 @@ internal sealed partial class PlannerPage : Grid
             stack.Children.Add(name);
             stack.Margin = new Thickness(0, 3 - DayInset.Top, 0, 0);
         }
-        else stack.Margin = new Thickness(0, 6 - DayInset.Top + Math.Floor((height - AgendaCalendar.CellHeight) / 2), 0, 0);
         var figure = AgendaDraw.Words(day.Day.ToString(CultureInfo.InvariantCulture), 12.5, 17, today ? Look.Accent : inMonth ? Look.Primary : Look.Tertiary, today ? FontWeights.Bold : null);
         figure.TextAlignment = TextAlignment.Center;
         stack.Children.Add(figure);
@@ -474,16 +532,27 @@ internal sealed partial class PlannerPage : Grid
         if (mark.OpenTodos) Add(new Ellipse { Width = 5, Height = 5, Stroke = UI.Brush(AgendaDraw.Tint(Look.Primary, .8)), StrokeThickness = 1.2 });
         if (mark.Note) Add(new Border { Width = 6, Height = 1.5, CornerRadius = new CornerRadius(1), Background = UI.Brush(AgendaDraw.Tint(Look.Primary, .7)), VerticalAlignment = VerticalAlignment.Center });
         stack.Children.Add(marks);
-        double faceHeight = height - DayInset.Top - DayInset.Bottom;
-        var cell = new Grid { Height = faceHeight };
+        var cell = new Grid();
         cell.Children.Add(stack);
         string name2 = AgendaText.DayTitle(day, Today) + (today ? Loc.T("，今天", ", today") : "");
         // The chosen day's fill and the hover's keep DayInset from the cell's edges, so two fills side by side or one under the other
         // never touch, and a week's wide cell keeps its fill to MaxDayFill.
-        var button = AgendaDraw.Face(Look, cell, name2, () => Choose(day), faceHeight, 8, new Thickness(0), chosen ? Look.FillSelected : null, chosen ? Look.FillSelected : null);
+        bool selected = chosen, isOver = false, isDown = false;
+        var face = new Border { CornerRadius = new CornerRadius(Look.Corner(8)), Padding = new Thickness(0), Child = cell, Background = selected ? UI.Brush(Look.FillSelected) : Brushes.Transparent };
+        void Paint() => face.Background = isDown ? UI.Brush(Look.Hex("pressed")) : selected ? UI.Brush(Look.FillSelected) : isOver ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent;
+        var button = AgendaDraw.Bare(face, name2, () => Choose(day), (over, down) => { isOver = over; isDown = down; Paint(); });
+        button.IsEnabledChanged += (_, _) => button.Opacity = button.IsEnabled ? 1 : .4;
         button.Margin = DayInset;
         if (week) button.MaxWidth = MaxDayFill;
-        var slot = new Grid { Height = height, Children = { button } };
+        var slot = new Grid { Children = { button } };
+        void Resize(double rowHeight)
+        {
+            slot.Height = rowHeight;
+            face.Height = cell.Height = rowHeight - DayInset.Top - DayInset.Bottom;
+            if (!week) stack.Margin = new Thickness(0, 6 - DayInset.Top + Math.Floor((rowHeight - AgendaCalendar.CellHeight) / 2), 0, 0);
+        }
+        Resize(height);
+        _calendarCells[day] = new CalendarCell(on => { selected = on; Paint(); }, Resize);
         // A longer event's line runs along the cells' feet outside the fills, unbroken from one day to the next.
         if (mark.InSpan)
             slot.Children.Add(new Border

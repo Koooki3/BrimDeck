@@ -38,7 +38,7 @@ public sealed partial class SettingsWindow
             var content = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             foreach (var color in new[] { colors.Performance, colors.Memory, colors.Gpu })
                 content.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(color), Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
-            content.Children.Add(new TextBlock { Text = MonitorColors.Name(palette), Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            content.Children.Add(new BrowserLabel { Text = MonitorColors.Name(palette), Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             string help = palette == MonitorPalette.Theme
                 ? Loc.T("使用当前面板主题的颜色，切换主题时随之改变。", "Takes the colors of the panel theme in use, and changes with it.")
                 : Loc.T($"将各项颜色设为“{MonitorColors.Name(palette)}”配色。", $"Sets every color to the {MonitorColors.Name(palette)} scheme.");
@@ -569,7 +569,7 @@ public sealed partial class SettingsWindow
         void Entry(string label, bool on, bool last, string? help, Action toggle, string? blocked = null)
         {
             var line = new DockPanel();
-            line.Children.Add(new TextBlock
+            line.Children.Add(new BrowserLabel
             {
                 Text = on ? "" : "", FontFamily = Fonts.Icon, FontSize = 12, Width = 20,
                 Foreground = UI.Brush(TextPrimary), VerticalAlignment = VerticalAlignment.Center

@@ -27,9 +27,14 @@ internal sealed class AudioLevelMeter : IDisposable
     private bool _disposed;
     private float _peak;
     private volatile ProcessLoopbackCapture? _capture;
+    private volatile bool _idle = true;
     // The target that stands for the whole system; no application has this id or process name.
     private static readonly MediaAppOwner Everything = new(null, "\0", "\0");
     public float Peak => Volatile.Read(ref _peak);
+    // True while no audio is arriving (so always-on collapsed equalizers can pause 30 Hz UI ticks until sound resumes).
+    public bool IsIdle => _idle;
+    // Raised on the meter's thread when sound resumes after an idle stretch.
+    public event Action? SoundResumed;
     public static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     // How long (ms) the capture hears nothing before the meter looks where the player's sound is, and how often it looks again.
     private const int CheckDelay = 1500;
@@ -87,7 +92,8 @@ internal sealed class AudioLevelMeter : IDisposable
         int revision = -1;
         MediaAppOwner? target = null;
         // allowed: the system's sound may stand in for the player's; standsIn: it does, the player's not being found.
-        bool retried = false, allowed = false, standsIn = false;
+        // systemIdle: whole-system loopback was paused during extended silence and watches MasterPeakValue at low rate.
+        bool retried = false, allowed = false, standsIn = false, systemIdle = false;
         double nextPeak = 0, nextSearch = 0, nextCheck = 0, nextRelist = 0;
         // A player may create its audio session after it reports playback; look again with growing pauses. While the capture hears
         // nothing, the player's sessions are listed again with the same kind of pauses.
@@ -119,19 +125,26 @@ internal sealed class AudioLevelMeter : IDisposable
                     // Starting a capture waits for the system; do it outside the lock SetSource takes on the UI thread.
                     if (changed)
                     {
-                        Look(); retried = false; searchDelay = 1000; nextSearch = Now + 1;
+                        systemIdle = false; Look(); retried = false; searchDelay = 1000; nextSearch = Now + 1;
                         unreadable.Clear(); relistDelay = CheckDelay; nextCheck = nextRelist = Now + CheckDelay / 1000d;
+                        _idle = target is null;
                     }
                     double now = Now;
                     // While the system's sound stands in, the player is looked for with the same growing pauses; the capture
                     // that runs is left alone until the player's sessions are there.
                     if (standsIn && now >= nextSearch)
                     {
-                        if (Sounds(target!)) Look();
+                        if (Sounds(target!)) { systemIdle = false; Look(); }
                         searchDelay = Math.Min(searchDelay * 2, 30_000); nextSearch = now + searchDelay / 1000d;
                     }
                     var capture = _capture;
                     if (capture is not null && !capture.Drain(now)) { StopCapture(); capture = null; }
+                    // For whole-system always-on bars (no song playing), pause WASAPI loopback after sustained silence
+                    // (respecting MediaLinger, minimum 2 s) and poll device peak meters at 200 ms until sound returns.
+                    if (target == Everything && capture is not null && now - Math.Max(capture.StartedAt, capture.LastSound) >= Math.Max(2.0, Linger.TotalSeconds))
+                    {
+                        StopCapture(); capture = null; systemIdle = true; nextPeak = now;
+                    }
                     // While the capture hears the player, its sessions are left alone. Once it has heard nothing for a check's
                     // pause, or none runs while the player has sessions, the meter looks where the player's sound is.
                     if (capture is not null && now - Math.Max(capture.StartedAt, capture.LastSound) < CheckDelay / 1000d) { relistDelay = CheckDelay; nextRelist = 0; }
@@ -146,7 +159,7 @@ internal sealed class AudioLevelMeter : IDisposable
                     // session peaks do.
                     if ((capture is null || !capture.Heard) && now >= nextPeak)
                     {
-                        nextPeak = now + .033;
+                        nextPeak = now + (systemIdle ? .20 : .033);
                         float peak = 0;
                         try
                         {
@@ -155,15 +168,27 @@ internal sealed class AudioLevelMeter : IDisposable
                         }
                         catch
                         {
-                            if (!retried && target is not null) { Look(); retried = true; } else { Clear(); standsIn = false; }
+                            if (!retried && target is not null) { systemIdle = false; Look(); retried = true; } else { Clear(); standsIn = false; systemIdle = false; }
                         }
                         Volatile.Write(ref _peak, peak);
+                        if (systemIdle && peak > 0.0005f)
+                        {
+                            systemIdle = false;
+                            _idle = false;
+                            SoundResumed?.Invoke();
+                            capture = _capture = ProcessLoopbackCapture.TryStart((uint)Environment.ProcessId, exclude: true);
+                        }
                     }
+                    bool idleNow = target is null || systemIdle
+                        || (capture is not null ? capture.IsSilent(now) && (!capture.Heard ? Volatile.Read(ref _peak) <= 0.0005f : true) : Volatile.Read(ref _peak) <= 0.0005f);
+                    if (_idle && !idleNow) { _idle = false; SoundResumed?.Invoke(); }
+                    else _idle = idleNow;
                     if (capture is not null)
                     {
                         if (waits?[1] != capture.Ready) waits = [_wake, capture.Ready];
-                        WaitHandle.WaitAny(waits, 20);
+                        WaitHandle.WaitAny(waits, idleNow ? 100 : 20);
                     }
+                    else if (systemIdle && _devices.Count > 0) _wake.WaitOne(200);
                     else if (_sessions.Count > 0 || (target == Everything || standsIn) && _devices.Count > 0) _wake.WaitOne(33);
                     else if (target is null) _wake.WaitOne();
                     else if (!_wake.WaitOne(searchDelay))

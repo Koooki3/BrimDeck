@@ -68,9 +68,9 @@ internal sealed partial class IslandNotice
             text = widest = state == AgentState.Question ? Loc.T("待回答", "Question") : Loc.T("待批准", "Approval"); color = look.Hex("caution");
         }
         else return 0;
-        var words = new TextBlock { Text = text, FontFamily = UI.PanelFont, FontSize = 12 * scale, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(color), TextAlignment = TextAlignment.Right };
+        var words = new BrowserLabel { Text = text, FontFamily = UI.PanelFont, FontSize = 12 * scale, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(color), TextAlignment = TextAlignment.Right };
         Typography.SetNumeralAlignment(words, FontNumeralAlignment.Tabular);
-        var measure = new TextBlock { Text = widest, FontFamily = words.FontFamily, FontSize = words.FontSize, FontWeight = words.FontWeight };
+        var measure = new BrowserLabel { Text = widest, FontFamily = words.FontFamily, FontSize = words.FontSize, FontWeight = words.FontWeight };
         Typography.SetNumeralAlignment(measure, FontNumeralAlignment.Tabular);
         measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = Math.Ceiling(measure.DesiredSize.Width) + 1;

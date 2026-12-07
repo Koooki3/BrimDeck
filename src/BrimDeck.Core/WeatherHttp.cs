@@ -253,11 +253,11 @@ public static class WeatherHttp
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             decorate?.Invoke(request);
-            using var response = await SendAsync(request, cts.Token);
+            using var response = await SendAsync(request, cts.Token).ConfigureAwait(false);
             int status = (int)response.StatusCode;
             RequestGate.Report(source, status, generation);
             if (!response.IsSuccessStatusCode) return new(null, status);
-            return new(await response.Content.ReadAsStringAsync(cts.Token), status);
+            return new(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false), status);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { RequestGate.Report(source, 408, generation); return new(null, 408); }
@@ -268,10 +268,10 @@ public static class WeatherHttp
     // 带 Key 的请求改走手动跟随：跳转前核对主机，不同主机一律剥掉自定义头再走；同主机才保留。
     private static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
-        if (!request.Headers.Contains("X-QW-Api-Key")) return await Client.SendAsync(request, token);
+        if (!request.Headers.Contains("X-QW-Api-Key")) return await Client.SendAsync(request, token).ConfigureAwait(false);
         for (int hops = 0; ; hops++)
         {
-            var response = await NoRedirect.SendAsync(request, token);
+            var response = await NoRedirect.SendAsync(request, token).ConfigureAwait(false);
             if (hops >= 5 || (int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)
                 || request.RequestUri is not { } current || response.Headers.Location is not { } location)
             { request.Dispose(); return response; }

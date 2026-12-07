@@ -21,18 +21,60 @@ internal static class ShellAppIcon
     // (seen with the Qoder and CodeAgent CLIs, 2026-11-28). It is still taken for a program without an icon of its own.
     public static Task<byte[]?> FilePngAsync(string path, int size = 128) => ReadAsync(path, size, program: true);
 
-    private static Task<byte[]?> ReadAsync(string parsingName, int size, bool program = false)
+    private static readonly object s_workerGate = new();
+    private static readonly Queue<Action> s_queue = new();
+    private static Thread? s_thread;
+    private static readonly TimeSpan WorkerIdle = TimeSpan.FromSeconds(15);
+
+    internal static Task<T> RunOnStaAsync<T>(Func<T> work)
     {
-        var done = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(() =>
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (s_workerGate)
         {
-            try { done.SetResult((program ? FromResources(parsingName, size) : null) ?? Read(parsingName, size)); }
-            catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or IOException or NotSupportedException) { done.SetResult(null); }
-        }) { IsBackground = true, Name = "BrimDeck app icon" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
+            s_queue.Enqueue(() =>
+            {
+                try { done.SetResult(work()); }
+                catch (Exception ex) { done.SetException(ex); }
+            });
+            if (s_thread is null)
+            {
+                s_thread = new Thread(RunWorker) { IsBackground = true, Name = "BrimDeck shell STA" };
+                s_thread.SetApartmentState(ApartmentState.STA);
+                s_thread.Start();
+            }
+            else
+                Monitor.Pulse(s_workerGate);
+        }
         return done.Task;
     }
+
+    private static void RunWorker()
+    {
+        while (true)
+        {
+            Action job;
+            lock (s_workerGate)
+            {
+                while (s_queue.Count == 0)
+                {
+                    if (!Monitor.Wait(s_workerGate, WorkerIdle))
+                    {
+                        s_thread = null;
+                        return;
+                    }
+                }
+                job = s_queue.Dequeue();
+            }
+            job();
+        }
+    }
+
+    private static Task<byte[]?> ReadAsync(string parsingName, int size, bool program = false)
+        => RunOnStaAsync(() =>
+        {
+            try { return (program ? FromResources(parsingName, size) : null) ?? Read(parsingName, size); }
+            catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or IOException or NotSupportedException) { return null; }
+        });
 
     private static byte[]? Read(string parsingName, int size)
     {

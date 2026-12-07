@@ -28,8 +28,8 @@ public partial class MainWindow
             _questionForms[notice.Id] = form = new QuestionForm(notice, Look, AgendaKeyboard, answers => SubmitAnswers(notice, answers));
         if (form.Parent is Panel panel) panel.Children.Remove(form);
         else if (form.Parent is ContentControl holder) holder.Content = null;
-        return new ScrollViewer { Content = form, Margin = new Thickness(0, 12, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Focusable = false, PanningMode = PanningMode.VerticalOnly, Background = Brushes.Transparent };
+        return PassWheel(new ScrollViewer { Content = form, Margin = new Thickness(0, 12, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false, PanningMode = PanningMode.VerticalOnly, Background = Brushes.Transparent });
     }
 
     // While the user types an answer for the notice in front, the page is not drawn again for a tick or a change of data: a rebuild
@@ -101,19 +101,19 @@ internal sealed class QuestionForm : StackPanel
             if (Children.Count > 0) Children.Add(new Border { Height = 1, Background = UI.Brush(UI.Hairline), Margin = new Thickness(0, 10, 0, 10) });
             if (question.Header is { Length: > 0 } header && notice.Questions.Count > 1)
                 Children.Add(UI.Fixed(header, 11, 16, UI.Tertiary, FontWeights.SemiBold));
-            Children.Add(new TextBlock { Text = question.Question, FontFamily = UI.PanelFont, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) });
+            Children.Add(new BrowserLabel { Text = question.Question, FontFamily = UI.PanelFont, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) });
             if (question.MultiSelect == true) Children.Add(UI.Fixed(Loc.T("可多选", "Pick any"), 11, 16, UI.Tertiary));
             foreach (var option in question.Options ?? []) Children.Add(OptionRow(item, option, look));
             if (question.AllowOther == true) Children.Add(OtherBox(item, look, keyboard, question.Options is { Count: > 0 }));
         }
         _submitFace = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(16)), Background = UI.Brush(UI.Primary), Padding = new Thickness(18, 0, 18, 0), Height = 32 };
         var label = UI.InkCentered(Loc.T("提交", "Submit"), 12.5, 32, UI.Primary, FontWeights.SemiBold);
-        label.Foreground = new SolidColorBrush(PanelTheme.ColorOf("surface"));
+        label.Foreground = UI.Brush(PanelTheme.Hex("surface"));
         _submitFace.Child = label;
         _submit = new Button
         {
             Content = _submitFace, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 4),
-            FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) }
+            FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = MainWindow.NoticeButtonTemplate
         };
         AutomationProperties.SetName(_submit, Loc.T("提交回答", "Submit the answers"));
         _submit.Click += (_, _) => Submit();
@@ -127,9 +127,9 @@ internal sealed class QuestionForm : StackPanel
         bool multi = item.Question.MultiSelect == true;
         var mark = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(multi ? 3 : 7), BorderThickness = new Thickness(1.5), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 10, 0) };
         var words = new StackPanel();
-        words.Children.Add(new TextBlock { Text = option.Label, FontFamily = UI.PanelFont, FontSize = 13, Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap });
+        words.Children.Add(new BrowserLabel { Text = option.Label, FontFamily = UI.PanelFont, FontSize = 13, Foreground = UI.Brush(UI.Primary), TextWrapping = TextWrapping.Wrap });
         if (option.Description is { Length: > 0 } description)
-            words.Children.Add(new TextBlock { Text = description, FontFamily = UI.PanelFont, FontSize = 11.5, Foreground = UI.Brush(UI.Secondary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+            words.Children.Add(new BrowserLabel { Text = description, FontFamily = UI.PanelFont, FontSize = 11.5, Foreground = UI.Brush(UI.Secondary), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
         var line = new DockPanel();
         DockPanel.SetDock(mark, Dock.Left); line.Children.Add(mark); line.Children.Add(words);
         var row = new Border { Child = line, Padding = new Thickness(10, 7, 10, 7), CornerRadius = new CornerRadius(PanelTheme.Corner(10)), Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 2) };

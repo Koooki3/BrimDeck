@@ -134,9 +134,11 @@ internal sealed partial class FxSurface : FrameworkElement
         if (!_keyPress && _pressed is { } mark && !mark.Control.IsMouseCaptureWithin) EndPress(Eased.Now, released: false);
     }
 
-    // What is shown fades out: the pointer left, or the panel closed.
+    // What is shown fades out. Clear the hit-test references so a released page can be collected.
     public void Release()
     {
+        _lastSource = null;
+        _lastTarget = null;
         HoverOn(null);
         ClearActionMarks();
     }

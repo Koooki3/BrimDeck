@@ -118,11 +118,16 @@ public partial class SettingsWindow
         estimates.Checked += (_, _) =>
         {
             Change(s => s.DeviceBatteryEstimates = true);
+            _app.SyncDevicePaceTick();
             if (_app.Devices is not { } devices) return;
             _app.DevicePace.Observe(devices.Showing, DateTimeOffset.UtcNow);
             DeviceBatteryPaceStore.Save(_app.DevicePace);
         };
-        estimates.Unchecked += (_, _) => Change(s => s.DeviceBatteryEstimates = false);
+        estimates.Unchecked += (_, _) =>
+        {
+            Change(s => s.DeviceBatteryEstimates = false);
+            _app.SyncDevicePaceTick();
+        };
         var clear = ActionButton(Loc.T("清除历史读数", "Clear readings"), () =>
         {
             if (Confirm(Loc.T("清除历史读数", "Clear readings"),

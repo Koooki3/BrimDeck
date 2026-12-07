@@ -57,8 +57,10 @@ public static class AgendaStrip
     // Today's event at now: the one under way (the one that ends first), else the next to start today, else an all-day one.
     // Null when today has no event left.
     public static AgendaStripEvent? EventAt(IEnumerable<AgendaEvent> events, DateTime now)
+        => EventAt(AgendaQuery.Segments(events, DateOnly.FromDateTime(now)), now);
+
+    private static AgendaStripEvent? EventAt(IReadOnlyList<AgendaSegment> segments, DateTime now)
     {
-        var segments = AgendaQuery.Segments(events, DateOnly.FromDateTime(now));
         var running = segments.Where(segment => !segment.AllDay && segment.Start <= now && now < segment.End).OrderBy(segment => segment.Event.End).ThenBy(segment => segment.Start).FirstOrDefault();
         if (running is not null)
         {
@@ -119,10 +121,11 @@ public static class AgendaStrip
     {
         var minute = AgendaTime.Minute(now).AddMinutes(1);
         var midnight = AgendaTime.Midnight(DateOnly.FromDateTime(now).AddDays(1));
-        if (EventAt(events, now) is not { } shown) return midnight;
+        var segments = AgendaQuery.Segments(events, DateOnly.FromDateTime(now));
+        if (EventAt(segments, now) is not { } shown) return midnight;
         if (shown.State is AgendaStripState.Running or AgendaStripState.Soon) return minute;
         var next = midnight;
-        foreach (var segment in AgendaQuery.Segments(events, DateOnly.FromDateTime(now)))
+        foreach (var segment in segments)
         {
             if (segment.AllDay) continue;
             foreach (var at in new[] { segment.Start - Soon, segment.Start, segment.End })

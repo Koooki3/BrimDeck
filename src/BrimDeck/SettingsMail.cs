@@ -110,7 +110,7 @@ public sealed partial class SettingsWindow
         var add = new Button { Style = (Style)FindResource("SettingsOutlineButton"), VerticalAlignment = VerticalAlignment.Center };
         var content = new StackPanel { Orientation = Orientation.Horizontal };
         content.Children.Add(MailGlyph("M 6,2.5 V 9.5 M 2.5,6 H 9.5", 12, 12));
-        content.Children.Add(new TextBlock { Text = Loc.T("添加邮箱", "Add mailbox"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) });
+        content.Children.Add(new BrowserLabel { Text = Loc.T("添加邮箱", "Add mailbox"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) });
         add.Content = content;
         AutomationProperties.SetName(add, Loc.T("添加邮箱", "Add mailbox"));
         add.Click += (_, _) => ShowMailDialog(null);

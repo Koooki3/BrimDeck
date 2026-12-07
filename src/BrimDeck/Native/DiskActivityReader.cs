@@ -29,7 +29,9 @@ internal sealed class DiskActivityReader(PdhQuery? pdh)
             if (!_available) _state = SensorState.None;
         }
         if (!_available || !pdh.Collect()) return null;
-        var read = DiskActivities.FromCounters(pdh.Read(DiskActivities.IdlePath), pdh.Read(DiskActivities.ReadPath), pdh.Read(DiskActivities.WritePath));
+        var idle = pdh.Read(DiskActivities.IdlePath);
+        if (idle.Count == 0) return null;
+        var read = DiskActivities.FromCounters(idle, pdh.Read(DiskActivities.ReadPath), pdh.Read(DiskActivities.WritePath));
         if (read.Count == 0) return null;
         _state = SensorState.Found;
         return read;

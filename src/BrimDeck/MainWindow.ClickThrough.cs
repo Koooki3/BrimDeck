@@ -47,6 +47,7 @@ public partial class MainWindow
         _escapeDismissal?.SetEnabled(HoldsEscape);
         if (_expanded) _passingAround = false;
         UpdatePassing();
+        UpdatePointerTracking();
     }
 
     // From TrackPointer: collapsed, the window lets clicks through while the pointer is outside the surface's pointer area. The
@@ -63,7 +64,7 @@ public partial class MainWindow
     {
         bool passing = ClickThrough && !(_expanded && Settings.ClickThroughPanel && !_app.HoldPassThrough) || _passingAround;
         if (passing == _passingClicks) return;
-        var handle = new WindowInteropHelper(this).Handle;
+        var handle = Handle;
         if (handle == IntPtr.Zero) return;
         long style = GetWindowLongPtr(handle, ExStyle).ToInt64();
         SetWindowLongPtr(handle, ExStyle, new IntPtr(passing ? style | Transparent : style & ~Transparent));

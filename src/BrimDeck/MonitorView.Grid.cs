@@ -136,7 +136,7 @@ internal sealed partial class MonitorView
                 _driveCards.Add((letter, drive));
                 var host = new Grid();
                 host.Children.Add(drive);
-                var missing = new TextBlock
+                var missing = new BrowserLabel
                 {
                     Text = Loc.T($"{letter} 暂无读数", $"{letter} · No drive reading"),
                     FontSize = layout.Caption,
@@ -157,7 +157,7 @@ internal sealed partial class MonitorView
                 _list = new ProcessListView(layout, sort, sortChanged, hold, Open);
                 return _list!;
             default:
-                return new TextBlock { Text = Loc.T("暂无读数", "No reading"), Foreground = UI.Brush(Look.Tertiary),
+                return new BrowserLabel { Text = Loc.T("暂无读数", "No reading"), Foreground = UI.Brush(Look.Tertiary),
                     FontSize = layout.Caption, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         }
     }

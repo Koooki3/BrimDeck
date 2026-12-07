@@ -26,27 +26,27 @@ public static class WeatherAggregator
     {
         // requested 是设置里的来源（快照按它保存），sourceId 是这个地点实际使用的来源。
         string requested = sourceId;
-        sourceId = await WeatherRoute.SourceAsync(city, requested, token);
+        sourceId = await WeatherRoute.SourceAsync(city, requested, token).ConfigureAwait(false);
         // 每个域在本次刷新里的负责来源；null 表示这个域本次不取数（未选择、来源不支持或不能服务这座城）。
         Dictionary<WeatherDomain, IWeatherSource?> Owners() => Enum.GetValues<WeatherDomain>().ToDictionary(domain => domain, domain => WeatherSources.Owner(domain, city, settings, sourceId));
         var owners = Owners();
         var parts = new Dictionary<string, WeatherPart>(StringComparer.Ordinal);
 
-        await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token);
+        await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token).ConfigureAwait(false);
         if (Fallback(city, requested, sourceId, parts))
         {
             sourceId = WeatherRoute.OpenMeteo;
             owners = Owners();
             parts.Clear();
-            await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token);
+            await FetchRoundAsync(city, settings, owners, parts, deferred: false, token: token).ConfigureAwait(false);
         }
         if (progress is not null && owners.Any(owner => owner.Value is { } source && IsDeferred(owner.Key, source)))
             progress(Merge(city, requested, sourceId, owners, parts, clock.GetUtcNow()));
         var supplement = LoadDailySupplementAsync();
         var earlierHours = LoadEarlierHoursAsync();
-        await FetchRoundAsync(city, settings, owners, parts, deferred: true, token: token);
-        var dailySupplement = await supplement;
-        var earlier = await earlierHours;
+        await FetchRoundAsync(city, settings, owners, parts, deferred: true, token: token).ConfigureAwait(false);
+        var dailySupplement = await supplement.ConfigureAwait(false);
+        var earlier = await earlierHours.ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return Merge(city, requested, sourceId, owners, parts, clock.GetUtcNow(), dailySupplement, recordHours: true, earlier: earlier);
 
@@ -58,7 +58,7 @@ public static class WeatherAggregator
             if (sourceId is not (HeFengSource.Id or XiaomiSource.Id) || owners.GetValueOrDefault(WeatherDomain.Hourly) is null) return null;
             string? zone = city.TimeZoneId ?? parts.Values.Select(part => part.TimeZone).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
             var instant = clock.GetUtcNow();
-            var local = instant.ToOffset(ClockOffset(zone, city, instant));
+            var local = instant.ToOffset(WeatherClock.Offset(zone, city, instant));
             var known = WeatherHourHistory.Read(WeatherHourHistory.Key(city, sourceId));
             var missing = Enumerable.Range(0, local.Hour).Select(hour => HourKey(new DateTimeOffset(local.Year, local.Month, local.Day, hour, 0, 0, local.Offset)))
                 .Where(key => !known.TryGetValue(key, out var point) || !point.HasData()).ToHashSet(StringComparer.Ordinal);
@@ -66,7 +66,7 @@ public static class WeatherAggregator
             try
             {
                 if (WeatherSources.Find(WeatherRoute.OpenMeteo) is not { } openMeteo) return null;
-                var part = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token);
+                var part = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token).ConfigureAwait(false);
                 return part?.Hours?.Where(hour => missing.Contains(hour.Time) && hour.HasData()).ToList();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -77,7 +77,7 @@ public static class WeatherAggregator
         {
             string? zone = city.TimeZoneId ?? parts.Values.Select(part => part.TimeZone).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
             var instant = clock.GetUtcNow();
-            var today = instant.ToOffset(ClockOffset(zone, city, instant)).Date;
+            var today = instant.ToOffset(WeatherClock.Offset(zone, city, instant)).Date;
             var days = parts.GetValueOrDefault(sourceId)?.Days;
             bool china = ChinaDailySupplement.Applies(sourceId, city);
             bool overseas = OpenMeteoDailySupplement.Applies(sourceId, city);
@@ -86,8 +86,8 @@ public static class WeatherAggregator
             if (china ? !ChinaDailySupplement.Missing(days, today) : !OpenMeteoDailySupplement.Missing(days, today)) return null;
             try
             {
-                var fetched = china ? await ChinaDailySupplement.FetchAsync(city, today, token)
-                    : await OpenMeteoDailySupplement.FetchAsync(city, settings, today, token);
+                var fetched = china ? await ChinaDailySupplement.FetchAsync(city, today, token).ConfigureAwait(false)
+                    : await OpenMeteoDailySupplement.FetchAsync(city, settings, today, token).ConfigureAwait(false);
                 return fetched.Count > 0 ? new DailySupplement(fetched, china ? ChinaDailySupplement.Name : OpenMeteoDailySupplement.Name) : null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -113,13 +113,13 @@ public static class WeatherAggregator
         IReadOnlyCollection<WeatherDomain> need, CancellationToken token)
     {
         string requested = sourceId;
-        sourceId = await WeatherRoute.SourceAsync(city, requested, token);
-        var (part, sources, answered) = await ReadAsync(sourceId);
+        sourceId = await WeatherRoute.SourceAsync(city, requested, token).ConfigureAwait(false);
+        var (part, sources, answered) = await ReadAsync(sourceId).ConfigureAwait(false);
         if (requested == WeatherSettings.AutoSource && sourceId == XiaomiSource.Id && answered == false)
         {
             WeatherRoute.Pause(city);
             sourceId = WeatherRoute.OpenMeteo;
-            (part, sources, _) = await ReadAsync(sourceId);
+            (part, sources, _) = await ReadAsync(sourceId).ConfigureAwait(false);
         }
         if (need.Contains(WeatherDomain.Current)) RecordObserved(city, settings, sourceId, part);
         return (part, sources);
@@ -131,7 +131,7 @@ public static class WeatherAggregator
                 .Select(domain => (Domain: domain, Owner: WeatherSources.Owner(domain, city, settings, id)))
                 .Where(pair => pair.Owner is not null)
                 .GroupBy(pair => pair.Owner!, pair => pair.Domain).ToList();
-            var results = await Task.WhenAll(groups.Select(async group => (Source: group.Key, Domains: group.ToList(), Part: await TryAsync(group.Key, city, settings, group.ToList(), token))));
+            var results = await Task.WhenAll(groups.Select(async group => (Source: group.Key, Domains: group.ToList(), Part: await TryAsync(group.Key, city, settings, group.ToList(), token).ConfigureAwait(false)))).ConfigureAwait(false);
             WeatherPart? merged = null;
             var sources = new Dictionary<string, string>();
             bool? answered = results.Any(result => result.Source is XiaomiSource) ? results.Any(result => result.Source is XiaomiSource && result.Part is not null) : null;
@@ -173,7 +173,7 @@ public static class WeatherAggregator
         }
         if (groups.Count == 0) return;
         var results = await Task.WhenAll(groups.Select(async pair =>
-            (Id: pair.Key.Source.Info.Id, Part: await TryAsync(pair.Key.Source, city, settings, pair.Value, token, pair.Key.History))));
+            (Id: pair.Key.Source.Info.Id, Part: await TryAsync(pair.Key.Source, city, settings, pair.Value, token, pair.Key.History).ConfigureAwait(false)))).ConfigureAwait(false);
         foreach (var (id, part) in results)
         {
             if (part is null) continue;
@@ -208,7 +208,7 @@ public static class WeatherAggregator
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         cts.CancelAfter(history ? HistoryTimeout : SourceTimeout);
-        try { return await source.FetchAsync(city, settings, need, cts.Token); }
+        try { return await source.FetchAsync(city, settings, need, cts.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { return null; }
     }
@@ -219,7 +219,7 @@ public static class WeatherAggregator
     {
         // 以城市当地日期为中心：查询国外城市时，“今天”不能按用户所在时区算。
         string? zone = city.TimeZoneId ?? parts.Values.Select(part => part.TimeZone).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-        var localStart = anchor.ToOffset(ClockOffset(zone, city, anchor));
+        var localStart = anchor.ToOffset(WeatherClock.Offset(zone, city, anchor));
         var today = localStart.Date;
         var dates = Enumerable.Range(-1, 15).Select(offset => today.AddDays(offset)).ToArray();
         var dayMap = dates.ToDictionary(WeatherClock.DateKey, _ => new DayPoint());
@@ -369,7 +369,7 @@ public static class WeatherAggregator
         var hourList = Enumerable.Range(0, 72).Select(offset =>
         {
             var instant = anchor.AddHours(offset);
-            string time = HourKey(instant.ToOffset(ClockOffset(zone, city, instant)));
+            string time = HourKey(instant.ToOffset(WeatherClock.Offset(zone, city, instant)));
             return hours.GetValueOrDefault(time) ?? new HourPoint { Time = time };
         }).ToList();
         while (hourList.Count > 24 && !hourList[^1].HasData()) hourList.RemoveAt(hourList.Count - 1);
@@ -494,10 +494,6 @@ public static class WeatherAggregator
         return any;
     }
 
-    // 城市当地的「现在」：逐时窗口锚点按当地时钟算，查询国外城市时不能用用户本地时间。
-    private static TimeSpan ClockOffset(string? zone, City city, DateTimeOffset instant)
-        => zone is not null && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var info)
-            ? info.GetUtcOffset(instant) : TimeSpan.FromHours(Geo.UtcOffsetHours(city, instant));
     // 天气页面不显示时，后台照常读取实况（岛上的温度、提醒），不取逐小时。和风与小米的逐小时不含当前小时，
     // 所以把这次读到的实况（同一来源、一小时内）记成当前小时，本机历史已有这个小时的数据时不替换。之后打开天气页面，
     // 收起期间的小时用的仍是这家来源的数据。整点按城市当地时钟算，不另发请求。
@@ -508,7 +504,7 @@ public static class WeatherAggregator
             || WeatherSources.Owner(WeatherDomain.Hourly, city, settings, sourceId)?.Info.Id != sourceId) return;
         var now = DateTimeOffset.UtcNow;
         if ((now - observed).Duration() > TimeSpan.FromHours(1)) return;
-        string hour = HourKey(now.ToOffset(ClockOffset(city.TimeZoneId ?? part.TimeZone, city, now)));
+        string hour = HourKey(now.ToOffset(WeatherClock.Offset(city.TimeZoneId ?? part.TimeZone, city, now)));
         try { WeatherHourHistory.Fill(WeatherHourHistory.Key(city, sourceId), FromCurrent(hour, current), hour); }
         catch { }
     }

@@ -60,7 +60,9 @@ internal sealed class AgendaEditor : Grid
         bool delete = false, bool convert = false, Func<FrameworkElement>? source = null)
     {
         _look = look; _heading = heading; _submitEvent = submitEvent; _submitTodo = submitTodo;
-        Background = UI.Brush(look.Hex("surface"));
+        // Over a see-through surface the editor has no fill of its own: the page cuts away what lies under it instead
+        // (PlannerPage.CutUnderEditor), so the panel's surface shows through it as through the rest of the panel.
+        Background = look.Translucent ? Brushes.Transparent : UI.Brush(look.Hex("surface"));
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition());
 
@@ -88,7 +90,7 @@ internal sealed class AgendaEditor : Grid
         Children.Add(head);
 
         // ---- An event ----
-        _title = Field(look, keyboard, 14, 20, FontWeights.SemiBold, Loc.T("标题", "Title"), out var titleField);
+        _title = Field(look, keyboard, 14, 20, FontWeights.SemiBold, Loc.T("标题", "Title"), out var titleField, sample: "中");
         _title.MaxLines = 2;
         _title.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Submit(); } };
         StartDay = AgendaFields.Date(look, Loc.T("开始日期", "Start date"));
@@ -111,7 +113,7 @@ internal sealed class AgendaEditor : Grid
         var allDayLabel = AgendaDraw.Label(Loc.T("全天", "All day"), 11.5, look.Secondary);
         allDayLabel.Margin = new Thickness(6, 0, 0, 0);
         var allDayRow = new StackPanel { Orientation = Orientation.Horizontal, Height = 24, Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left, Children = { AllDay, allDayLabel } };
-        allDayRow.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject node && IsWithin(node, AllDay)) return; AllDay.IsChecked = AllDay.IsChecked != true; e.Handled = true; };
+        allDayRow.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject node && AgendaDraw.Within(node, AllDay)) return; AllDay.IsChecked = AllDay.IsChecked != true; e.Handled = true; };
         Repeat = new AgendaRepeatField(look) { VerticalAlignment = VerticalAlignment.Center };
         Remind = new AgendaRemindField(look, keyboard) { VerticalAlignment = VerticalAlignment.Center };
         var habits = new AgendaWrapRow { Margin = new Thickness(0, 6, 0, 0), Children = { Repeat, Remind } };
@@ -169,11 +171,12 @@ internal sealed class AgendaEditor : Grid
     private long _shownAt;
     [System.Runtime.InteropServices.DllImport("user32")] private static extern uint GetDoubleClickTime();
 
-    // A text field on the fill, wrapping, with its hint where its words go; size and line: its words' size and line height.
-    private static TextBox Field(PanelLook look, Action<TextBox> keyboard, double size, double line, FontWeight weight, string hint, out Grid field)
+    // A text field on the fill, wrapping, with its hint where its words go; size and line: its words' size and line height. sample:
+    // while it is one line, its letters are centred by these (LetterBox); null keeps them at the top, as a field of many lines does.
+    private static TextBox Field(PanelLook look, Action<TextBox> keyboard, double size, double line, FontWeight weight, string hint, out Grid field, string? sample = null)
     {
         var box = AgendaFields.Box(look, keyboard, size);
-        ((LetterBox)box).Sample = null;
+        ((LetterBox)box).Sample = sample;
         box.Background = UI.Brush(look.Fill);
         box.FontWeight = weight;
         box.TextWrapping = TextWrapping.Wrap;
@@ -182,7 +185,6 @@ internal sealed class AgendaEditor : Grid
         TextBlock.SetLineHeight(box, line); TextBlock.SetLineStackingStrategy(box, LineStackingStrategy.BlockLineHeight);
         AutomationProperties.SetName(box, hint);
         var shown = AgendaFields.Hint(box, hint, look.Tertiary);
-        TextBlock.SetLineHeight(shown, line); TextBlock.SetLineStackingStrategy(shown, LineStackingStrategy.BlockLineHeight);
         shown.TextWrapping = TextWrapping.NoWrap;
         box.TextChanged += (_, _) => shown.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         field = new Grid { Children = { box, shown } };
@@ -210,13 +212,6 @@ internal sealed class AgendaEditor : Grid
         line.Margin = new Thickness(0, 8, 0, 0);
         line.HorizontalAlignment = HorizontalAlignment.Left;
         return line;
-    }
-
-    private static bool IsWithin(DependencyObject node, DependencyObject ancestor)
-    {
-        for (var at = node; at is not null; at = at is Visual ? VisualTreeHelper.GetParent(at) : LogicalTreeHelper.GetParent(at))
-            if (ReferenceEquals(at, ancestor)) return true;
-        return false;
     }
 
     // ---- Filling and reading ----
@@ -368,10 +363,13 @@ internal sealed class AgendaEditor : Grid
     // Shrinks back to the rectangle given (the row saved), then done.
     public void Shrink(Func<Rect> to, bool animate, Action done) => Sweep(to, false, animate, done);
 
+    // Raised when the part of the editor that shows changes: a sweep begins (Clip is the moving rectangle) or ends.
+    public event Action? Swept;
+
     // The rectangle is asked for once the editor is laid out, in its own coordinates; an empty one moves nothing.
     private void Sweep(Func<Rect> place, bool open, bool animate, Action? done)
     {
-        if (!animate) { Clip = null; done?.Invoke(); return; }
+        if (!animate) { Clip = null; Swept?.Invoke(); done?.Invoke(); return; }
         if (ActualWidth > 0 && ActualHeight > 0) { Start(); return; }
         void Sized(object sender, SizeChangedEventArgs e) { SizeChanged -= Sized; Start(); }
         SizeChanged += Sized;
@@ -379,19 +377,20 @@ internal sealed class AgendaEditor : Grid
         void Start()
         {
             var rect = place();
-            if (rect.IsEmpty || rect.Width <= 0) { Clip = null; done?.Invoke(); return; }
+            if (rect.IsEmpty || rect.Width <= 0) { Clip = null; Swept?.Invoke(); done?.Invoke(); return; }
             var whole = new Rect(0, 0, ActualWidth, ActualHeight);
             double radius = _look.Corner(8);
             var clip = new RectangleGeometry(open ? rect : whole, radius, radius);
             Clip = clip;
             IsHitTestVisible = open;
+            Swept?.Invoke();
             var motion = new RectAnimation(open ? rect : whole, open ? whole : rect, TimeSpan.FromMilliseconds(Motion))
             {
                 EasingFunction = new CubicEase { EasingMode = open ? EasingMode.EaseOut : EasingMode.EaseInOut }
             };
             motion.Completed += (_, _) =>
             {
-                if (open) { Clip = null; IsHitTestVisible = true; }
+                if (open) { Clip = null; IsHitTestVisible = true; Swept?.Invoke(); }
                 done?.Invoke();
             };
             clip.BeginAnimation(RectangleGeometry.RectProperty, motion);

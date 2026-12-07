@@ -92,31 +92,59 @@ public partial class MainWindow
     // only the place along the edge decides, however fast the pointer came in. Neighbours that open the same page (a side edge's
     // reading lines) are one part. A part that glides partly out of a notch (ColumnCarousel) answers only for what is still inside.
     // Same: every part that opens the same as the one found, itself among them, in order along the surface.
+    private int _hoverPartsVersion, _hoverCachedVersion = -1;
+    private Rect _hoverCachedSurface;
+    private List<(List<FrameworkElement> Elements, HoverPart Part, double Start, double End)>? _hoverPartsCache;
+    private (double Start, double End)[] _hoverCachedSpans = [];
+    private Point _hoverLastCursor = new(double.NaN, double.NaN);
+    private void InvalidateHoverParts() { _hoverPartsVersion++; _hoverLastCursor = new(double.NaN, double.NaN); }
+
     private (List<List<FrameworkElement>> Same, HoverPart Part)? HoverPartAt(double along)
     {
         var surface = SurfaceOnStage();
-        var found = new List<(FrameworkElement Element, HoverPart Part, double Start, double End)>();
-        IEnumerable<FrameworkElement> elements = CompactRings.IsVisible ? HoverPartElements(CompactRings) : [];
-        foreach (var element in elements)
+        List<(List<FrameworkElement> Elements, HoverPart Part, double Start, double End)> parts;
+        (double Start, double End)[] spans;
+        if (_columnCarousel is null && _hoverPartsCache is not null && _hoverCachedVersion == _hoverPartsVersion && _hoverCachedSurface == surface)
         {
-            if (!element.IsVisible || element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
-            Rect box;
-            try { box = element.TransformToAncestor(Stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)); }
-            catch (InvalidOperationException) { continue; }
-            double start = Math.Max(box.Left, surface.Left), end = Math.Min(box.Right, surface.Right);
-            if (end > start) found.Add((element, (HoverPart)element.Tag, start, end));
+            parts = _hoverPartsCache;
+            spans = _hoverCachedSpans;
         }
-        found.Sort((a, b) => a.Start.CompareTo(b.Start));
-        var parts = new List<(List<FrameworkElement> Elements, HoverPart Part, double Start, double End)>();
-        foreach (var (element, part, start, end) in found)
+        else
         {
-            if (parts.Count > 0 && parts[^1].Part == part) { parts[^1].Elements.Add(element); parts[^1] = parts[^1] with { End = Math.Max(parts[^1].End, end) }; }
-            else parts.Add(([element], part, start, end));
+            var found = new List<(FrameworkElement Element, HoverPart Part, double Start, double End)>();
+            IEnumerable<FrameworkElement> elements = CompactRings.IsVisible ? HoverPartElements(CompactRings) : [];
+            foreach (var element in elements)
+            {
+                if (!element.IsVisible || element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
+                Rect box;
+                try { box = element.TransformToAncestor(Stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)); }
+                catch (InvalidOperationException) { continue; }
+                double start = Math.Max(box.Left, surface.Left), end = Math.Min(box.Right, surface.Right);
+                if (end > start) found.Add((element, (HoverPart)element.Tag, start, end));
+            }
+            found.Sort((a, b) => a.Start.CompareTo(b.Start));
+            parts = [];
+            foreach (var (element, part, start, end) in found)
+            {
+                if (parts.Count > 0 && parts[^1].Part == part) { parts[^1].Elements.Add(element); parts[^1] = parts[^1] with { End = Math.Max(parts[^1].End, end) }; }
+                else parts.Add(([element], part, start, end));
+            }
+            spans = new (double, double)[parts.Count];
+            for (int i = 0; i < parts.Count; i++) spans[i] = (parts[i].Start, parts[i].End);
+            if (_columnCarousel is null)
+            {
+                _hoverPartsCache = parts;
+                _hoverCachedSpans = spans;
+                _hoverCachedVersion = _hoverPartsVersion;
+                _hoverCachedSurface = surface;
+            }
         }
-        int at = CollapsedHover.PartAt([.. parts.Select(part => (part.Start, part.End))], along);
+        int at = CollapsedHover.PartAt(spans, along);
         if (at < 0) return null;
         var chosen = parts[at].Part;
-        return ([.. parts.Where(part => part.Part == chosen).Select(part => part.Elements)], chosen);
+        var same = new List<List<FrameworkElement>>();
+        for (int i = 0; i < parts.Count; i++) if (parts[i].Part == chosen) same.Add(parts[i].Elements);
+        return (same, chosen);
     }
 
     // Which collapsed part an element of the row or the column shows (CompactPart, or "cover"), for a notice that takes a part's place
@@ -188,9 +216,15 @@ public partial class MainWindow
     // whether another window lies over the pointer, asked only once it is near.
     private bool TrackHoverFrame(Point cursor, bool allowed, Func<bool> covered)
     {
-        if (!allowed || !OpensOnHoverPart || _expanded || PresentationSource.FromVisual(Stage) is null) { HideHoverFrame(); return false; }
+        if (!allowed || !OpensOnHoverPart || _expanded || PresentationSource.FromVisual(Stage) is null) { HideHoverFrame(); _hoverLastCursor = new(double.NaN, double.NaN); return false; }
+        if (cursor == _hoverLastCursor && _columnCarousel is null && _hoverCachedVersion == _hoverPartsVersion)
+        {
+            if (covered()) { HideHoverFrame(); _hoverLastCursor = new(double.NaN, double.NaN); return false; }
+            return _hoverFrameShown;
+        }
         var point = Stage.PointFromScreen(cursor);
-        if (!HoverApproachOnStage().Contains(point) || covered()) { HideHoverFrame(); return false; }
+        if (!HoverApproachOnStage().Contains(point) || covered()) { HideHoverFrame(); _hoverLastCursor = new(double.NaN, double.NaN); return false; }
+        _hoverLastCursor = cursor;
         if (HoverPartAt(point.X) is { Part.Page: { } page } found && DeckPages.Shown(Settings, page)) ShowHoverFrame(found.Same);
         else HideHoverFrame();
         return true;
@@ -232,7 +266,7 @@ public partial class MainWindow
         if (recolor)
         {
             _hoverFrameInk = ink;
-            _hoverFill = Frozen(Color.FromArgb(0x1C, ink.R, ink.G, ink.B)); _hoverStroke = Frozen(Color.FromArgb(0x4A, ink.R, ink.G, ink.B));
+            _hoverFill = UI.Brush(Color.FromArgb(0x1C, ink.R, ink.G, ink.B)); _hoverStroke = UI.Brush(Color.FromArgb(0x4A, ink.R, ink.G, ink.B));
         }
         Brush fill = _hoverFill!, edge = _hoverStroke!;
         while (_hoverFrames.Children.Count < frames.Count)
@@ -257,11 +291,10 @@ public partial class MainWindow
             var margin = new Thickness(frame.Left, frame.Top, 0, 0);
             if (glide && was)
             {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
                 var span = TimeSpan.FromMilliseconds(HoverFrameGlide);
-                border.BeginAnimation(MarginProperty, new ThicknessAnimation(margin, span) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
-                border.BeginAnimation(WidthProperty, new DoubleAnimation(frame.Width, span) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
-                border.BeginAnimation(HeightProperty, new DoubleAnimation(frame.Height, span) { EasingFunction = ease }, HandoffBehavior.SnapshotAndReplace);
+                border.BeginAnimation(MarginProperty, new ThicknessAnimation(margin, span) { EasingFunction = HoverEaseOut }, HandoffBehavior.SnapshotAndReplace);
+                border.BeginAnimation(WidthProperty, new DoubleAnimation(frame.Width, span) { EasingFunction = HoverEaseOut }, HandoffBehavior.SnapshotAndReplace);
+                border.BeginAnimation(HeightProperty, new DoubleAnimation(frame.Height, span) { EasingFunction = HoverEaseOut }, HandoffBehavior.SnapshotAndReplace);
             }
             else
             {
@@ -274,7 +307,7 @@ public partial class MainWindow
         if (_hoverFrameShown) return;
         _hoverFrameShown = true;
         _hoverFrames.Visibility = Visibility.Visible;
-        if (Animates) _hoverFrames.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }, HandoffBehavior.SnapshotAndReplace);
+        if (Animates) _hoverFrames.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = HoverEaseOut }, HandoffBehavior.SnapshotAndReplace);
         else SetImmediate(_hoverFrames, OpacityProperty, 1d);
     }
 
@@ -285,15 +318,12 @@ public partial class MainWindow
         _hoverFrameShown = false; _hoverFrameAt.Clear();
         void Gone() { foreach (UIElement border in frames.Children) border.Visibility = Visibility.Collapsed; frames.Visibility = Visibility.Hidden; }
         if (!Animates) { SetImmediate(frames, OpacityProperty, 0d); Gone(); return; }
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = HoverEaseIn };
         fade.Completed += (_, _) => { if (!_hoverFrameShown) Gone(); };
         frames.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
     }
 
-    private static SolidColorBrush Frozen(Color color)
-    {
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
+    private static readonly CubicEase HoverEaseOut = FrozenEase(EasingMode.EaseOut);
+    private static readonly CubicEase HoverEaseIn = FrozenEase(EasingMode.EaseIn);
+    private static CubicEase FrozenEase(EasingMode mode) { var ease = new CubicEase { EasingMode = mode }; ease.Freeze(); return ease; }
 }

@@ -464,13 +464,19 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
     }
     private void Store(string key, object value) { lock (_kept) { if (_kept.Count > 200) _kept.Clear(); _kept[key] = (_clock(), value); } }
 
+    // Releases cached search results and the province-city list when the app trims idle memory.
+    public void ReleaseMemory()
+    {
+        lock (_kept) { _kept.Clear(); _regions = null; }
+    }
+
     public async Task<PlaceAnswer> SearchAsync(string words, CancellationToken token)
     {
         string typed = words.Trim();
         if (typed.Length == 0) return new(PlaceResults.None, false);
         if (TryKept<PlaceAnswer>("search|" + typed, out var kept)) return kept;
         // An answer without China Weather's towns (it refused or failed) is shown but not kept: the same words ask again.
-        var (answer, whole) = PlaceSearch.Chinese(typed) ? await ChineseAsync(typed, token) : (await LatinAsync(typed, token), true);
+        var (answer, whole) = PlaceSearch.Chinese(typed) ? await ChineseAsync(typed, token).ConfigureAwait(false) : (await LatinAsync(typed, token).ConfigureAwait(false), true);
         if (!answer.Unavailable && whole) Store("search|" + typed, answer);
         return answer;
     }
@@ -487,7 +493,7 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
         string? province = PlaceSearch.ProvinceOf(typed);
         var regions = province is null ? Task.FromResult<Dictionary<string, List<(string, string)>>?>(null) : RegionsAsync(token);
         var weatherCn = TownsAsync(typed, token);
-        await Task.WhenAll(xiaomi, weatherCn, regions);
+        await Task.WhenAll(xiaomi, weatherCn, regions).ConfigureAwait(false);
         if (xiaomi.Result is not { } places) return (PlaceAnswer.Failed, false);
         var (towns, answered) = weatherCn.Result;
         bool whole = towns is not null;
@@ -496,7 +502,7 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
         if (whole && province is null && PlaceSearch.WantsTowns(typed, towns, answered))
             foreach (var ending in new[] { "街道", "镇" })
             {
-                var (more, _) = await TownsAsync(typed + ending, token);
+                var (more, _) = await TownsAsync(typed + ending, token).ConfigureAwait(false);
                 if (more is null) { whole = false; break; }
                 towns = [.. towns, .. more];
                 if (more.Any(town => town.Name.Contains(typed, StringComparison.Ordinal))) break;
@@ -510,16 +516,16 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
         return (new(results, false), whole);
     }
 
-    // China Weather's list of provinces and cities, asked for once and kept while the app runs (it rarely changes); null when it
+    // China Weather's list of provinces and cities, asked for once and kept until idle trim (it rarely changes); null when it
     // did not answer.
     private Dictionary<string, List<(string, string)>>? _regions;
     private async Task<Dictionary<string, List<(string, string)>>?> RegionsAsync(CancellationToken token)
     {
-        if (_regions is { } kept) return kept;
-        var result = await fetch(PlaceSearch.WeatherCnSource, PlaceSearch.WeatherCnRegions, PlaceSearch.WeatherCnHeaders, token);
+        lock (_kept) if (_regions is { } kept) return kept;
+        var result = await fetch(PlaceSearch.WeatherCnSource, PlaceSearch.WeatherCnRegions, PlaceSearch.WeatherCnHeaders, token).ConfigureAwait(false);
         var regions = result.Status is >= 200 and < 300 ? PlaceSearch.ParseRegions(result.Body) : [];
         if (regions.Count == 0) return null;
-        return _regions = regions;
+        lock (_kept) return _regions = regions;
     }
 
     // Latin words: Open-Meteo's English place names. When it answers with places in the mainland (a name in pinyin, "hangzhou"),
@@ -527,21 +533,21 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
     // for Latin words are kept only where their names contain the words (it adds unrelated ones: "London" finds Siguel).
     private async Task<PlaceAnswer> LatinAsync(string typed, CancellationToken token)
     {
-        var result = await fetch(PlaceSearch.OpenMeteoSource, PlaceSearch.OpenMeteoSearch(typed), null, token);
+        var result = await fetch(PlaceSearch.OpenMeteoSource, PlaceSearch.OpenMeteoSearch(typed), null, token).ConfigureAwait(false);
         List<Place> places;
         if (result.Status is >= 200 and < 300)
         {
             places = PlaceSearch.ParseOpenMeteo(result.Body, out bool mainland);
             if (mainland)
             {
-                var chinese = await XiaomiAsync(typed, true, token);
+                var chinese = await XiaomiAsync(typed, true, token).ConfigureAwait(false);
                 if (chinese is null) return PlaceAnswer.Failed;
                 places = [.. Bearing(chinese).Where(place => place.InChina), .. places];
             }
         }
         else
         {
-            var fallback = await XiaomiAsync(typed, true, token);
+            var fallback = await XiaomiAsync(typed, true, token).ConfigureAwait(false);
             if (fallback is null) return PlaceAnswer.Failed;
             places = Bearing(fallback);
         }
@@ -552,14 +558,14 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
 
     private async Task<List<Place>?> XiaomiAsync(string name, bool english, CancellationToken token)
     {
-        var result = await fetch(PlaceSearch.XiaomiSource, PlaceSearch.XiaomiSearch(name, english), null, token);
+        var result = await fetch(PlaceSearch.XiaomiSource, PlaceSearch.XiaomiSearch(name, english), null, token).ConfigureAwait(false);
         return result.Status is >= 200 and < 300 ? PlaceSearch.ParseXiaomi(result.Body) : null;
     }
 
     // China Weather's towns and streets for the words, and how many places its answer held; null when it did not answer.
     private async Task<(List<Place>? Towns, int Answered)> TownsAsync(string name, CancellationToken token)
     {
-        var result = await fetch(PlaceSearch.WeatherCnSource, PlaceSearch.WeatherCnSearch(name), PlaceSearch.WeatherCnHeaders, token);
+        var result = await fetch(PlaceSearch.WeatherCnSource, PlaceSearch.WeatherCnSearch(name), PlaceSearch.WeatherCnHeaders, token).ConfigureAwait(false);
         return result.Status is >= 200 and < 300 ? (PlaceSearch.ParseWeatherCn(result.Body), PlaceSearch.WeatherCnCount(result.Body)) : (null, 0);
     }
 
@@ -569,9 +575,9 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
     public async Task<Place?> ResolveAsync(Place place, CancellationToken token)
     {
         if (place.Latitude is not null && place.Longitude is not null) return place;
-        if (place.Kind == PlaceKind.City) return place.Code.Length == 9 ? await CityAsync(place.Code, place.Name, token) : null;
+        if (place.Kind == PlaceKind.City) return place.Code.Length == 9 ? await CityAsync(place.Code, place.Name, token).ConfigureAwait(false) : null;
         if (place.CountyCode.Length != 9 || place.CountyName.Length == 0) return null;
-        var county = await CountyAsync(place.CountyCode, place.CountyName, token);
+        var county = await CountyAsync(place.CountyCode, place.CountyName, token).ConfigureAwait(false);
         return county is null ? null : place with { Above = [.. county.Above, county.Name], Latitude = county.Latitude, Longitude = county.Longitude };
     }
 
@@ -580,7 +586,7 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
     public async Task<Place?> CountyAsync(string code, string name, CancellationToken token)
     {
         if (TryKept<Place>("county|" + code, out var kept)) return kept;
-        var found = await XiaomiAsync(name, false, token);
+        var found = await XiaomiAsync(name, false, token).ConfigureAwait(false);
         var county = found?.FirstOrDefault(place => place.Code == code);
         if (county is not null) Store("county|" + code, county);
         return county;
@@ -591,7 +597,7 @@ public sealed class PlaceFinder(PlaceFinder.Fetch fetch, Func<DateTimeOffset>? c
     public async Task<Place?> CityAsync(string code, string name, CancellationToken token)
     {
         if (TryKept<Place>("city|" + code, out var kept)) return kept;
-        var found = await XiaomiAsync(name, false, token);
+        var found = await XiaomiAsync(name, false, token).ConfigureAwait(false);
         var city = found is null ? null : PlaceSearch.CityOf(code, name, found);
         if (city is not null) Store("city|" + code, city);
         return city;

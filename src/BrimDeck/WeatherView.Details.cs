@@ -44,7 +44,7 @@ internal sealed partial class WeatherView
             double each = (width - (columns.Count - 1) * (2 * ColumnGap + 1)) / columns.Count;
             if (count == 1 || columns.All(column => column.Max(Need) <= each)) break;
         }
-        var grid = new Grid { ClipToBounds = true };
+        var grid = new Grid { ClipToBounds = false };
         for (int i = 0; i < columns.Count; i++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -62,15 +62,14 @@ internal sealed partial class WeatherView
             Grid.SetColumn(cell, i); grid.Children.Add(cell);
         }
         // Where the groups are longer than the room, the column scrolls.
-        grid.ClipToBounds = false;
         var scroll = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, Background = Brushes.Transparent };
-        FadeFoot(scroll);
+        NoticeFade.Foot(scroll, 16);
         return scroll;
     }
 
     private FrameworkElement GroupHead(string title, string? note = null)
     {
-        var line = new TextBlock { FontFamily = UI.PanelFont, FontSize = 11.5, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = 22, TextTrimming = TextTrimming.CharacterEllipsis };
+        var line = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 11.5, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = 22, TextTrimming = TextTrimming.CharacterEllipsis };
         line.Inlines.Add(new System.Windows.Documents.Run(title) { FontWeight = FontWeights.SemiBold, Foreground = UI.Brush(Look.Secondary) });
         if (note is not null) line.Inlines.Add(new System.Windows.Documents.Run(" " + note) { Foreground = UI.Brush(Look.Tertiary) });
         return line;
@@ -167,7 +166,21 @@ internal sealed partial class WeatherView
         double share = (band + Math.Clamp((aqi - edges[band]) / (edges[band + 1] - edges[band]), 0, 1)) / 6;
         var dot = new Ellipse { Width = 10, Height = 10, Fill = UI.Brush(Look.Primary), Stroke = UI.Brush(Look.Hex("surface")), StrokeThickness = 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, -3, 0, -3) };
         grid.Children.Add(dot);
-        grid.SizeChanged += (_, e) => dot.Margin = new Thickness(Math.Clamp(share * e.NewSize.Width - 5, -5, e.NewSize.Width - 5), -3, 0, -3);
+        // The dot stands clear of the bands by an outline of the surface's color. Over a see-through surface that color would show
+        // as a dark ring: there the bands are cut away round the dot instead, and the dot is as large as it shows inside its outline.
+        if (Look.Translucent)
+        {
+            dot.Stroke = null; dot.Width = dot.Height = 6; dot.Margin = new Thickness(0, -1, 0, -1);
+            grid.SizeChanged += (_, e) =>
+            {
+                double x = Math.Clamp(share * e.NewSize.Width, 0, e.NewSize.Width);
+                dot.Margin = new Thickness(x - 3, -1, 0, -1);
+                var cut = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-8, -8, e.NewSize.Width + 16, 20)), new EllipseGeometry(new Point(x, 2), 5, 5));
+                cut.Freeze();
+                clip.Clip = cut;
+            };
+        }
+        else grid.SizeChanged += (_, e) => dot.Margin = new Thickness(Math.Clamp(share * e.NewSize.Width - 5, -5, e.NewSize.Width - 5), -3, 0, -3);
         return grid;
     }
 

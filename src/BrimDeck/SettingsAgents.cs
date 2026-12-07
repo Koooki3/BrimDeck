@@ -99,23 +99,26 @@ public sealed partial class SettingsWindow
         ShowPage(AgentsSettingsPage);
     }
 
-    // A tool's first session after it was turned on marks it seen (AgentHarnessesSeen), while this page may show: the page is built
-    // again once the found tools' marks differ from those it was built with, so "已连接" shows without opening it again. Checked
-    // whenever the notices change and every two seconds, while no list is open on the page.
+    // The first report from a listed tool changes its status to "Connected". A list the user is choosing from
+    // keeps its place until it closes, then the page can show the new status.
     private void WatchAgents(IReadOnlyList<AgentHarness> found)
     {
+        if (found.Count == 0) return;
         string Seen() => string.Join(",", found.Where(h => S.AgentHarnessesSeen.Contains(h.Id)).Select(h => h.Id));
         string built = Seen();
+        var watcher = new Border();
+        var retry = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         void Check()
         {
-            if (_page == AgentsSettingsPage && _shownPopups.Count == 0 && Seen() != built) ShowPage(AgentsSettingsPage);
+            retry.Stop();
+            if (!watcher.IsLoaded || _page != AgentsSettingsPage || Seen() == built) return;
+            if (_shownPopups.Count > 0) retry.Start();
+            else ShowPage(AgentsSettingsPage);
         }
-        var watcher = new Border();
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += (_, _) => Check();
-        Action changed = Check;
-        watcher.Loaded += (_, _) => { timer.Start(); if (_app.Notices is { } center) center.Changed += changed; };
-        watcher.Unloaded += (_, _) => { timer.Stop(); if (_app.Notices is { } center) center.Changed -= changed; };
+        void Reported() => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, Check);
+        retry.Tick += (_, _) => Check();
+        watcher.Loaded += (_, _) => { _app.AgentSeen += Reported; Check(); };
+        watcher.Unloaded += (_, _) => { _app.AgentSeen -= Reported; retry.Stop(); };
         Target.Children.Add(watcher);
     }
 }

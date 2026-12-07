@@ -348,7 +348,7 @@ public sealed partial class SettingsWindow
         string[] all = steps;
         for (int i = 0; i < all.Length; i++)
         {
-            var number = new TextBlock { Text = (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), FontSize = 11, FontFamily = SettingsFont(UiFontRole.Panel) };
+            var number = new BrowserLabel { Text = (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), FontSize = 11, FontFamily = SettingsFont(UiFontRole.Panel) };
             number.SetResourceReference(TextBlock.ForegroundProperty, "SettingsTextSecondary");
             var circle = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9) };
             circle.SetResourceReference(Border.BackgroundProperty, "SettingsInset");

@@ -23,8 +23,8 @@ internal sealed class DragHint : Window
         SizeToContent = SizeToContent.WidthAndHeight;
         Topmost = true; ShowActivated = false; ShowInTaskbar = false; Focusable = false; IsHitTestVisible = false; Title = "BrimDeck";
         Content = _frame = Frame(look);
-        // The word lies on the frame's opaque fill.
-        TextClarity.SetClearType(this, true);
+        // The word lies on the frame's fill, as see-through as the panel's surface.
+        look.GlassText(this);
         _text = (TextBlock)_frame.Child;
         SourceInitialized += (_, _) =>
         {
@@ -41,8 +41,8 @@ internal sealed class DragHint : Window
     internal static Border Frame(PanelLook look) => new()
     {
         HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, SnapsToDevicePixels = true,
-        Child = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, TextWrapping = TextWrapping.NoWrap, Foreground = UI.Brush(look.Primary) },
-        Background = UI.Brush(look.Hex("popup")), BorderBrush = UI.Brush(look.Hex("popupBorder")),
+        Child = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 12, TextWrapping = TextWrapping.NoWrap, Foreground = UI.Brush(look.Primary) },
+        Background = UI.Brush(look.Glass("popup")), BorderBrush = UI.Brush(look.Hex("popupBorder")),
         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 3, 8, 4)
     };
 

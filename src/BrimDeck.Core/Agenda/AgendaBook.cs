@@ -17,10 +17,11 @@ public sealed record AgendaImport(int Events, int Todos, int Notes)
 // changes nothing returns null or false and raises nothing. Used on one thread only.
 public sealed class AgendaBook
 {
-    private readonly List<AgendaEvent> _events = [];
-    private readonly List<AgendaTodo> _todos = [];
-    private readonly Dictionary<DateOnly, string> _notes = [];
-    private AgendaData _kept = new();
+    private readonly AgendaData _items = new();
+    private List<AgendaEvent> _events => _items.Events;
+    private List<AgendaTodo> _todos => _items.Todos;
+    private Dictionary<DateOnly, string> _notes => _items.Notes;
+    private System.Text.Json.Nodes.JsonObject? _extra;
 
     public AgendaBook() { }
     public AgendaBook(AgendaData data) { Load(data); }
@@ -36,7 +37,7 @@ public sealed class AgendaBook
     public event Action? Changed;
 
     // A copy of the data to save; the items themselves are shared, as they never change.
-    public AgendaData Snapshot() => new() { Events = [.. _events], Todos = [.. _todos], Notes = new(_notes), RemindedTo = RemindedTo, Extra = _kept.Extra };
+    public AgendaData Snapshot() => new() { Events = [.. _events], Todos = [.. _todos], Notes = new(_notes), RemindedTo = RemindedTo, Extra = _extra };
 
     // Replaces everything with what was read.
     public void Load(AgendaData data)
@@ -55,7 +56,7 @@ public sealed class AgendaBook
 
     private void Merge(AgendaData data, bool mine)
     {
-        _kept = data;
+        _extra = data.Extra;
         // Merged, the later of the two.
         RemindedTo = mine && RemindedTo is { } here && !(data.RemindedTo > here) ? here : data.RemindedTo;
         var events = _events.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
@@ -327,6 +328,6 @@ public sealed class AgendaBook
 
     public IReadOnlyList<AgendaSegment> Segments(DateOnly day) => AgendaQuery.Segments(_events, day);
     public AgendaTodoDay TodosOf(DateOnly day, DateOnly today) => AgendaQuery.Todos(_todos, day, today);
-    public AgendaCounts Counts(DateOnly day, DateOnly today) => AgendaQuery.Counts(Snapshot(), day, today);
-    public IReadOnlyList<AgendaDayMark> Marks(DateOnly first, int count) => AgendaQuery.Marks(Snapshot(), first, count);
+    public AgendaCounts Counts(DateOnly day, DateOnly today) => AgendaQuery.Counts(_items, day, today);
+    public IReadOnlyList<AgendaDayMark> Marks(DateOnly first, int count) => AgendaQuery.Marks(_items, first, count);
 }

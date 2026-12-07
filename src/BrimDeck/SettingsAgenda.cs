@@ -39,7 +39,7 @@ public sealed partial class SettingsWindow
 
         SectionTitle(Loc.T("日程", "Events"));
         var lengths = AgendaCalendar.EventLengths;
-        Group(Row(Loc.T("新日程的默认时长", "A new event lasts"), ProfileCombo(Loc.T("新日程的默认时长", "A new event lasts"), [.. lengths.Select(LengthText)],
+        Group(Row(Loc.T("新日程的默认时长", "A new event lasts"), ProfileCombo(Loc.T("新日程的默认时长", "A new event lasts"), [.. lengths.Select(AgendaText.Length)],
             Math.Max(0, lengths.ToList().IndexOf(S.AgendaEventMinutes)), index => Change(s => s.AgendaEventMinutes = lengths[index]), 150)));
 
         SectionTitle(Loc.T("提醒", "Reminders"));
@@ -144,14 +144,6 @@ public sealed partial class SettingsWindow
         var controls = new StackPanel { Orientation = Orientation.Horizontal };
         controls.Children.Add(segments); controls.Children.Add(toggle);
         return Row(title, controls, help: () => help);
-    }
-
-    // "15 分钟", "1 小时", "1.5 小时".
-    private static string LengthText(int minutes)
-    {
-        if (minutes < 60) return Loc.T($"{minutes} 分钟", Loc.Count(minutes, "minute", "minutes"));
-        string hours = (minutes / 60.0).ToString("0.#", CultureInfo.InvariantCulture);
-        return Loc.T($"{hours} 小时", minutes == 60 ? "1 hour" : hours + " hours");
     }
 
     // A new event's reminder: none, or one of the kind's choices (AgendaReminders), in the words the event's form uses.
