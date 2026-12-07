@@ -208,6 +208,13 @@ internal static class WslAgentHarnessesTests
             !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslEnabledOnly))
             && !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslFound)));
 
+        check("WSL hooks: Ours recognizes POSIX quoted/unquoted brim paths and rejects non-brim commands",
+            AgentHarnesses.Ours("'/home/alice/.local/bin/brim' hook claude")
+            && AgentHarnesses.Ours("/home/alice/.local/bin/brim hook claude")
+            && !AgentHarnesses.Ours("'/home/alice/.local/bin/brim'hook claude")
+            && !AgentHarnesses.Ours("\"/home/alice/.local/bin/brim\"hook claude")
+            && !AgentHarnesses.Ours("/usr/local/bin/other-tool hook claude"));
+
         check("WSL hooks: SeenKey formats stable non-colliding distro+harness key",
             WslAgentHarnesses.SeenKey("Ubuntu-26.04", "claude") == "wsl:Ubuntu-26.04:claude"
             && WslAgentHarnesses.TryParseSeenKey("wsl:Ubuntu-26.04:claude", out var parsedDistro, out var parsedHarness)
