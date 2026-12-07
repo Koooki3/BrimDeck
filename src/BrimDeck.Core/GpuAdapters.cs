@@ -57,6 +57,10 @@ public sealed class GpuCounters
 
     public Dictionary<ulong, GpuTotals> Sum(IReadOnlyList<(string Instance, double Value)> engines,
         IReadOnlyList<(string Instance, double Value)> dedicated, IReadOnlyList<(string Instance, double Value)> shared)
+        => Sum(engines, dedicated, shared, includeProcesses: true);
+
+    public Dictionary<ulong, GpuTotals> Sum(IReadOnlyList<(string Instance, double Value)> engines,
+        IReadOnlyList<(string Instance, double Value)> dedicated, IReadOnlyList<(string Instance, double Value)> shared, bool includeProcesses)
     {
         var totals = new Dictionary<ulong, GpuTotals>();
         var types = _types.GetAlternateLookup<ReadOnlySpan<char>>();
@@ -74,7 +78,7 @@ public sealed class GpuCounters
             var key = (luid, physical, engine);
             _engines[key] = (type, (_engines.TryGetValue(key, out var known) ? known.Value : 0) + value);
             // A process at 0 on an engine adds nothing to any figure; most instances are.
-            if (value > 0 && GpuReadings.Pid(instance) is { } pid)
+            if (includeProcesses && value > 0 && GpuReadings.Pid(instance) is { } pid)
             {
                 if (!_engineIndex.TryGetValue(key, out int index)) _engineIndex[key] = index = _engineIndex.Count;
                 _processShares.Add((pid, index, value));
@@ -85,7 +89,7 @@ public sealed class GpuCounters
             var adapter = Totals(totals, luid);
             adapter.Engines[type] = Math.Max(adapter.Engines.GetValueOrDefault(type), value);
         }
-        ProcessUsage = new GpuProcessUsage(_processShares);
+        ProcessUsage = !includeProcesses ? null : _processShares.Count == 0 ? GpuProcessUsage.None : new GpuProcessUsage(_processShares);
         // An adapter's memory is listed per physical adapter of a linked group; the group's memory is their sum.
         for (int i = 0; i < dedicated.Count; i++)
             if (GpuReadings.Luid(dedicated[i].Instance) is { } luid && totals.TryGetValue(luid, out var adapter)) adapter.Dedicated = (adapter.Dedicated ?? 0) + dedicated[i].Value;

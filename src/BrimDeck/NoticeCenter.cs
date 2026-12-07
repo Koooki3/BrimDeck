@@ -300,15 +300,14 @@ internal sealed partial class NoticeCenter : IDisposable
     private void RefreshShown(Notice notice)
     {
         var now = DateTimeOffset.UtcNow;
+        NoticeShow? show = null;
         foreach (var deck in _app.Decks)
             if (Attention.Current(deck.NoticeLane) is { Kind: AttentionKind.Notice, Payload: Notice shown } && shown.Id == notice.Id)
-                Apply(Attention.Submit(Item(deck.NoticeLane, notice, refresh: true), now));
+                Apply(Attention.Submit(Item(deck.NoticeLane, notice, show ??= Show(notice, now), now, refresh: true), now));
     }
 
-    private AttentionItem Item(string lane, Notice notice, bool refresh = false)
+    private static AttentionItem Item(string lane, Notice notice, NoticeShow show, DateTimeOffset now, bool refresh = false)
     {
-        var now = DateTimeOffset.UtcNow;
-        var show = Show(notice, now);
         return new()
         {
             // One conversation's messages (the application and the title) merge into one notice.
@@ -336,13 +335,14 @@ internal sealed partial class NoticeCenter : IDisposable
     {
         var now = DateTimeOffset.UtcNow;
         UpdateQuiet();
-        if (Level(notice, now) == NoticeLevel.Silent) return;
-        if (Attention.Suppressed) { Attention.Submit(Item("", notice), now); return; }
+        var show = Show(notice, now);
+        if (show.Level == NoticeLevel.Silent) return;
+        if (Attention.Suppressed) { Attention.Submit(Item("", notice, show, now), now); return; }
         var lanes = Lanes();
-        foreach (var lane in lanes) Apply(Attention.Submit(Item(lane, notice, refresh), now));
+        foreach (var lane in lanes) Apply(Attention.Submit(Item(lane, notice, show, now, refresh), now));
         // A panel on any screen is open and staying open: the notice shows on no island, only on the notices page, and its sound
         // plays once, a loop too (nothing ends it on the page).
-        if (!refresh && lanes.Count > 0 && Attention.AnyOpen) PlayOnce(Item(lanes[0], notice));
+        if (!refresh && lanes.Count > 0 && Attention.AnyOpen) PlayOnce(Item(lanes[0], notice, show, now));
     }
 
     // The panels that show an arriving notice: each one whose profile shows notices (NoticeIsland) and that can show one now. A
@@ -839,8 +839,13 @@ internal sealed partial class NoticeCenter : IDisposable
 
     // The watch of the call window a call's notice was read from, while that call still rings; else null.
     private CallWindowWatch? RingingWatch(Notice notice)
-        => !notice.Call || !notice.SourcePresent ? null
-            : new[] { _wechatCalls, _dingTalkCalls, _feishuCalls }.FirstOrDefault(watch => watch is not null && watch.Has(notice.InstanceKey));
+    {
+        if (!notice.Call || !notice.SourcePresent) return null;
+        if (_wechatCalls is { } w && w.Has(notice.InstanceKey)) return w;
+        if (_dingTalkCalls is { } d && d.Has(notice.InstanceKey)) return d;
+        if (_feishuCalls is { } f && f.Has(notice.InstanceKey)) return f;
+        return null;
+    }
 
     // Whether the notices page offers to answer and to decline the call here: its window still rings; and whether it also offers
     // to answer a video call with voice only.
@@ -1040,14 +1045,7 @@ internal sealed partial class NoticeCenter : IDisposable
         if (input.Awaited) BeginWait(notice, Show(notice, DateTimeOffset.UtcNow) is { Level: not NoticeLevel.Silent } shown ? shown.OnIsland : null);
     }
 
-    // Changes the settings as the settings window does (App.UpdateSettings), once the work under way on the UI thread is done
-    // (a report from the pipe, say). edit changes a copy and says whether it changed anything; nothing is applied otherwise.
-    internal void ChangeSettings(Func<DeckSettings, bool> edit) => _dispatcher.BeginInvoke(() =>
-    {
-        if (_disposed) return;
-        var settings = Settings.Copy();
-        if (edit(settings)) _app.UpdateSettings(settings);
-    });
+    internal void MarkAgentSeen(string harness) => _app.MarkAgentSeen(harness);
 
     // A session of a coding agent took a new prompt (AgentCenter; first: the session's first, which starts it): it shows when
     // the tool's style shows it (AgentStyle.Start), as a notice of the tool (its name, its icon, the project) whose words are
@@ -1219,8 +1217,11 @@ internal sealed partial class NoticeCenter : IDisposable
         _ = Task.Run(() => Log($"Dropped {count} reminders or stopwatches beyond {NoticeHub.MaxPending} (C-M3)."));
     }
 
+    // Failures are logged from several threads; one at a time, so a rename or an append does not fail on another's open file.
+    private static readonly object LogGate = new();
     private static void Write(string entry)
     {
+        lock (LogGate)
         try
         {
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "notices.log");
@@ -1416,7 +1417,13 @@ internal sealed partial class NoticeCenter : IDisposable
         if (_saving) { _savePending = true; return; }
         _saving = true;
         bool codes = Settings.CodesHidden;
-        var notices = Hub.Notices.Select(n => NoticeCodes.ForHistory(n, codes).Copy()).ToList();
+        var notices = new List<Notice>(Hub.Notices.Count);
+        foreach (var n in Hub.Notices)
+        {
+            if (n.Transient) continue;
+            var sanitized = NoticeCodes.ForHistory(n, codes);
+            notices.Add(ReferenceEquals(sanitized, n) ? n.Copy() : sanitized);
+        }
         var apps = Hub.KnownApps.ToList();
         long order = history.NextOrder();
         bool written = false;
@@ -1455,9 +1462,11 @@ internal sealed partial class NoticeCenter : IDisposable
         _pipe?.Dispose(); _pipe = null;
         _flash?.Dispose(); _flash = null;
         _wechat?.Dispose(); _wechat = null;
+        _wechatCalls?.Dispose(); _wechatCalls = null;
         _dingTalkMessages?.Dispose(); _dingTalkMessages = null;
         _dingTalkCalls?.Dispose(); _dingTalkCalls = null;
         _feishu?.Dispose(); _feishu = null;
+        _feishuCalls?.Dispose(); _feishuCalls = null;
         _windows.Dispose(); _wsl.Dispose();
         _disposed = true;
         // BrimDeck exits: the senders that wait hear nothing more (their connections end with the pipe), and no timer of

@@ -14,6 +14,7 @@ internal static class NoticeLetter
     {
         var brush = new ImageBrush(picture) { Stretch = Stretch.UniformToFill };
         RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
+        if (brush.CanFreeze) brush.Freeze();
         return new System.Windows.Shapes.Ellipse { Width = size, Height = size, Fill = brush };
     }
 
@@ -25,16 +26,56 @@ internal static class NoticeLetter
     public static NoticeGlyph? GlyphOf(string? iconRef)
         => iconRef is { Length: > 6 } && iconRef.StartsWith("glyph:", StringComparison.Ordinal) && NoticeGlyphs.Kinds.TryGetValue(iconRef[6..], out var glyph) ? glyph : null;
 
+    private const byte PlateTint = 40;
+    private static readonly string[] PlateGroundKeys = ["fill", "fillSelected", "hover", "pressed"];
+    private static int s_brushGeneration = -1;
+    private static readonly Dictionary<(uint Accent, bool Large), (SolidColorBrush Bg, SolidColorBrush Border, SolidColorBrush Ink)> s_plateBrushes = [];
+
+    internal static (SolidColorBrush Bg, SolidColorBrush Border) TintBrushes(Color accent)
+    {
+        var (bg, border, _) = PlateBrushes(accent, large: false);
+        return (bg, border);
+    }
+
+    private static (SolidColorBrush Bg, SolidColorBrush Border, SolidColorBrush Ink) PlateBrushes(Color accent, bool large)
+    {
+        int gen = PanelTheme.Generation;
+        if (s_brushGeneration != gen) { s_plateBrushes.Clear(); s_brushGeneration = gen; }
+        uint rgb = ((uint)accent.R << 16) | ((uint)accent.G << 8) | accent.B;
+        var key = (rgb, large);
+        if (s_plateBrushes.TryGetValue(key, out var cached)) return cached;
+        if (s_plateBrushes.Count >= 512) s_plateBrushes.Clear();
+
+        var bg = new SolidColorBrush(Color.FromArgb(PlateTint, accent.R, accent.G, accent.B)); bg.Freeze();
+        var border = new SolidColorBrush(Color.FromArgb(46, accent.R, accent.G, accent.B)); border.Freeze();
+
+        var palette = PanelTheme.Current;
+        var glow = new ThemeColor(NoticeGlow.Bright, accent.R, accent.G, accent.B);
+        var tintColor = new ThemeColor(PlateTint, accent.R, accent.G, accent.B);
+        var stops = palette.SurfaceStops;
+        var plateOver = new List<ThemeColor>(stops.Count * 2 + PlateGroundKeys.Length);
+        for (int i = 0; i < stops.Count; i++) plateOver.Add(tintColor.Over(stops[i]));
+        for (int i = 0; i < PlateGroundKeys.Length; i++) plateOver.Add(tintColor.Over(palette[PlateGroundKeys[i]].Over(palette.Surface)));
+        for (int i = 0; i < stops.Count; i++) plateOver.Add(tintColor.Over(glow.Over(stops[i])));
+        var inkColor = new ThemeColor(255, accent.R, accent.G, accent.B).EnsureContrast(plateOver, large ? PanelThemes.GraphicContrast : PanelThemes.TextContrast);
+        var ink = new SolidColorBrush(PanelTheme.ToColor(inkColor)); ink.Freeze();
+
+        var entry = (bg, border, ink);
+        s_plateBrushes[key] = entry;
+        return entry;
+    }
+
     // bell: a summary of notices, which has no application. iconRef: the notice's icon, when it names a glyph (GlyphOf).
     public static FrameworkElement Plate(string? appName, double size, Color accent, bool bell = false, string? iconRef = null)
     {
         var plate = new Grid { Width = size, Height = size };
-        const byte tint = 40;
+        double fontSize = Math.Round(size * .45);
+        var (bg, border, ink) = PlateBrushes(accent, fontSize >= 24);
         plate.Children.Add(new Border
         {
             CornerRadius = new CornerRadius(Math.Round(size * .28)),
-            Background = new SolidColorBrush(Color.FromArgb(tint, accent.R, accent.G, accent.B)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(46, accent.R, accent.G, accent.B)),
+            Background = bg,
+            BorderBrush = border,
             BorderThickness = new Thickness(size >= 40 ? 1 : 0)
         });
         if ((bell ? NoticeGlyph.Bell : GlyphOf(iconRef)) is { } kind)
@@ -46,21 +87,9 @@ internal static class NoticeLetter
         }
         var name = appName?.Trim() ?? "";
         string letter = name.Length == 0 ? "?" : char.IsSurrogate(name[0]) && name.Length > 1 ? name[..2] : name[..1].ToUpper(Loc.Culture);
-        // The letter is text on the tinted plate, not on the panel: it is held to the text minimum (3:1 once it is large) against the
-        // plate on each ground below, which the application's color alone does not reach on a light theme.
-        double fontSize = Math.Round(size * .45);
-        // The plate lies on the surface, on a list row in any of its states and, as the focus's cover, on the glow behind the focus.
-        var palette = PanelTheme.Current;
-        var glow = new ThemeColor(NoticeGlow.Bright, accent.R, accent.G, accent.B);
-        var grounds = new List<ThemeColor>(palette.SurfaceStops);
-        grounds.AddRange(new[] { "fill", "fillSelected", "hover", "pressed" }.Select(key => palette[key].Over(palette.Surface)));
-        grounds.AddRange(palette.SurfaceStops.Select(stop => glow.Over(stop)));
-        var plateOver = grounds.Select(ground => new ThemeColor(tint, accent.R, accent.G, accent.B).Over(ground)).ToList();
-        var ink = new ThemeColor(255, accent.R, accent.G, accent.B).EnsureContrast(plateOver, fontSize >= 24 ? PanelThemes.GraphicContrast : PanelThemes.TextContrast);
         // Drawn as the letter's outline, centred on the outline's own bounds: a TextBlock centres its line box, whose room above
         // and below the letter differs, so the letter sat off the plate's middle.
-        var fill = new SolidColorBrush(PanelTheme.ToColor(ink));
-        plate.Children.Add(new System.Windows.Shapes.Path { Data = Outline(letter, fontSize, size), Fill = fill, Width = size, Height = size, Stretch = Stretch.None });
+        plate.Children.Add(new System.Windows.Shapes.Path { Data = Outline(letter, fontSize, size), Fill = ink, Width = size, Height = size, Stretch = Stretch.None });
         return plate;
     }
 
@@ -77,7 +106,7 @@ internal static class NoticeLetter
         var outline = text.BuildGeometry(new Point(0, 0));
         var bounds = outline.Bounds;
         if (!bounds.IsEmpty) outline.Transform = new TranslateTransform(size / 2 - (bounds.X + bounds.Width / 2), size / 2 - (bounds.Y + bounds.Height / 2));
-        outline.Freeze();
+        outline = StreamedGeometry.From(outline);
         // The applications' letters at the few sizes in use are a few hundred at most; a run that somehow made far more starts over.
         if (Outlines.Count >= 1024) Outlines.Clear();
         Outlines[key] = outline;

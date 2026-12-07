@@ -39,6 +39,9 @@ public partial class MainWindow : Window
     private const double HoverFrameTrack = 16;
     private double TrackFar => _app.MemoryPlan.PointerFarMilliseconds;
     private readonly WindowsHost _host;
+    private IntPtr _hwnd;
+    // Cached native handle populated once on SourceInitialized (falls back before handle creation).
+    internal IntPtr Handle => _hwnd != IntPtr.Zero ? _hwnd : (_hwnd = new WindowInteropHelper(this).Handle);
     // Null for the main panel. The panels of other monitors take their usage data from it instead of reading their own.
     private readonly MainWindow? _lead;
     private bool _retiring;
@@ -112,6 +115,7 @@ public partial class MainWindow : Window
     private bool Animates => Soft.For(Settings);
     private bool TextScrolls => Soft.Scrolls(Settings);
     public bool IsExpanded => _expanded;
+    internal System.Windows.Media.Visual ExpandedHost => ExpandedContent;
     public bool IsSuppressed => !_preview && (Settings.Behavior(_context, _host.App.Name, _host.App.Path, _host.BackgroundKind) == WindowBehavior.Hide || HiddenByUser);
     // The panel is a topmost overlay: kept above other windows, or an ordinary panel a window rule turns into the indicator,
     // which shows above the window that fills the screen.
@@ -126,7 +130,7 @@ public partial class MainWindow : Window
     public MainWindow(App app, MainWindow? lead = null)
     {
         _app = app; _lead = lead;
-        _host = new WindowsHost(() => MonitorHandle, () => new WindowInteropHelper(this).Handle, IslandStrip,
+        _host = new WindowsHost(() => MonitorHandle, () => Handle, IslandStrip,
             () => Settings.ForceTopmost, () => Settings.BackgroundWindows, () => KeepsAbove, OccupiedArea,
             () => Settings.WindowCapture && _expanded && !_preview && InsideOpenPanel(WindowsHost.Cursor()));
         UpdateCollapsedGeometry();
@@ -155,7 +159,7 @@ public partial class MainWindow : Window
         // other apps' topmost windows when the panel is to stay above them (DeckSettings.ForceTopmost).
         _taskbarMirror = new TaskbarMirror(IslandStrip, IslandReach,
             () => IsVisible && KeepsAbove && !IsSuppressed && !_hiding && _moveOverlay is null && HoverZone.Opacity > 0,
-            _host.CheckOrder, () => new WindowInteropHelper(this).Handle, _host.TopmostCover, MirrorHit, MirrorPointer);
+            _host.CheckOrder, () => Handle, _host.TopmostCover, MirrorHit, MirrorPointer);
         _host.CanMirror = () => _taskbarMirror.Available;
         _host.OrderChecked += _taskbarMirror.Check;
         _host.ForegroundSwitched += _taskbarMirror.Follow;
@@ -207,9 +211,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => ReleaseKeyboard(giveBack: false);
         Closed += (_, _) => WatchOutsidePress(false);
         // Esc also leaves move mode (MainWindow.Move.cs).
-        SourceInitialized += (_, _) => { WindowsHost.ConfigureOverlay(this, Settings.WindowCapture); _escapeDismissal = new EscapeDismissal(this, () => { PlannerTrace.Note("Esc"); if (_moveArmed) CancelMove(); else if (!ShelfEscape() && !AgendaEscape() && !NoticeSearchEscape()) SetExpanded(false, keyboard: true); }); };
-        // The user went to another window while a hotkey had given the panel the keyboard (MainWindow.Hotkeys.cs).
-        Deactivated += (_, _) => ReleaseKeyboard(giveBack: false);
+        SourceInitialized += (_, _) => { _hwnd = new WindowInteropHelper(this).Handle; WindowsHost.ConfigureOverlay(this, Settings.WindowCapture); _escapeDismissal = new EscapeDismissal(this, () => { PlannerTrace.Note("Esc"); if (_moveArmed) CancelMove(); else if (!ShelfEscape() && !AgendaEscape() && !NoticeSearchEscape()) SetExpanded(false, keyboard: true); }); };
         Loaded += async (_, _) =>
         {
             // Each step on its own (App.Step): an error in one used to end the handler there, and a panel that never came to
@@ -247,7 +249,7 @@ public partial class MainWindow : Window
         // WM_DISPLAYCHANGE reaches the window after Windows has moved it into the new layout; SystemEvents reports the change
         // before that, when the window still has its old position. A taskbar change (auto-hide, size) alters the work area
         // without a display change.
-        SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook((IntPtr _, int message, IntPtr wParam, IntPtr _, ref bool handled) =>
+        SourceInitialized += (_, _) => HwndSource.FromHwnd(Handle)?.AddHook((IntPtr _, int message, IntPtr wParam, IntPtr _, ref bool handled) =>
         {
             const int DisplayChange = 0x007E, SettingChange = 0x001A, SetWorkArea = 0x002F, Wheel = 0x020A, SideWheel = 0x020E;
             if (message == DisplayChange || message == SettingChange && wParam == SetWorkArea) _app.DisplaysChanged();
@@ -288,9 +290,8 @@ public partial class MainWindow : Window
     // The island with room for its resize grips beside it (they reach up to about 22 DIP past its ends) while the pointer is near
     // it or a resize runs, in screen physical pixels: what the taskbar mirror shows. Away from the pointer the island alone, so
     // the mirror leaves the taskbar around it to the taskbar.
-    private Rect? IslandReach()
+    private Rect? IslandReach(Rect strip)
     {
-        if (IslandStrip() is not { } strip) return null;
         double room = 24 * (_pixelsPerDip > 0 ? _pixelsPerDip : 1);
         // Only on a grip, while resizing or in move mode: a lens lets the mouse through its clear parts only to this app's own
         // windows, so a wider lens would keep clicks around the island from the window it covers (TaskbarMirror).
@@ -303,7 +304,7 @@ public partial class MainWindow : Window
     // is clear around it) or one of its pop-ups.
     private UIElement? MirrorRoot(IntPtr window)
     {
-        if (window == new WindowInteropHelper(this).Handle) return PresentationSource.FromVisual(Stage) is null ? null : Stage;
+        if (window == Handle) return PresentationSource.FromVisual(Stage) is null ? null : Stage;
         return HwndSource.FromHwnd(window)?.RootVisual as UIElement;
     }
     // Whether that window draws at a place on screen, in physical pixels; where it does not, the mouse passes the mirror.
@@ -328,7 +329,7 @@ public partial class MainWindow : Window
         if (target is null) return false;
         int time = Environment.TickCount;
         // The wheel over a lens never reaches the panel's window (its hook), so it is passed on from here as it would be there.
-        bool own = window == new WindowInteropHelper(this).Handle;
+        bool own = window == Handle;
         if (message is 0x020E) return own && HorizontalWheel(delta); // WM_MOUSEHWHEEL
         if (message is 0x020A) // WM_MOUSEWHEEL
         {
@@ -380,17 +381,35 @@ public partial class MainWindow : Window
     private static TimeSpan SecondDelay(DateTime now) => TimeSpan.FromMilliseconds(1000 - now.Millisecond + 20);
     private void ApplySecondClock()
     {
-        bool run = Settings.ClockSeconds && Settings.ShowsClock(EffectiveStyle);
-        if (run && !_seconds.IsEnabled) { _seconds.Interval = SecondDelay(DateTime.Now); _seconds.Start(); }
+        bool run = !_expanded && Settings.ClockSeconds && Settings.ShowsClock(EffectiveStyle) && SurfaceOnScreen;
+        if (run && !_seconds.IsEnabled)
+        {
+            var now = DateTime.Now;
+            if (_compactClock is not null) _compactClock.Time = now;
+            _seconds.Interval = SecondDelay(now); _seconds.Start();
+        }
         else if (!run && _seconds.IsEnabled) _seconds.Stop();
     }
-    // Hidden or held open by a preview, the surface cannot be hovered, so the checks stop instead of returning early 25 times a
-    // second. A collapsed preview keeps them running: hovering the island ends the preview (see TrackPointer).
+    // A notice can cover this panel while its Window remains visible.
+    private bool SurfaceOnScreen => HoverZone.IsVisible && !DisplayPower.Off && !IsSuppressed;
+    // Hidden, display off, pass-through without drag relay, or held open by a preview: the surface cannot be hovered,
+    // so pointer polling stops instead of waking up on every monitor.
     private void UpdatePointerTracking()
     {
-        bool run = _trackPointer && !IsSuppressed && !(_preview && _previewExpanded);
+        bool passIdle = ClickThrough && !_expanded && _app.DropHelper is null && !_moveArmed;
+        bool run = _trackPointer && !IsSuppressed && !DisplayPower.Off && !passIdle && !(_preview && _previewExpanded);
         if (run && !_pointerTrack.IsEnabled) { _pointerTrack.Interval = TimeSpan.FromMilliseconds(TrackNear); _pointerTrack.Start(); }
-        else if (!run && _pointerTrack.IsEnabled) _pointerTrack.Stop();
+        else if (!run && _pointerTrack.IsEnabled) { _pointerTrack.Stop(); HideHoverFrame(); }
+    }
+    // Called from App when session display power state toggles: pause/resume pointer polling and background usage sync.
+    internal void OnDisplayPowerChanged()
+    {
+        UpdatePointerTracking();
+        if (_lead is null)
+        {
+            if (DisplayPower.Off) _refresh.Stop();
+            else ApplySyncSchedule();
+        }
     }
     private void UpdateClock()
     {
@@ -414,18 +433,22 @@ public partial class MainWindow : Window
         if (ClearBeforeMoving(animatePage)) return;
         bool wasVisible = IsVisible;
         var shapeBefore = Collapsed; double dipBefore = _pixelsPerDip;
-        ApplyLanguage();
+        if (!pageOnly) ApplyLanguage();
         ApplyTheme();
         _fx?.Check();
         ApplySurface();
         // A panel holding the keyboard stays one that can be active, whatever the setting (PanelKeyboard).
-        WindowsHost.SetCapturable(this, Settings.WindowCapture || PanelKeys.Holding);
-        if (_noticeWindow is not null) WindowsHost.SetCapturable(_noticeWindow, Settings.WindowCapture);
+        if (!pageOnly)
+        {
+            WindowsHost.SetCapturable(this, Settings.WindowCapture || PanelKeys.Holding);
+            if (_noticeWindow is not null) WindowsHost.SetCapturable(_noticeWindow, Settings.WindowCapture);
+            ApplySyncSchedule();
+            ApplyMusicSettings();
+        }
+        TraceSettings();
         // Made ordinary, at startup too, the panel goes beneath the window in use like a closed one; so does an ordinary panel
         // whose indicator is no longer called for.
         if (Topmost != KeepsAbove) { Topmost = KeepsAbove; if (!Topmost && !_expanded) _host.Front(false); }
-        ApplySyncSchedule();
-        ApplyMusicSettings();
         ApplySecondClock();
         ApplyScale();
         var (bounds, work, scale) = WindowsHost.MonitorScreen(MonitorHandle) ?? WindowsHost.PrimaryScreen();
@@ -439,14 +462,14 @@ public partial class MainWindow : Window
         _pageWidth = Fit(DeckPages.Size(Settings, CurrentPage).Width);
         // The widest shown page as it fits this monitor, measured as _pageWidth is (SetExpanded centres on it). A drag resizes
         // only the page that shows, which SetExpanded takes from _pageWidth; this is set again when the size is saved (ApplySettings).
-        _widestPage = Fit(DeckPages.Largest(Settings).Width);
+        var largest = DeckPages.Largest(Settings);
+        _widestPage = Fit(largest.Width);
         // The layered HWND keeps the largest size anything it shows can take, so that it is not resized or moved while the panel
         // is used: Windows shows a layered window's last picture at its new size and place before WPF draws it again, so every
         // resize flashed the panel cut off or shifted for a frame (it did on each press and release of a resize drag). That is
         // every page at the largest size a drag can give it, and the collapsed surface at the widest any form can be on this
         // monitor, with room on either side for the resize grips just outside them (ResizeGrips). The notch and the capsule may be
         // as wide as the monitor, so the window is as wide as the monitor too. Only Island animates.
-        var largest = DeckPages.Largest(Settings);
         largest = (Math.Max(largest.Width, PageMaxWidth), Math.Max(largest.Height, DeckPages.MaxHeight));
         double widestSurface = Enum.GetValues<CompactStyle>().Max(style => CollapsedGeometry.WidthRange(style, MonitorBoundsDip, WorkDip, _scale).Max);
         // In the edge's frame: on a side edge a page's height runs along the edge and its width away from it.
@@ -508,16 +531,23 @@ public partial class MainWindow : Window
         if (!IsVisible || _hiding) return;
         _hiding = true;
         SetImmediate(HoverZone, OpacityProperty, 0d);
+        WaitBlankFrames(() => _hiding, () => { _hiding = false; Hide(); });
+    }
+    // Waits three CompositionTarget.Rendering ticks so a cleared layered frame reaches DWM before hiding or moving.
+    private void WaitBlankFrames(Func<bool> active, Action done, Action? aborted = null)
+    {
         int frames = 0;
         void Rendered(object? sender, EventArgs e)
         {
-            // Shown again meanwhile (ApplySettings clears _hiding), or closed.
-            if (!_hiding || PresentationSource.FromVisual(this) is null) { CompositionTarget.Rendering -= Rendered; return; }
-            // Rendering comes before each frame: by the third, the empty frame has been drawn.
+            if (!active() || PresentationSource.FromVisual(this) is null)
+            {
+                CompositionTarget.Rendering -= Rendered;
+                aborted?.Invoke();
+                return;
+            }
             if (++frames < 3) return;
             CompositionTarget.Rendering -= Rendered;
-            _hiding = false;
-            Hide();
+            done();
         }
         CompositionTarget.Rendering += Rendered;
     }
@@ -750,6 +780,7 @@ public partial class MainWindow : Window
             else Island.ClearValue(TextOptions.TextRenderingModeProperty);
         }
         IslandShadow.Visibility = clear ? Visibility.Hidden : Visibility.Visible;
+        UpdateShadowCacheForSurface();
     }
     // The toolbar's fixed buttons are declared in XAML; their names follow the interface language.
     private void ApplyLanguage()
@@ -759,7 +790,7 @@ public partial class MainWindow : Window
         UpdateShelfPageButton();
         System.Windows.Automation.AutomationProperties.SetName(DevicesPageButton, Loc.T("设备电量", "Device batteries"));
         System.Windows.Automation.AutomationProperties.SetName(MusicPageButton, Loc.T("音乐", "Music"));
-        System.Windows.Automation.AutomationProperties.SetName(NoticesPageButton, Loc.T("通知", "Notices"));
+        if (_app.Notices is null) System.Windows.Automation.AutomationProperties.SetName(NoticesPageButton, Loc.T("通知", "Notices"));
         System.Windows.Automation.AutomationProperties.SetName(AgendaPageButton, Loc.T("计划", "Planner"));
         System.Windows.Automation.AutomationProperties.SetName(SettingsButton, Loc.T("设置", "Settings"));
     }
@@ -810,6 +841,7 @@ public partial class MainWindow : Window
     {
         UpdateWeatherDemand();
         _inRenderCompact = true;
+        InvalidateHoverParts();
         try
         {
             var fade = RowFadeStart();
@@ -877,17 +909,18 @@ public partial class MainWindow : Window
     private void PanelClosed()
     {
         _fx?.Release();
-        _app.UpdateCollectionLatency();
         // A panel opened from the capsule of the line closes back to the line (MainWindow.Peek.cs).
         PeekPanelClosed();
         WatchOutsidePress(false);
         ResetShelf();
         AgendaPanelClosed();
+        ScheduleAgendaRelease();
         NoticesPanelClosed();
         HotkeyPanelCollapsed();
         ReplayCompactTitle();
         // 展开期间到达的天气变更此前被跳过：收起时补画一次，紧凑徽标不会停在旧温度。
         if (_compactWeatherDirty) { _compactWeatherDirty = false; RenderCompact(); }
+        if (!_app.MemoryPlan.KeepCaches) DirectTextRenderer.ReleaseImages();
         _app.RequestTrim();
     }
 
@@ -933,13 +966,36 @@ public partial class MainWindow : Window
         // that arrives before it does already waits for the closing (DeckLeaving).
         if (wasExpanded && !expanded && !_preview) _app.Notices?.DeckLeaving(this, true);
         if (wasExpanded != expanded && !_preview) Dispatcher.BeginInvoke(() => _app.Notices?.DeckExpanded(this, _expanded));
-        // The smooth memory mode holds off full collections while a panel is open (App.UpdateCollectionLatency).
-        if (expanded && !wasExpanded) _app.UpdateCollectionLatency();
+        if (expanded && !wasExpanded)
+        {
+            _app.OnPanelExpanded();
+#if MEM_BENCH
+            MemBench.BeginExpand(CurrentPage.ToString());
+#endif
+        }
         _escapeDismissal?.SetEnabled(HoldsEscape);
         if (!expanded) { CloseSourceMenu(); _popupReturnArea = null; _leave.Stop(); _pageSwitchHold.Stop(); _detailPopup?.Close(); }
         if (wasExpanded && !expanded && PlannerTrace.Watching)
             PlannerTrace.Note($"panel closes: pointer inside {_pointerInside}, active {IsActive}, held {ShelfHolds}, context {_context}, hidden by rules {IsSuppressed}", stack: true);
         if (wasExpanded && !expanded) PanelClosed();
+        if (!LayoutExpansion(expanded, wasExpanded, instant, keyboard)) return;
+        // The panel is rebuilt when data or settings change, never here: a rebuild on the first frame reads as a stall.
+        if (expanded) { RefreshStatus(); UpdateMusicPosition(); if (!wasExpanded && CurrentPage == DeckPage.Usage) OnUsagePageExpanded(); }
+        else RenderSyncButton();
+        ApplySecondClock();
+        UpdateMusicTimer();
+        UpdateMonitorDemand();
+        UpdateWeatherDemand();
+        UpdateGrips();
+        ApplyClickThrough();
+#if MEM_BENCH
+        if (expanded && !wasExpanded) MemBench.EndExpandSync(Dispatcher, CurrentPage.ToString());
+#endif
+    }
+
+    // Shared by a change of form and by an already open panel following the resize spring.
+    private bool LayoutExpansion(bool expanded, bool wasExpanded, bool instant, bool keyboard)
+    {
         Collapsed = CollapsedNow();
         var shape = Collapsed;
         var style = shape.Style;
@@ -979,8 +1035,9 @@ public partial class MainWindow : Window
         double left = (expanded ? panelLeft : shape.Surface.X) - _windowOffset;
         ApplyCollapsedLayout();
         if (wasExpanded && !expanded) RefreshCompactCounts();
+        else if (!wasExpanded && expanded) StopAgentClock();
         // The boot circle is still jumping: do not grow the island to the collapsed size under its lift.
-        if (!expanded && KeepBootDot(shape)) return;
+        if (!expanded && KeepBootDot(shape)) return false;
         Island.BorderThickness = new Thickness(0);
         // On a side edge the page keeps its width as well (MainWindow.Edge.cs).
         if (across) ExpandedContent.Width = _pageWidth;
@@ -1002,7 +1059,6 @@ public partial class MainWindow : Window
             try { ShowNoticesOnOpening(); }
             finally { _noticesRenderQueued = queued; }
         }
-        if (expanded && !wasExpanded && !_preview) AgendaPanelOpening();
         // motion-review C1, C4: closing takes three quarters of the set time; a move the keyboard asked for takes 0.6 of it. The
         // open panel changing size in place (a page switch) keeps its own length whatever the setting (PanelMotion.Reshape).
         bool turning = wasExpanded != expanded;
@@ -1025,8 +1081,10 @@ public partial class MainWindow : Window
             ExpandedContent.Visibility = Visibility.Visible;
         }
         // The indicator has no content: it fades out with the other tracks and is hidden once gone.
-        if (!line) Compact.Visibility = Visibility.Visible;
-        else if (duration == 0) Compact.Visibility = Visibility.Hidden;
+        // A switch between expanded pages never needs to load and paint the hidden compact row.
+        // While an opening is still in flight its visible row keeps fading from its current opacity.
+        if (!line && (!expanded || !wasExpanded)) Compact.Visibility = Visibility.Visible;
+        else if (line && duration == 0) Compact.Visibility = Visibility.Hidden;
         // Collapsed, the hover strip covers the box MainWindow.Hover.cs gives (Stage coordinates; HoverZone starts at the island's
         // left edge). Open, it stretches across the island and shrinks to nothing, as the NaN box asks.
         var box = HoverExtensionBox(expanded);
@@ -1102,7 +1160,8 @@ public partial class MainWindow : Window
         IEasingFunction easeOut = Soft.Out, easeInOut = Soft.InOut, corners = morphing ? Soft.Follow : reshaping ? Soft.InOut : expanded || booting ? Soft.Out
             : resizing ? resizeUnderWay ? Soft.Out : Soft.InOut : Soft.Drawer;
         IEasingFunction settle = bounce ? Soft.Bounce : corners;
-        Animate(ExpandedContent, OpacityProperty, expanded ? 1 : 0, duration, content, easeOut, () => { if (!_expanded) ExpandedContent.Visibility = Visibility.Hidden; });
+        Animate(ExpandedContent, OpacityProperty, expanded ? 1 : 0, duration, content, easeOut,
+            !expanded && ExpandedContent.Visibility == Visibility.Visible ? () => { if (!_expanded) ExpandedContent.Visibility = Visibility.Hidden; } : null);
         // The content only fades, in and out on the same track and curve (motion-review F13: what leaves eases out as what arrives
         // does). It used to scale between .96 and 1 as well; text under a scale that is not exactly 1 is drawn unhinted at fractional
         // places, and snapped onto the pixel grid on the frame the scale reached 1.
@@ -1115,7 +1174,8 @@ public partial class MainWindow : Window
         // the left or the right as the rounding fell: a lyric line a character or two longer or shorter ended with a nudge.
         double centred = resizing && !across && double.IsFinite(Compact.Width) && Compact.Width > 0 ? Compact.Width : pageWidth;
         if (duration == 0) SetImmediate(Island, WidthProperty, width);
-        else Island.BeginAnimation(WidthProperty, Timed(new SnappedWidthAnimation { To = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+        else if (!AtAnimationTarget(Island, WidthProperty, width))
+            Island.BeginAnimation(WidthProperty, Timed(new SnappedWidthAnimation { To = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
         // The row built for the new width travels there with the surface's ends rather than standing there from the start.
         if (resizing && !line && !across) SlideCompactRow(width - fromWidth, duration, surface, settle);
         Animate(Island, HeightProperty, height, duration, surface, settle);
@@ -1139,18 +1199,26 @@ public partial class MainWindow : Window
                 // Starting from the current zone position also covers the delay before the surface track begins.
                 var from = new Thickness(box.Left - HoverZone.Margin.Left, boxTop, 0, 0);
                 SetImmediate(HoverExtension, MarginProperty, from);
-                HoverExtension.BeginAnimation(MarginProperty, Timed(new ThicknessAnimation { From = from, To = new Thickness(box.Left - left, boxTop, 0, 0), EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+                var to = new Thickness(box.Left - left, boxTop, 0, 0);
+                if (from != to)
+                    HoverExtension.BeginAnimation(MarginProperty, Timed(new ThicknessAnimation { From = from, To = to, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
             }
-            HoverZone.BeginAnimation(MarginProperty, Timed(new SnappedLeftAnimation { To = left, FromWidth = fromWidth, ToWidth = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
-            Island.BeginAnimation(MarginProperty, Timed(new ThicknessAnimation { To = new Thickness(0, gap, 0, 0), EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
-            Island.BeginAnimation(Border.CornerRadiusProperty, Timed(new CornerRadiusAnimation { To = radius, EasingFunction = morphing ? Soft.Out : corners }, duration, cornerTrack), HandoffBehavior.SnapshotAndReplace);
+            // When width changes the snapped left edge follows its parity even at a fixed destination.
+            if (fromWidth != width || !AtAnimationTarget(HoverZone, MarginProperty, new Thickness(left, 0, 0, 0)))
+                HoverZone.BeginAnimation(MarginProperty, Timed(new SnappedLeftAnimation { To = left, FromWidth = fromWidth, ToWidth = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+            var margin = new Thickness(0, gap, 0, 0);
+            if (!AtAnimationTarget(Island, MarginProperty, margin))
+                Island.BeginAnimation(MarginProperty, Timed(new ThicknessAnimation { To = margin, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+            if (!AtAnimationTarget(Island, Border.CornerRadiusProperty, radius))
+                Island.BeginAnimation(Border.CornerRadiusProperty, Timed(new CornerRadiusAnimation { To = radius, EasingFunction = morphing ? Soft.Out : corners }, duration, cornerTrack), HandoffBehavior.SnapshotAndReplace);
         }
         bool compactGone = expanded || line;
         // A surface at rest taking a new width leaves the content's fade alone: the content coming back after a notice
         // (SetIslandCovered) held at its faded opacity until late in the move and then came in all at once.
         if (!resizing || line)
         {
-            Animate(Compact, OpacityProperty, compactGone ? 0 : 1, duration, compact, easeOut, () => { if (_expanded || ShapeFor(EffectiveStyle).Style == CompactStyle.Line) Compact.Visibility = Visibility.Hidden; });
+            Animate(Compact, OpacityProperty, compactGone ? 0 : 1, duration, compact, easeOut,
+                compactGone && Compact.Visibility == Visibility.Visible ? () => { if (_expanded || ShapeFor(EffectiveStyle).Style == CompactStyle.Line) Compact.Visibility = Visibility.Hidden; } : null);
             Animate(CompactScale, ScaleTransform.ScaleXProperty, compactGone ? Soft.Shrunk : 1, duration, compact, easeOut);
             Animate(CompactScale, ScaleTransform.ScaleYProperty, compactGone ? Soft.Shrunk : 1, duration, compact, easeOut);
         }
@@ -1175,15 +1243,9 @@ public partial class MainWindow : Window
         // indicator's color. The line turning into the capsule or the notch without a morph (a window rule letting go of it, the
         // line opening into either) does the same: on the closing's track the tint came late, after the surface had grown.
         if (duration == 0 || expanded && line && !wasExpanded || fromIndicator && !morphing) SetImmediate(_surface, SolidColorBrush.ColorProperty, tone);
-        else _surface.BeginAnimation(SolidColorBrush.ColorProperty, Timed(new ColorAnimation { To = tone, EasingFunction = easeInOut }, duration, tint), HandoffBehavior.SnapshotAndReplace);
-        // The panel is rebuilt when data or settings change, never here: a rebuild on the first frame reads as a stall.
-        if (expanded) { RefreshStatus(); UpdateMusicPosition(); }
-        else RenderSyncButton();
-        UpdateMusicTimer();
-        UpdateMonitorDemand();
-        UpdateWeatherDemand();
-        UpdateGrips();
-        ApplyClickThrough();
+        else if (!AtAnimationTarget(_surface, SolidColorBrush.ColorProperty, tone))
+            _surface.BeginAnimation(SolidColorBrush.ColorProperty, Timed(new ColorAnimation { To = tone, EasingFunction = easeInOut }, duration, tint), HandoffBehavior.SnapshotAndReplace);
+        return true;
     }
     private static T Timed<T>(T animation, int duration, Track track) where T : AnimationTimeline
     {
@@ -1194,6 +1256,7 @@ public partial class MainWindow : Window
     private static void Animate(IAnimatable target, DependencyProperty property, double value, int duration, Track track, IEasingFunction easing, Action? completed = null)
     {
         if (duration == 0) { SetImmediate(target, property, value); completed?.Invoke(); return; }
+        if (completed is null && AtAnimationTarget(target, property, value)) return;
         var animation = Timed(new DoubleAnimation { To = value, EasingFunction = easing }, duration, track);
         if (completed is not null) animation.Completed += (_, _) => completed();
         target.BeginAnimation(property, animation, HandoffBehavior.SnapshotAndReplace);
@@ -1202,6 +1265,20 @@ public partial class MainWindow : Window
     {
         target.BeginAnimation(property, null);
         ((DependencyObject)target).SetValue(property, value);
+    }
+    // A former animation can still be due to leave this value, particularly when a move is
+    // reversed during its delay. Detach that clock and keep the requested final value.
+    internal static bool AtAnimationTarget(IAnimatable target, DependencyProperty property, object value)
+    {
+        var owner = (DependencyObject)target;
+        if (!Equals(owner.GetValue(property), value)) return false;
+        // IsAnimated on the property's current value is false during a clock's BeginTime delay.
+        if (target.HasAnimatedProperties)
+        {
+            target.BeginAnimation(property, null);
+            if (!Equals(owner.GetValue(property), value)) owner.SetValue(property, value);
+        }
+        return true;
     }
     // Opened by hovering or by a click: the panel may centre on the pointer (see SetExpanded), and, when the opening page follows
     // the part under the pointer (DefaultDeckPage.Hover), it opens on that part's page (HoverPartAt, MainWindow.Hover.cs).
@@ -1260,6 +1337,7 @@ public partial class MainWindow : Window
         bool Covered() => !KeepsAbove && WindowsHost.CoveredAt(this, cursor);
         bool inCompact = area.Contains(cursor) && grip == ResizeEdges.None && !Covered();
         double dx = Math.Max(0, Math.Max(area.Left - cursor.X, cursor.X - area.Right)), dy = Math.Max(0, Math.Max(area.Top - cursor.Y, cursor.Y - area.Bottom));
+        if (!_expanded && dx * dx + dy * dy <= 240 * 240) _app.OnPointerApproaching();
         // Whole 20 ms steps, so small movements far away do not reschedule the timer on every check.
         double wait = _expanded ? TrackNear : Math.Clamp(Math.Floor(Math.Sqrt(dx * dx + dy * dy) / ApproachSpeed / 20) * 20, TrackNear, TrackFar);
         // The capsule of the line is left as quickly as the open panel is.

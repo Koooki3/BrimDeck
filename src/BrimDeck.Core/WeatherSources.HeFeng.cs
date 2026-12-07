@@ -49,7 +49,7 @@ public sealed class HeFengSource : IWeatherSource
         string host = NormalizeHost(rawHost);
         var context = new Context(host, key, new City("北京", 39.90, 116.41), settings, HeFengMonitor.Generation);
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var result = await RequestAsync(context, $"{host}/weather/v1/current/{context.Lat}/{context.Lon}?localTime=true&lang={context.Lang}", token);
+        var result = await RequestAsync(context, $"{host}/weather/v1/current/{context.Lat}/{context.Lon}?localTime=true&lang={context.Lang}", token).ConfigureAwait(false);
         HeFengMonitor.Report(context.Generation, result.Status, result.Body, watch.Elapsed);
         var (state, detail) = HeFengMonitor.Classify(result.Status, result.Body);
         return result.Status == 0
@@ -63,22 +63,23 @@ public sealed class HeFengSource : IWeatherSource
         // 历史单独占一段：时光机只认 LocationID、一天一次请求，挂在独立的第二轮，不混进首屏。
         // 延后轮次可能把历史与预警/指数等一起送来，这里按需拆分，互不干扰。
         bool wantHistory = need.Contains(WeatherDomain.History);
-        var part = wantHistory ? await FetchV1(context, need.Where(d => d != WeatherDomain.History).ToArray(), token) : await FetchV1(context, need, token);
-        if (wantHistory && await FetchHistory(context, token) is ({ Count: > 0 } past, var pastHours))
+        var part = wantHistory ? await FetchV1(context, need.Where(d => d != WeatherDomain.History).ToArray(), token).ConfigureAwait(false) : await FetchV1(context, need, token).ConfigureAwait(false);
+        if (wantHistory && await FetchHistory(context, token).ConfigureAwait(false) is { } history)
         {
             part ??= new WeatherPart();
-            part.Days = part.Days is { Count: > 0 } existing
-                ? [.. existing.Concat(past.Where(p => !existing.Any(e => e.Date == p.Date)))]
-                : past;
+            if (history.Days is { Count: > 0 } past)
+                part.Days = part.Days is { Count: > 0 } existing
+                    ? [.. existing.Concat(past.Where(p => !existing.Any(e => e.Date == p.Date)))]
+                    : past;
             // Yesterday's hours, for the hours chart to look back to yesterday's midnight.
-            if (pastHours.Count > 0)
+            if (history.Hours is { Count: > 0 } pastHours)
                 part.Hours = part.Hours is { Count: > 0 } hours ? [.. hours.Concat(pastHours.Where(p => !hours.Any(h => h.Time == p.Time)))] : pastHours;
         }
         // v7 扩展域：分钟/预警/指数，按本轮真正缺的域请求，逐域并入同一份 part。
         var extraNeed = need.Where(d => d is WeatherDomain.Minutely or WeatherDomain.Warning or WeatherDomain.Indices).ToArray();
         if (extraNeed.Length > 0)
         {
-            var extra = await FetchExtraV7(context, extraNeed, token);
+            var extra = await FetchExtraV7(context, extraNeed, token).ConfigureAwait(false);
             if (extra is not null)
             {
                 part ??= new WeatherPart();
@@ -94,24 +95,29 @@ public sealed class HeFengSource : IWeatherSource
     {
         bool Want(WeatherDomain domain) => need.Contains(domain);
         string host = context.Host, loc = $"{context.Lon},{context.Lat}", lang = $"lang={context.Lang}";
-        // 端点以 2026-11 官方文档 + 本地实测为准：
-        // 分钟降水 /v7/minutely/5m —— 只覆盖中国行政区，国外坐标固定 400（伦敦/华盛顿实测）；
-        // 预警 /weatheralert/v1/current/{lat}/{lon} —— 全球可用，无预警时返回空数组；
-        // 指数 /v7/indices/1d —— 全球可用。
-        // 分钟降水必须在国外直接跳过：400 虽已不会熔断来源，但每次刷新白发一个必失败的请求。
         var minute = Want(WeatherDomain.Minutely) && Geo.IsChina(context.City)
-            ? FetchBodyAsync(context, "v7m|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/v7/minutely/5m?location={loc}&{lang}", token)
-            : Task.FromResult<string?>(null);
-        var warning = Want(WeatherDomain.Warning) ? FetchBodyAsync(context, "v7w|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weatheralert/v1/current/{context.Lat}/{context.Lon}?{lang}", token) : Task.FromResult<string?>(null);
-        var indices = Want(WeatherDomain.Indices) ? FetchBodyAsync(context, "v7i|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/v7/indices/1d?location={loc}&type=0&{lang}", token) : Task.FromResult<string?>(null);
-        await Task.WhenAll(minute, warning, indices);
+            ? FetchParsedAsync(context, "v2|v7m|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/v7/minutely/5m?location={loc}&{lang}", body =>
+            {
+                var (minutes, summary) = ParseMinutelyV7(body);
+                return minutes is { Count: > 0 } || summary is not null ? new WeatherPart { Minutes = minutes, MinuteSummary = summary } : null;
+            }, token)
+            : Task.FromResult<WeatherPart?>(null);
+        var warning = Want(WeatherDomain.Warning)
+            ? FetchParsedAsync(context, "v2|v7w|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weatheralert/v1/current/{context.Lat}/{context.Lon}?{lang}", ParseWarningV7, token)
+            : Task.FromResult<List<WarningItem>?>(null);
+        var indices = Want(WeatherDomain.Indices)
+            ? FetchParsedAsync(context, "v2|v7i|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/v7/indices/1d?location={loc}&type=0&{lang}", ParseIndicesV7, token)
+            : Task.FromResult<List<IndexItem>?>(null);
+        await Task.WhenAll(minute, warning, indices).ConfigureAwait(false);
         var part = new WeatherPart();
-        var (minutes, summary) = ParseMinutelyV7(minute.Result);
-        if (minutes is { Count: > 0 }) part.Minutes = minutes;
-        part.MinuteSummary = summary;
+        if (minute.Result is { } min)
+        {
+            if (min.Minutes is { Count: > 0 }) part.Minutes = min.Minutes;
+            part.MinuteSummary = min.MinuteSummary;
+        }
         // 解析成功（含空列表=「当前无预警」）都写入；失败/错误码保持 null，与"没请求"区分。
-        if (ParseWarningV7(warning.Result) is { } warnings) part.Warnings = warnings;
-        if (ParseIndicesV7(indices.Result) is { Count: > 0 } entries) part.Indices = entries;
+        if (warning.Result is { } warnings) part.Warnings = warnings;
+        if (indices.Result is { Count: > 0 } entries) part.Indices = entries;
         return part.Minutes is null && part.MinuteSummary is null && part.Warnings is null && part.Indices is null ? null : part;
     }
 
@@ -122,37 +128,47 @@ public sealed class HeFengSource : IWeatherSource
         string host = context.Host;
         // localTime=true：v1 默认返回 UTC，而界面和“今天”都按城市当地时刻算，不换算会整体错一天。
         string query = $"localTime=true&lang={context.Lang}";
-        // 四个接口各自过期：实况最短、逐天最长，互不牵连（官方推荐 10–30 分钟 / 30–60 分钟 / 1–6 小时）。
-        // 实况是可用性探针：只有它发出真实请求并收到响应，才更新和风连通状态。
-        var current = Want(WeatherDomain.Current) ? FetchBodyAsync(context, "current|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weather/v1/current/{context.Lat}/{context.Lon}?{query}", token, probe: true, allowStale: need.Count != 1) : Task.FromResult<string?>(null);
-
-        var hours = Want(WeatherDomain.Hourly) ? FetchBodyAsync(context, "hourly|" + context.Site + "|" + context.Day, TimeSpan.FromMinutes(30), $"{host}/weather/v1/hourly/{context.Lat}/{context.Lon}?hours=48&{query}", token) : Task.FromResult<string?>(null);
-        var days = Want(WeatherDomain.Daily) ? FetchBodyAsync(context, "daily|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/weather/v1/daily/{context.Lat}/{context.Lon}?days=10&{query}", token) : Task.FromResult<string?>(null);
-        var air = Want(WeatherDomain.Air) ? FetchBodyAsync(context, "air|" + context.Site, TimeSpan.FromMinutes(30), $"{host}/airquality/v1/current/{context.Lat}/{context.Lon}?lang={context.Lang}", token) : Task.FromResult<string?>(null);
-        // 空气质量预报与实况分开缓存：实况 30 分钟、未来 24 小时逐时同样 30 分钟，缓存键带当地日期。
-        var airHours = Want(WeatherDomain.Air) ? FetchBodyAsync(context, "airhours|" + context.Site + "|" + context.Day, TimeSpan.FromMinutes(30), $"{host}/airquality/v1/hourly/{context.Lat}/{context.Lon}?localTime=true&lang={context.Lang}", token) : Task.FromResult<string?>(null);
-        await Task.WhenAll(current, hours, days, air, airHours);
+        var current = Want(WeatherDomain.Current)
+            ? FetchParsedAsync(context, "v2|current|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weather/v1/current/{context.Lat}/{context.Lon}?{query}", body => ParseCurrentV1(body, context.City), token, probe: true, allowStale: need.Count != 1)
+            : Task.FromResult<CurrentPart?>(null);
+        var hours = Want(WeatherDomain.Hourly)
+            ? FetchParsedAsync(context, "v2|hourly|" + context.Site + "|" + context.Day, TimeSpan.FromMinutes(30), $"{host}/weather/v1/hourly/{context.Lat}/{context.Lon}?hours=48&{query}", body => ParseHoursV1(body, context.City), token)
+            : Task.FromResult<List<HourPoint>?>(null);
+        var days = Want(WeatherDomain.Daily)
+            ? FetchParsedAsync(context, "v2|daily|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/weather/v1/daily/{context.Lat}/{context.Lon}?days=10&{query}", body => ParseDaysV1(body, context.City), token)
+            : Task.FromResult<List<DayPoint>?>(null);
+        var air = Want(WeatherDomain.Air)
+            ? FetchParsedAsync(context, "v2|air|" + context.Site, TimeSpan.FromMinutes(30), $"{host}/airquality/v1/current/{context.Lat}/{context.Lon}?lang={context.Lang}", ParseAirV1, token)
+            : Task.FromResult<AirPart?>(null);
+        var airHours = Want(WeatherDomain.Air)
+            ? FetchParsedAsync(context, "v2|airhours|" + context.Site + "|" + context.Day, TimeSpan.FromMinutes(30), $"{host}/airquality/v1/hourly/{context.Lat}/{context.Lon}?localTime=true&lang={context.Lang}", body => ParseAirHoursV1(body, context.City), token)
+            : Task.FromResult<Dictionary<string, int>?>(null);
+        await Task.WhenAll(current, hours, days, air, airHours).ConfigureAwait(false);
         var part = new WeatherPart();
-        if (ParseCurrentV1(current.Result, context.City) is { } now) part.Current = now;
-        if (ParseHoursV1(hours.Result, context.City) is { Count: > 0 } list) part.Hours = list;
-        if (ParseDaysV1(days.Result, context.City) is { Count: > 0 } forecast) part.Days = forecast;
-        if (ParseAirV1(air.Result) is { } quality) part.Air = quality;
-        if (ParseAirHoursV1(airHours.Result, context.City) is { Count: > 0 } hourAqi)
+        if (current.Result is { } now) part.Current = now.Copy();
+        if (hours.Result is { Count: > 0 } list) part.Hours = list;
+        if (days.Result is { Count: > 0 } forecast) part.Days = forecast;
+        if (air.Result is { } quality)
         {
-            part.Air ??= new AirPart();
-            part.Air.HourAqi = hourAqi;
+            part.Air = new AirPart
+            {
+                Aqi = quality.Aqi, AqiGlobal = quality.AqiGlobal, Pm25 = quality.Pm25, Pm10 = quality.Pm10, Level = quality.Level,
+                Text = quality.Text, Standard = quality.Standard, Primary = quality.Primary, PrimaryName = quality.PrimaryName,
+                HealthEffect = quality.HealthEffect, HealthGeneral = quality.HealthGeneral, HealthSensitive = quality.HealthSensitive,
+                Pollutants = new Dictionary<string, double>(quality.Pollutants, StringComparer.Ordinal),
+                HourAqi = airHours.Result ?? quality.HourAqi
+            };
         }
+        else if (airHours.Result is { Count: > 0 } hourAqi) part.Air = new AirPart { HourAqi = hourAqi };
         return part.Current is null && part.Hours is null && part.Days is null && part.Air is null ? null : part;
     }
 
-    // 带缓存取一份和风原始响应；probe 只标记这条请求是否用于连通性判定。
-    private static Task<string?> FetchBodyAsync(Context context, string key, TimeSpan ttl, string url, CancellationToken token, bool probe = false, bool allowStale = true)
-        => WeatherCache.GetAsync<string>("hefeng", context.Scope + "|" + key, ttl, async ct =>
+    // 带缓存取一份和风解析结果；probe 只标记这条请求是否用于连通性判定。只解析一次 JSON。
+    private static Task<T?> FetchParsedAsync<T>(Context context, string key, TimeSpan ttl, string url, Func<string?, T?> parse, CancellationToken token, bool probe = false, bool allowStale = true) where T : class
+        => WeatherCache.GetAsync<T>("hefeng", context.Scope + "|" + key, ttl, async ct =>
         {
-            var body = await FetchRawAsync(context, url, ct, probe);
-            if (body is null) return null;
-            using var document = JsonDocument.Parse(body);
-            return body;
+            var body = await FetchRawAsync(context, url, ct, probe).ConfigureAwait(false);
+            return body is null ? null : parse(body);
         }, token, allowStale);
 
     // Key 走 X-QW-Api-Key 请求头：比放在查询字符串里安全，也避免同时使用两种认证方式。
@@ -163,53 +179,42 @@ public sealed class HeFengSource : IWeatherSource
     private static async Task<string?> FetchRawAsync(Context context, string url, CancellationToken token, bool probe = false)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var result = await RequestAsync(context, url, token);
+        var result = await RequestAsync(context, url, token).ConfigureAwait(false);
         if (probe) HeFengMonitor.Report(context.Generation, result.Status, result.Body, watch.Elapsed);
         return result.Body;
     }
 
     // ---- 时光机：/v7/historical/weather 只认 LocationID、单日一次请求；只取昨天（摘要的昨天最高温、小时图的昨天逐小时）----
 
-    private static async Task<(List<DayPoint>? Days, List<HourPoint> Hours)> FetchHistory(Context context, CancellationToken token)
+    private static async Task<WeatherPart?> FetchHistory(Context context, CancellationToken token)
     {
-        var hours = new List<HourPoint>();
         // 手动刷新（Fresh）只该强制实况/预报；历史是定稿数据，不必重拉。
         using var cached = WeatherCache.Cached();
-        // 优先用城市自带的 LocationID：搜索/定位时 GeoAPI 已经返回并存在 City.LocationId 里，
-        // 不必再靠坐标反查——反查受限流冷却/网络影响，一次失败就会让整段历史为空。
-        // 只有城市没带 id 时才回退到坐标反查。
-        string? id = context.City.LocationId is { Length: > 0 } known ? known : await LookupLocationIdAsync(context, token);
-        if (id is null) return (null, hours);
+        string? id = context.City.LocationId is { Length: > 0 } known ? known : await LookupLocationIdAsync(context, token).ConfigureAwait(false);
+        if (id is null) return null;
         // 按城市当地日期回溯：跨时区时用本机日期会整体错一天。
         var today = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(Geo.UtcOffsetHours(context.City))).Date;
-        // 并发上限仍为 4 路。
-        using var gate = new SemaphoreSlim(4);
-        // 只取昨天：页面不再显示历史天气，摘要只用昨天的最高温比较。
-        var days = await Task.WhenAll(Enumerable.Range(1, 1).Select(async offset =>
+        string stamp = today.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        try
         {
-            string stamp = today.AddDays(-offset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            // 历史是定稿数据：昨天那条还可能被再分析修订，留 24 小时；更早的日期基本不再变，留 7 天。
-            // 于是一天只请求一次。
-            var ttl = offset == 1 ? TimeSpan.FromHours(24) : TimeSpan.FromDays(7);
-            await gate.WaitAsync(token);
-            try
-            {
-                var body = await FetchBodyAsync(context, $"history|{id}|{context.Lang}|{stamp}", ttl, $"{context.Host}/v7/historical/weather?location={id}&date={stamp.Replace("-", "")}&lang={context.Lang}", token);
-                return ParseHistory(body, stamp, context.City, hours);
-            }
-            // 失败只丢这一天，不影响其它数据。
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch { return null; }
-            finally { gate.Release(); }
-        }));
-        return ([.. days.Where(day => day is not null).Select(day => day!).OrderBy(day => day.Date, StringComparer.Ordinal)], hours);
+            return await FetchParsedAsync(context, $"v2|history|{id}|{context.Lang}|{stamp}", TimeSpan.FromHours(24),
+                $"{context.Host}/v7/historical/weather?location={id}&date={stamp.Replace("-", "")}&lang={context.Lang}",
+                body =>
+                {
+                    var hours = new List<HourPoint>();
+                    var day = ParseHistory(body, stamp, context.City, hours);
+                    return day is null ? null : new WeatherPart { Days = [day], Hours = hours };
+                }, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch { return null; }
     }
 
     // 时光机只接受 LocationID，用与本城相同的坐标反查一次并落盘 30 天；失败就整个历史域跳过，不影响其它数据。
     private static Task<string?> LookupLocationIdAsync(Context context, CancellationToken token)
         => WeatherCache.GetAsync<string>("hefeng", $"{context.Scope}|place|{context.Lat},{context.Lon}", TimeSpan.FromDays(30), async ct =>
         {
-            var body = await FetchRawAsync(context, $"{context.Host}/geo/v2/city/lookup?location={context.Lon},{context.Lat}&number=1", ct);
+            var body = await FetchRawAsync(context, $"{context.Host}/geo/v2/city/lookup?location={context.Lon},{context.Lat}&number=1", ct).ConfigureAwait(false);
             if (body is null) return null;
             using var doc = JsonDocument.Parse(body);
             if (Json.Get(doc.RootElement, "location") is { ValueKind: JsonValueKind.Array } locations)
@@ -257,7 +262,7 @@ public sealed class HeFengSource : IWeatherSource
                     if (time is null) continue;
                     if (noon is null && time.Length >= 13 && time[11..13] == "12") noon = item;
                     if (Stamp(time, city) is { } at)
-                        lock (hours) hours.Add(new HourPoint
+                        hours.Add(new HourPoint
                         {
                             Time = at.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture), Temperature = Json.Number(item, "temp"), Code = WeatherCodes.FromHeFeng(Json.Text(item, "icon")),
                             Humidity = Json.Integer(item, "humidity"), PrecipMm = Json.Number(item, "precip"), PressureHpa = Json.Number(item, "pressure"),
@@ -725,7 +730,7 @@ public static class ChinaDailySupplement
         // 免去按城市名搜索一次；没有 id 时退回原路径按城市名解析。
         string? id = city.LocationId is { Length: >= 9 } code && code.StartsWith("101") && code.All(char.IsDigit)
             ? code
-            : await ResolveIdAsync(name, province, token);
+            : await ResolveIdAsync(name, province, token).ConfigureAwait(false);
         if (id is null) return [];
         var months = new List<Task<string?>>();
         var start = today;
@@ -735,7 +740,7 @@ public static class ChinaDailySupplement
             string stamp = WeatherClock.MonthKey(month);
             months.Add(Body($"{id}|{stamp}", TimeSpan.FromHours(6), $"https://d1.weather.com.cn/calendar_new/{stamp[..4]}/{id}_{stamp}.html", token, 6));
         }
-        var bodies = await Task.WhenAll(months);
+        var bodies = await Task.WhenAll(months).ConfigureAwait(false);
         var days = new Dictionary<string, DayPoint>();
         foreach (var body in bodies)
         {
@@ -806,8 +811,7 @@ public static class ChinaDailySupplement
         // 城市 ID 是静态数据，落盘 30 天；同名城市按省份分开，避免「朝阳」串到别的省。
         return await WeatherCache.GetAsync<string>(Id, "id|" + province + "|" + name, TimeSpan.FromDays(30), async ct =>
         {
-            var result = await WeatherHttp.GetAsync(Id, $"https://toy1.weather.com.cn/search?cityname={Json.Esc(name)}", ct,
-                request => request.Headers.Referrer = new Uri("https://www.weather.com.cn/"), 3);
+            var result = await WeatherHttp.GetAsync(Id, PlaceSearch.WeatherCnSearch(name), ct, PlaceSearch.WeatherCnHeaders, 3).ConfigureAwait(false);
             if (result.Body is null) return null;
             string json = result.Body.Trim().TrimStart('(').TrimEnd(')');
             if (ExtractArray(json) is not { } array) return null;
@@ -844,7 +848,7 @@ public static class ChinaDailySupplement
     private static Task<string?> Body(string key, TimeSpan ttl, string url, CancellationToken token, int seconds)
         => WeatherCache.GetAsync<string>(Id, key, ttl, async ct =>
         {
-            var response = await WeatherHttp.GetAsync(Id, url, ct, request => request.Headers.Referrer = new Uri("https://www.weather.com.cn/"), seconds);
+            var response = await WeatherHttp.GetAsync(Id, url, ct, PlaceSearch.WeatherCnHeaders, seconds).ConfigureAwait(false);
             return string.IsNullOrWhiteSpace(response.Body) ? null : response.Body;
         }, token);
 
@@ -877,7 +881,7 @@ public static class OpenMeteoDailySupplement
 
     public static async Task<List<DayPoint>> FetchAsync(City city, WeatherSettings settings, DateTime today, CancellationToken token)
     {
-        var part = await new OpenMeteoSource().FetchAsync(city, settings, [WeatherDomain.Daily], token);
+        var part = await new OpenMeteoSource().FetchAsync(city, settings, [WeatherDomain.Daily], token).ConfigureAwait(false);
         if (part?.Days is not { Count: > 0 }) return [];
         // 过去十天归 History 域，不能被日预报补充通道改写；只留今天起 14 天。
         string start = WeatherClock.DateKey(today), end = WeatherClock.DateKey(today.AddDays(13));

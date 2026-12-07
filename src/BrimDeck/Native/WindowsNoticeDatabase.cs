@@ -14,7 +14,7 @@ internal sealed class WindowsNoticeDatabase : IDisposable
     private static readonly TimeSpan ProbeEvery = TimeSpan.FromMilliseconds(40), ProbeFor = TimeSpan.FromMilliseconds(520);
     private readonly FileSystemWatcher _watcher;
     private readonly Action _probe;
-    private int _burst;
+    private int _burst, _found;
     private volatile bool _closed;
 
     private WindowsNoticeDatabase(string folder, Action probe)
@@ -38,9 +38,12 @@ internal sealed class WindowsNoticeDatabase : IDisposable
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException) { return null; }
     }
 
+    public void Found() => Volatile.Write(ref _found, 1);
+
     private void Changed(object sender, FileSystemEventArgs e)
     {
         if (_closed || !(e.Name is { } name && (name.Equals("wpndatabase.db", StringComparison.OrdinalIgnoreCase) || name.Equals("wpndatabase.db-wal", StringComparison.OrdinalIgnoreCase)))) return;
+        Volatile.Write(ref _found, 0);
         if (Interlocked.Exchange(ref _burst, 1) == 0) _ = Burst();
     }
 
@@ -49,7 +52,7 @@ internal sealed class WindowsNoticeDatabase : IDisposable
         try
         {
             var end = DateTime.UtcNow + ProbeFor;
-            while (!_closed && DateTime.UtcNow < end)
+            while (!_closed && Volatile.Read(ref _found) == 0 && DateTime.UtcNow < end)
             {
                 _probe();
                 await Task.Delay(ProbeEvery).ConfigureAwait(false);

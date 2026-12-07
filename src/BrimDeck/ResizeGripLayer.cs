@@ -15,7 +15,7 @@ namespace BrimDeck;
 // out (Motion), and nothing is drawn while the pointer is away.
 // In move mode (MainWindow.Move.cs) the whole collapsed surface takes the pointer instead: its outline lights in the accent color
 // and a move icon covers its content (MoveLook).
-internal sealed class ResizeGripLayer : FrameworkElement
+internal sealed class ResizeGripLayer : RasterTextElement
 {
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
@@ -335,8 +335,8 @@ internal sealed class ResizeGripLayer : FrameworkElement
         drawing.PushTransform(new MatrixTransform(upright.M11, upright.M12, upright.M21, upright.M22,
             centre.X - (centre.X * upright.M11 + centre.Y * upright.M21), centre.Y - (centre.X * upright.M12 + centre.Y * upright.M22)));
         drawing.PushOpacity(opacity);
-        drawing.DrawRoundedRectangle(UI.Brush(Look.Hex("tooltip")), new Pen(UI.Brush(Look.Hex("tooltipBorder")), 1), box, height / 2, height / 2);
-        drawing.DrawText(text, new Point(box.X + 8, box.Y + (height - text.Height) / 2));
+        drawing.DrawRoundedRectangle(UI.Brush(Look.Glass("tooltip")), new Pen(UI.Brush(Look.Hex("tooltipBorder")), 1), box, height / 2, height / 2);
+        GlyphPaint.Draw(drawing, text, new Point(box.X + 8, box.Y + (height - text.Height) / 2), this, paintedBackground: true);
         drawing.Pop(); drawing.Pop();
     }
 

@@ -60,6 +60,8 @@ public sealed class AgendaStore(string directory)
         return name;
     }
 
+    private static readonly System.Text.Encoding Utf8NoBom = new System.Text.UTF8Encoding(false);
+
     // Writes the whole file through a temporary file, so a write cut short leaves the last one whole. Throws IOException or
     // UnauthorizedAccessException when it cannot.
     public void Write(AgendaData data) => Write(Serialize(data));
@@ -69,8 +71,7 @@ public sealed class AgendaStore(string directory)
         var temporary = FilePath + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
         {
-            var bytes = new System.Text.UTF8Encoding(false).GetBytes(text);
-            stream.Write(bytes);
+            using (var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true)) writer.Write(text);
             stream.Flush(true);
         }
         File.Move(temporary, FilePath, true);

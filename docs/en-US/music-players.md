@@ -8,6 +8,7 @@ The music page and the collapsed view show the song that is playing and offer pl
 | QQ Music | Track, progress | Play, pause, previous, next and seeking |
 | Apple Music | Track, cover, progress | Play, pause, previous and next<br>With full control: also seeking, shuffle on or off, and the repeat mode |
 | KuGou Music | Track, cover<br>With full control: also the actual progress | Play, pause, previous and next |
+| Soda Music | The track, cover and progress the player shares with Windows media controls; Soda Music's own word-by-word lyrics come first | Play, pause, previous and next, seeking |
 | Other players | The track, cover and progress the player shares with Windows media controls | The play, pause, previous, next and seeking the player supports |
 
 "Other players" are players that use Windows media controls, that is, players that appear in the media card of the Windows volume flyout while they play.
@@ -38,6 +39,10 @@ Full control needs NetEase Cloud Music to open a local debugging port, which car
 - BrimDeck reads and writes only these 9 places. A file that tools such as LyricsWall changed the same way is used as it is; one they changed in part gets only the remaining places written when full control is turned on. If another tool changed any of these places to something else, BrimDeck leaves the file alone; if KuGou's debugging port is opened some other way, BrimDeck connects to it.
 
 Full control makes KuGou open a local debugging port. Read [Data and privacy](privacy.md#kugou-music-full-control) before you turn it on.
+
+## Soda Music
+
+No setup is needed. Soda Music uses Windows media controls itself, and BrimDeck reads the track from them and controls playback through them. While it plays, BrimDeck reads Soda Music's play queue file on this PC to find the number of the song that is playing, asks Soda Music for that song's word-by-word lyrics, and uses them before the other lyrics sources; see [Data and privacy](privacy.md) for what is read.
 
 ## Several players and ignored apps
 

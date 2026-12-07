@@ -22,18 +22,23 @@ internal sealed class SystemSampler : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _linger;
     private readonly AutoResetEvent _wake = new(false);
+    private readonly object _lifetime = new();
+    private int _readers;
     private Thread? _thread;
     // Raised when a thread is replaced: only the thread of the current generation reads.
     private int _generation;
     private volatile bool _wanted, _disposed, _listProcesses, _primeProcesses, _primeCounters;
     // The memory mode keeps the process list's buffer and the programs' icons while the readings pause (MemoryPlan.KeepCaches).
     private volatile bool _keepCaches;
+    private volatile int _processBufferLingerMilliseconds = (int)MemoryPlan.Balanced.ReadingsLinger.TotalMilliseconds;
+    private long _stoppedListingAt;
+    private bool _processCachesCleared;
     private volatile int _intervalMilliseconds = 1000;
     // The providers belong to the sampling thread, which creates them: adding the performance counters can take tens of
     // milliseconds, which the panel must not wait for. Only HoldProcesses reaches them from the UI thread. Each kind of counter has a
     // query of its own: counters just asked for (the adapters', the power meter's) are primed without starting the processor's
     // deltas over, and a stuck collection (the thermal zones', the power meter's) is known to be theirs.
-    private PdhQuery? _cpuPdh, _gpuPdh, _zonesPdh, _meterPdh, _diskPdh;
+    private PdhQuery? _cpuPdh, _gpuPdh;
     private DiskActivityReader? _disks;
     private CpuProvider? _cpu;
     private GpuProvider? _gpu;
@@ -109,7 +114,7 @@ internal sealed class SystemSampler : IDisposable
         _linger = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = MemoryPlan.For(MemoryMode.Balanced).ReadingsLinger };
         // Once paused the readings grow old, so they are dropped: a page opened later shows dashes until new ones arrive
         // instead of old figures as if they were current.
-        _linger.Tick += (_, _) => { _linger.Stop(); _wanted = false; Latest = null; };
+        _linger.Tick += (_, _) => { _linger.Stop(); _wanted = false; Latest = null; if (!_disposed) _wake.Set(); };
     }
 
     // The newest readings while the sampler runs; null once it has paused. Raised on the UI thread.
@@ -125,7 +130,12 @@ internal sealed class SystemSampler : IDisposable
 
     // The memory mode's rules (MemoryPlan): reopening the page within ReadingsLinger finds the sampler still running and the readings
     // current. Called on the UI thread.
-    public void UsePlan(MemoryPlan plan) { _linger.Interval = plan.ReadingsLinger; _keepCaches = plan.KeepCaches; }
+    public void UsePlan(MemoryPlan plan)
+    {
+        _linger.Interval = plan.ReadingsLinger;
+        _processBufferLingerMilliseconds = (int)plan.ReadingsLinger.TotalMilliseconds;
+        _keepCaches = plan.KeepCaches;
+    }
 
     // Starts the sampling thread without reading, so the counters (and the adapters' descriptions, where the adapters are wanted) are set up before the page first
     // opens (the smooth memory mode). Called on the UI thread.
@@ -139,7 +149,9 @@ internal sealed class SystemSampler : IDisposable
         if (_disposed) return;
         _intervalMilliseconds = Math.Clamp(intervalSeconds, 1, 2) * 1000;
         bool listing = _listProcesses;
-        _listProcesses = wanted && processes;
+        bool willList = wanted && processes;
+        if (listing && !willList) Volatile.Write(ref _stoppedListingAt, Environment.TickCount64);
+        _listProcesses = willList;
         // The page opened while the collapsed row kept the sampler running: the processes are read at once and again shortly,
         // instead of waiting up to two readings for a list.
         if (_listProcesses && !listing && _wanted) { _primeProcesses = true; _wake.Set(); }
@@ -154,11 +166,24 @@ internal sealed class SystemSampler : IDisposable
 
     private void StartThread(int generation)
     {
-        var thread = new Thread(() => Run(generation)) { IsBackground = true, Name = "BrimDeck system monitor", Priority = ThreadPriority.BelowNormal };
-        // The shell's icon lookup (ProcessIcons) needs a single-threaded apartment.
-        thread.SetApartmentState(ApartmentState.STA);
-        _thread = thread;
-        thread.Start();
+        lock (_lifetime)
+        {
+            if (_disposed) return;
+            var thread = new Thread(() =>
+            {
+                try { Run(generation); }
+                finally
+                {
+                    lock (_lifetime)
+                        if (--_readers == 0 && _disposed) ReleaseShared();
+                }
+            }) { IsBackground = true, Name = "BrimDeck system monitor", Priority = ThreadPriority.BelowNormal };
+            // The shell's icon lookup (ProcessIcons) needs a single-threaded apartment.
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            _thread = thread;
+            _readers++;
+        }
     }
 
     // A guarded reading on the thread of this generation did not answer (SensorGuard): another thread takes over, and the reading
@@ -191,7 +216,8 @@ internal sealed class SystemSampler : IDisposable
     }
     public void SetExtras(bool temperatures, bool storage, bool driveTemperatures, bool power = false, bool battery = false, bool frames = false, bool gpu = false, bool driveActivity = false)
     {
-        if (!_disposed) _frames.Want(frames);
+        if (_disposed) return;
+        _frames.Want(frames);
         bool newly = power && !_powerWanted || gpu && !_gpuWanted;
         _temperatures = temperatures; _storageWanted = storage; _driveTemperatures = storage && driveTemperatures; _driveActivity = storage && driveActivity;
         _powerWanted = power; _batteryWanted = power || battery;
@@ -228,15 +254,20 @@ internal sealed class SystemSampler : IDisposable
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { MonitorLog.Note("performance counters", ex); return null; }
         }
         Action stuck = () => Replace(generation);
-        _cpuPdh = Query(); _gpuPdh = Query(); _zonesPdh = Query(); _meterPdh = Query(); _diskPdh = Query();
-        _disks = new DiskActivityReader(_diskPdh);
+        // Each generation closes its own handles when its last native call returns, including a replaced thread.
+        using var cpuPdh = _cpuPdh = Query();
+        using var gpuPdh = _gpuPdh = Query();
+        using var zonesPdh = Query();
+        using var meterPdh = Query();
+        using var diskPdh = Query();
+        _disks = new DiskActivityReader(diskPdh);
         _cpu = new CpuProvider(_cpuPdh);
         _gpu = new GpuProvider(_gpuPdh);
-        _drivers = new GpuDrivers(stuck);
-        _sensors = new SensorClient();
-        _zones = new ThermalZones(_zonesPdh, stuck);
-        _power = new PowerProvider(_meterPdh, stuck);
-        _gpuTemperatures = new GpuTemperatures(stuck);
+        using var drivers = _drivers = new GpuDrivers(stuck);
+        using var sensors = _sensors = new SensorClient();
+        _zones = new ThermalZones(zonesPdh, stuck);
+        using var power = _power = new PowerProvider(meterPdh, stuck);
+        using var temperatures = _gpuTemperatures = new GpuTemperatures(stuck);
         bool primed = false, first = false, holdGpu = false;
         // A thread that took over from one stuck in a driver (Replace) finds the page showing current readings and curves: they stay.
         bool replacing = generation > 0;
@@ -348,10 +379,13 @@ internal sealed class SystemSampler : IDisposable
         ForgetWindowed();
         // Sampling paused as a whole: the network's baseline goes, so the first rate after it is not an average over the pause.
         _network.Forget();
+        _gpu?.Want(false);
+        _zones?.Sample(false, 0);
+        _sensors?.Close();
         _power!.Sample(false, false, 0, [], default, false); _storage.Rest(); _bridges.Rest(); _disks?.Rest();
         _lastProcesses = Reading<ProcessList>.Unavailable(Why.Waiting);
         _processes.Forget();
-        if (!_keepCaches) { _processes.Dispose(); ProcessIcons.Clear(); }
+        if (!_keepCaches) { _processes.Dispose(); ProcessIcons.Clear(); _processCachesCleared = true; }
         _cpu!.Forget();
     }
 
@@ -416,13 +450,32 @@ internal sealed class SystemSampler : IDisposable
         bool cpuStart = readCpu && _cpuRestart && !cpuSoon;
         bool cpuPrime = cpuStart && now - Volatile.Read(ref _cpuOffAt) > CpuGapSeconds;
         if (cpuStart) _cpuRestart = false;
-        var cpu = !readCpu ? Reading<CpuSample>.Unavailable(Why.Waiting) : cpuPrime ? PrimeCpu(cpuCollected) : cpuSoon ? _lastCpu : _cpu!.Sample(cpuCollected); var gpus = gpuSoon ? _lastGpus : _gpu.Sample(gpuCollected);
+        var cpu = !readCpu ? Reading<CpuSample>.Unavailable(Why.Waiting) : cpuPrime ? PrimeCpu(cpuCollected) : cpuSoon ? _lastCpu : _cpu!.Sample(cpuCollected);
+        bool listing = _listProcesses;
+        bool sampleProcesses = listing && (listProcesses || !_lastProcesses.HasValue || now - _processesAt >= ProcessSeconds);
+        // Opening the process list can reuse an adapter reading already collected for the collapsed row.
+        // Ask PDH for that same collection's per-process figures, without starting a new measuring window.
+        bool needHeldShares = gpuSoon && sampleProcesses && _gpuWanted && _lastGpus.HasValue && _gpu.ProcessUsage is null;
+        var gpus = gpuSoon && !needHeldShares ? _lastGpus : _gpu.Sample(gpuCollected || needHeldShares, sampleProcesses);
         _lastCpu = cpu; _lastGpus = gpus;
         // Processes after the adapters: their GPU column uses the same engine counters just summed (GpuProvider.ProcessUsage),
         // or none when that reading failed, so a stale share is not kept. A skipped collection leaves the last good shares.
-        if (!_listProcesses) { _lastProcesses = Reading<ProcessList>.Unavailable(Why.Waiting); _processesAt = double.NegativeInfinity; _processes.Forget(); }
-        else if (listProcesses || !_lastProcesses.HasValue || now - _processesAt >= ProcessSeconds)
+        if (!listing)
         {
+            _lastProcesses = Reading<ProcessList>.Unavailable(Why.Waiting);
+            _processes.Forget();
+            // A collapsed reading can keep the sampler running indefinitely. Release the process table
+            // and icon cache after its own readings have been idle, even when the sampler as a whole never rests.
+            if (!_keepCaches && !_processCachesCleared && Environment.TickCount64 - Volatile.Read(ref _stoppedListingAt) >= _processBufferLingerMilliseconds)
+            {
+                _processes.Dispose();
+                ProcessIcons.Clear();
+                _processCachesCleared = true;
+            }
+        }
+        else if (sampleProcesses)
+        {
+            _processCachesCleared = false;
             // Named after the first list is shown (Resolve): the executables' descriptions and icons take 200 to 480 ms on the first list.
             _lastProcesses = _processes.Sample(now, _gpu.ProcessUsage, _gpu.ProcessUsageReadable, name: !listProcesses); _processesAt = now;
         }
@@ -433,8 +486,10 @@ internal sealed class SystemSampler : IDisposable
         // one package the service's power is one package's (PowerProvider.Sample), so there it is read for temperatures alone: a machine
         // that shows only the power does not start it.
         bool servicePower = _powerWanted && _packages <= 1;
-        var report = _sensors!.Read(temperatures || servicePower, now) is { Status: SensorStatus.Ok } ok ? ok : null;
+        bool needProcessorSensors = temperatures || servicePower;
+        var report = _sensors!.Read(needProcessorSensors, now) is { Status: SensorStatus.Ok } ok ? ok : null;
         var bridge = temperatures && report?.Package is null || servicePower && report?.PackageWatts is null ? _bridges.Read(now) : default;
+        if (!needProcessorSensors) _bridges.Rest();
         if (temperatures && report?.Package is { } package)
             cpu = cpu.Map(sample => sample with
             {
@@ -586,13 +641,20 @@ internal sealed class SystemSampler : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true; _wanted = false; _linger.Stop();
+        Thread? thread;
+        lock (_lifetime)
+        {
+            if (_disposed) return;
+            _disposed = true; _wanted = false;
+            _wake.Set();
+            if (_readers == 0) ReleaseShared();
+            thread = _thread;
+        }
+        _linger.Stop();
         _frames.Dispose();
-        _wake.Set();
-        // The thread may be inside a reading; it ends on its own as a background thread if it does not stop in time.
-        if (_thread?.Join(1000) != false) { _cpuPdh?.Dispose(); _gpuPdh?.Dispose(); _zonesPdh?.Dispose(); _meterPdh?.Dispose(); _diskPdh?.Dispose(); _power?.Dispose(); _processes.Dispose(); _network.Dispose(); _gpuTemperatures?.Dispose(); _wake.Dispose(); }
+        thread?.Join(1000);
     }
+    private void ReleaseShared() { _processes.Dispose(); _network.Dispose(); _wake.Dispose(); }
 }
 
 internal static class MemoryProvider
@@ -747,9 +809,10 @@ internal sealed class ProcessProvider : IDisposable
         Forget();
         _gpuReadable = gpuReadable;
         if (!Read()) return Reading<ProcessList>.Unavailable(Why.NoProcesses);
-        var current = new Dictionary<int, (long, long)>();
-        var samples = new List<ProcessSample>(512);
+        var current = new Dictionary<int, (long, long)>(_previous.Count);
         var then = _time;
+        // The first kernel table only establishes CPU baselines. No process name, group or icon is shown from it.
+        var samples = then.HasValue ? new List<ProcessSample>(Math.Max(512, _previous.Count)) : null;
         double seconds = then is { } start ? now - start : 0;
         for (int offset = 0; ;)
         {
@@ -758,12 +821,15 @@ internal sealed class ProcessProvider : IDisposable
             if (pid != 0)
             {
                 long created = Marshal.ReadInt64(entry, 32), time = Marshal.ReadInt64(entry, 40) + Marshal.ReadInt64(entry, 48);
-                ulong memory = (ulong)Math.Max(0, Marshal.ReadInt64(entry, 8));
-                int length = Marshal.ReadInt16(entry, 56) & 0xFFFF;
-                var image = length > 0 ? Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry, 64), length / 2) : pid == 4 ? "System" : "";
                 current[pid] = (created, time);
-                double cpu = _previous.TryGetValue(pid, out var before) && before.Created == created ? MonitorMetrics.CpuPercent(before.Time, time, seconds) ?? 0 : 0;
-                if (image.Length > 0) samples.Add(new ProcessSample(pid, image, cpu, memory, image.ToLowerInvariant()) { GpuPercent = gpu?.Of(pid) });
+                if (samples is not null)
+                {
+                    ulong memory = (ulong)Math.Max(0, Marshal.ReadInt64(entry, 8));
+                    int length = Marshal.ReadInt16(entry, 56) & 0xFFFF;
+                    var image = length > 0 ? Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry, 64), length / 2) : pid == 4 ? "System" : "";
+                    double cpu = _previous.TryGetValue(pid, out var before) && before.Created == created ? MonitorMetrics.CpuPercent(before.Time, time, seconds) ?? 0 : 0;
+                    if (image.Length > 0) samples.Add(new ProcessSample(pid, image, cpu, memory, image.ToLowerInvariant()) { GpuPercent = gpu?.Of(pid) });
+                }
             }
             int next = Marshal.ReadInt32(entry);
             if (next == 0) break;
@@ -771,13 +837,14 @@ internal sealed class ProcessProvider : IDisposable
         }
         _previous = current; _time = now;
         _unreadable.IntersectWith(current.Keys);
+        if (samples is null) return Reading<ProcessList>.Unavailable(Why.Waiting);
         // One entry for each executable ever seen would grow for as long as the app runs: past the limit, the ones not running are let go.
         NameCache.Trim(_apps, samples.Select(sample => sample.AppKey ?? sample.Name), MaximumApps);
-        if (then is null) return Reading<ProcessList>.Unavailable(Why.Waiting);
         double elapsed = seconds;
-        var top = _cpuRanking.Arrange(ProcessSample.Folded(samples, ProcessSort.Cpu, gpu), sample => sample.CpuPercent, elapsed, Hold);
-        var byMemory = _memoryRanking.Arrange(ProcessSample.Folded(samples, ProcessSort.Memory, gpu), sample => sample.MemoryBytes, elapsed, Hold);
-        var byGpu = _gpuRanking.Arrange(ProcessSample.Folded(samples, ProcessSort.Gpu, gpu), sample => sample.GpuPercent ?? 0, elapsed, Hold);
+        var folded = ProcessSample.FoldedRanks(samples, gpu);
+        var top = _cpuRanking.Arrange(folded.Top, sample => sample.CpuPercent, elapsed, Hold);
+        var byMemory = _memoryRanking.Arrange(folded.ByMemory, sample => sample.MemoryBytes, elapsed, Hold);
+        var byGpu = _gpuRanking.Arrange(folded.ByGpu, sample => sample.GpuPercent ?? 0, elapsed, Hold);
         if (name) return new ProcessList(Named(top.Take(Kept)), Named(byMemory.Take(Kept)), Named(byGpu.Take(Kept))) { GpuReadable = gpuReadable };
         _unnamedByCpu = top.Take(Kept).ToList(); _unnamedByMemory = byMemory.Take(Kept).ToList(); _unnamedByGpu = byGpu.Take(Kept).ToList();
         _plainByCpu = Plain(_unnamedByCpu); _plainByMemory = Plain(_unnamedByMemory); _plainByGpu = Plain(_unnamedByGpu);
@@ -848,7 +915,11 @@ internal sealed class ProcessProvider : IDisposable
         return false;
     }
 
-    public void Dispose() { if (_buffer != IntPtr.Zero) { Marshal.FreeHGlobal(_buffer); _buffer = IntPtr.Zero; } }
+    public void Dispose()
+    {
+        if (_buffer != IntPtr.Zero) { Marshal.FreeHGlobal(_buffer); _buffer = IntPtr.Zero; }
+        _previous.Clear(); _time = null; _apps.Clear(); _unreadable.Clear();
+    }
 
     [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int informationClass, IntPtr buffer, int length, out int returnLength);
 }

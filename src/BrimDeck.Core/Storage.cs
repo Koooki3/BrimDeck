@@ -67,32 +67,54 @@ public static class DiskActivities
     public static Dictionary<int, DiskActivity> FromCounters(IReadOnlyList<(string Instance, double Value)> idle,
         IReadOnlyList<(string Instance, double Value)> read, IReadOnlyList<(string Instance, double Value)> write)
     {
-        static Dictionary<int, double> ByNumber(IReadOnlyList<(string Instance, double Value)> values)
+        // One PhysicalDisk collection normally lists the same instances in the same order on all three counters.
+        // Read by index in that case, matching by drive number below if any counter omitted or reordered an instance.
+        if (idle.Count == read.Count && idle.Count == write.Count)
         {
-            var found = new Dictionary<int, double>();
-            foreach (var (instance, value) in values)
-                if (Number(instance) is { } number && double.IsFinite(value)) found[number] = value;
-            return found;
+            var activity = new Dictionary<int, DiskActivity>(idle.Count);
+            int i = 0;
+            for (; i < idle.Count; i++)
+            {
+                var (instance, idlePercent) = idle[i];
+                var (readInstance, bytesRead) = read[i];
+                var (writeInstance, bytesWritten) = write[i];
+                if (readInstance != instance || writeInstance != instance
+                    || !double.IsFinite(idlePercent) || !double.IsFinite(bytesRead) || !double.IsFinite(bytesWritten)) break;
+                if (Number(instance) is { } number)
+                    activity[number] = new DiskActivity(1 - Math.Clamp(idlePercent / 100, 0, 1), Math.Max(0, bytesRead), Math.Max(0, bytesWritten));
+            }
+            if (i == idle.Count) return activity;
         }
-        var reads = ByNumber(read); var writes = ByNumber(write);
-        var activity = new Dictionary<int, DiskActivity>();
-        foreach (var (number, idlePercent) in ByNumber(idle))
-            activity[number] = new DiskActivity(1 - Math.Clamp(idlePercent / 100, 0, 1),
-                Math.Max(0, reads.GetValueOrDefault(number)), Math.Max(0, writes.GetValueOrDefault(number)));
-        return activity;
+        var counters = new Dictionary<int, (double Busy, double Read, double Write)>();
+        foreach (var (instance, value) in idle)
+            if (Number(instance) is { } number && double.IsFinite(value))
+                counters[number] = (1 - Math.Clamp(value / 100, 0, 1), 0, 0);
+        void Rates(IReadOnlyList<(string Instance, double Value)> values, bool reading)
+        {
+            foreach (var (instance, value) in values)
+            {
+                if (Number(instance) is not { } number || !counters.TryGetValue(number, out var counter) || !double.IsFinite(value)) continue;
+                if (reading) counter.Read = Math.Max(0, value); else counter.Write = Math.Max(0, value);
+                counters[number] = counter;
+            }
+        }
+        Rates(read, true); Rates(write, false);
+        return counters.ToDictionary(item => item.Key, item => new DiskActivity(item.Value.Busy, item.Value.Read, item.Value.Write));
     }
 
     // The drives with their activity from this reading; a drive without one (no number, or none read) has none.
     public static IReadOnlyList<StorageDrive> With(IReadOnlyList<StorageDrive> drives, IReadOnlyDictionary<int, DiskActivity>? activity)
     {
-        if (drives.Count == 0) return drives;
-        var with = new List<StorageDrive>(drives.Count);
-        foreach (var drive in drives)
+        StorageDrive[]? updated = null;
+        for (int i = 0; i < drives.Count; i++)
         {
+            var drive = drives[i];
             var read = activity is not null && drive.Number >= 0 && activity.TryGetValue(drive.Number, out var found) ? found : null;
-            with.Add(read == drive.Activity ? drive : drive with { Activity = read });
+            if (read == drive.Activity) continue;
+            updated ??= drives.ToArray();
+            updated[i] = drive with { Activity = read };
         }
-        return with;
+        return updated ?? drives;
     }
 
     // Several drives as one: the busiest one's share, their rates summed; none while none of them has a reading.

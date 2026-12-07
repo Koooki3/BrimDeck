@@ -96,10 +96,11 @@ public partial class MainWindow
     private NoticeOffer OfferOf(Notice notice, DateTime now)
     {
         var code = NoticeCodes.Code(notice, Settings.NoticeCodeCopy);
-        var read = AgendaRead(notice);
         // A strip the user closed is not offered again (StripClose); the verification code still is. A planner reminder is about an
-        // event the planner has already.
-        if (!AgendaOffered || notice.AgendaDismissed || AgendaReminders.Owns(notice) || read.Kind is NoticeAgendaKind.None or NoticeAgendaKind.Code) return new(NoticeAgendaRead.None, [], null, code);
+        // event the planner has already. With the planner page off the notice is not read at all: no time is looked for.
+        if (!AgendaOffered || notice.AgendaDismissed || AgendaReminders.Owns(notice)) return new(NoticeAgendaRead.None, [], null, code);
+        var read = AgendaRead(notice);
+        if (read.Kind is NoticeAgendaKind.None or NoticeAgendaKind.Code) return new(NoticeAgendaRead.None, [], null, code);
         var open = NoticeAgenda.Open(read, now);
         var added = AddedFrom(notice.Id);
         return new(open, open.Kind == NoticeAgendaKind.Times ? NoticeAgenda.NotAdded(open.Times, added) : [], added, code);
@@ -241,7 +242,7 @@ public partial class MainWindow
         string name = Loc.T($"另外 {others} 个时间", Loc.Count(others, "more time", "more times"));
         var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(4)), Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(1, 0, 0, 0), Height = 18, Background = Brushes.Transparent };
         face.Child = UI.Fixed($"+{others}", 12.5, 18, UI.Tertiary);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, ToolTip = name, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, ToolTip = name, FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
         Feel(button, (over, down) => face.Background = down ? UI.Brush(PanelTheme.Hex("pressed")) : over ? UI.Brush(PanelTheme.Hex("hover")) : Brushes.Transparent);
         AutomationProperties.SetName(button, name);
         button.Click += (_, _) =>
@@ -372,7 +373,7 @@ public partial class MainWindow
         return detail;
     }
 
-    private static TextBlock StripLine(double size, double height, string color, FontWeight weight) => IslandNotice.Directed(new TextBlock
+    private static TextBlock StripLine(double size, double height, string color, FontWeight weight) => IslandNotice.Directed(new BrowserLabel
     {
         FontFamily = UI.PanelFont, FontSize = size, LineHeight = height, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Height = height, FontWeight = weight,
         Foreground = UI.Brush(color), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
@@ -405,7 +406,7 @@ public partial class MainWindow
     {
         var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(12)), Background = UI.Brush(UI.FillSelected), Padding = new Thickness(12, 0, 12, 0), Height = 24 };
         face.Child = UI.InkCentered(text, 12, 24, UI.Primary, FontWeights.SemiBold);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, FocusVisualStyle = (Style)Application.Current.FindResource("PanelPillKeyboardFocus"), Template = NoticeButtonTemplate };
         // On the strip's fill the button is the selected fill; under the pointer and pressed the hover and pressed fills lie over it.
         Feel(button, (over, down) => face.Background = UI.Brush(down ? Stacked("pressed", "fillSelected") : over ? Stacked("hover", "fillSelected") : UI.FillSelected));
         button.Click += (_, _) => click();
@@ -435,7 +436,7 @@ public partial class MainWindow
     {
         var face = new Border { CornerRadius = new CornerRadius(PanelTheme.Corner(6)), Padding = new Thickness(6, 2, 6, 2), Background = Brushes.Transparent };
         face.Child = UI.Fixed(text, 11.5, 16, UI.Secondary);
-        var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(4, 0, 0, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) } };
+        var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(4, 0, 0, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
         Feel(button, (over, down) => face.Background = down ? UI.Brush(PanelTheme.Hex("pressed")) : over ? UI.Brush(PanelTheme.Hex("hover")) : Brushes.Transparent);
         button.Click += (_, _) => click();
         AutomationProperties.SetName(button, name);
@@ -461,6 +462,19 @@ public partial class MainWindow
     private const string PencilIcon = "M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5zM15 5l4 4";
     private const string KeyIcon = "M 2.586,17.414 A 2,2 0 0 0 2,18.828 V 21 A 1,1 0 0 0 3,22 H 6 A 1,1 0 0 0 7,21 V 20 A 1,1 0 0 1 8,19 H 9 A 1,1 0 0 0 10,18 V 17 A 1,1 0 0 1 11,16 H 11.172 A 2,2 0 0 0 12.586,15.414 L 13.4,14.6 A 6.5,6.5 0 1 0 9.4,10.6 Z";
 
+    private static readonly Dictionary<string, Geometry> s_stripGeometries = new(StringComparer.Ordinal);
+    private static readonly Geometry s_keyHoleGeometry = FreezeKeyHole();
+    private static Geometry FreezeKeyHole() { var g = new EllipseGeometry(new Point(16.5, 7.5), .6, .6); g.Freeze(); return g; }
+
+    private static Geometry CachedStripGeometry(string data)
+    {
+        if (s_stripGeometries.TryGetValue(data, out var cached)) return cached;
+        var g = Geometry.Parse(data);
+        g.Freeze();
+        s_stripGeometries[data] = g;
+        return g;
+    }
+
     // The icon drawn at its place in the 24 box and the box scaled to size, so it is centred by the box, never by its own bounds.
     private static FrameworkElement StripGlyph(string data, double size, string color, bool keyHole = false)
     {
@@ -468,9 +482,9 @@ public partial class MainWindow
         var box = new Grid { Width = 24, Height = 24, LayoutTransform = new ScaleTransform(size / 24, size / 24) };
         box.Children.Add(new ShapePath
         {
-            Data = Geometry.Parse(data), Stroke = brush, StrokeThickness = 1.65, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, Stretch = Stretch.None
+            Data = CachedStripGeometry(data), Stroke = brush, StrokeThickness = 1.65, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, Stretch = Stretch.None
         });
-        if (keyHole) box.Children.Add(new ShapePath { Data = new EllipseGeometry(new Point(16.5, 7.5), .6, .6), Fill = brush, Stroke = brush, StrokeThickness = 1.65, Stretch = Stretch.None });
+        if (keyHole) box.Children.Add(new ShapePath { Data = s_keyHoleGeometry, Fill = brush, Stroke = brush, StrokeThickness = 1.65, Stretch = Stretch.None });
         return box;
     }
 }

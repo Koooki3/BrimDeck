@@ -115,7 +115,7 @@ BrimDeck reads the notifications apps send to Windows, so a chat app's messages 
 | QQ | Sends Windows notifications by default. If nothing shows, check that message notifications are on in QQ's settings and that Windows allows QQ's notifications under Settings › System › Notifications. |
 | DingTalk | Sends no Windows notifications. By default its flashing taskbar button tells of a new message; it can read message content instead, see [DingTalk](#dingtalk-two-ways-of-being-noticed) below. |
 | Feishu | Sends no Windows notifications. By default its flashing taskbar button tells of a new message; it can read message content instead, see [Feishu](#feishu-two-ways-of-being-noticed) below. |
-| WeChat | WeChat for PC sends no Windows notifications. Only its flashing taskbar button tells of a new message; the sender and the text cannot be read. |
+| WeChat | WeChat for PC sends no Windows notifications. By default its flashing taskbar button shows "WeChat has new messages"; it can read message content instead, see [WeChat](#wechat-reading-message-content) below. |
 
 Each of them also needs its notifications allowed under Windows Settings › System › Notifications, with Do not disturb off. When an app's "System banner" is off on the "Apps" page, Windows no longer pops up its banners, but its notifications still go to the notification center and BrimDeck reads them as before.
 

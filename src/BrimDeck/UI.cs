@@ -42,16 +42,33 @@ internal static class UI
     public static string FillSelected => PanelTheme.Hex("fillSelected");
     public static string Outline => PanelTheme.Hex("outline");
     // Panels are rebuilt on every refresh with hundreds of brushes; one frozen brush per color is shared instead.
+    private const int BrushCacheLimit = 512;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Brush> Brushes = new(StringComparer.OrdinalIgnoreCase);
-    public static Brush Brush(string color) => Brushes.GetOrAdd(color, static text =>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Color, SolidColorBrush> ColorBrushes = new();
+    public static Brush Brush(string color)
     {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(text)); brush.Freeze(); return brush;
-    });
+        if (Brushes.TryGetValue(color, out var known)) return known;
+        if (Brushes.Count >= BrushCacheLimit) Brushes.Clear();
+        return Brushes.GetOrAdd(color, static text =>
+        {
+            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(text)); brush.Freeze(); return brush;
+        });
+    }
+    internal static SolidColorBrush Brush(Color color)
+    {
+        if (ColorBrushes.TryGetValue(color, out var known)) return known;
+        if (ColorBrushes.Count >= BrushCacheLimit) ColorBrushes.Clear();
+        return ColorBrushes.GetOrAdd(color, static c =>
+        {
+            var brush = new SolidColorBrush(c); brush.Freeze(); return brush;
+        });
+    }
+    internal static void ClearStaticCaches() { Brushes.Clear(); ColorBrushes.Clear(); }
     public static string ColorFor(ProviderId id) => PanelTheme.DefaultAppColor(id);
     public static TextBlock Text(string text, double size = 13, string color = "#E6E8EF", FontWeight? weight = null)
-        => new() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
+        => new BrowserLabel() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
     public static TextBlock Line(string text, double size = 13, string color = "#E6E6E9", FontWeight? weight = null)
-        => new() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+        => new BrowserLabel() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
     // Keep the font's natural line box so a parent can center it within a taller row or button.
     public static TextBlock Centered(string text, double size, string color, FontWeight? weight = null, FontFamily? font = null)
     {
@@ -65,7 +82,7 @@ internal static class UI
     // A Centered line's own height, its baseline below its top, and the height of its capitals.
     public static double LineBox(double size) => PanelFont.LineSpacing * size;
     public static double Baseline(double size) => PanelFont.Baseline * size;
-    public static double CapHeight(double size) => new Typeface(PanelFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal).CapsHeight * size;
+    public static double CapHeight(double size) => Fonts.Face(UiFontRole.Panel).CapsHeight * size;
     // Standalone symbols center their visible ink, without the font's baseline whitespace.
     public static Path CenteredSymbol(string text, double size, string color, FontWeight? weight = null)
     {
@@ -120,11 +137,14 @@ internal static class UI
     public static Grid Ring(double percent, string color, double size, double thickness, string? track = null, PanelLook? look = null)
     {
         var ring = new Grid { Width = size, Height = size };
-        ring.Children.Add(new Ellipse { Stroke = Brush(track ?? (look ?? PanelTheme.Main).Hex("ringTrack")), StrokeThickness = thickness });
+        var center = new Point(size / 2, size / 2);
+        double radius = Math.Max(0, size / 2 - thickness / 2);
+        var full = StreamedGeometry.Circle(center, radius);
+        ring.Children.Add(new Path { Data = full, Stroke = Brush(track ?? (look ?? PanelTheme.Main).Hex("ringTrack")), StrokeThickness = thickness });
         double fraction = Math.Clamp(percent / 100, 0, 1);
-        if (fraction >= .999) ring.Children.Add(new Ellipse { Stroke = Brush(color), StrokeThickness = thickness });
+        if (fraction >= .999) ring.Children.Add(new Path { Data = full, Stroke = Brush(color), StrokeThickness = thickness });
         else if (fraction > 0)
-            ring.Children.Add(new Path { Data = ShareArc(fraction, new Point(size / 2, size / 2), size / 2 - thickness / 2), Stroke = Brush(color), StrokeThickness = thickness, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            ring.Children.Add(new Path { Data = ShareArc(fraction, center, radius), Stroke = Brush(color), StrokeThickness = thickness, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
         return ring;
     }
     // Progress rings, one inside the other, outside in, gap apart between their strokes, as Ring draws one; a null share draws its
@@ -140,23 +160,34 @@ internal static class UI
         {
             if (radius <= 0) break;
             if (share is { } left && double.IsNaN(left)) { radius -= thickness + gap; continue; }
-            ring.Children.Add(new Path { Data = new EllipseGeometry(center, radius, radius), Stroke = track, StrokeThickness = thickness });
+            ring.Children.Add(new Path { Data = StreamedGeometry.Circle(center, radius), Stroke = track, StrokeThickness = thickness });
             double fraction = Math.Clamp((share ?? 0) / 100, 0, 1);
             if (fraction > 0) ring.Children.Add(new Path { Data = ShareArc(fraction, center, radius), Stroke = fill, StrokeThickness = thickness, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
             radius -= thickness + gap;
         }
         return ring;
     }
+    private static readonly Dictionary<(double Cx, double Cy, double Radius, int Step), Geometry> ShareArcs = [];
     // A ring's colored share about center: from the top, clockwise; the whole circle from .999.
-    private static Geometry ShareArc(double fraction, Point center, double radius)
+    internal static Geometry ShareArc(double fraction, Point center, double radius)
     {
-        if (fraction >= .999) return new EllipseGeometry(center, radius, radius);
-        double angle = fraction * Math.PI * 2;
-        var figure = new PathFigure { StartPoint = new Point(center.X, center.Y - radius), IsClosed = false };
-        figure.Segments.Add(new ArcSegment(new Point(center.X + radius * Math.Sin(angle), center.Y - radius * Math.Cos(angle)),
-            new Size(radius, radius), 0, fraction > .5, SweepDirection.Clockwise, true));
-        var geometry = new PathGeometry(); geometry.Figures.Add(figure);
-        return geometry;
+        if (radius <= 0) return Geometry.Empty;
+        if (fraction >= .999) return StreamedGeometry.Circle(center, radius);
+        int step = Math.Clamp((int)Math.Round(fraction * 1000), 1, 999);
+        var key = (center.X, center.Y, radius, step);
+        if (ShareArcs.TryGetValue(key, out var cached)) return cached;
+        double f = step / 1000.0;
+        double angle = f * Math.PI * 2;
+        var stream = new StreamGeometry();
+        using (var ctx = stream.Open())
+        {
+            ctx.BeginFigure(new Point(center.X, center.Y - radius), isFilled: false, isClosed: false);
+            ctx.ArcTo(new Point(center.X + radius * Math.Sin(angle), center.Y - radius * Math.Cos(angle)),
+                new Size(radius, radius), 0, f > .5, SweepDirection.Clockwise, isStroked: true, isSmoothJoin: false);
+        }
+        stream.Freeze();
+        if (ShareArcs.Count > 512) ShareArcs.Clear();
+        return ShareArcs[key] = stream;
     }
     public static string Number(long number) => number switch
     { >= 1_000_000_000 => (number / 1_000_000_000d).ToString("0.##", CultureInfo.InvariantCulture) + "B", >= 1_000_000 => (number / 1_000_000d).ToString("0.##", CultureInfo.InvariantCulture) + "M", >= 1000 => (number / 1000d).ToString("0.#", CultureInfo.InvariantCulture) + "K", _ => number.ToString("N0") };
@@ -216,7 +247,7 @@ internal static class UI
 // One line of text set to a given width: the space between its characters grows evenly to fill it, and the glyphs keep their
 // shapes. Captions stacked in a column, such as "Today" over "Week", then start and end on the same vertical lines.
 // Text that already has the width, such as "今日" and "七日", is drawn as it is.
-internal sealed class JustifiedText(string text, double size, string color, double width) : FrameworkElement
+internal sealed class JustifiedText(string text, double size, string color, double width) : RasterTextElement
 {
     private static FormattedText Format(string text, double size, Brush brush, double pixelsPerDip) =>
         new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(UI.PanelFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), size, brush, pixelsPerDip);
@@ -229,12 +260,12 @@ internal sealed class JustifiedText(string text, double size, string color, doub
         var brush = UI.Brush(color);
         var whole = Format(text, size, brush, pixelsPerDip);
         double extra = text.Length > 1 ? (width - whole.WidthIncludingTrailingWhitespace) / (text.Length - 1) : 0;
-        if (extra <= 0) { drawing.DrawText(whole, new Point()); return; }
+        if (extra <= 0) { GlyphPaint.Draw(drawing, whole, new Point()); return; }
         // Each character keeps its natural place, the width of the text before it, plus the added spacing.
         for (int i = 0; i < text.Length; i++)
         {
             double x = (i == 0 ? 0 : Format(text[..i], size, brush, pixelsPerDip).WidthIncludingTrailingWhitespace) + i * extra;
-            drawing.DrawText(Format(text[i].ToString(), size, brush, pixelsPerDip), new Point(x, 0));
+            GlyphPaint.Draw(drawing, Format(text[i].ToString(), size, brush, pixelsPerDip), new Point(x, 0));
         }
     }
 }

@@ -95,6 +95,11 @@ public static class WeatherClock
     public static string DateKey(DateTime date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     public static string MonthKey(DateTime date) => date.ToString("yyyyMM", CultureInfo.InvariantCulture);
 
+    // 城市当地在 instant 时刻的 UTC 偏移：优先解析 IANA 时区，拿不到时按经度/中国时区估算。
+    public static TimeSpan Offset(string? zone, City city, DateTimeOffset instant)
+        => !string.IsNullOrWhiteSpace(zone) && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var info)
+            ? info.GetUtcOffset(instant) : TimeSpan.FromHours(Geo.UtcOffsetHours(city, instant));
+
     // 城市当地此刻；优先按快照保存的 IANA 时区解析（夏令时随之切换），拿不到时区才退回按经度估算的固定偏移。
     public static DateTimeOffset Now(WeatherSnapshot s)
     {

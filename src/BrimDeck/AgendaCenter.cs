@@ -29,8 +29,8 @@ internal sealed class AgendaCenter : IDisposable
     private static readonly DeckSettings NoSettings = new();
 
     private static readonly TimeSpan SaveDelay = TimeSpan.FromSeconds(1), RetryDelay = TimeSpan.FromSeconds(30);
-    // Reminders are checked at least this often, so a clock set forward or a PC that woke up is noticed soon.
-    private static readonly TimeSpan RemindRecheck = TimeSpan.FromMinutes(1);
+    // Reminders are rechecked at least this often when one is scheduled (clock changes and wakeups also recheck via SystemEvents).
+    private static readonly TimeSpan RemindRecheck = TimeSpan.FromMinutes(15);
     // Missed reminders are looked for this far back at most.
     private static readonly TimeSpan RemindLookBack = TimeSpan.FromDays(2);
     private readonly AgendaStore _store;
@@ -153,9 +153,16 @@ internal sealed class AgendaCenter : IDisposable
         }
         _checkedTo = now;
         if (gave) Keep(now);
-        var next = AgendaReminders.Next(Book.Events, now);
-        foreach (var (_, _, at) in _snoozed) if (next is null || at < next) next = at;
-        var wait = next is { } then ? then - Clock() : RemindRecheck;
+        var next = Notices is not null ? AgendaReminders.Next(Book.Events, now) : null;
+        if (Notices is not null)
+            foreach (var (_, _, at) in _snoozed) if (next is null || at < next) next = at;
+        if (Habits.AgendaLeftTodos == AgendaLeftTodos.Move && Book.Todos.Any(todo => !todo.Done && todo.Day is not null))
+        {
+            var midnight = AgendaTime.Midnight(DateOnly.FromDateTime(now).AddDays(1)).AddSeconds(1);
+            if (next is null || midnight < next) next = midnight;
+        }
+        if (next is not { } then) return;
+        var wait = then - Clock();
         _remind.Interval = wait < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : wait > RemindRecheck ? RemindRecheck : wait;
         _remind.Start();
     }
@@ -198,6 +205,7 @@ internal sealed class AgendaCenter : IDisposable
     {
         _movedOn = null;
         MoveLeftTodos();
+        ScheduleReminders();
     }
 
     // With AgendaLeftTodos.Move, once a day: the unfinished to-dos of earlier days become today's.
@@ -254,17 +262,17 @@ internal sealed class AgendaCenter : IDisposable
     {
         if (!_loaded || !_dirty || _disposed) return;
         _dirty = false;
-        var text = AgendaStore.Serialize(Book.Snapshot());
-        _writing = WriteAfter(_writing, text);
+        var snapshot = Book.Snapshot();
+        _writing = WriteAfter(_writing, snapshot);
     }
 
     // Runs without the UI thread, so Flush can wait for it there.
-    private async Task WriteAfter(Task previous, string text)
+    private async Task WriteAfter(Task previous, AgendaData snapshot)
     {
         try { await previous.ConfigureAwait(false); } catch (Exception) { }
         try
         {
-            await Task.Run(() => _store.Write(text)).ConfigureAwait(false);
+            await Task.Run(() => _store.Write(snapshot)).ConfigureAwait(false);
             _ = _dispatcher.BeginInvoke(() => { if (SaveFailed) { SaveFailed = false; Changed?.Invoke(); } });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

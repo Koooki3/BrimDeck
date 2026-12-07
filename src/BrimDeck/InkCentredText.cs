@@ -55,8 +55,10 @@ internal sealed class InkCentredText : FrameworkElement
 
     protected override Size MeasureOverride(Size available)
     {
-        _text.Measure(available);
-        return _text.DesiredSize;
+        // ArrangeOverride shifts the line box to center its ink; keep the full
+        // natural line height so WPF does not clip descenders at the slot height.
+        _text.Measure(new Size(available.Width, double.PositiveInfinity));
+        return new Size(_text.DesiredSize.Width, Math.Min(available.Height, _text.DesiredSize.Height));
     }
 
     protected override Size ArrangeOverride(Size size)
@@ -136,5 +138,6 @@ internal sealed class InkCentredText : FrameworkElement
     }
 
     // CJK radicals, symbols and punctuation, kana, the unified ideographs, compatibility ideographs and full-width forms.
+    internal static bool HasChinese(string text) => text.Any(IsChinese);
     private static bool IsChinese(char c) => c is >= '⺀' and <= '鿿' or >= '豈' and <= '﫿' or >= '＀' and <= '￯';
 }

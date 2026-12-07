@@ -267,8 +267,20 @@ internal sealed class BatteryProvider
 
     public (BatteryInputs Inputs, Reading<BatterySample> Sample) Sample()
     {
-        if (_sinceList++ >= Relist) List();
         var status = SystemStatus();
+        // The system's own view where the batteries give no report (a driver that lists none): it knows a battery is there and its share.
+        bool systemBattery = status.BatteryFlag is not (128 or 255);
+        // Skip WinRT battery enumeration on desktops without a system battery; if a dock battery appears, GetSystemPowerStatus
+        // flips systemBattery immediately and triggers List() on the next tick.
+        if (systemBattery)
+        {
+            if (_sinceList++ >= Relist) List();
+        }
+        else if (_batteries.Count > 0)
+        {
+            _batteries.Clear();
+            _sinceList = Relist;
+        }
         var cells = new List<BatteryCell>(_batteries.Count);
         foreach (var battery in _batteries)
         {
@@ -282,8 +294,6 @@ internal sealed class BatteryProvider
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { MonitorLog.Note("battery", ex); }
         }
-        // The system's own view where the batteries give no report (a driver that lists none): it knows a battery is there and its share.
-        bool systemBattery = status.BatteryFlag is not (128 or 255);
         var inputs = new BatteryInputs(cells, status.AcOnline, status.Saver, BatteryModel.ModeOf(Overlay()), status.Percent, status.Remaining);
         if (cells.Count == 0 && systemBattery && status.Percent is not null)
             inputs = inputs with { Cells = [new BatteryCell("system", null, null, null, null, (status.BatteryFlag & 8) != 0, status.AcOnline == false)] };

@@ -115,33 +115,52 @@ public static class AgendaQuery
     public static bool Overdue(AgendaTodo todo, DateOnly today) => !todo.Done && todo.Day is { } day && day < today;
 
     public static AgendaCounts Counts(AgendaData data, DateOnly day, DateOnly today)
-        => new(Segments(data.Events, day).Count, Todos(data.Todos, day, today).Open, data.Notes.ContainsKey(day));
+    {
+        int events = 0;
+        foreach (var item in data.Events)
+        {
+            if (item.Repeat != AgendaRepeat.None) events += item.Occurrences(day, day).Count();
+            else if (item.Covers(day)) events++;
+        }
+        return new(events, data.Todos.Count(todo => todo.Day == day && !todo.Done), data.Notes.ContainsKey(day));
+    }
 
     // The marks of the days from first on, count of them (42 for a month of six rows, 7 for a week).
     public static IReadOnlyList<AgendaDayMark> Marks(AgendaData data, DateOnly first, int count)
     {
         var last = first.AddDays(Math.Max(count, 1) - 1);
-        // Each time of a repeating event that shows in the range counts as an event of its own.
-        var shown = data.Events.SelectMany(item => item.Occurrences(first, last)).ToList();
-        // The lines: the day ranges of events over several days, overlapping ones merged. Taken from every event that does not
-        // repeat, not only those in range, so a line's ends are its own and not the range's; a repeating one's times in the range
-        // are whole, ends included.
-        var lines = new List<(DateOnly First, DateOnly Last)>();
-        var spanning = data.Events.Where(item => item.Repeat == AgendaRepeat.None).Concat(shown.Where(item => item.Repeat != AgendaRepeat.None)).Where(item => item.DayCount > 1);
-        foreach (var item in spanning.OrderBy(item => item.FirstDay))
+        var singleDays = new HashSet<DateOnly>();
+        var spans = new List<(DateOnly First, DateOnly Last)>();
+        foreach (var item in data.Events)
         {
-            if (lines.Count > 0 && item.FirstDay <= lines[^1].Last)
-            { if (item.LastDay > lines[^1].Last) lines[^1] = (lines[^1].First, item.LastDay); }
-            else lines.Add((item.FirstDay, item.LastDay));
+            if (item.DayCount == 1)
+            {
+                if (count > 0 && singleDays.Count == count) continue;
+                foreach (var time in item.Occurrences(first, last)) singleDays.Add(time.FirstDay);
+            }
+            else
+            {
+                foreach (var time in item.Occurrences(first, last)) spans.Add((time.FirstDay, time.LastDay));
+            }
+        }
+        // Merge overlapping lines with their actual endpoints, including spans that start or end outside the calendar.
+        var lines = new List<(DateOnly First, DateOnly Last)>();
+        spans.Sort((a, b) => a.First.CompareTo(b.First));
+        foreach (var span in spans)
+        {
+            if (lines.Count == 0 || span.First > lines[^1].Last) lines.Add(span);
+            else if (span.Last > lines[^1].Last) lines[^1] = (lines[^1].First, span.Last);
         }
         var open = data.Todos.Where(todo => !todo.Done && todo.Day is not null).Select(todo => todo.Day!.Value).ToHashSet();
         var marks = new List<AgendaDayMark>(count);
+        int lineIndex = 0;
         for (var day = first; day <= last; day = day.AddDays(1))
         {
-            var current = day;
-            var line = lines.FirstOrDefault(range => range.First <= current && range.Last >= current);
-            bool inSpan = line != default;
-            marks.Add(new(day, shown.Any(item => item.Covers(current)), shown.Any(item => item.DayCount == 1 && item.FirstDay == current),
+            while (lineIndex < lines.Count && lines[lineIndex].Last < day) lineIndex++;
+            var line = lineIndex < lines.Count ? lines[lineIndex] : default;
+            bool inSpan = lineIndex < lines.Count && line.First <= day;
+            bool single = singleDays.Contains(day);
+            marks.Add(new(day, single || inSpan, single,
                 open.Contains(day), data.Notes.ContainsKey(day), inSpan, inSpan && line.First == day, inSpan && line.Last == day));
         }
         return marks;

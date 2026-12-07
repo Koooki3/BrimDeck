@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace BrimDeck.Core.Notices;
 
@@ -17,7 +18,7 @@ public sealed record DingTalkRow(string Cid, string Chat, string Sender, string 
 // Only three small tables are read -- the last message of each conversation, the conversation names and the senders' names --
 // so what it costs does not grow with the chat history: measured 2026-11-26 on a 3.6 MB store, 77 pages (308 KB) and 35 ms,
 // of which 27 ms was the log. The chat history itself (tbmsg_000 to tbmsg_255) is never read.
-public static class DingTalkStore
+public static partial class DingTalkStore
 {
     public const string AppKey = "flash:dingtalk";
     public const int PageSize = 4096;
@@ -46,7 +47,10 @@ public static class DingTalkStore
 
     // The account's own numeric id, as DingTalk's logs record it. The folder is named after a hash of the account, not the id.
     public static string? AccountId(string log)
-        => System.Text.RegularExpressions.Regex.Match(log, @"(?:real_uid|myOpenId)=(\d{8,14})") is { Success: true } found ? found.Groups[1].Value : null;
+        => AccountIdPattern().Match(log) is { Success: true } found ? found.Groups[1].Value : null;
+
+    [GeneratedRegex(@"(?:real_uid|myOpenId)=(\d{8,14})")]
+    private static partial Regex AccountIdPattern();
 
     // ----- the write-ahead log -----
     // DingTalk encrypts each page of the log as well, and its frame checksums are over the pages as stored. Decrypting the

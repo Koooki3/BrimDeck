@@ -50,6 +50,28 @@ internal static class MonitorDraw
     private static int _fontSeen = -1;
     private static void KeepFresh() { if (_fontSeen == Fonts.Version) return; _fontSeen = Fonts.Version; Texts.Clear(); Drawn.Clear(); Letters.Clear(); }
 
+    // Clears all static rendering caches across the monitor and device drawing helpers when idle or released (App.Memory.cs).
+    internal static void ClearStaticCaches()
+    {
+        Texts.Clear();
+        Drawn.Clear();
+        Letters.Clear();
+        ArcGeometries.Clear();
+        BoxGeometries.Clear();
+        Pens.Clear();
+        Places.Clear();
+        Faints.Clear();
+        CellBrushes.Clear();
+        TickColors.Clear();
+        PowerGlyphs.ClearStaticCaches();
+        PowerMarks.ClearStaticCaches();
+        PowerIcons.ClearStaticCaches();
+        DeviceGlyphs.ClearStaticCaches();
+        DevicesView.ClearStaticCaches();
+        MonitorThemeColors.ClearStaticCaches();
+        StreamedGeometry.ClearCaches();
+    }
+
     public static FormattedText Text(string text, double size, string color, double pixelsPerDip, bool strong = false, bool display = false)
     {
         KeepFresh();
@@ -67,7 +89,7 @@ internal static class MonitorDraw
         { MaxTextWidth = Math.Max(1, width), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
 
     // The text's baseline placed at y, so figures of different sizes on one line sit on one baseline.
-    public static void Baseline(DrawingContext drawing, FormattedText text, double x, double baseline) => drawing.DrawText(text, new Point(x, baseline - text.Baseline));
+    public static void Baseline(DrawingContext drawing, FormattedText text, double x, double baseline) => GlyphPaint.Draw(drawing, text, new Point(x, baseline - text.Baseline));
 
     // The same for a text drawn again and again at one height, as most of the collapsed row's figures are from one reading to
     // the next. DrawText lays a text's glyphs out again on every call, whether the text is kept (Text) or not: drawn this way,
@@ -81,7 +103,7 @@ internal static class MonitorDraw
         if (!Drawn.TryGetValue((text, y), out var made))
         {
             var group = new DrawingGroup();
-            using (var context = group.Open()) context.DrawText(text, new Point(0, y));
+            using (var context = group.Open()) GlyphPaint.Draw(context, text, new Point(0, y));
             group.Freeze();
             if (Drawn.Count > 1024) Drawn.Clear();
             Drawn[(text, y)] = made = group;
@@ -130,7 +152,7 @@ internal static class MonitorDraw
         var key = (letter, letterSize, ppd, color);
         if (!Letters.TryGetValue(key, out var made))
         {
-            var outline = text.BuildGeometry(new Point()); outline.Freeze();
+            var outline = StreamedGeometry.From(text.BuildGeometry(new Point()));
             double pixels = letterSize * ppd;
             var stroke = new Pen(UI.Brush(color), Math.Min(.06 * pixels, .17 * Math.Sqrt(pixels)) / ppd) { LineJoin = PenLineJoin.Round };
             stroke.Freeze();
@@ -155,66 +177,94 @@ internal static class MonitorDraw
     {
         var Look = look ?? PanelTheme.Main;
         double radius = BoxRound * box.Height, gap = radius;
-        var key = (box, stroke);
-        if (!Boxes.TryGetValue(key, out var track))
+        var place = Offset(box.X, box.Y);
+        var track = BoxOutline(box.Width, box.Height, stroke, radius, gap, 200);
+        drawing.PushTransform(place);
+        drawing.DrawGeometry(null, Stroke(Look.Hex("ringTrack"), stroke, PenLineJoin.Round), track);
+        if (share is { } value && value > .002)
         {
-            track = BoxOutline(box, stroke, radius, gap, 1);
-            if (Boxes.Count > 32) Boxes.Clear();
-            Boxes[key] = track;
+            int step = Math.Clamp((int)Math.Round(Math.Clamp(value, 0, 1) * 200), 1, 200);
+            drawing.DrawGeometry(null, Stroke(color, stroke, PenLineJoin.Round), BoxOutline(box.Width, box.Height, stroke, radius, gap, step));
         }
-        drawing.DrawGeometry(null, Stroke(BoxPens, Look.Hex("ringTrack"), stroke, PenLineJoin.Round), track);
-        if (share is { } value && value > .002) drawing.DrawGeometry(null, Stroke(BoxPens, color, stroke, PenLineJoin.Round), BoxOutline(box, stroke, radius, gap, Math.Min(1, value)));
+        drawing.Pop();
         Letter(drawing, new Point(box.X + box.Width / 2, box.Y + box.Height / 2), text, letterSize, share is null ? Look.Tertiary : Look.Primary, ppd);
     }
 
-    // The box's outline on the middle of its stroke, from the left end of the opening along the bottom, up the left side, across the
-    // top and down the right side to the right end of the opening, as far as the fraction of its length.
-    private static Geometry BoxOutline(Rect box, double stroke, double radius, double gap, double fraction)
+    // The box's outline on the middle of its stroke at origin (0, 0), quantized into 200 steps and cached by size/stroke/step.
+    private static Geometry BoxOutline(double width, double height, double stroke, double radius, double gap, int step)
     {
-        double gx = box.X + stroke / 2, gy = box.Y + stroke / 2, w = box.Width - stroke, h = box.Height - stroke, r = Math.Max(0, radius - stroke / 2);
+        var key = (width, height, stroke, step);
+        if (BoxGeometries.TryGetValue(key, out var cached)) return cached;
+        double gx = stroke / 2, gy = stroke / 2, w = width - stroke, h = height - stroke, r = Math.Max(0, radius - stroke / 2);
         double cx = gx + w / 2, b = gy + h;
-        // Straight parts (from, to) and quarter circles (centre, starting angle), in order; angles grow clockwise on the screen.
-        var parts = new (bool Arc, Point A, Point B, double Angle)[]
+        double s0 = Math.Max(0, (cx - gap / 2) - (gx + r));
+        double arcLen = Math.PI / 2 * r;
+        double s2 = Math.Max(0, (b - r) - (gy + r));
+        double s4 = Math.Max(0, (gx + w - r) - (gx + r));
+        double s6 = s2;
+        double s8 = Math.Max(0, (cx + gap / 2) - (gx + w - r));
+        double total = s0 + arcLen + s2 + arcLen + s4 + arcLen + s6 + arcLen + s8;
+        double left = (step / 200.0) * total;
+        var stream = new StreamGeometry();
+        using (var ctx = stream.Open())
         {
-            (false, new(cx - gap / 2, b), new(gx + r, b), 0), (true, new(gx + r, b - r), default, Math.PI / 2),
-            (false, new(gx, b - r), new(gx, gy + r), 0), (true, new(gx + r, gy + r), default, Math.PI),
-            (false, new(gx + r, gy), new(gx + w - r, gy), 0), (true, new(gx + w - r, gy + r), default, Math.PI * 1.5),
-            (false, new(gx + w, gy + r), new(gx + w, b - r), 0), (true, new(gx + w - r, b - r), default, 0),
-            (false, new(gx + w - r, b), new(cx + gap / 2, b), 0)
-        };
-        double Length((bool Arc, Point A, Point B, double Angle) part) => part.Arc ? Math.PI / 2 * r : (part.B - part.A).Length;
-        double left = Math.Clamp(fraction, 0, 1) * parts.Sum(Length);
-        var figure = new PathFigure { StartPoint = parts[0].A, IsClosed = false };
-        foreach (var part in parts)
-        {
-            double length = Length(part), t = length > 0 ? Math.Min(1, left / length) : 1;
-            if (part.Arc)
+            ctx.BeginFigure(new Point(cx - gap / 2, b), isFilled: false, isClosed: false);
+            bool Line(double len, Point a, Point ptB)
             {
-                double angle = part.Angle + Math.PI / 2 * t;
-                if (r > 0 && t > 0) figure.Segments.Add(new ArcSegment(new Point(part.A.X + r * Math.Cos(angle), part.A.Y + r * Math.Sin(angle)), new Size(r, r), 0, false, SweepDirection.Clockwise, true));
+                double t = len > 0 ? Math.Min(1, left / len) : 1;
+                if (t > 0) ctx.LineTo(new Point(a.X + (ptB.X - a.X) * t, a.Y + (ptB.Y - a.Y) * t), true, false);
+                left -= len;
+                return left > 0;
             }
-            else if (t > 0) figure.Segments.Add(new LineSegment(part.A + (part.B - part.A) * t, true));
-            left -= length;
-            if (left <= 0) break;
+            bool Arc(Point center, double startAngle)
+            {
+                double t = arcLen > 0 ? Math.Min(1, left / arcLen) : 1;
+                if (r > 0 && t > 0)
+                {
+                    double angle = startAngle + Math.PI / 2 * t;
+                    ctx.ArcTo(new Point(center.X + r * Math.Cos(angle), center.Y + r * Math.Sin(angle)), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+                }
+                left -= arcLen;
+                return left > 0;
+            }
+            if (Line(s0, new(cx - gap / 2, b), new(gx + r, b))
+                && Arc(new(gx + r, b - r), Math.PI / 2)
+                && Line(s2, new(gx, b - r), new(gx, gy + r))
+                && Arc(new(gx + r, gy + r), Math.PI)
+                && Line(s4, new(gx + r, gy), new(gx + w - r, gy))
+                && Arc(new(gx + w - r, gy + r), Math.PI * 1.5)
+                && Line(s6, new(gx + w, gy + r), new(gx + w, b - r))
+                && Arc(new(gx + w - r, b - r), 0))
+            {
+                Line(s8, new(gx + w - r, b), new(cx + gap / 2, b));
+            }
         }
-        var geometry = new PathGeometry([figure]); geometry.Freeze();
-        return geometry;
+        stream.Freeze();
+        if (BoxGeometries.Count > 256) BoxGeometries.Clear();
+        return BoxGeometries[key] = stream;
     }
 
     private static void DialArc(DrawingContext drawing, Point c, double radius, double thickness, double fraction, string color)
     {
-        // The whole track is the same on every reading while the dial holds its place; only the share's arc is made anew.
-        bool track = fraction >= 1;
-        if (!track || !Tracks.TryGetValue((c, radius, thickness), out var geometry))
+        int step = fraction >= 1 ? 360 : Math.Clamp((int)Math.Round(Math.Clamp(fraction, 0, 1) * 360), 1, 360);
+        var key = (radius, step);
+        if (!ArcGeometries.TryGetValue(key, out var geometry))
         {
-            Point at(double angle) => new(c.X + radius * Math.Sin(angle), c.Y - radius * Math.Cos(angle));
-            double sweep = DialSweep * fraction;
-            var figure = new PathFigure { StartPoint = at(DialStart), IsClosed = false };
-            figure.Segments.Add(new ArcSegment(at(DialStart + sweep), new Size(radius, radius), 0, sweep > Math.PI, SweepDirection.Clockwise, true));
-            geometry = new PathGeometry([figure]); geometry.Freeze();
-            if (track) { if (Tracks.Count > 32) Tracks.Clear(); Tracks[(c, radius, thickness)] = geometry; }
+            double sweep = DialSweep * (step / 360.0);
+            Point at(double angle) => new(radius * Math.Sin(angle), -radius * Math.Cos(angle));
+            var stream = new StreamGeometry();
+            using (var ctx = stream.Open())
+            {
+                ctx.BeginFigure(at(DialStart), isFilled: false, isClosed: false);
+                ctx.ArcTo(at(DialStart + sweep), new Size(radius, radius), 0, sweep > Math.PI, SweepDirection.Clockwise, isStroked: true, isSmoothJoin: false);
+            }
+            stream.Freeze();
+            if (ArcGeometries.Count > 512) ArcGeometries.Clear();
+            ArcGeometries[key] = geometry = stream;
         }
-        drawing.DrawGeometry(null, Stroke(ArcPens, color, thickness, PenLineJoin.Miter), geometry);
+        drawing.PushTransform(Offset(c.X, c.Y));
+        drawing.DrawGeometry(null, Stroke(color, thickness, PenLineJoin.Miter), geometry);
+        drawing.Pop();
     }
 
     // A rate's arrow (or the thermometer) in the color, stroked, in a square of the size with its top left corner at the point.
@@ -222,7 +272,7 @@ internal static class MonitorDraw
     {
         double scale = size / 16;
         drawing.PushTransform(Placed(new Matrix(scale, 0, 0, scale, at.X, at.Y)));
-        drawing.DrawGeometry(null, Stroke(ArrowPens, color, thickness / scale, PenLineJoin.Round), Glyphs[glyph]);
+        drawing.DrawGeometry(null, Stroke(color, thickness / scale, PenLineJoin.Round), Glyphs[glyph]);
         drawing.Pop();
     }
 
@@ -231,34 +281,71 @@ internal static class MonitorDraw
     // pens and the transforms that place them). Keys hold everything the drawing depends on; each table is emptied when it
     // grows past a handful of entries, as when a dial moves across the row.
     private static readonly Dictionary<(string Letter, double Size, double Ppd, string Color), (Geometry Glyph, Rect Bounds, Pen Weight)> Letters = [];
-    private static readonly Dictionary<(Point Center, double Radius, double Thickness), Geometry> Tracks = [];
-    private static readonly Dictionary<(Rect Box, double Stroke), Geometry> Boxes = [];
-    private static readonly Dictionary<(string Color, double Thickness), Pen> ArcPens = [], ArrowPens = [], BoxPens = [];
-    private static readonly Dictionary<Matrix, Transform> Places = [];
+    private static readonly Dictionary<(double Radius, int Step), Geometry> ArcGeometries = [];
+    private static readonly Dictionary<(double Width, double Height, double Stroke, int Step), Geometry> BoxGeometries = [];
+    private static readonly Dictionary<(string Color, double Thickness, PenLineJoin Join), Pen> Pens = [];
+    private static readonly Dictionary<(double M11, double M12, double M21, double M22, double Ox, double Oy), Transform> Places = [];
+    private static readonly Dictionary<(string Color, byte Alpha), string> Faints = [];
+    private static readonly Dictionary<(string Color, int Step), Brush> CellBrushes = [];
+    private static readonly Dictionary<int, string> TickColors = [];
 
-    private static Pen Stroke(Dictionary<(string Color, double Thickness), Pen> pens, string color, double thickness, PenLineJoin join)
+    internal static Pen Stroke(string color, double thickness, PenLineJoin join = PenLineJoin.Round)
     {
-        if (pens.TryGetValue((color, thickness), out var pen)) return pen;
+        var key = (color, thickness, join);
+        if (Pens.TryGetValue(key, out var pen)) return pen;
         pen = new Pen(UI.Brush(color), thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = join };
         pen.Freeze();
-        if (pens.Count > 64) pens.Clear();
-        return pens[(color, thickness)] = pen;
+        if (Pens.Count > 128) Pens.Clear();
+        return Pens[key] = pen;
     }
 
-    private static Transform Placed(Matrix place)
+    internal static Pen TickPen(PanelLook look, double thickness)
     {
-        if (Places.TryGetValue(place, out var known)) return known;
+        int gen = look.Generation;
+        if (!TickColors.TryGetValue(gen, out var hex))
+        {
+            if (TickColors.Count > 16) TickColors.Clear();
+            TickColors[gen] = hex = look.Current["textPrimary"].WithAlpha(0xB3).ToString();
+        }
+        return Stroke(hex, thickness, PenLineJoin.Miter);
+    }
+
+    // Shared frozen brush cache for CPU dot matrix cells (used by both ColumnGraph and MonitorStrip).
+    internal static Brush CellBrush(string color, int step)
+    {
+        var key = (color, step);
+        if (!CellBrushes.TryGetValue(key, out var brush))
+        {
+            var c = (Color)ColorConverter.ConvertFromString(color);
+            c.A = (byte)Math.Round(c.A * CoreMatrix.Alpha(step) / 255d);
+            var made = new SolidColorBrush(c); made.Freeze();
+            if (CellBrushes.Count > 128) CellBrushes.Clear();
+            CellBrushes[key] = brush = made;
+        }
+        return brush;
+    }
+
+    internal static Transform Offset(double x, double y) => Placed(new Matrix(1, 0, 0, 1, x, y));
+
+    internal static Transform Placed(Matrix place)
+    {
+        var key = (place.M11, place.M12, place.M21, place.M22, place.OffsetX, place.OffsetY);
+        if (Places.TryGetValue(key, out var known)) return known;
         var transform = new MatrixTransform(place); transform.Freeze();
         // Room for the row's figures and a page's as well, each at its own place.
         if (Places.Count > 512) Places.Clear();
-        return Places[place] = transform;
+        return Places[key] = transform;
     }
 
     // A color made fainter, for the second segment of a bar and the fill under a sparkline.
     public static string Faint(string color, double alpha)
     {
+        byte a = (byte)Math.Round(Math.Clamp(alpha, 0, 1) * 255);
+        var key = (color, a);
+        if (Faints.TryGetValue(key, out var known)) return known;
         var parsed = ThemeColor.Parse(color);
-        return parsed.WithAlpha((byte)Math.Round(Math.Clamp(alpha, 0, 1) * 255)).ToString();
+        if (Faints.Count > 128) Faints.Clear();
+        return Faints[key] = parsed.WithAlpha(a).ToString();
     }
 
     public static double PixelsPerDip(Visual visual) => UI.PixelsPerDip(visual);
@@ -266,7 +353,7 @@ internal static class MonitorDraw
     // A cached drawing, drawn at its origin, placed at a point.
     public static void Place(DrawingContext drawing, Point at, Drawing cached)
     {
-        drawing.PushTransform(new TranslateTransform(at.X, at.Y));
+        drawing.PushTransform(Offset(at.X, at.Y));
         drawing.DrawDrawing(cached);
         drawing.Pop();
     }
@@ -279,7 +366,7 @@ internal static class MonitorDraw
         int count = history.Count;
         if (count < 3 || area.Width < 8 || area.Height < 4 || !(top > 0)) return;
         double step = area.Width / (Native.SystemSampler.HistoryLength - 1);
-        var points = new Point[count];
+        Span<Point> points = count <= 128 ? stackalloc Point[count] : new Point[count];
         for (int i = 0; i < count; i++)
             points[i] = new Point(area.Right - (count - 1 - i) * step, area.Bottom - 1 - Math.Clamp(history[i] / top, 0, 1) * (area.Height - 2));
         var line = new StreamGeometry();
@@ -288,13 +375,11 @@ internal static class MonitorDraw
         using (var context = under.Open()) Curve(context, points, true, area.Bottom);
         line.Freeze(); under.Freeze();
         if (fill > 0) drawing.DrawGeometry(UI.Brush(Faint(color, fill)), null, under);
-        var pen = new Pen(UI.Brush(color), stroke) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-        pen.Freeze();
-        drawing.DrawGeometry(null, pen, line);
+        drawing.DrawGeometry(null, Stroke(color, stroke, PenLineJoin.Round), line);
     }
 
     // Catmull-Rom through the points, as cubic Béziers; closed down to the bottom for the fill.
-    private static void Curve(StreamGeometryContext context, Point[] p, bool closed, double bottom)
+    private static void Curve(StreamGeometryContext context, ReadOnlySpan<Point> p, bool closed, double bottom)
     {
         context.BeginFigure(closed ? new Point(p[0].X, bottom) : p[0], closed, closed);
         if (closed) context.LineTo(p[0], false, false);
@@ -344,7 +429,10 @@ internal static class Motion
     private static TimeSpan _last;
     private static double _period = 1000 / 60.0;
     private static int _every = 1;
+    private static bool _pacingCached;
     private static readonly Dictionary<UIElement, Func<double, bool>> Steps = [];
+
+    static Motion() => Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => _pacingCached = false;
 
     // step(now) redraws the element and returns whether it still moves.
     public static void Start(UIElement element, Func<double, bool> step)
@@ -352,31 +440,30 @@ internal static class Motion
         Steps[element] = step;
         if (!Moving.Contains(element)) Moving.Add(element);
         if (_hooked) return;
-        _hooked = true; _last = TimeSpan.Zero; (_period, _every) = Pacing(); CompositionTarget.Rendering += Tick;
+        _hooked = true; _last = TimeSpan.Zero;
+        if (!_pacingCached) { (_period, _every) = Pacing(); _pacingCached = true; }
+        CompositionTarget.Rendering += Tick;
     }
 
     // The display's refresh period in milliseconds, from the desktop compositor, and how many of its frames make one of ours.
     // DWM_TIMING_INFO is packed to the byte and 292 bytes long; only its refresh rate is read (a ratio, after the size).
+    [StructLayout(LayoutKind.Explicit, Size = 292)]
+    private struct DwmTimingInfo
+    {
+        [FieldOffset(0)] public uint Size;
+        [FieldOffset(4)] public uint RateNumerator;
+        [FieldOffset(8)] public uint RateDenominator;
+    }
     private static (double Period, int Every) Pacing()
     {
-        const int Size = 292;
         double hertz = 0;
-        var info = Marshal.AllocHGlobal(Size);
-        try
-        {
-            for (int i = 0; i < Size; i += 4) Marshal.WriteInt32(info, i, 0);
-            Marshal.WriteInt32(info, 0, Size);
-            if (DwmGetCompositionTimingInfo(IntPtr.Zero, info) == 0)
-            {
-                uint numerator = (uint)Marshal.ReadInt32(info, 4), denominator = (uint)Marshal.ReadInt32(info, 8);
-                if (denominator > 0) hertz = numerator / (double)denominator;
-            }
-        }
-        finally { Marshal.FreeHGlobal(info); }
+        var info = new DwmTimingInfo { Size = 292 };
+        if (DwmGetCompositionTimingInfo(IntPtr.Zero, ref info) == 0 && info.RateDenominator > 0)
+            hertz = info.RateNumerator / (double)info.RateDenominator;
         if (!(hertz >= 24 && hertz <= 500)) hertz = 60;
         return (1000 / hertz, hertz > 180 ? 2 : 1);
     }
-    [DllImport("dwmapi")] private static extern int DwmGetCompositionTimingInfo(IntPtr window, IntPtr info);
+    [DllImport("dwmapi")] private static extern int DwmGetCompositionTimingInfo(IntPtr window, ref DwmTimingInfo info);
 
     private static void Tick(object? sender, EventArgs e)
     {
@@ -394,7 +481,9 @@ internal static class Motion
         for (int i = Moving.Count - 1; i >= 0; i--)
         {
             var element = Moving[i];
-            if (!Steps.TryGetValue(element, out var step) || !step(now)) { Moving.RemoveAt(i); Steps.Remove(element); }
+            if (!Steps.TryGetValue(element, out var step)) { Moving.RemoveAt(i); continue; }
+            if (!element.IsVisible) { step(now + 1000); Moving.RemoveAt(i); Steps.Remove(element); continue; }
+            if (!step(now)) { Moving.RemoveAt(i); Steps.Remove(element); }
         }
         if (Moving.Count > 0) return;
         _hooked = false; CompositionTarget.Rendering -= Tick;

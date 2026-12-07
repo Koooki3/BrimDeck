@@ -4,6 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using BrimDeck.Core;
@@ -18,6 +19,7 @@ namespace BrimDeck;
 public partial class MainWindow
 {
     private bool _editCommitting;
+    private System.Windows.Threading.DispatcherTimer? _searchDebounce;
 
     // ---- Header ----
     private void RenderShelfToolbar(double width)
@@ -59,7 +61,7 @@ public partial class MainWindow
             // "×" at the right: it empties the box, or closes the search when the box is already empty.
             // A plain cross, drawn in a 20 DIP square about its middle (10, 10) so it sits centered; a cross laid out by its own bounds
             // is pushed off by its pen. The square is what takes the press.
-            var cross = new Path { Data = Geometry.Parse("M 6.5,6.5 L 13.5,13.5 M 13.5,6.5 L 6.5,13.5"), Stroke = UI.Brush(Look.Tertiary), StrokeThickness = 1.4,
+            var cross = new Path { Data = CachedGeometry("M 6.5,6.5 L 13.5,13.5 M 13.5,6.5 L 6.5,13.5"), Stroke = UI.Brush(Look.Tertiary), StrokeThickness = 1.4,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
             var clear = new Border { Width = 20, Height = 20, Background = Brushes.Transparent, Child = cross, Cursor = Cursors.Hand,
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
@@ -74,7 +76,7 @@ public partial class MainWindow
                 box.Text = ""; box.Focus();
             };
             host.Children.Add(clear);
-            host.Children.Add(new Path { Data = Geometry.Parse("M 10.5,3.5 A 7,7 0 1 1 10.5,17.5 A 7,7 0 1 1 10.5,3.5 Z M 15.6,15.6 L 21,21"), Stroke = UI.Brush(Look.Tertiary), StrokeThickness = 2,
+            host.Children.Add(new Path { Data = CachedGeometry("M 10.5,3.5 A 7,7 0 1 1 10.5,17.5 A 7,7 0 1 1 10.5,3.5 Z M 15.6,15.6 L 21,21"), Stroke = UI.Brush(Look.Tertiary), StrokeThickness = 2,
                 Stretch = Stretch.Uniform, Width = 12, Height = 12, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 0, 0), IsHitTestVisible = false });
             // The text starts 28 in (the box's padding 26 and the text box's own 2), where the caret blinks; the hint starts just after
             // it, so the caret does not cross its first letter.
@@ -100,7 +102,7 @@ public partial class MainWindow
         {
             // Drawn as the search button beside it is: a 24-unit drawing with a 2-unit pen shown at 15, in the same glyph style
             // (dimmed at rest, brighter under the pointer), so the two weigh the same.
-            var arrow = new Path { Data = Geometry.Parse("M 4.5,15 V 19.5 H 19.5 V 15 M 12,4 V 14.5 M 7.5,10 L 12,14.5 L 16.5,10"), StrokeThickness = 2,
+            var arrow = new Path { Data = CachedGeometry("M 4.5,15 V 19.5 H 19.5 V 15 M 12,4 V 14.5 M 7.5,10 L 12,14.5 L 16.5,10"), StrokeThickness = 2,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
             arrow.SetBinding(Shape.StrokeProperty, new System.Windows.Data.Binding(nameof(Button.Foreground)) { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) });
             var canvas = new Canvas { Width = 24, Height = 24 };
@@ -118,7 +120,7 @@ public partial class MainWindow
     }
     private Button ToolbarGlyph(string data, string name, Action click)
     {
-        var path = new Path { Data = Geometry.Parse(data), StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+        var path = new Path { Data = CachedGeometry(data), StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         path.SetBinding(Shape.StrokeProperty, new System.Windows.Data.Binding(nameof(Button.Foreground)) { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) });
         var button = new Button { Style = (Style)FindResource("PanelIconButton"), Width = 28, Height = _header.ButtonHeight, Content = path, ToolTip = name, Margin = new Thickness(1, 0, 0, 0) };
@@ -136,18 +138,27 @@ public partial class MainWindow
         {
             _shelfQuery = box.Text;
             if (box.Parent is Grid host) foreach (var hint in host.Children.OfType<TextBlock>().Where(t => Equals(t.Tag, "hint"))) hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_shelfSearching && IsShelfPage) RenderShelf();
+            if (!_shelfSearching || !IsShelfPage) return;
+            if (box.Text.Length == 0) { _searchDebounce?.Stop(); RenderShelf(); return; }
+            if (_searchDebounce is null)
+            {
+                _searchDebounce = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(150) };
+                _searchDebounce.Tick += (_, _) => { _searchDebounce.Stop(); if (_shelfSearching && IsShelfPage) RenderShelf(); };
+            }
+            _searchDebounce.Stop(); _searchDebounce.Start();
         };
         return box;
     }
     private void ShelfSearch_Click(object sender, RoutedEventArgs e)
     {
+        _searchDebounce?.Stop();
         _shelfSearching = true; _shelfDetail = null; _shelfQuery = _searchBox?.Text ?? "";
         RenderShelf();
         BeginTyping(_searchBox);
     }
     private void CloseSearch()
     {
+        _searchDebounce?.Stop();
         _shelfSearching = false; _shelfQuery = "";
         if (_searchBox is not null) _searchBox.Text = "";
         EndTyping();
@@ -168,6 +179,7 @@ public partial class MainWindow
     // opening only when one of them was ended: a page closed as it was built opens as it is.
     private void ResetShelf()
     {
+        _searchDebounce?.Stop();
         bool ended = _shelfEdit is not null || _shelfDetail is not null || _shelfSearching || _shelfQuery.Length > 0 || _picked.Count > 0;
         if (_shelfEdit is not null || _shelfSearching) EndTyping();
         _shelfEdit = null; _shelfDetail = null; _shelfSearching = false; _shelfQuery = ""; _picked.Clear();
@@ -183,7 +195,15 @@ public partial class MainWindow
         var foreground = PasteInput.Foreground;
         if (PasteInput.IsOther(foreground)) _app.Shelf.TypingTarget = foreground;
         Activate();
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () => { box.Focus(); Keyboard.Focus(box); if (box is TextBox text) text.CaretIndex = text.Text.Length; });
+        // Before the clicked box's own focusing (TakeKeyboardOnClick runs ahead of it), and again in case the activation came later.
+        HoldKeyboard();
+        TraceTyping(box, foreground);
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () => { HoldKeyboard(); box.Focus(); Keyboard.Focus(box); if (box is TextBox text) text.CaretIndex = text.Text.Length; });
+    }
+    // The panel in front with no window of this thread holding the keyboard takes it, or no box of it could (ThreadFocus).
+    private void HoldKeyboard()
+    {
+        if (ThreadFocus.Restore(new WindowInteropHelper(this).Handle)) PlannerTrace.Note("keyboard focus was with no window; given to the panel");
     }
     // The panel opens without taking the keyboard, so a box that lost it (the panel closed and opened again, or another window was
     // used) takes it back when it is clicked.
@@ -282,9 +302,10 @@ public partial class MainWindow
     {
         bool wide = ShelfLayout.DetailSide(ContentCanvas.Width);
         var grid = new Grid();
-        FrameworkElement content = side == ShelfSide.Clipboard ? ClipDetail((ClipEntry)Find(side, id)!, layout) : FileDetail((TransferFile)Find(side, id)!, layout);
-        var facts = side == ShelfSide.Clipboard ? ClipFacts((ClipEntry)Find(side, id)!) : FileFacts((TransferFile)Find(side, id)!);
-        var actions = side == ShelfSide.Clipboard ? ClipActions((ClipEntry)Find(side, id)!) : FileActions((TransferFile)Find(side, id)!);
+        var entry = Find(side, id)!;
+        FrameworkElement content = side == ShelfSide.Clipboard ? ClipDetail((ClipEntry)entry, layout) : FileDetail((TransferFile)entry, layout);
+        var facts = side == ShelfSide.Clipboard ? ClipFacts((ClipEntry)entry) : FileFacts((TransferFile)entry);
+        var actions = side == ShelfSide.Clipboard ? ClipActions((ClipEntry)entry) : FileActions((TransferFile)entry);
         if (wide)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -362,8 +383,28 @@ public partial class MainWindow
         {
             case ClipKind.Image:
             {
-                var image = new Image { Source = _app.Shelf.Picture(clip.Id), Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center };
+                var image = new Image { Source = _app.Shelf.CachedThumb(clip.Id), Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
                 RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                CancellationTokenSource? reading = null;
+                async void LoadPicture(object sender, DependencyPropertyChangedEventArgs args)
+                {
+                    if (!image.IsVisible) { reading?.Cancel(); return; }
+                    using var request = new CancellationTokenSource();
+                    reading = request;
+                    try
+                    {
+                        var picture = await _app.Shelf.ReadDetailPicture(clip.Id, request.Token);
+                        if (!request.IsCancellationRequested)
+                        {
+                            image.IsVisibleChanged -= LoadPicture;
+                            image.StretchDirection = StretchDirection.DownOnly;
+                            image.Source = picture;
+                        }
+                    }
+                    catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+                    finally { if (ReferenceEquals(reading, request)) reading = null; }
+                }
+                image.IsVisibleChanged += LoadPicture;
                 return new Border { Child = image, Margin = new Thickness(0, 2, 0, 2) };
             }
             case ClipKind.Color when Shelf.TryColor(clip.Text, out var c):
@@ -379,8 +420,8 @@ public partial class MainWindow
                     bool copyOnly = Settings.ClipboardClickCopyOnly;
                     var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2), Cursor = Cursors.Hand, Background = Brushes.Transparent,
                         ToolTip = copyOnly ? Loc.T("单击复制这种写法", "Click to copy this form") : Loc.T("单击粘贴这种写法", "Click to paste this form") };
-                    row.Children.Add(new TextBlock { Text = name, Width = 40, FontFamily = UI.PanelFont, FontSize = layout.Aux, Foreground = UI.Brush(Look.Tertiary), VerticalAlignment = VerticalAlignment.Center });
-                    var text = new TextBlock { Text = value, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = size - 1, Foreground = UI.Brush(Look.Primary), VerticalAlignment = VerticalAlignment.Center };
+                    row.Children.Add(new BrowserLabel { Text = name, Width = 40, FontFamily = UI.PanelFont, FontSize = layout.Aux, Foreground = UI.Brush(Look.Tertiary), VerticalAlignment = VerticalAlignment.Center });
+                    var text = new BrowserLabel { Text = value, FontFamily = MonoAsciiFont, FontSize = size - 1, Foreground = UI.Brush(Look.Primary), VerticalAlignment = VerticalAlignment.Center };
                     row.Children.Add(text);
                     row.MouseEnter += (_, _) => text.Foreground = UI.Brush(Look.Accent);
                     row.MouseLeave += (_, _) => text.Foreground = UI.Brush(Look.Primary);
@@ -409,10 +450,10 @@ public partial class MainWindow
             case ClipKind.Code:
             {
                 var lines = clip.Text.Replace("\r\n", "\n").Split('\n');
-                var font = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
+                var font = MonoFont;
                 var grid = new Grid();
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition());
-                var numbers = new TextBlock { Text = string.Join("\n", Enumerable.Range(1, lines.Length)), FontFamily = font, FontSize = size - 1.5, Foreground = UI.Brush(Look.Tertiary),
+                var numbers = new BrowserLabel { Text = string.Join("\n", Enumerable.Range(1, lines.Length)), FontFamily = font, FontSize = size - 1.5, Foreground = UI.Brush(Look.Tertiary),
                     TextAlignment = TextAlignment.Right, Margin = new Thickness(0, 0, 12, 0) };
                 var code = ReadOnlyText(string.Join("\n", lines), size - 1.5, font); code.TextWrapping = TextWrapping.NoWrap;
                 Grid.SetColumn(code, 1); grid.Children.Add(numbers); grid.Children.Add(code);
@@ -602,13 +643,13 @@ public partial class MainWindow
         var header = new DockPanel { LastChildFill = true };
         void Lead(FrameworkElement part) { DockPanel.SetDock(part, System.Windows.Controls.Dock.Left); header.Children.Add(part); }
         if (check is { } chosen)
-            Lead(new Path { Data = Geometry.Parse("M 1.5,5.2 L 4,7.7 L 8.5,2.5"), Stroke = UI.Brush(Look.Primary), StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            Lead(new Path { Data = CachedGeometry("M 1.5,5.2 L 4,7.7 L 8.5,2.5"), Stroke = UI.Brush(Look.Primary), StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
                 StrokeLineJoin = PenLineJoin.Round, Width = 10, Height = 10, Margin = new Thickness(1, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = chosen ? Visibility.Visible : Visibility.Hidden });
         if (icon is not null) Lead(MenuGlyph(icon, danger ? color : Look.Secondary));
         if (glyph is not null) Lead(glyph);
         if (star) { var mark = StarGlyph(10, Look.Secondary, filled: false); mark.Margin = new Thickness(0, 0, 7, 0); mark.VerticalAlignment = VerticalAlignment.Center; Lead(mark); }
         if (dot is not null) Lead(new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(dot), Margin = new Thickness(1, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
-        var text = new TextBlock { Text = label, Foreground = UI.Brush(color), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var text = new BrowserLabel { Text = label, Foreground = UI.Brush(color), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         header.Children.Add(text);
         var item = new MenuItem { Style = (Style)FindResource("ShelfMenuItem"), Header = header, InputGestureText = hint ?? "", IsEnabled = enabled, ToolTip = label };
         item.ToolTipOpening += (_, e) => { if (!UI.IsCut(text)) e.Handled = true; };
@@ -627,7 +668,7 @@ public partial class MainWindow
     {
         var header = new DockPanel { LastChildFill = true };
         var glyph = MenuGlyph(icon, Look.Secondary); DockPanel.SetDock(glyph, System.Windows.Controls.Dock.Left); header.Children.Add(glyph);
-        header.Children.Add(new TextBlock { Text = label, Foreground = UI.Brush(Look.Primary), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        header.Children.Add(new BrowserLabel { Text = label, Foreground = UI.Brush(Look.Primary), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         var item = new MenuItem { Style = (Style)FindResource("ShelfMenuItem"), Header = header };
         AutomationProperties.SetName(item, label);
         foreach (var child in items) item.Items.Add(child);
@@ -638,7 +679,7 @@ public partial class MainWindow
     // A 14 DIP line icon drawn on a 16 grid.
     private static Path MenuGlyph(string data, string color) => new()
     {
-        Data = Geometry.Parse(data), Stroke = UI.Brush(color), StrokeThickness = 1.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+        Data = CachedGeometry(data), Stroke = UI.Brush(color), StrokeThickness = 1.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
         Width = 16, Height = 16, LayoutTransform = new ScaleTransform(.875, .875), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center
     };
     private Separator Separator() => new() { Style = (Style)FindResource("ShelfMenuSeparator") };

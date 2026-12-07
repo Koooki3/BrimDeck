@@ -25,7 +25,7 @@ internal static class Fonts
     private static readonly object Sync = new();
     private static string _custom = "";
     private static readonly FontFamily?[] Families = new FontFamily?[Enum.GetValues<UiFontRole>().Length];
-    private static readonly Dictionary<(UiFontRole, FontWeight), Typeface> Faces = [];
+    private static readonly Dictionary<(UiFontRole, int), Typeface> Faces = [];
     // While a window that keeps the app's own fonts is being built (the settings window: Plain), the families asked for are the usual ones, not the user's.
     [ThreadStatic] private static bool _plain;
     private static readonly FontFamily?[] PlainFamilies = new FontFamily?[Enum.GetValues<UiFontRole>().Length];
@@ -72,10 +72,11 @@ internal static class Fonts
     {
         var w = weight ?? FontWeights.Normal;
         if (_plain) return new Typeface(Of(role), FontStyles.Normal, w, FontStretches.Normal);
+        var key = (role, w.ToOpenTypeWeight());
         lock (Sync)
         {
-            if (!Faces.TryGetValue((role, w), out var face))
-                Faces[(role, w)] = face = new Typeface(Of(role), FontStyles.Normal, w, FontStretches.Normal);
+            if (!Faces.TryGetValue(key, out var face))
+                Faces[key] = face = new Typeface(Of(role), FontStyles.Normal, w, FontStretches.Normal);
             return face;
         }
     }

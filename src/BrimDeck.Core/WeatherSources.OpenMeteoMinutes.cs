@@ -33,17 +33,17 @@ public static class OpenMeteoMinutes
     public static async Task<List<MinutePoint>?> FetchAsync(City city, Func<DateTimeOffset> now, CancellationToken token)
     {
         string site = Site(city);
-        string? model = await ModelAsync(city, site, renew: false, token);
+        string? model = await ModelAsync(city, site, renew: false, token).ConfigureAwait(false);
         if (model is null or NoModel) return null;
-        var (body, status) = await BodyAsync(city, site, model, token);
+        var (points, status) = await PointsAsync(city, site, model, token).ConfigureAwait(false);
         // 记住的模型不再覆盖这个地点（模型范围调整）：重新试探一次。
         if (status == 400)
         {
-            model = await ModelAsync(city, site, renew: true, token);
+            model = await ModelAsync(city, site, renew: true, token).ConfigureAwait(false);
             if (model is null or NoModel) return null;
-            (body, _) = await BodyAsync(city, site, model, token);
+            (points, _) = await PointsAsync(city, site, model, token).ConfigureAwait(false);
         }
-        return body is null ? null : Parse(body, "precipitation", now());
+        return points is null ? null : Slice(points, now());
     }
 
     // 地点用两位小数（约 1 公里）作键，与其他 Open-Meteo 缓存一致。
@@ -57,10 +57,10 @@ public static class OpenMeteoMinutes
         using var scope = renew ? WeatherCache.Fresh() : WeatherCache.Cached();
         return await WeatherCache.GetAsync<string>(Namespace, "model15|" + site, ModelLife, async ct =>
         {
-            var result = await Get($"https://api.open-meteo.com/v1/forecast?{Location(city)}&minutely_15=precipitation&forecast_minutely_15={Points}&models={string.Join(',', Models)},best_match", ct);
+            var result = await Get($"https://api.open-meteo.com/v1/forecast?{Location(city)}&minutely_15=precipitation&forecast_minutely_15={Points}&models={string.Join(',', Models)},best_match", ct).ConfigureAwait(false);
             if (result.Status == 400) return NoModel;
             return result.Body is null ? null : PickModel(result.Body);
-        }, token, allowStale: !renew);
+        }, token, allowStale: !renew).ConfigureAwait(false);
     }
 
     // 试探请求的回答：按顺序第一个有数值的带后缀字段；一个都没有时是 NoModel。正文不是 JSON 时为 null（不记住）。
@@ -79,22 +79,35 @@ public static class OpenMeteoMinutes
         catch (JsonException) { return null; }
     }
 
-    // 只请求一个模型：多取两个点，缓存的 15 分钟里仍能从“现在”起凑满 8 个。
-    private static async Task<(string? Body, int Status)> BodyAsync(City city, string site, string model, CancellationToken token)
+    // 只请求一个模型：多取两个点，缓存的 15 分钟里仍能从“现在”起凑满 8 个；直接缓存解析后的点列表，避免重复解析 JSON。
+    private static async Task<(List<MinutePoint>? Points, int Status)> PointsAsync(City city, string site, string model, CancellationToken token)
     {
         int status = 0;
-        var body = await WeatherCache.GetAsync<string>(Namespace, $"minute15|{model}|{site}", BodyLife, async ct =>
+        var points = await WeatherCache.GetAsync<List<MinutePoint>>(Namespace, $"v2|minute15|{model}|{site}", BodyLife, async ct =>
         {
-            var result = await Get($"https://api.open-meteo.com/v1/forecast?{Location(city)}&minutely_15=precipitation&forecast_minutely_15={Points + 2}&models={model}", ct);
+            var result = await Get($"https://api.open-meteo.com/v1/forecast?{Location(city)}&minutely_15=precipitation&forecast_minutely_15={Points + 2}&models={model}", ct).ConfigureAwait(false);
             status = result.Status;
-            return result.Body is not null && Parse(result.Body, "precipitation", null) is { Count: > 0 } ? result.Body : null;
-        }, token);
-        return (body, status);
+            return result.Body is not null ? Parse(result.Body, "precipitation", null, limit: Points + 2) : null;
+        }, token).ConfigureAwait(false);
+        return (points, status);
+    }
+
+    private static List<MinutePoint>? Slice(List<MinutePoint> all, DateTimeOffset now)
+    {
+        var points = new List<MinutePoint>(Points);
+        foreach (var point in all)
+        {
+            if (points.Count >= Points) break;
+            if (!DateTimeOffset.TryParse(point.Time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)) continue;
+            if (start.AddMinutes(point.SpanMinutes > 0 ? point.SpanMinutes : Span) <= now) continue;
+            points.Add(point);
+        }
+        return points.Any(point => point.Precip is not null) ? points : null;
     }
 
     // 解析 minutely_15：time 是当地时间（timezone=auto），偏移取 utc_offset_seconds。
     // 每个值属于时间戳之前的 15 分钟；now 给出时去掉已经结束的区间，从当前区间起取 8 个。
-    internal static List<MinutePoint>? Parse(string body, string field, DateTimeOffset? now)
+    internal static List<MinutePoint>? Parse(string body, string field, DateTimeOffset? now, int limit = Points)
     {
         try
         {
@@ -105,7 +118,7 @@ public static class OpenMeteoMinutes
                 || Json.Get(minutes, field) is not { ValueKind: JsonValueKind.Array } values) return null;
             var offset = TimeSpan.FromSeconds(Json.Integer(root, "utc_offset_seconds") ?? 0);
             var points = new List<MinutePoint>();
-            for (int i = 0; i < times.GetArrayLength() && points.Count < Points; i++)
+            for (int i = 0; i < times.GetArrayLength() && points.Count < limit; i++)
             {
                 if (times[i].ValueKind != JsonValueKind.String
                     || !DateTime.TryParse(times[i].GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var local)) continue;

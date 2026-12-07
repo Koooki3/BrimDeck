@@ -62,7 +62,7 @@ internal sealed class PageHandover
             var child = content.Children[i];
             if (child == keep) continue;
             content.Children.RemoveAt(i);
-            _held.Insert(0, child);
+            _held.Add(child);
         }
     }
 
@@ -71,6 +71,8 @@ internal sealed class PageHandover
         if (_held.Count == 0 || motion == Handover.None || !Soft.At(_layer)) { _held.Clear(); return; }
         var leaving = _held.ToList();
         _held.Clear();
+        // Hold detaches from the end. Restore stacking order only when the old elements will be shown.
+        leaving.Reverse();
         // A rebuild while the page was still arriving (the usage page's own panel is what arrives): its elements leave from the
         // opacity and shift the page had, not from fully in place.
         Begin(leaving, _margin, content, motion, content.Opacity, (content.RenderTransform as TranslateTransform)?.X ?? 0);

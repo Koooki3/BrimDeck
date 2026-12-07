@@ -70,7 +70,7 @@ public partial class MainWindow
     {
         var center = _app.Notices;
         bool focused = _noticeFocus is { } id && members.Any(member => member.Id == id);
-        foreach (var member in members) center.Delete(member);
+        center.Delete(members);
         if (focused) _noticeFocus = null;
         RenderNotices();
     }

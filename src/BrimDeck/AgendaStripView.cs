@@ -223,10 +223,12 @@ internal static class AgendaStripView
     private static Path Glyph(Geometry data, double size, string color)
     {
         double unit = size / 16;
+        var transform = new ScaleTransform(unit, unit);
+        transform.Freeze();
         return new Path
         {
             Data = data, Stroke = UI.Brush(color), StrokeThickness = 1.35 / unit, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-            Width = 16, Height = 16, LayoutTransform = new ScaleTransform(unit, unit), IsHitTestVisible = false
+            Width = 16, Height = 16, LayoutTransform = transform, IsHitTestVisible = false
         };
     }
 
@@ -236,17 +238,16 @@ internal static class AgendaStripView
         double stroke = Math.Max(1.5, CompactMusicLayout.Half(2 * s)), diameter = size - CompactMusicLayout.Whole(2 * s), radius = (diameter - stroke) / 2, centre = size / 2;
         var accent = look.ColorOf("reminder");
         var ring = new Canvas { Width = size, Height = size, IsHitTestVisible = false };
-        var track = new Ellipse { Width = diameter, Height = diameter, Stroke = new SolidColorBrush(Color.FromArgb(64, accent.R, accent.G, accent.B)), StrokeThickness = stroke };
+        var track = new Ellipse { Width = diameter, Height = diameter, Stroke = UI.Brush(Color.FromArgb(64, accent.R, accent.G, accent.B)), StrokeThickness = stroke };
         Canvas.SetLeft(track, centre - diameter / 2); Canvas.SetTop(track, centre - diameter / 2);
         ring.Children.Add(track);
         double share = Math.Clamp(double.IsFinite(progress) ? progress : 0, 0, 1);
-        if (share >= .999) { track.Stroke = new SolidColorBrush(accent); return ring; }
+        if (share >= .999) { track.Stroke = UI.Brush(accent); return ring; }
         if (share <= .001) return ring;
         double angle = share * 2 * Math.PI;
         var end = new Point(centre + radius * Math.Sin(angle), centre - radius * Math.Cos(angle));
         var arc = new PathGeometry([new PathFigure(new Point(centre, centre - radius), [new ArcSegment(end, new Size(radius, radius), 0, share > .5, SweepDirection.Clockwise, true)], false)]);
-        arc.Freeze();
-        ring.Children.Add(new Path { Data = arc, Stroke = new SolidColorBrush(accent), StrokeThickness = stroke, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+        ring.Children.Add(new Path { Data = StreamedGeometry.From(arc), Stroke = UI.Brush(accent), StrokeThickness = stroke, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
         return ring;
     }
 }

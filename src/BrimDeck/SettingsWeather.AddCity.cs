@@ -66,17 +66,8 @@ public sealed partial class SettingsWindow
         var list = new StackPanel();
         var results = new ScrollViewer { Style = (Style)FindResource("SettingsScrollViewer"), Content = list, Height = AddCityListHeight, Focusable = false, Margin = new Thickness(-8, 10, -8, 0),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        results.ScrollChanged += (_, _) => Fade();
+        NoticeFade.Foot(results, 28);
         body.Children.Add(results);
-        void Fade()
-        {
-            bool more = results.ScrollableHeight - results.VerticalOffset > 0.5;
-            results.OpacityMask = !more ? null : new LinearGradientBrush
-            {
-                MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, AddCityListHeight - 28), EndPoint = new Point(0, AddCityListHeight),
-                GradientStops = { new GradientStop(Colors.Black, 0), new GradientStop(Colors.Transparent, 1) }
-            };
-        }
 
         var state = WeatherData.Load(() => S);
         var choices = new List<(Place Place, Action<bool> Choose, FrameworkElement Face)>();
@@ -93,7 +84,6 @@ public sealed partial class SettingsWindow
             list.Children.Clear(); choices.Clear(); rowCount = 0; chosen = -1;
             var words = TextLine(text, 12, TextSecondary); words.Margin = new Thickness(8, 8, 8, 0); words.TextWrapping = TextWrapping.Wrap;
             list.Children.Add(words);
-            Fade();
         }
         // A city of a province's list has China Weather's name until it is added ("哈尔滨"): it is the saved city of its number
         // and name ("哈尔滨市 · 黑龙江省 · 中国").
@@ -133,7 +123,6 @@ public sealed partial class SettingsWindow
             int first = choices.FindIndex(choice => Addable(choice.Place));
             Choose(full ? -1 : first);
             results.ScrollToTop();
-            Dispatcher.BeginInvoke(Fade, System.Windows.Threading.DispatcherPriority.Loaded);
         }
 
         // A place that answers the words: its name and the levels above it, and at the right what it is (abroad its country), or
@@ -269,7 +258,7 @@ public sealed partial class SettingsWindow
             pending = CancellationTokenSource.CreateLinkedTokenSource(stop);
             var token = pending.Token;
             string words = box.Text.Trim();
-            if (words.Length == 0) { list.Children.Clear(); choices.Clear(); chosen = -1; rowCount = 0; Searching(false); Fade(); return; }
+            if (words.Length == 0) { list.Children.Clear(); choices.Clear(); chosen = -1; rowCount = 0; Searching(false); return; }
             Searching(true);
             try
             {
@@ -318,8 +307,8 @@ public sealed partial class SettingsWindow
         under.TextTrimming = TextTrimming.CharacterEllipsis;
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { name, under } };
         var (nameTop, _, nameHeight) = InkLine(name);
-        var (_, underBottom, _) = InkLine(under);
-        double height = nameHeight + InkLine(under).Height, ink = (nameTop + nameHeight + underBottom) / 2;
+        var (_, underBottom, underHeight) = InkLine(under);
+        double height = nameHeight + underHeight, ink = (nameTop + nameHeight + underBottom) / 2;
         // The stack is centred by its line boxes; moved by the difference so that its ink is centred instead.
         stack.RenderTransform = new TranslateTransform(0, height / 2 - ink);
         return stack;
@@ -328,9 +317,7 @@ public sealed partial class SettingsWindow
     // Where one line's glyphs start and end below its top, and the line's height, as the text block lays it out.
     private static (double Top, double Bottom, double Height) InkLine(TextBlock text)
     {
-        var formatted = new FormattedText(text.Text.Length == 0 ? "0" : text.Text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, FontStretches.Normal), text.FontSize, Brushes.Black, 1);
-        var bounds = formatted.BuildGeometry(new Point()).Bounds;
-        return bounds.IsEmpty ? (0, formatted.Height, formatted.Height) : (bounds.Top, bounds.Bottom, formatted.Height);
+        var metrics = WeatherInkText.MeasureGeometry(text.Text.Length == 0 ? "0" : text.Text, text.FontFamily, text.FontSize, text.FontWeight, text.FontStyle, CultureInfo.CurrentUICulture, 1);
+        return double.IsFinite(metrics.Top) ? (metrics.Top, metrics.Bottom, metrics.Height) : (0, metrics.Height, metrics.Height);
     }
 }

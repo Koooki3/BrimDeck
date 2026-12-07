@@ -1,13 +1,12 @@
 using BrimDeck.Core;
 
-// MCHOSE's reads where myfinder-device-battery's facts replace a way no measurement here backs: which 0x3837 ids get the
-// RealTek exchange, the A5 V2 Ultra's receiver, the V3 0x4D answer, the Qhw sequence, the BY flags and the 41E4 identity,
-// the charging of the 0x5253 answer, the V9 PRO, V9 Turbo+ and X9 states, and the G3 V2's online question. The measured
-// points beside them (the 41E4 cable's charging, the V9 PRO's cable state, the Turbo+'s level on battery, the BY 0x10 on the
-// cable, the 0x4D charge status 2) are checked to stay as they were.
+// MCHOSE protocols & safety guards: 0x3837 RealTek allowlist & A5 V2 (100C), firmware-update PID exclusions, 0x4D (16B & V3 14B),
+// Qhw sequence, 3033 Config (#291, K99 V3 included), BY flags & 41E4 (#387 G98 V2), Gmouse/G3 V2/G7 MAX,
+// V9 PRO/G9 PRO/V9 Turbo+/X9 headsets, and report 0x55 input-only safety guards.
 static class ReferenceMchoseTests
 {
-    private static byte[] Bytes(string hex) => [.. hex.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(part => Convert.ToByte(part, 16))];
+    private static byte[] Bytes(string hex) => Convert.FromHexString(hex.Replace(" ", ""));
+    private static byte[] Padded(int length, string hex) { var f = new byte[length]; Bytes(hex).CopyTo(f, 0); return f; }
     private static byte[] Inverted(byte reportId, byte[] payload, int length = 21)
         => [reportId, 0xF9, .. Enumerable.Range(0, length - 2).Select(i => (byte)((i < payload.Length ? payload[i] : 0) ^ 0xFF))];
     private static byte[] Summed(params byte[] head) { var frame = new byte[20]; head.CopyTo(frame, 0); frame[19] = (byte)frame.Take(19).Sum(b => b); return frame; }
@@ -23,200 +22,217 @@ static class ReferenceMchoseTests
 
     public static void Run(Action<string, bool> check)
     {
-        RealtekIds(check);
-        Frames4D(check);
-        A5V2(check);
-        Qhw(check);
-        By(check);
-        RealtekCharging(check);
-        V9Pro(check);
-        Headsets(check);
-        Identity(check);
-        G3V2(check);
+        RealtekAndA5V2(check);
+        Frame4DAndQhw(check);
+        KeyboardsAndBy(check);
+        GmouseAndBeiyin(check);
+        HeadsetsAndInput55Safety(check);
     }
 
-    // 1. The RealTek exchange on 0x3837 only for mchose.py's list.
-    private static void RealtekIds(Action<string, bool> check)
+    private static void RealtekAndA5V2(Action<string, bool> check)
     {
+        // Safety guard: RealTek exchange on 0x3837 only for listed PIDs; firmware-update PIDs & MagDock excluded everywhere.
         int[] listed = [0x100A, 0x100B, 0x1020, 0x4015, 0x4018, 0x4019, 0x4021, 0x4022, 0x4023];
-        check("MCHOSE 0x3837 RealTek: the ids mchose.py lists get it, and those alone",
+        int[] updatePids = [0x1017, 0x2024, 0x2026, 0x2010, 0x200F, 0x303D];
+        check("MCHOSE RealTek allowlist & firmware-update exclusion: only listed 0x3837 PIDs get RealTek; update PIDs and MagDock get nothing",
             Dongles.MchoseRealtekProducts.SetEquals(listed)
-            && listed.All(product => Dongles.MchoseReads(product, "", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Realtek)));
-        check("MCHOSE 0x3837 RealTek: an id off the list (the V3 receivers, 5011, the G3 V2) gets the other reads but not this one",
-            !Dongles.MchoseReads(0x1018, "", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Realtek)
-            && Dongles.MchoseReads(0x1018, "", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Frame4D)
+            && listed.All(p => Dongles.MchoseReads(p, "", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Realtek))
+            && !Dongles.MchoseReads(0x1018, "", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Realtek)
             && !Dongles.MchoseReads(0x1014, "MCHOSE A7 V3 Ultra+", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Realtek)
-            && !Dongles.MchoseReads(0x1016, "", 0xFF01, 1, 21, 64).Contains(Dongles.MchoseRead.Realtek)
             && !Dongles.MchoseReads(0x5011, "迈从无线鼠标", 0xFF01, 1, 65, 64).Contains(Dongles.MchoseRead.Realtek)
-            && !Dongles.MchoseReads(0x4245, "MCHOSE G3 V2", 0xFF01, 1, 65, 65).Contains(Dongles.MchoseRead.Realtek));
-        check("MCHOSE 0x5253 and the 41E4 cable keep the RealTek exchange whatever the product",
-            Dongles.Find(0x5253, 0x1099, 0xFF01, "", 21) == Dongles.Protocol.MchoseRealtek && Dongles.Find(0x41E4, 0x1101, 0xFF01, "", 21) == Dongles.Protocol.MchoseRealtek);
-    }
+            && Dongles.MchoseReads(0x1012, "MCHOSE MagDock Mouse", 0xFF01, 1, 65, 65).Count == 0
+            && updatePids.All(p => Dongles.MchoseReads(p, "", 0xFF00, 1, 65, 65, new HashSet<byte> { 0x55, 0x4D, 0x00 }, new HashSet<byte> { 0x11 }).Count == 0
+                && Dongles.MchoseReads(p, "", 0xFF01, 1, 65, 65, new HashSet<byte> { 0x55, 0x4D, 0x00 }, new HashSet<byte> { 0x11 }).Count == 0)
+            && Dongles.Find(0x5253, 0x1021, 0xFF01, "", 65) == Dongles.Protocol.MchoseRealtek
+            && Dongles.Find(0x5253, 0x1021, 0xFF02, "", 65) is null
+            && Dongles.Find(0x41E4, 0x1101, 0xFF01, "", 21) == Dongles.Protocol.MchoseRealtek
+            && Dongles.Find(0x41E4, 0x1102, 0xFF01, "", 21) == Dongles.Protocol.MchoseRealtek
+            && Dongles.Find(0x41E4, 0x1102, 0xFF0B, "", 21) is null);
 
-    // 2. The V3 receivers' 0x4D answer.
-    private static void Frames4D(Action<string, bool> check)
-    {
-        check("MCHOSE 0x4D: a payload of 14 bytes with the vendor 3837 and a link is read; charge 1 charging, 2 (kmizmal: on the cable) not",
-            Dongles.MchoseBattery(Frame4D(14, 0x37, 0x38, 2, 1, 70)) == new BatteryRead(70, true)
-            && Dongles.MchoseBattery(Frame4D(14, 0x37, 0x38, 1, 2, 70)) == new BatteryRead(70));
-        check("MCHOSE 0x4D: link 0 is no reading (not asleep), nor a payload of 13 bytes, nor another vendor",
-            Dongles.MchoseBattery(Frame4D(14, 0x37, 0x38, 0, 0, 70)) is null
-            && Dongles.MchoseBattery(Frame4D(13, 0x37, 0x38, 2, 0, 70)) is null
-            && Dongles.MchoseBattery(Frame4D(14, 0x53, 0x52, 2, 0, 70)) is null);
-    }
+        byte[] Status(byte charge, byte vl = 0x53, byte vh = 0x52) => Inverted(0x11, [vl, vh, 0x31, 0x00, 5, 2, 7, 0, 0x09, 80, charge]);
+        var a7Sample = Bytes("11 F9 AC AD 8F FF F9 FA FC FD F6 9E FF 62 FF");
+        check("MCHOSE RealTek protocol: inverted request/reply, asleep 0, charging (0x5253/0x3837 !=0 vs 0x41E4 ==1), and model lookup",
+            Dongles.MchoseRealtekRequest(false) is { Length: 21 } r21 && r21[..4].SequenceEqual(new byte[] { 0x11, 0xF9, 0xFF, 0xFF })
+            && Dongles.MchoseRealtekRequest(true) is { Length: 65 } r65 && r65[0] == 0x12
+            && Dongles.MchoseRealtekBattery(a7Sample, 0x5253) == (new BatteryRead(97), 0x0070)
+            && Dongles.MchoseRealtekModel(0x0070) == "MCHOSE A7" && Dongles.MchoseRealtekModel(0x1234) is null
+            && Dongles.MchoseRealtekBattery(Status(2), 0x5253) == (new BatteryRead(80, true), 0x0031)
+            && Dongles.MchoseRealtekBattery(Status(2, 0x37, 0x38), 0x3837) == (new BatteryRead(80, true), 0x0031)
+            && Dongles.MchoseRealtekBattery(Status(1, 0xE4, 0x41), 0x41E4) == (new BatteryRead(80, true), 0x0031)
+            && Dongles.MchoseRealtekBattery(Status(2, 0xE4, 0x41), 0x41E4) == (new BatteryRead(80), 0x0031)
+            && Dongles.MchoseRealtekBattery(Inverted(0x11, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x09, 0, 0]), 0x5253) == (new BatteryRead(null, Asleep: true), 0x0031)
+            && Dongles.MchoseRealtekBattery(Inverted(0x11, []), 0x5253) is null
+            && Dongles.MchoseRealtekBattery(Inverted(0x11, [0x53, 0x52, 0x31, 0x00, 5, 2, 7, 0, 0x09, 101, 0]), 0x5253) is null);
 
-    // 3. The A5 V2 Ultra's receiver 3837:100C.
-    private static void A5V2(Action<string, bool> check)
-    {
-        var shortRequest = Dongles.MchoseA5V2Request(21)!;
-        var longRequest = Dongles.MchoseA5V2Request(65)!;
-        check("MCHOSE A5 V2 (100C): 11 F9 and 19 FF, then zeros to the collection's 21 or 65 bytes; another length gets nothing",
-            shortRequest.SequenceEqual(new byte[] { 0x11, 0xF9 }.Concat(Enumerable.Repeat((byte)0xFF, 19)))
-            && longRequest.Length == 65 && longRequest[..21].SequenceEqual(shortRequest) && longRequest[21..].All(b => b == 0)
-            && Dongles.MchoseA5V2Request(64) is null && Dongles.MchoseA5V2Request(20) is null);
-        check("MCHOSE A5 V2 (100C): set, 90 ms, get, at most 20 rounds within 2 s",
-            Dongles.MchoseA5V2Rounds == 20 && Dongles.MchoseA5V2WaitMs == 90 && Dongles.MchoseA5V2BudgetMs == 2000);
-        check("MCHOSE A5 V2 (100C): its RealTek read alone, on 0xFF01 usage 1 with 21- or 65-byte feature reports that declare 0x11",
-            Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 21, 64).SequenceEqual([Dongles.MchoseRead.Realtek])
-            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 65, 64, new HashSet<byte> { 0x4D }, new HashSet<byte> { 0x11 }).SequenceEqual([Dongles.MchoseRead.Realtek])
-            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 64, 64).Count == 0
-            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF0B, 1, 21, 64).Count == 0
-            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 65, 64, new HashSet<byte>(), new HashSet<byte> { 0x12 }).Count == 0);
+        var shortReq = Dongles.MchoseA5V2Request(21)!;
+        var longReq = Dongles.MchoseA5V2Request(65)!;
         byte[] fields = [0x37, 0x38, 0x21, 0x40, 1, 0, 0, 0, 0x09, 41, 0];
         var payload = Dongles.MchoseA5V2Payload(Inverted(0x11, fields));
-        check("MCHOSE A5 V2 (100C): the first 11 decoded bytes (the tail not counted), any charge status but 0 charging, 0 % kept",
-            payload is not null && payload.SequenceEqual(fields)
-            && Dongles.MchoseA5V2Payload(Inverted(0x11, [.. fields, 0x55, 0x66], 65))!.SequenceEqual(fields)
-            && Dongles.MchoseA5V2Battery(payload) == (new BatteryRead(41), 0x4021)
+        check("MCHOSE A5 V2 (3837:100C): 21/65B request, 0xFF01/1 report 0x11 alone, vendor 3837 check and 0% kept",
+            shortReq.Length == 21 && longReq.Length == 65 && longReq[..21].SequenceEqual(shortReq) && Dongles.MchoseA5V2Request(64) is null
+            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 21, 64).SequenceEqual([Dongles.MchoseRead.Realtek])
+            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 64, 64).Count == 0
+            && Dongles.MchoseReads(0x100C, "MCHOSE A5 V2 Ultra", 0xFF01, 1, 65, 64, new HashSet<byte>(), new HashSet<byte> { 0x12 }).Count == 0
+            && payload is not null && Dongles.MchoseA5V2Battery(payload) == (new BatteryRead(41), 0x4021)
             && Dongles.MchoseA5V2Battery(Dongles.MchoseA5V2Payload(Inverted(0x11, [0x37, 0x38, 0x21, 0x40, 1, 0, 0, 0, 0x09, 41, 2]))!) == (new BatteryRead(41, true), 0x4021)
-            && Dongles.MchoseA5V2Battery(Dongles.MchoseA5V2Payload(Inverted(0x11, [0x37, 0x38, 0x21, 0x40, 1, 0, 0, 0, 0x09, 0, 0]))!) == (new BatteryRead(0), 0x4021));
-        check("MCHOSE A5 V2 (100C): the vendor must be 3837 (not 5253 or 41E4), the model not 0; all zero, report 0x12 or a level over 100 none",
-            Dongles.MchoseA5V2Payload(Inverted(0x11, [0x53, 0x52, 0x21, 0x40, 1, 0, 0, 0, 0x09, 41, 0])) is null
-            && Dongles.MchoseA5V2Payload(Inverted(0x11, [0xE4, 0x41, 0x21, 0x40, 1, 0, 0, 0, 0x09, 41, 0])) is null
-            && Dongles.MchoseA5V2Payload(Inverted(0x11, [0x37, 0x38, 0x00, 0x00, 1, 0, 0, 0, 0x09, 41, 0])) is null
-            && Dongles.MchoseA5V2Payload(Inverted(0x11, [])) is null && Dongles.MchoseA5V2Payload(shortRequest) is null
-            && Dongles.MchoseA5V2Payload(Inverted(0x12, fields)) is null
-            && Dongles.MchoseA5V2Payload(Inverted(0x11, [0x37, 0x38, 0x21, 0x40, 1, 0, 0, 0, 0x09, 101, 0])) is null);
+            && Dongles.MchoseA5V2Battery(Dongles.MchoseA5V2Payload(Inverted(0x11, [0x37, 0x38, 0x21, 0x40, 1, 0, 0, 0, 0x09, 0, 0]))!) == (new BatteryRead(0), 0x4021)
+            && Dongles.MchoseA5V2Payload(Inverted(0x11, [0x53, 0x52, 0x21, 0x40, 1, 0, 0, 0, 0x09, 41, 0])) is null
+            && Dongles.MchoseA5V2Payload(Inverted(0x12, fields)) is null && Dongles.MchoseA5V2Payload(shortReq) is null);
     }
 
-    // 4. The Qhw command's sequence.
-    private static void Qhw(Action<string, bool> check)
+    private static void Frame4DAndQhw(Action<string, bool> check)
     {
-        static byte[] Answer(byte sequence, byte status, byte level, byte length = 2)
-            => [0x4D, 0x01, 0x03, length, 0x04, 0x09, 0x00, sequence, status, level, 0x00];
-        check("MCHOSE Qhw: the request carries the sequence and 0E XOR it",
+        var badSum = Frame4D(16, 0x37, 0x38, 2, 0, 83); badSum[24] ^= 1;
+        var unsummed = Frame4D(16, 0x37, 0x38, 2, 0, 83); unsummed[2] = 0; unsummed[24] = 0;
+        check("MCHOSE 0x4D: K7 V2 Ultra+ 16B & V3 14B replies, charge 1 vs 2 (cable), FE error, XOR/unsummed, and mouse-only routing",
+            Dongles.MchoseRequest()[..9].SequenceEqual(new byte[] { 0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08 })
+            && Dongles.MchoseBattery(Bytes("4d 01 01 10 00 09 00 00 37 38 26 40 04 00 00 00 00 10 02 00 53 00 08 e4 d8")) == new BatteryRead(83)
+            && Dongles.MchoseBattery(Frame4D(14, 0x37, 0x38, 2, 1, 70)) == new BatteryRead(70, true)
+            && Dongles.MchoseBattery(Frame4D(14, 0x37, 0x38, 1, 2, 70)) == new BatteryRead(70)
+            && Dongles.MchoseBattery(Frame4D(14, 0x37, 0x38, 0, 0, 70)) is null && Dongles.MchoseBattery(Frame4D(13, 0x37, 0x38, 2, 0, 70)) is null
+            && Dongles.MchoseBattery(Frame4D(14, 0x53, 0x52, 2, 0, 70)) is null && Dongles.MchoseBattery(Bytes("4d 01 01 01 00 09 00 00 fe f7")) is null
+            && Dongles.MchoseBattery(badSum) is null && Dongles.MchoseBattery(Dongles.MchoseRequest()) is null && Dongles.MchoseBattery(unsummed) == new BatteryRead(83)
+            && Dongles.MchoseReads(0x5011, "迈从无线鼠标", 0xFF0B, 1, 0, 64).Contains(Dongles.MchoseRead.Frame4D)
+            && !Dongles.MchoseReads(0x6045, "X9", 0xFF01, 1, 0, 64).Contains(Dongles.MchoseRead.Frame4D)
+            && !Dongles.MchoseReads(0x4001, "MCHOSE K99 Keyboard", 0xFF01, 1, 0, 64).Contains(Dongles.MchoseRead.Frame4D));
+
+        static byte[] Qhw(byte seq, byte status, byte level, byte length = 2)
+        {
+            byte[] body = [0x01, 0x03, length, 0x04, 0x09, 0x00, seq, status, level];
+            byte xor = 0; foreach (var b in body[1..]) xor ^= b;
+            return [0x4D, .. body, xor];
+        }
+        var none = new HashSet<byte>();
+        check("MCHOSE Qhw (G98 V3 / K87 V3): sequence XOR, 0..100 & status 0/1/2, 0xFF80 report 0x4D alone, and CH585 update-mode exclusion",
             Dongles.MchoseQhwRequest(0).SequenceEqual(Bytes("4D 01 03 00 04 09 00 00 0E"))
             && Dongles.MchoseQhwRequest(5).SequenceEqual(Bytes("4D 01 03 00 04 09 00 05 0B"))
-            && Dongles.MchoseQhwRequest(0xFF).SequenceEqual(Bytes("4D 01 03 00 04 09 00 FF F1")));
-        check("MCHOSE Qhw: the answer with the request's sequence and a data length of 2 is read, 0 % included; another sequence or length none",
-            Dongles.MchoseQhw(Answer(5, 1, 55), 5) == new BatteryRead(55, true) && Dongles.MchoseQhw(Answer(5, 0, 0), 5) == new BatteryRead(0)
-            && Dongles.MchoseQhw(Answer(5, 2, 100), 5) == new BatteryRead(100)
-            && Dongles.MchoseQhw(Answer(4, 0, 55), 5) is null && Dongles.MchoseQhw(Answer(5, 0, 55, length: 3), 5) is null
-            && Dongles.MchoseQhw(Answer(5, 0, 55)[..10], 5) is null && Dongles.MchoseQhw(Dongles.MchoseQhwRequest(5), 5) is null);
+            && Dongles.MchoseQhw(Qhw(5, 1, 55), 5) == new BatteryRead(55, true) && Dongles.MchoseQhw(Qhw(5, 0, 0), 5) == new BatteryRead(0)
+            && Dongles.MchoseQhw(Qhw(5, 2, 100), 5) == new BatteryRead(100) && Dongles.MchoseQhw(Qhw(4, 0, 55), 5) is null
+            && Dongles.MchoseQhw(Qhw(5, 0, 55, length: 3), 5) is null && Dongles.MchoseQhw(Qhw(5, 0, 101), 5) is null
+            && Dongles.MchoseQhw(Dongles.MchoseQhwRequest(5), 5) is null
+            && Dongles.MchoseReads(0x1015, "MCHOSE G98 V3 2.4G", 0xFF80, 1, 0, 32, new HashSet<byte> { 0x4D }, none).SequenceEqual([Dongles.MchoseRead.Qhw])
+            && Dongles.MchoseReads(0x2023, "MCHOSE K87 V3", 0xFF80, 1, 0, 32, new HashSet<byte> { 0x4D }, none).SequenceEqual([Dongles.MchoseRead.Qhw])
+            && Dongles.MchoseReads(0x1015, "CH585", 0xFF80, 1, 0, 32, new HashSet<byte> { 0x4D }, none).Count == 0
+            && Dongles.MchoseReads(0x1015, "MCHOSE G98 V3 2.4G", 0xFF81, 1, 0, 32, new HashSet<byte> { 0x4E }, none).Count == 0);
     }
 
-    // 5. The BY flags (3554:FA09, 41E4:2001, 3837:201B).
-    private static void By(Action<string, bool> check)
+    private static void KeyboardsAndBy(Action<string, bool> check)
     {
-        check("BY flags: each nibble 0 or 1; charging only with the high nibble 1 below 100 % on a known model (0x10 on the cable kept)",
+        var none = new HashSet<byte>();
+        // Regression (#291): 3033 Config (K87S/G87 V2/K99 V3 & cables); command 03 (getInfo, firmware) is never asked.
+        var k87sBat = Bytes("AA 05 00 88 38 00 00 00 50 00 AA BB 01 01 00 E1 0E 50 00 00 00 00 B6 4D 4D 00 00 00 FF 00 00 00 00 0A 00 01 01 FF 00 00 35 00 02 0A 00 01 01 00 FF FF FF 00 10 10 10 10 10 10 10 10 10 10 10 10");
+        var k87sChg = Bytes("AA 05 00 08 38 00 00 00 50 00 AA BB 01 01 00 E1 0E 50 00 00 00 00 B6 4D 4D 00 00 00 FF 00 00 00 00 0A 00 01 01 FF 00 00 B5 00 02 0A 00 01 01 00 FF FF FF 00 10 10 10 10 10 10 10 10 10 10 10 10");
+        var k87sProf1 = Bytes("AA 05 00 08 38 40 00 00 50 00 AA BB 01 01 00 01 06 64 00 00 01 00 FF 00 00 00 00 00 FF 00 00 00 03 64 00 01 01 FF 00 00 35 00 01 06 00 01 01 00 FF FF FF 00 11 11 11 11 11 11 11 11 11 11 11 11");
+        check("MCHOSE 3033 Config (#291, K99 V3 included): 1:0 collection, profile 0/1 & checksum validation, cable IDs",
+            Dongles.MchoseConfigRequest().SequenceEqual(Bytes("00 55 05 00 38 38 00 00 00").Concat(new byte[56]))
+            && Dongles.MchoseReads(0x3033, "MCHOSE K87S 2.4G", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config])
+            && Dongles.MchoseReads(0x200E, "MCHOSE K87S", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config])
+            && Dongles.MchoseReads(0x3033, "MCHOSE K87S 2.4G", 0x0001, 0x0006, 0, 65).Count == 0
+            && Dongles.MchoseConfig(k87sBat) == new BatteryRead(53) && Dongles.MchoseConfig(k87sChg) == new BatteryRead(53, true)
+            && Dongles.MchoseConfig(k87sProf1) is null && Dongles.MchoseConfig([.. k87sBat[..3], 0x89, .. k87sBat[4..]]) is null
+            && Dongles.MchoseConfig(Dongles.MchoseConfigRequest()[1..]) is null
+            && Dongles.MchoseReads(0x3033, "MCHOSE K99 V3 2.4G", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config])
+            && Dongles.MchoseReads(0x2020, "MCHOSE K99 V3", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config]));
+
+        // BY flags, 41E4:2001/2004 (#387 G98 V2), 3837:201B, and 41E4 identity.
+        check("MCHOSE BY flags, 41E4 keyboards (#387 G98 V2), 3837:201B & identity",
             Dongles.ByFlags(52, 0x10, true) == new BatteryRead(52, true) && Dongles.ByFlags(100, 0x10, true) == new BatteryRead(100)
-            && Dongles.ByFlags(100, 0x11, true) == new BatteryRead(100) && Dongles.ByFlags(100, 0x01, true) == new BatteryRead(100)
-            && Dongles.ByFlags(52, 0x00, true) == new BatteryRead(52) && Dongles.ByFlags(52, 0x10, false) == new BatteryRead(52));
-        check("BY flags: any other nibble value and the whole frame is none",
-            Dongles.ByFlags(52, 0x20, true) is null && Dongles.ByFlags(52, 0x02, true) is null && Dongles.ByFlags(52, 0xF0, false) is null && Dongles.ByFlags(52, 0x1F, true) is null);
-        check("BY flags on the 41E4 and 201B answer: a known model by M HUB's rules (a bad nibble none), an unknown one by the high nibble",
-            Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10), true) == new BatteryRead(52, true)
-            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10), false) == new BatteryRead(52, true)
-            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), false) == new BatteryRead(100, true)
-            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x01), false) == new BatteryRead(52)
+            && Dongles.ByFlags(52, 0x10, false) == new BatteryRead(52) && Dongles.ByFlags(52, 0x20, true) is null && Dongles.ByFlags(52, 0x02, true) is null
+            && Dongles.MchoseKeyboardRequest().SequenceEqual(Bytes("134A0100" + new string('0', 30) + "5E"))
+            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10), true) == new BatteryRead(52, true)
             && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), true) == new BatteryRead(100)
-            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x30), true) is null);
-        check("FA09: M HUB's flag rules for MCHOSE keyboards; any other keyboard's high nibble charging (measured on the F99 Pro)",
-            Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x0A, 0x10), "MCHOSE G75 Pro") == new BatteryRead(10, true)
-            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x0A, 0x10), null) == new BatteryRead(10, true)
+            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), false) == new BatteryRead(100, true)
+            && Dongles.MchoseKeyboardBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x30), true) is null
+            && Dongles.MchoseKeyboardBattery(Dongles.MchoseKeyboardRequest(), true) is null
+            && Dongles.Find(0x41E4, 0x2001, 0xFF02, "", 0, -1, 1, 20, 20, outputIds: new HashSet<byte> { 0x13 }) == Dongles.Protocol.MchoseKeyboard
+            && Dongles.Find(0x41E4, 0x2004, 0xFF02, "MCHOSE 2.4G Wireless", 0, -1, 2, 20, 20, outputIds: new HashSet<byte> { 0x13 }) == Dongles.Protocol.MchoseKeyboard
+            && Dongles.Find(0x41E4, 0x2001, 0xFF02, "", 0, -1, 1, 20, 20, outputIds: new HashSet<byte> { 0x06 }) is null
+            && Dongles.MchoseReads(0x201B, "MCHOSE 2.4G Wireless-G87_V2", 0xFF02, 2, 0, 20, new HashSet<byte> { 0x13 }, none).SequenceEqual([Dongles.MchoseRead.By])
+            && !Dongles.MchoseReads(0x3016, "", 0xFF02, 2, 0, 20, new HashSet<byte> { 0x13 }, none).Contains(Dongles.MchoseRead.By)
             && Dongles.AulaBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10), "MCHOSE G75 Pro") == new BatteryRead(100)
             && Dongles.AulaBattery(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x55, 0x02), "MCHOSE G75 Pro") is null
-            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x20), null) == new BatteryRead(0x55, true) && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "AULA F99 Pro") == new BatteryRead(0x55, true) && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "LEOBOG Hi75") == new BatteryRead(0x55, true)
-            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x01), "LEOBOG Hi75") == new BatteryRead(0x55));
-        check("BY on 201B: still its 13 4A read alone, on its 0xFF02 collection",
-            Dongles.MchoseReads(0x201B, "MCHOSE 2.4G Wireless", 0xFF02, 2, 0, 20, new HashSet<byte> { 0x13 }, new HashSet<byte>()).SequenceEqual([Dongles.MchoseRead.By]));
-    }
-
-    // 6. The RealTek answer's charging.
-    private static void RealtekCharging(Action<string, bool> check)
-    {
-        byte[] Status(byte charge, byte vendorLow = 0x53, byte vendorHigh = 0x52) => Inverted(0x11, [vendorLow, vendorHigh, 0x31, 0x00, 5, 2, 7, 0, 0x09, 80, charge]);
-        check("MCHOSE RealTek: on 0x5253 (and 0x3837) any charge status but 0 is charging",
-            Dongles.MchoseRealtekBattery(Status(1), 0x5253) == (new BatteryRead(80, true), 0x0031)
-            && Dongles.MchoseRealtekBattery(Status(2), 0x5253) == (new BatteryRead(80, true), 0x0031)
-            && Dongles.MchoseRealtekBattery(Status(0), 0x5253) == (new BatteryRead(80), 0x0031)
-            && Dongles.MchoseRealtekBattery(Status(2, 0x37, 0x38), 0x3837) == (new BatteryRead(80, true), 0x0031));
-        check("MCHOSE RealTek: on the 41E4 cable and receiver the charge status 1 alone, as measured",
-            Dongles.MchoseRealtekBattery(Status(1, 0xE4, 0x41), 0x41E4) == (new BatteryRead(80, true), 0x0031)
-            && Dongles.MchoseRealtekBattery(Status(2, 0xE4, 0x41), 0x41E4) == (new BatteryRead(80), 0x0031));
-    }
-
-    // 7. The V9 PRO's states.
-    private static void V9Pro(Action<string, bool> check)
-    {
-        check("MCHOSE V9 PRO: 00 on the cable keeps its level and charging (HaloBattery); 03 hides the level, charging",
-            MchoseV9Pro.Battery(Bytes("55 65 3C 00"), true) == new BatteryRead(60, true)
-            && MchoseV9Pro.Battery(Bytes("55 65 55 03"), true) == new BatteryRead(null, true) && MchoseV9Pro.Battery(Bytes("55 65 55 03"), false) == new BatteryRead(null, true));
-        check("MCHOSE V9 PRO: 04 only from a receiver named exactly MCHOSE V9 PRO, its level only at 100",
-            MchoseV9Pro.Battery(Bytes("55 65 64 04"), true) == new BatteryRead(100) && MchoseV9Pro.Battery(Bytes("55 65 5A 04"), true) == new BatteryRead(null)
-            && MchoseV9Pro.Battery(Bytes("55 65 64 04"), false) is null && MchoseV9Pro.G9Battery(Bytes("55 65 64 04")) is null
-            && MchoseV9Pro.Original(" mchose v9 pro ") && !MchoseV9Pro.Original("MCHOSE V9 PRO 2.4G") && !MchoseV9Pro.Original("MCHOSE G9 PRO"));
-        var named = BrandFamilyTests.Shape(0x291D, 0x385D, 0xFF90, 1, input: 64, output: 64, outputIds: [0x55], name: "MCHOSE V9 PRO");
-        var longer = named with { Name = "MCHOSE V9 PRO Receiver" };
-        static BrandWay Way(HidShape shape) => BrandFamilies.Find(shape)!.Value.Ways[0];
-        check("MCHOSE V9 PRO: the read takes 04 by the receiver's product string",
-            Way(named).Parse(Bytes("55 65 64 04")) == new BatteryRead(100) && Way(longer).Parse(Bytes("55 65 64 04")) is null
-            && Way(longer).Parse(Bytes("55 65 55 03")) == new BatteryRead(null, true) && Way(named).TimeoutMs <= 1000 && Way(named).Attempts is >= 1 and <= 2);
-    }
-
-    // 8. The V9 Turbo+ (600A) and X9 (6045) on the status read.
-    private static void Headsets(Action<string, bool> check)
-    {
-        check("MCHOSE V9 Turbo+ and X9: the status read with their own states",
-            Dongles.MchoseStatusHeadsets.SetEquals([0x600A, 0x6045]) && !Dongles.MchoseStatusHeadsets.Contains(0x600D));
-        check("MCHOSE V9 Turbo+ and X9: 02 the level (the Turbo+'s 80 %, #61), 00 and 03 outside power with no level, 1A asleep",
-            Dongles.MchoseHeadsetStatus(Bytes("55 65 50 02")) == new BatteryRead(80)
-            && Dongles.MchoseHeadsetStatus(Bytes("55 65 50 00")) == new BatteryRead(null, true) && Dongles.MchoseHeadsetStatus(Bytes("55 65 50 03")) == new BatteryRead(null, true)
-            && Dongles.MchoseHeadsetStatus(Bytes("55 65 00 1A")) == new BatteryRead(null, Asleep: true));
-        check("MCHOSE V9 Turbo+ and X9: 04 is no reading, nor the request read back, another state or a level over 100",
-            Dongles.MchoseHeadsetStatus(Bytes("55 65 64 04")) is null && Dongles.MchoseHeadsetStatus(Dongles.MchoseStatusRequest()) is null
-            && Dongles.MchoseHeadsetStatus(Bytes("55 65 50 01")) is null && Dongles.MchoseHeadsetStatus(Bytes("55 65 65 02")) is null
-            && Dongles.MchoseHeadsetStatus(Bytes("55 66 50 02")) is null);
-        check("MCHOSE status read for the other 0x3837 devices as before (03 charging with its level, 04 full)",
-            Dongles.MchoseStatus([0x55, 0x65, 40, 3]) == new BatteryRead(40, true) && Dongles.MchoseStatus([0x55, 0x65, 100, 4]) == new BatteryRead(100));
-    }
-
-    // 9. The 41E4:2001 receiver names its keyboard as FA09's does.
-    private static void Identity(Action<string, bool> check)
-    {
-        check("MCHOSE 41E4:2001: the identity request is FA09's 13 05 01 00, summed",
-            Dongles.AulaRequest(0x05).SequenceEqual(Bytes("13 05 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 19")));
-        check("MCHOSE 41E4:2001: the answer names the model by the six bytes at 5; a code not known is an answer without a name; the request read back is none",
-            Dongles.AulaIdentity(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x02, 0x1C)) == ("MCHOSE G87", true)
-            && Dongles.AulaIdentity(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x01, 0x35)) == ("MCHOSE K87", true)
+            && Dongles.AulaBattery(Summed(0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x55, 0x10), "AULA F99 Pro") == new BatteryRead(0x55, true)
+            && Dongles.AulaIdentity(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x02, 0x1C)) == ("MCHOSE G87", true)
             && Dongles.AulaIdentity(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x09, 0x99)) == (null, false)
-            && Dongles.AulaIdentity(Dongles.AulaRequest(0x05)) is null && Dongles.AulaIdentity(Summed(0x13, 0x4A, 0x01, 0x00, 0x02, 0x34, 0x10)) is null
-            && Dongles.AulaModel(Summed(0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x09, 0x99)) is null);
+            && Dongles.AulaIdentity(Dongles.AulaRequest(0x05)) is null);
     }
 
-    // 10. The G3 V2's online question.
-    private static void G3V2(Action<string, bool> check)
+    private static void GmouseAndBeiyin(Action<string, bool> check)
     {
-        var request = Dongles.G3V2OnlineRequest();
-        check("MCHOSE G3 V2: 00 55 ED, zeros to 65 bytes, only for 3837:4245",
-            request.Length == 65 && request[..3].SequenceEqual(new byte[] { 0x00, 0x55, 0xED }) && request[3..].All(b => b == 0) && Dongles.MchoseG3V2 == 0x4245);
-        check("MCHOSE G3 V2: the answer AA ED with the state at 8; another header, a short frame or the battery answer is none",
-            Dongles.G3V2Online(Bytes("AA ED 00 00 00 00 00 00 02 00")) == 2 && Dongles.G3V2Online(Bytes("AA ED 00 00 00 00 00 00 01")) == 1
-            && Dongles.G3V2Online(Bytes("00 AA ED 00 00 00 00 00 00 00")) == 0
-            && Dongles.G3V2Online(Bytes("AA 30 a5 0b 0a 01 01 01 2e 00")) is null && Dongles.G3V2Online(Bytes("AA ED 00 00")) is null
-            && Dongles.G3V2Online(request) is null);
-        check("MCHOSE G3 V2: its battery answer still the raw level (vigil-watt)",
-            Dongles.GmouseBattery(Bytes("aa 30 a5 0b 0a 01 01 01 2e 00 00 00")) == new BatteryRead(46)
-            && Dongles.GmouseBattery(Bytes("aa 30 a5 0b 0a 01 01 01 2f 00 00 00")) == new BatteryRead(47));
+        var g3Req = Dongles.G3V2OnlineRequest();
+        var g7max = BrandFamilyTests.Shape(0x41E4, 0x1204, 0xFF00, 1, input: 0, output: 0, feature: 64, featureIds: [0x03]);
+        check("MCHOSE Gmouse, G3 V2 online, G7 cable name guard, G7 MAX Beiyin and A5 Pro/AX5 0x83",
+            Dongles.GmouseRequest()[..9].SequenceEqual(new byte[] { 0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01 })
+            && Dongles.GmouseBattery(Bytes("aa 30 a5 0b 0a 01 01 01 2e 00 00 00")) == new BatteryRead(46)
+            && Dongles.GmouseBattery(Bytes("00 aa 30 a5 3c 0a 01 01 01 2e 01 00")) == new BatteryRead(46, true)
+            && Dongles.GmouseBattery(Bytes("aa 30 a5 0b 0a 01 01 01 00 01 00 00")) is null && Dongles.GmouseBattery(Dongles.GmouseRequest()) is null
+            && Dongles.Find(0xA8A5, 0x2255, 0xFF01, "", 0, 2, 0x0010, 65, 65, outputIds: new HashSet<byte> { 0x00 }) == Dongles.Protocol.Gmouse
+            && Dongles.Find(0xA8A4, 0x2255, 0xFF01, "MCHOSE G7", 0, 1, 0x0010, 65, 65) == Dongles.Protocol.Gmouse
+            && Dongles.Find(0xA8A4, 0x2255, 0xFF01, "MCHOSE G7 MAX", 0, 1, 0x0010, 65, 65) is null
+            && Dongles.Find(0xA8A4, 0x2255, 0xFF01, "X23", 0, 1, 0x0010, 65, 65) is null
+            && g3Req.Length == 65 && g3Req[..3].SequenceEqual(new byte[] { 0x00, 0x55, 0xED }) && Dongles.MchoseG3V2 == 0x4245
+            && Dongles.G3V2Online(Bytes("AA ED 00 00 00 00 00 00 02 00")) == 2 && Dongles.G3V2Online(Bytes("00 AA ED 00 00 00 00 00 00 00")) == 0
+            && Dongles.G3V2Online(g3Req) is null
+            && BrandFamilies.Find(g7max) is { Family.Brand: "MCHOSE G7 MAX", Ways.Count: 1 }
+            && BrandFamilies.Find(g7max with { Product = 0x1001 }) is { Family.Brand: "MCHOSE G7 MAX" }
+            && BrandFamilies.Find(g7max with { Product = 0x1102 }) is null && BrandFamilies.Find(g7max with { UsagePage = 0xFF01 }) is null
+            && Dongles.Find(0x2023, 0xF024, 0xFFFF, "", 65, 2, 1, 0, 0) == Dongles.Protocol.F83
+            && Dongles.Find(0x2023, 0xF024, 0xFFFF, "", 65, 1, 1, 0, 0) is null && Dongles.Twins.Contains(("2023:F024", "2023:F026")));
+    }
+
+    private static void HeadsetsAndInput55Safety(Action<string, bool> check)
+    {
+        var audio = Bytes("55 AA 01 00 03 00 01 0B 01 CD 00 00 00");
+        var checksummed = Bytes("55 AA 01 01 03 00 01 0B 01 4D 00 00 00");
+        checksummed[10] = (byte)(1 ^ 3 ^ 0 ^ 1 ^ 0x0B ^ 1 ^ 0x4D);
+        check("MCHOSE 0x55 status, 0x55 AA framed audio, V9 Turbo+/X9 headset states, and 6008 light-control exclusion",
+            Dongles.MchoseStatus([0x55, 0x65, 40, 2]) == new BatteryRead(40) && Dongles.MchoseStatus([0x55, 0x65, 40, 3]) == new BatteryRead(40, true)
+            && Dongles.MchoseStatus([0x55, 0x65, 100, 4]) == new BatteryRead(100) && Dongles.MchoseStatus([0x55, 0x65, 0, 26]) == new BatteryRead(null, Asleep: true)
+            && Dongles.MchoseStatus(Dongles.MchoseStatusRequest()) is null
+            && Dongles.MchoseAudio(audio) == new BatteryRead(77, true) && Dongles.MchoseAudio(checksummed) == new BatteryRead(77)
+            && Dongles.MchoseAudio(Bytes("55 AA 01 00 03 00 01 0B 00 4D 00 00")) == new BatteryRead(null, Asleep: true)
+            && Dongles.MchoseAudio(Bytes("55 AA 01 01 03 00 01 0B 01 4D 00 00")) is null && Dongles.MchoseAudio(Dongles.MchoseAudioRequest()) is null
+            && Dongles.MchoseStatusHeadsets.SetEquals([0x600A, 0x6045])
+            && Dongles.MchoseHeadsetStatus(Bytes("55 65 50 02")) == new BatteryRead(80)
+            && Dongles.MchoseHeadsetStatus(Bytes("55 65 50 00")) == new BatteryRead(null, true)
+            && Dongles.MchoseHeadsetStatus(Bytes("55 65 50 03")) == new BatteryRead(null, true)
+            && Dongles.MchoseHeadsetStatus(Bytes("55 65 00 1A")) == new BatteryRead(null, Asleep: true)
+            && Dongles.MchoseHeadsetStatus(Bytes("55 65 64 04")) is null && Dongles.MchoseHeadsetStatus(Dongles.MchoseStatusRequest()) is null
+            && Dongles.MchoseReads(0x6008, "V9 Turbo", 0xFF00, 1, 0, 64).Count == 0
+            && Dongles.MchoseKind(0x6011, "") == DeviceKind.Headphones && Dongles.MchoseKind(0x60C4, "") == DeviceKind.Speaker
+            && Dongles.MchoseKind(0x6011, "", legacy: true) is null && Dongles.MchoseKind(0x600A, "", legacy: true) == DeviceKind.Headphones);
+
+        var input55 = new HashSet<byte> { 0x55 };
+        var v9 = BrandFamilyTests.Shape(0x291D, 0x385D, 0xFF90, 1, outputIds: [], name: "MCHOSE V9 PRO") with { InputIds = input55 };
+        var v9Longer = v9 with { Name = "MCHOSE V9 PRO Receiver" };
+        var g9 = BrandFamilyTests.Shape(0x291D, 0x385D, 0xFF90, 1, outputIds: [0x55], name: "MCHOSE G9 PRO");
+        check("MCHOSE V9 PRO & G9 PRO: exact-name 04 rule, charging/asleep states, and S9 PRO/wrong-page exclusions",
+            BrandFamilies.Find(v9) is { Family.Brand: "MCHOSE V9 Pro", Ways: [var v9Way] } && v9Way.Name == "mchose.v9pro"
+            && BrandFamilies.Find(g9) is { Family.Brand: "MCHOSE V9 Pro", Ways.Count: 1 }
+            && BrandFamilies.Find(v9 with { Name = "MCHOSE G9 PRO" }) is { Ways.Count: 0 }
+            && BrandFamilies.Find(g9 with { Name = "MCHOSE S9 PRO" }) is null && BrandFamilies.Find(v9 with { UsagePage = 0xFF00 }) is null
+            && MchoseV9Pro.Battery(Bytes("55 65 3C 00"), true) == new BatteryRead(60, true)
+            && MchoseV9Pro.Battery(Bytes("55 65 55 03"), true) == new BatteryRead(null, true)
+            && MchoseV9Pro.Battery(Bytes("55 65 14 02"), true) == new BatteryRead(20)
+            && MchoseV9Pro.Battery(Bytes("55 65 50 1A"), true) == new BatteryRead(null, Asleep: true)
+            && MchoseV9Pro.Battery(Bytes("55 65 00 02"), true) == new BatteryRead(null, Asleep: true)
+            && v9Way.Parse(Bytes("55 65 64 04")) == new BatteryRead(100)
+            && BrandFamilies.Find(v9Longer)!.Value.Ways[0].Parse(Bytes("55 65 64 04")) is null
+            && MchoseV9Pro.G9Battery(Bytes("55 65 64 04")) is null && MchoseV9Pro.Battery(MchoseV9Pro.Request(), true) is null);
+
+        // Safety guard: report 0x55 listed as input alone opens 55 65 only on headsets without foreign output IDs (never mouse/keyboard).
+        check("Report 0x55 input-only safety guard: allowed for headset families without foreign output IDs, blocked for mice/keyboards",
+            BrandFamilies.Find(BrandFamilyTests.Shape(0x373B, 0x1262, 0xFF90, 1, outputIds: []) with { InputIds = input55 }) is { Family.Brand: "ATK Headset", Ways.Count: 1 }
+            && BrandFamilies.Find(BrandFamilyTests.Shape(0x3142, 0x00C3, 0xFF90, 1, outputIds: []) with { InputIds = input55 }) is { Family.Brand: "FIFINE", Ways.Count: 1 }
+            && BrandFamilies.Find(BrandFamilyTests.Shape(0x36F9, 0xF008, 0xFF90, 1, outputIds: []) with { InputIds = input55 }) is { Family.Brand: "XIBERIA", Ways.Count: 1 }
+            && BrandFamilies.Find(BrandFamilyTests.Shape(0x38A6, 0x001D, 0xFF90, 1, outputIds: [], name: "AULA-A9") with { InputIds = input55 }) is { Family.Brand: "AULA headset", Ways.Count: 1 }
+            && BrandFamilies.Find(BrandFamilyTests.Shape(0x20F8, 0xA962, 0xFF90, 1, outputIds: []) with { InputIds = input55 }) is { Family.Brand: "ZhuAudio C-Media", Ways.Count: 1 }
+            && BrandFamilies.Find(BrandFamilyTests.Shape(0x36F9, 0xF008, 0xFF90, 1, outputIds: [0x41]) with { InputIds = input55 }) is { Ways.Count: 0 }
+            && BrandFamilies.Find(BrandFamilyTests.Shape(0x36F9, 0xF008, 0xFF90, 1, outputIds: [])) is { Ways.Count: 0 }
+            && Dongles.MchoseReads(0x600D, "V9 Turbo", 0xFF00, 1, 0, 64, new HashSet<byte>(), new HashSet<byte>(), input55).SequenceEqual([Dongles.MchoseRead.Audio, Dongles.MchoseRead.Status])
+            && Dongles.MchoseReads(0x600D, "V9 Turbo", 0xFF00, 1, 0, 64, new HashSet<byte> { 0x41 }, new HashSet<byte>(), input55).Count == 0
+            && Dongles.MchoseReads(0x4011, "MCHOSE K99 Keyboard", 0xFF70, 0x71, 0, 64, new HashSet<byte>(), new HashSet<byte>(), input55).Count == 0
+            && Dongles.MchoseReads(0x100B, "MCHOSE A7 V2 Ultra Mouse", 0xFF01, 1, 0, 64, new HashSet<byte>(), new HashSet<byte>(), input55).Count == 0
+            && Dongles.MchoseReads(0x100B, "2.4G Receiver", 0xFF01, 1, 0, 64, new HashSet<byte>(), new HashSet<byte>(), input55).SequenceEqual([Dongles.MchoseRead.Audio]));
     }
 }

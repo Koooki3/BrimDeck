@@ -1,0 +1,58 @@
+# Planner
+
+The planner page keeps your events, to-dos and a note for each day in one place: the month calendar is on the left, and the selected day's events, to-dos or note are on the right, switched with "Events / To-dos / Note" at the top right. Everything is stored only on this PC; no calendar service is connected.
+
+The planner page is on by default. Turn it off or resize it under Settings › Expanded view; its other settings are under Settings › Planner › Events and to-dos.
+
+## Month calendar
+
+- The calendar always shows 6 weeks, filled with days of the months before and after. Today's date is bold in the accent color.
+- Days with events have a dot under them; an event that spans several days draws a line under the dates from its first day to its last.
+- With to-dos set to "Stay on their day", past days with unfinished to-dos show a hollow ring.
+- Click a day to view it. Once you leave today, "Today" appears beside the title; click it to come back.
+- When the panel is narrow, the calendar folds into one week under the date title, with arrows for the week before and after.
+- The week can start on Monday or Sunday (Settings › Planner › Events and to-dos › Month).
+
+## Events
+
+- **Two views**: "List" lists the day's events by time, with the time (or "All day"), the title and the first line of the notes; "Blocks" draws them on a timeline that starts an hour before the day's first event, or at 8:00 when there is none. Events that have ended turn gray.
+- **Adding and changing**: click "Add event" at the bottom, or an event, and fill in the title, notes, start and end dates and times, or choose "All day". A new event's default length and reminder are set in settings.
+- **Repeat**: does not repeat, daily, every weekday, weekly, monthly or yearly. Deleting a repeating event offers "This one only", "This one and later ones" or "All of them".
+- **Reminders**: choose how long before the event to be reminded; the reminder arrives as a notice on the island, from which you can view the event or be reminded later. How much later is chosen in settings. A reminder missed while BrimDeck was not running or the PC was asleep is listed as an unread notice until the event ends, and not after.
+
+## To-dos
+
+- Type in the box at the bottom and press Enter to add a to-do to the day you are viewing; the date button at the end of the box picks another day, or "Anytime". Anytime to-dos have no date and are listed under every day's to-dos.
+- Check a to-do to mark it done. Done to-dos can stay in place, move to the end or be hidden (Settings › Planner › Events and to-dos › To-dos).
+- Earlier unfinished to-dos can stay on their day or move to today by themselves. When they stay, use "Change date" on a to-do to move it.
+- A to-do can be made an event with "Make event", which opens the event editor; fill in the time and save.
+
+## Note
+
+One note per day, for whatever you want to jot down that day. Type in the note; it is saved a moment after you stop typing. On days with a note, "Note" at the top right has a dot.
+
+## Adding from notices
+
+On the notices page, a notice in which a time is found shows a strip under it with the time and an "Add event" button. Nothing is added until you click it; when several times are found, add each from the "+N" menu. Once added, the strip says the event was added, with "View" to open it on the planner page and "Undo" to delete it.
+
+An ordinary notice with no time found has "Add event" and "Add to-do" among its buttons: the first opens the event editor starting at the next full or half hour, to be saved once you fill in the time; the second adds it to today's to-dos at once. Items added from a notice keep the app and the sender (or the title) they came from and show the app's icon on the planner page; the notice's text is not kept.
+
+- Times are found only on this PC, without going online. With "Find event times in notices" off (Settings › Planner › Events and to-dos › Notices), no times are looked for, and the buttons still add items by hand.
+- While the planner page is off, the notices page offers no buttons for events and to-dos and finds no times.
+
+## On the island
+
+With "Planner" turned on for the notch or capsule under Settings › Collapsed view › Show, today's events, to-dos or note show while collapsed; hovering opens the planner page at that item.
+
+- **Mode**: "Auto" shows one kind at a time: an event under way or starting within the hour, today's note, unfinished to-dos, then later events today, skipping any with nothing to show. "All" shows every kind that is turned on.
+- **Events**: today's next event, with its time and title or only its time; while it is under way, how long is left.
+- **To-dos**: today's unfinished to-dos, as how many are left or the first one's text.
+- **Note**: the start of today's note.
+
+These choices are under Settings › Planner › Events and to-dos › Show when collapsed, with a preview at the top of the page.
+
+## Data
+
+- Events, to-dos and notes are saved in `%LOCALAPPDATA%\BrimDeck\agenda.json`, unencrypted so that they can still be read after Windows is reinstalled; they are not part of the settings backup.
+- Under Settings › Planner › Events and to-dos › Data you can open the folder that holds the file, or export and import. Importing merges with what is there: only what is missing is added, and no existing events or to-dos are deleted.
+- If the file is damaged and cannot be read, BrimDeck keeps it renamed to `agenda.broken-<time>.json` and starts empty. If the file cannot be read for a moment (for example, another program has it open), BrimDeck tries again every half minute and does not write over it until it has been read.

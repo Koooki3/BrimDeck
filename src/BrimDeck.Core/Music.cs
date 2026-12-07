@@ -19,6 +19,7 @@ public sealed record MediaTrack
     public bool IsAppleMusic => Source == "Apple Music";
     public bool IsKugou => Source == "酷狗音乐" || SongId.StartsWith("kugou:", StringComparison.Ordinal);
     public bool IsQueMusic => Source == LyricsService.QueMusicSource;
+    public bool IsSodaMusic => Source == LyricsService.SodaSource;
     public MediaState State { get; init; }
     public bool IsNeteaseLog { get; init; }
     public bool PreviousRestricted { get; init; }

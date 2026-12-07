@@ -51,12 +51,15 @@ internal sealed class NoticePipeServer : IDisposable
     // A message's handling failed; the sender got "internal-error".
     public Action<Exception>? Failed { get; set; }
 
+    private static readonly Lazy<PipeSecurity> s_security = new(BuildSecurity);
+
     // name: another name than this user's and session's own, for a check that must not take BrimDeck's pipe.
     public NoticePipeServer(Func<NoticeMessage, Task<Answer>> handle, string? name = null)
     {
         _handle = handle;
         using var process = System.Diagnostics.Process.GetCurrentProcess();
-        Name = name ?? NoticeProtocol.PipeName(process.SessionId, WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName);
+        using var identity = WindowsIdentity.GetCurrent();
+        Name = name ?? NoticeProtocol.PipeName(process.SessionId, identity.User?.Value ?? Environment.UserName);
     }
 
     public void Start()
@@ -65,10 +68,11 @@ internal sealed class NoticePipeServer : IDisposable
         for (int i = 0; i < Instances; i++) _listeners.Add(Task.Run(() => ListenAsync(previous)));
     }
 
-    private PipeSecurity Security()
+    private static PipeSecurity BuildSecurity()
     {
         var security = new PipeSecurity();
-        var user = WindowsIdentity.GetCurrent().User!;
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
         security.SetOwner(user);
         security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance | PipeAccessRights.Synchronize, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
@@ -92,7 +96,7 @@ internal sealed class NoticePipeServer : IDisposable
                     // While none of BrimDeck's instances exists, the name must be free: FirstPipeInstance fails if anyone holds it.
                     first = _live == 0;
                     var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
-                    pipe = NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, Instances + Waiters, PipeTransmissionMode.Byte, options, 0, 0, Security());
+                    pipe = NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, Instances + Waiters, PipeTransmissionMode.Byte, options, 0, 0, s_security.Value);
                     _live++;
                 }
             }

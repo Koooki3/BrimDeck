@@ -12,12 +12,19 @@ namespace BrimDeck.Native;
 // process. An adapter is asked only while Windows sees it working (GpuDriverGate), and every call is guarded (SensorGuard) by the
 // adapter's name: a driver that never answers is not asked again, and the usage stays the busiest engine. Belongs to the sampling
 // thread. stuck: the sampler gives up its thread for another.
-internal sealed class GpuDrivers(Action stuck)
+internal sealed class GpuDrivers(Action stuck) : IDisposable
 {
     private readonly GpuDriverGate _gate = new();
     private readonly NvidiaDriver _nvidia = new();
     private readonly AmdDriver _amd = new();
     private readonly IntelDriver _intel = new();
+
+    public void Dispose()
+    {
+        _nvidia.Dispose();
+        _amd.Dispose();
+        _intel.Dispose();
+    }
 
     // temperatures: whether anything shows a temperature; only NVIDIA's costs a call of its own, made only then. usage: whether the
     // driver's usage is taken (GpuUsageSource); its temperature is either way. power: whether board power is taken; AMD's and Intel's
@@ -52,12 +59,24 @@ internal interface IGpuDriver
 // Loads a driver's library once; a library that is missing or does not start is not tried again in this run. The adapters are
 // listed again when one is not found or a reading fails (a driver update or reset changes them), after a pause that grows from
 // FirstPause to LongestPause while the adapter stays missing (its driver may simply not list it) and starts over once it is found.
-internal abstract class DriverLibrary : IGpuDriver
+internal abstract class DriverLibrary : IGpuDriver, IDisposable
 {
     private const double FirstPause = 5, LongestPause = 600;
-    private bool _tried, _ready;
+    private bool _tried, _ready, _disposed;
     private double _listedAt = double.NegativeInfinity, _pause = FirstPause;
     protected IntPtr Library { get; private set; }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { if (_ready) Stop(); }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or MarshalDirectiveException or SEHException) { MonitorLog.Note("gpu drivers", ex); }
+        _ready = false;
+        Clear();
+    }
+
+    protected virtual void Stop() { }
 
     public (double? Percent, double? Watts, double? Celsius) Read(GpuSample gpu, double now)
     {
@@ -180,6 +199,7 @@ internal sealed class AmdDriver : DriverLibrary
     private const int Sensors = 256, ActivityGfx = 19, AsicPower = 23, BoardPower = 73, EdgeTemperature = 8, GfxTemperature = 28;
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate IntPtr Allocate(int size);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CreateFunction(Allocate allocate, int connected, out IntPtr context);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int DestroyFunction(IntPtr context);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CountFunction(IntPtr context, out int count);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InfoFunction(IntPtr context, IntPtr info, int size);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int LogFunction(IntPtr context, int adapter, [In, Out] int[] output);
@@ -188,6 +208,7 @@ internal sealed class AmdDriver : DriverLibrary
     // The driver keeps the allocator it was given: it must outlive every context.
     private static readonly Allocate Allocator = size => Marshal.AllocHGlobal(size);
     private IntPtr _context;
+    private DestroyFunction? _destroy;
     private CountFunction? _count;
     private InfoFunction? _info;
     private LogFunction? _log;
@@ -200,10 +221,16 @@ internal sealed class AmdDriver : DriverLibrary
     protected override bool Start(IntPtr library)
     {
         if (Export<CreateFunction>("ADL2_Main_Control_Create")(Allocator, 1, out _context) != 0 || _context == IntPtr.Zero) return false;
+        _destroy = TryExport<DestroyFunction>("ADL2_Main_Control_Destroy");
         _count = Export<CountFunction>("ADL2_Adapter_NumberOfAdapters_Get"); _info = Export<InfoFunction>("ADL2_Adapter_AdapterInfo_Get");
         _log = TryExport<LogFunction>("ADL2_New_QueryPMLogData_Get"); _activity = TryExport<ActivityFunction>("ADL2_Overdrive5_CurrentActivity_Get");
         _power = TryExport<PowerFunction>("ADL2_Overdrive6_CurrentPower_Get");
         return true;
+    }
+
+    protected override void Stop()
+    {
+        if (_context != IntPtr.Zero) { _destroy?.Invoke(_context); _context = IntPtr.Zero; }
     }
 
     protected override void List()
@@ -276,10 +303,12 @@ internal sealed class IntelDriver : DriverLibrary
     [StructLayout(LayoutKind.Sequential)]
     private struct InitArgs { public uint Size; public byte Version; public uint AppVersion, Flags, SupportedVersion; public Guid ApplicationUid; }
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InitFunction(ref InitArgs args, out IntPtr api);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CloseFunction(IntPtr api);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int EnumerateFunction(IntPtr api, ref uint count, [Out] IntPtr[]? devices);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int PropertiesFunction(IntPtr device, IntPtr properties);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int TelemetryFunction(IntPtr device, [In, Out] byte[] telemetry);
     private IntPtr _api;
+    private CloseFunction? _close;
     private EnumerateFunction? _enumerate;
     private PropertiesFunction? _properties;
     private TelemetryFunction? _telemetry;
@@ -294,9 +323,15 @@ internal sealed class IntelDriver : DriverLibrary
         // Version 1.1 of the interface, with Level Zero, which telemetry needs (CTL_INIT_FLAG_USE_LEVEL_ZERO).
         var args = new InitArgs { Size = (uint)Marshal.SizeOf<InitArgs>(), AppVersion = 1u << 16 | 1, Flags = 1 };
         if (Export<InitFunction>("ctlInit")(ref args, out _api) != 0 || _api == IntPtr.Zero) return false;
+        _close = TryExport<CloseFunction>("ctlClose");
         _enumerate = Export<EnumerateFunction>("ctlEnumerateDevices"); _properties = Export<PropertiesFunction>("ctlGetDeviceProperties");
         _telemetry = Export<TelemetryFunction>("ctlPowerTelemetryGet");
         return true;
+    }
+
+    protected override void Stop()
+    {
+        if (_api != IntPtr.Zero) { _close?.Invoke(_api); _api = IntPtr.Zero; }
     }
 
     protected override void List()

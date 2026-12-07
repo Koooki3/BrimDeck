@@ -52,14 +52,14 @@ internal sealed class GpuProvider
     private static double Now() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
     // Every adapter with counters, or why there is none.
-    public Reading<IReadOnlyList<GpuSample>> Sample(bool collected)
+    public Reading<IReadOnlyList<GpuSample>> Sample(bool collected, bool includeProcesses = true)
     {
         if (!_wanted && _pdh is not null) { ForgetProcessUsage(); return Reading<IReadOnlyList<GpuSample>>.Unavailable(Why.Waiting); }
         if (!_engines) { ForgetProcessUsage(); return Reading<IReadOnlyList<GpuSample>>.Unavailable(_pdh?.IsOpen == true ? Why.NoGpu : Why.NoCounters); }
         if (!collected) { ForgetProcessUsage(); return Reading<IReadOnlyList<GpuSample>>.Unavailable(Why.NoCounters); }
         var engines = _pdh!.Read(EnginePath);
         if (engines.Count == 0) { ForgetProcessUsage(); return Reading<IReadOnlyList<GpuSample>>.Unavailable(Why.Waiting); }
-        var totals = _counters.Sum(engines, _memory ? _pdh.Read(MemoryPath) : [], _shared ? _pdh.Read(SharedPath) : []);
+        var totals = _counters.Sum(engines, _memory ? _pdh.Read(MemoryPath) : [], _shared ? _pdh.Read(SharedPath) : [], includeProcesses);
         Describe();
         var descriptions = _descriptions!;
         var adapters = descriptions.For(totals.Keys, Now());

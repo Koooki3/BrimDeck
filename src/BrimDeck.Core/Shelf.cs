@@ -201,11 +201,10 @@ public static class Shelf
     // The first line that has text and how many lines follow it, for the one-line row ("+N 行").
     public static (string First, int More) FirstLine(string text)
     {
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        int first = Array.FindIndex(lines, line => line.Trim().Length > 0);
-        if (first < 0) return ("", 0);
-        int last = Array.FindLastIndex(lines, line => line.Trim().Length > 0);
-        return (lines[first].Trim().Replace('\t', ' '), last - first);
+        var body = text.AsSpan().Trim();
+        int end = body.IndexOf('\n');
+        if (end < 0) return (text.Trim().Replace('\t', ' '), 0);
+        return (body[..end].TrimEnd().ToString().Replace('\t', ' '), body.Count('\n'));
     }
 
     public static int LineCount(string text) => text.Length == 0 ? 0 : text.Count(c => c == '\n') + 1;
@@ -234,8 +233,17 @@ public static class Shelf
     // it has more than one.
     public static string Count(string text)
     {
-        string body = text.Trim().Replace("\r\n", "\n");
-        int characters = new StringInfo(body.Replace("\n", "")).LengthInTextElements, lines = LineCount(body);
+        var span = text.AsSpan().Trim();
+        int characters = 0, lines = span.IsEmpty ? 0 : 1;
+        for (int i = 0; i < span.Length;)
+        {
+            char c = span[i];
+            if (c == '\n') { lines++; i++; continue; }
+            if (c == '\r' && i + 1 < span.Length && span[i + 1] == '\n') { lines++; i += 2; continue; }
+            int step = StringInfo.GetNextTextElementLength(span[i..]);
+            characters++;
+            i += step > 0 ? step : 1;
+        }
         string count = Loc.T($"{characters} 字", characters == 1 ? "1 char" : $"{characters} chars");
         return lines > 1 ? count + Loc.T($" · {lines} 行", $" · {lines} lines") : count;
     }

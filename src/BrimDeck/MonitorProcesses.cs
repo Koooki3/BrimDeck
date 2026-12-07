@@ -21,7 +21,7 @@ namespace BrimDeck;
 // A row shows CPU, memory and GPU, each under its pill, where the list is wide enough for them beside the name; a narrower list
 // shows the sorted figure alone at the right. The rest is on the app's card. On a machine that gives no process's GPU (ProcessList.GpuReadable) the GPU pill is left out and a GPU sort
 // chosen before shows as CPU, without changing the choice.
-internal sealed class ProcessListView : FrameworkElement
+internal sealed class ProcessListView : RasterTextElement
 {
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
@@ -39,6 +39,8 @@ internal sealed class ProcessListView : FrameworkElement
     private string? _hover, _pressed, _pressedShown;
     private int _hoverSort = -1;
     private Rect[] _sortRects = [];
+    private string[] _sortNames = [];
+    private (double Width, bool GpuPill, double Ppd, string Lang, int FontVersion) _headerKey;
     // Each pill's middle, as a distance from the list's right edge: every column of a row centres its figure there, so the pills
     // read as the figures' headings (Header sets them, Row uses them).
     private double[] _pillMiddles = [];
@@ -144,9 +146,11 @@ internal sealed class ProcessListView : FrameworkElement
     private bool Step(double now)
     {
         InvalidateVisual();
-        bool moving = _highlightSlot.Moving(now) || _highlight.Moving(now) || _chosen.Moving(now) || _press.Moving(now)
-            || _pillHover.Any(pill => pill.Moving(now))
-            || _motion.Values.Any(m => m.Slot.Moving(now) || m.Alpha.Moving(now));
+        bool moving = _highlightSlot.Moving(now) || _highlight.Moving(now) || _chosen.Moving(now) || _press.Moving(now);
+        if (!moving)
+            for (int i = 0; i < _pillHover.Length; i++) if (_pillHover[i].Moving(now)) { moving = true; break; }
+        if (!moving)
+            foreach (var m in _motion.Values) if (m.Slot.Moving(now) || m.Alpha.Moving(now)) { moving = true; break; }
         if (!moving && _pressed is null) _pressedShown = null;
         return moving;
     }
@@ -191,7 +195,7 @@ internal sealed class ProcessListView : FrameworkElement
         if (_message.Length > 0 || rows == 0)
         {
             var text = MonitorDraw.Text(_message, _layout.Caption, Look.Tertiary, ppd);
-            if (_message.Length > 0) drawing.DrawText(text, new Point((w - text.Width) / 2, MonitorLayout.ListHead + 6));
+            if (_message.Length > 0) GlyphPaint.Draw(drawing, text, new Point((w - text.Width) / 2, MonitorLayout.ListHead + 6), this);
             return;
         }
         double columnWidth = ColumnWidth(columns);
@@ -218,7 +222,7 @@ internal sealed class ProcessListView : FrameworkElement
             // The sample (a record) stands for its figures; the sort decides which figure leads.
             var key = (sample, Shown, detailed, r.Width, r.Height, ProcessIcons.For(sample.Path) is null, ppd);
             var row = new Rect(0, 0, r.Width, r.Height);
-            drawing.PushTransform(new TranslateTransform(r.X, r.Y));
+            drawing.PushTransform(MonitorDraw.Offset(r.X, r.Y));
             drawing.DrawDrawing(cache.Get(key, context => Row(context, row, sample, detailed, ppd)));
             drawing.Pop();
             if (pressed) drawing.Pop();
@@ -230,37 +234,60 @@ internal sealed class ProcessListView : FrameworkElement
     {
         // The sort pills name the list; the rows speak for themselves.
         double line = MonitorLayout.ListHead - 6, baseline = Math.Round(line / 2 + _layout.Caption * .38);
-        // Pills at the right: CPU, memory and, where it can be read, GPU; the shown one filled.
-        string[] names = GpuPill ? ["CPU", Loc.T("内存", "Memory"), "GPU"] : ["CPU", Loc.T("内存", "Memory")];
-        var texts = names.Select(name => MonitorDraw.Text(name, _layout.Caption, Look.Secondary, ppd)).ToArray();
-        double pad = 8, x = w;
-        // A pill is at least as wide as the widest figure under it ("100%", "1.2G"), so neighbouring columns keep apart.
-        double column = MonitorDraw.Text("100%", _layout.Body, Look.Primary, ppd).WidthIncludingTrailingWhitespace + 12;
-        double gaps = 2 * (names.Length - 1);
-        var widths = texts.Select(text => Math.Ceiling(Math.Max(text.WidthIncludingTrailingWhitespace + pad * 2, column))).ToArray();
-        // A list narrower than the pills (a grid tile one column wide) gets them with less room around their words, so all fit.
-        if (widths.Sum() + gaps > w)
+        bool gpuPill = GpuPill;
+        var hkey = (w, gpuPill, ppd, Loc.Language, Fonts.Version);
+        if (hkey != _headerKey)
         {
-            double inner = Math.Clamp((w - gaps - texts.Sum(text => text.WidthIncludingTrailingWhitespace)) / (2 * names.Length), 2, pad);
-            widths = texts.Select(text => Math.Ceiling(text.WidthIncludingTrailingWhitespace + inner * 2)).ToArray();
+            _headerKey = hkey;
+            // Pills at the right: CPU, memory and, where it can be read, GPU; the shown one filled.
+            string[] names = gpuPill ? ["CPU", Loc.T("内存", "Memory"), "GPU"] : ["CPU", Loc.T("内存", "Memory")];
+            _sortNames = names;
+            double pad = 8, x = w;
+            // A pill is at least as wide as the widest figure under it ("100%", "1.2G"), so neighbouring columns keep apart.
+            double column = MonitorDraw.Text("100%", _layout.Body, Look.Primary, ppd).WidthIncludingTrailingWhitespace + 12;
+            double gaps = 2 * (names.Length - 1);
+            var textWidths = new double[names.Length];
+            var widths = new double[names.Length];
+            double sumWidths = 0, sumText = 0;
+            for (int i = 0; i < names.Length; i++)
+            {
+                double tw = MonitorDraw.Text(names[i], _layout.Caption, Look.Secondary, ppd).WidthIncludingTrailingWhitespace;
+                textWidths[i] = tw; sumText += tw;
+                double bw = Math.Ceiling(Math.Max(tw + pad * 2, column));
+                widths[i] = bw; sumWidths += bw;
+            }
+            // A list narrower than the pills (a grid tile one column wide) gets them with less room around their words, so all fit.
+            if (sumWidths + gaps > w)
+            {
+                double inner = Math.Clamp((w - gaps - sumText) / (2 * names.Length), 2, pad);
+                for (int i = 0; i < names.Length; i++) widths[i] = Math.Ceiling(textWidths[i] + inner * 2);
+            }
+            _sortRects = new Rect[names.Length];
+            for (int i = names.Length - 1; i >= 0; i--)
+            {
+                double width = widths[i];
+                x -= width;
+                _sortRects[i] = new Rect(x, 1, width, line - 2);
+                x -= 2;
+            }
+            var middles = new double[names.Length];
+            double maxMid = 0;
+            for (int i = 0; i < names.Length; i++)
+            {
+                double m = w - (_sortRects[i].X + _sortRects[i].Width / 2);
+                middles[i] = m;
+                if (m > maxMid) maxMid = m;
+            }
+            // From a row's right edge to the left of its leftmost figure, with the gap before the name.
+            _figuresWidth = maxMid + column / 2 + 4;
+            // The rows are drawn once and kept; new places for the figures (the GPU pill gone, another width) draw them again.
+            if (!middles.SequenceEqual(_pillMiddles)) { _pillMiddles = middles; _rowDrawings.Clear(); }
         }
-        _sortRects = new Rect[names.Length];
-        for (int i = names.Length - 1; i >= 0; i--)
-        {
-            double width = widths[i];
-            x -= width;
-            _sortRects[i] = new Rect(x, 1, width, line - 2);
-            x -= 2;
-        }
-        var middles = _sortRects.Select(rect => w - (rect.X + rect.Width / 2)).ToArray();
-        // From a row's right edge to the left of its leftmost figure, with the gap before the name.
-        _figuresWidth = middles.Max() + column / 2 + 4;
-        // The rows are drawn once and kept; new places for the figures (the GPU pill gone, another width) draw them again.
-        if (!middles.SequenceEqual(_pillMiddles)) { _pillMiddles = middles; _rowDrawings.Clear(); }
+        var sortNames = _sortNames;
         var strip = new Rect(_sortRects[0].X - 1, 0, _sortRects[^1].Right - _sortRects[0].X + 2, line);
         drawing.DrawRoundedRectangle(UI.Brush(Look.Fill), null, strip, line / 2, line / 2);
         double now = Eased.Now, radius = (line - 2) / 2;
-        for (int i = 0; i < names.Length; i++)
+        for (int i = 0; i < sortNames.Length; i++)
         {
             double hover = Math.Clamp(_pillHover[i].At(now), 0, 1);
             if (hover <= .01) continue;
@@ -269,16 +296,16 @@ internal sealed class ProcessListView : FrameworkElement
             drawing.Pop();
         }
         // The chosen pill slides between neighbours, its width following.
-        double at = Math.Clamp(_chosen.At(now), 0, names.Length - 1);
-        int from = (int)Math.Floor(at), to = Math.Min(from + 1, names.Length - 1);
+        double at = Math.Clamp(_chosen.At(now), 0, sortNames.Length - 1);
+        int from = (int)Math.Floor(at), to = Math.Min(from + 1, sortNames.Length - 1);
         double t = at - from;
         var a = _sortRects[from]; var b = _sortRects[to];
         var pill = new Rect(a.X + (b.X - a.X) * t, 1, a.Width + (b.Width - a.Width) * t, line - 2);
         drawing.DrawRoundedRectangle(UI.Brush(Look.FillSelected), null, pill, radius, radius);
-        for (int i = 0; i < names.Length; i++)
+        for (int i = 0; i < sortNames.Length; i++)
         {
             bool chosen = (int)Shown == i;
-            var text = MonitorDraw.Text(names[i], _layout.Caption, chosen ? Look.Primary : Look.Secondary, ppd, strong: chosen);
+            var text = MonitorDraw.Text(sortNames[i], _layout.Caption, chosen ? Look.Primary : Look.Secondary, ppd, strong: chosen);
             MonitorDraw.BaselineKept(drawing, text, _sortRects[i].X + (_sortRects[i].Width - text.WidthIncludingTrailingWhitespace) / 2, baseline);
         }
     }
@@ -293,7 +320,7 @@ internal sealed class ProcessListView : FrameworkElement
             // Without an icon (a process this user cannot open) its first letter stands in, in a faint disc.
             drawing.DrawEllipse(UI.Brush(Look.Fill), null, new Point(iconRect.X + icon / 2, iconRect.Y + icon / 2), icon / 2, icon / 2);
             var letter = MonitorDraw.Text(sample.Name.Length > 0 ? char.ToUpperInvariant(sample.Name[0]).ToString() : "?", Math.Max(8, icon * .55), Look.Secondary, ppd, strong: true);
-            drawing.DrawText(letter, new Point(iconRect.X + (icon - letter.Width) / 2, iconRect.Y + (icon - letter.Height) / 2));
+            GlyphPaint.Draw(drawing, letter, new Point(iconRect.X + (icon - letter.Width) / 2, iconRect.Y + (icon - letter.Height) / 2), this, paintedBackground: true);
         }
         var sort = Shown;
         string cpu = MonitorFormat.ProcessShare(sample.CpuPercent, _cores) + "%", gpu = MonitorFormat.ProcessGpu(sample.GpuPercent),
@@ -420,7 +447,7 @@ internal sealed class ProcessCard : Border
     {
         var Look = look ?? PanelTheme.Main;
         Width = 248; Padding = new Thickness(14, 12, 14, 12); CornerRadius = new CornerRadius(Look.Corner(12));
-        Background = UI.Brush(Look.Hex("popup")); BorderBrush = UI.Brush(Look.Hex("popupBorder")); BorderThickness = new Thickness(1);
+        Background = UI.Brush(Look.Glass("popup")); BorderBrush = UI.Brush(Look.Hex("popupBorder")); BorderThickness = new Thickness(1);
         Cursor = Cursors.Hand; AutomationProperties.SetName(this, Loc.T("进程详情", "Process details"));
         var stack = new StackPanel();
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };

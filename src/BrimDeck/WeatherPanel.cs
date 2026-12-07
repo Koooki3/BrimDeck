@@ -26,7 +26,7 @@ public partial class MainWindow
     private void UpdateWeatherDemand()
     {
         var settings = _app.Settings;
-        bool badge = !_expanded && CompactRings.IsVisible && !IsSuppressed && Settings.ShowsWeather(EffectiveStyle);
+        bool badge = IsVisible && !IsSuppressed && Settings.ShowsWeather(EffectiveStyle);
         bool alerts = settings.NoticesEnabled && (settings.Weather.Warnings || settings.Weather.RainAlerts);
         bool page = settings.MemoryMode == MemoryMode.Smooth && settings.WeatherPage;
         var key = !_app.Exiting && !_preview && IsLoaded && !WeatherData.Offline && (badge || alerts || page)
@@ -78,11 +78,19 @@ public partial class MainWindow
         _weatherHiddenSince = null;
         if (_weatherView is null) return false;
         _weatherView.IsVisibleChanged -= WeatherVisibilityChanged;
-        _weatherView.Cancel();
+        _weatherView.Release();
         WeatherContent.Children.Clear();
         _weatherView = null;
         return true;
     }
+
+#if MEM_BENCH
+    internal void BenchReleaseHiddenTransientViews()
+    {
+        if (_weatherView?.IsVisible == false) ReleaseWeatherView();
+        if (_agenda?.IsVisible == false) ReleaseAgendaPage();
+    }
+#endif
 
     private void CompactWeatherChanged() => Dispatcher.InvokeAsync(() =>
     {
@@ -105,7 +113,7 @@ public partial class MainWindow
         if (reading is null && _preview && WeatherSelection(_app.Settings) is { } key)
             reading = WeatherLive.ForPreview(key);
         if (reading is null) return null;
-        var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, new WeatherInks(Look));
+        var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, WeatherInks.For(Look));
         badge.ToolTip = $"{reading.Name} · {reading.At.ToLocalTime():HH:mm}";
         badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         badge.Width = Math.Ceiling(badge.DesiredSize.Width);

@@ -41,6 +41,8 @@ public interface IWindowsNoticeHost
     void Publish(WindowsNoticeList.Changes changes);
     // A full reading has been applied; covers is the number of the last Refresh it covers.
     void Synced(int covers);
+    // Called when a database probe finds a notification so the watcher can stop its remaining burst early.
+    void DatabaseHit() { }
 }
 
 // One Start's state. Only its loop steps it; the log's thread adds entries (WindowsNoticeLoop.Arrive, LogBroke) and Refresh
@@ -342,8 +344,40 @@ public sealed class WindowsNoticeLoop
             if (run.Peeked.Count >= 16) run.Peeked.Clear();
             run.Peeked[id] = found;
             run.Batch.Add(new(WindowsNoticeLogEventKind.Notification, id, found.AppUserModelId, false));
+            host.DatabaseHit();
             return;
         }
+    }
+
+    // How long the source loop can sleep before its next timed step: 2.5 s when actively polling, or the remaining wait until
+    // the next safety/reconcile/quiet reading when EventLog or quiet mode is active (external events still wake it immediately).
+    public TimeSpan NextWait(WindowsNoticeRun run, IWindowsNoticeHost host)
+    {
+        if (!run.HasListener || run.Batch.HasIds || run.FullRead.IsRunning) return ProbeInterval;
+        bool quiet, confirmed;
+        TimeSpan unknownWait;
+        DateTimeOffset active;
+        var now = host.Now;
+        lock (Gate)
+        {
+            if (_dirty || _list.Baseline != WindowsNoticeBaseline.None) return TimeSpan.Zero;
+            quiet = _quiet; confirmed = _list.Confirmed; unknownWait = _list.UnknownWait;
+            var touched = host.LastInteraction;
+            active = touched > _lastActivity ? touched : _lastActivity;
+        }
+        if (!host.LogOpen && !quiet) return ProbeInterval;
+        var trigger = host.LogOpen ? WindowsNoticeTrigger.EventLog : WindowsNoticeTrigger.Polling;
+        var interval = WindowsNoticeTriggers.Interval(trigger, quiet, QuietInterval, EventSafetyInterval,
+            !confirmed ? WindowsNoticePace.Unconfirmed(now, active, unknownWait) : FullInterval);
+        var batch = run.Batch.Snapshot();
+        if (batch.Reconcile)
+        {
+            var reconcile = batch.ImmediateReconcile ? WindowsNoticeLogBatch.FailedReadReconcileInterval : ReconcileInterval;
+            if (reconcile < interval) interval = reconcile;
+        }
+        var left = run.LastFull == DateTimeOffset.MinValue ? ProbeInterval : (run.LastFull + interval) - now;
+        if (left < TimeSpan.FromMilliseconds(200)) return TimeSpan.FromMilliseconds(200);
+        return left > EventSafetyInterval ? EventSafetyInterval : left;
     }
 
     private void StartFullRead(WindowsNoticeRun run, IWindowsNoticeHost host, CancellationToken token)

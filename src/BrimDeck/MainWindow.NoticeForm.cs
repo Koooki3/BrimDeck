@@ -134,6 +134,9 @@ public partial class MainWindow
     {
         if (_noticeForm is not { } state) return;
         _noticeForm = null;
+        // The retained columns may now contain an empty editor host (and a hidden
+        // list on narrow panels). Rebuild both when the notices page next appears.
+        _pageKey = "";
         bool typing = state.Editor.IsKeyboardFocusWithin;
         state.Editor.ClosePopups();
         Detach(state.Editor);
@@ -166,7 +169,7 @@ public partial class MainWindow
     {
         double total = ContentCanvas.Width - PageMargin.Left - PageMargin.Right;
         if (!double.IsFinite(total) || total <= 0) return EditorColumn;
-        double list = Math.Max(ListMinimum, total * 308 / 760);
+        double list = NoticeListWidth(total);
         return Math.Max(FocusMinimum, total - list) - 20;
     }
 

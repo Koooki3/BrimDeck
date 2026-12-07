@@ -162,6 +162,27 @@ internal sealed class PanelLook
     public int Generation { get; private set; }
     // Whether the panel's surface lets what lies behind show through (DeckSettings.SurfaceTransparency).
     public bool Translucent { get; private set; }
+    // How opaque the surface is drawn: 1 less the transparency (DeckSettings.SurfaceTransparency).
+    public double SurfaceOpacity { get; private set; } = 1;
+    // A color of something that opens over or beside the panel (a menu, a tooltip, a popup, the actions over a row), drawn as
+    // see-through as the panel's surface.
+    public string Glass(string key)
+    {
+        if (SurfaceOpacity >= 1) return Hex(key);
+        var color = ColorOf(key);
+        color.A = (byte)Math.Round(color.A * SurfaceOpacity);
+        return $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+    }
+    // The text of a window of the panel's own that lies on a Glass fill: ClearType over an opaque fill, grayscale over a see-through
+    // one, where ClearType leaves colored fringes (MainWindow.ApplySurface). A pixel theme's stays unsmoothed (Text).
+    public void GlassText(FrameworkElement root)
+    {
+        bool clear = SurfaceOpacity < 1;
+        if (clear) root.ClearValue(TextClarity.ClearTypeProperty); else TextClarity.SetClearType(root, true);
+        if (Current.Effects.Pixel > 0) return;
+        if (clear) TextOptions.SetTextRenderingMode(root, TextRenderingMode.Grayscale);
+        else root.ClearValue(TextOptions.TextRenderingModeProperty);
+    }
     internal void Outdate() => Generation = PanelTheme.NextGeneration();
     // Raised just before another palette becomes current; true when a theme trades its day and night looks.
     public event Action<bool>? Changing;
@@ -185,6 +206,17 @@ internal sealed class PanelLook
         // other is built again (Outdate); a new amount alone only redraws the surface.
         bool translucent = settings.SurfaceTransparency > 0;
         if (translucent != Translucent) { Translucent = translucent; Outdate(); }
+        // The menus' and tooltips' brushes take the amount (Glass), so a new amount publishes them again.
+        double opacity = 1 - Math.Clamp(settings.SurfaceTransparency, 0, DeckSettings.MaxSurfaceTransparency) / 100d;
+        if (opacity != SurfaceOpacity)
+        {
+            SurfaceOpacity = opacity;
+            if (_published is not null)
+            {
+                _published = null;
+                if (IsMain) PublishTo(Application.Current?.Resources); else if (_target is not null) PublishTo(_target);
+            }
+        }
         var chosen = PanelThemes.NormalizeId(settings.PanelTheme);
         // The hour reaching the other look, or new hours for it, counts as a change too.
         bool high = SystemParameters.HighContrast;
@@ -297,6 +329,9 @@ internal sealed class PanelLook
     {
         var next = new ResourceDictionary();
         foreach (var (resource, token) in Resources) next[resource] = UI.Brush(Hex(token));
+        // Menus and tooltips are as see-through as the surface they open from.
+        next["PanelPopup"] = UI.Brush(Glass("popup"));
+        next["PanelToolTip"] = UI.Brush(Glass("tooltip"));
         next["PanelScrollThumbRest"] = Current.ThumbRestOpacity;
         // Corners in the panel's XAML (App.xaml has the defaults): square in a pixel theme.
         for (int r = 1; r <= 16; r++) next["PanelR" + r] = new CornerRadius(Corner(r));

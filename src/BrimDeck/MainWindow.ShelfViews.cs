@@ -56,12 +56,37 @@ public partial class MainWindow
     // flash keeps the time to put back after it (ShowFlash). files: the files are asked about too; not while the panel is closed,
     // where the minute's read would ask the file system every minute (a file on a network share can keep it waiting), but as it
     // opens (ApplyDefaultMusicPage) and as the page is switched to.
+    private int _shelfFileCheckGen;
+
     private bool ShelfRowsCurrent(bool files)
     {
-        foreach (var (id, (path, facts)) in files ? _shelfFacts.ToList() : [])
+        if (files && _shelfFacts.Count > 0)
         {
-            if (!_shelfRows.ContainsKey(id)) { _shelfFacts.Remove(id); continue; }
-            if (ShelfFiles.Facts(path) != facts) return false;
+            var checks = new List<(Guid Id, string Path, ShelfFiles.PathFacts Facts)>();
+            foreach (var (id, (path, facts)) in _shelfFacts.ToList())
+            {
+                if (!_shelfRows.ContainsKey(id)) { _shelfFacts.Remove(id); continue; }
+                checks.Add((id, path, facts));
+            }
+            if (checks.Count > 0)
+            {
+                int gen = ++_shelfFileCheckGen;
+                Task.Run(() =>
+                {
+                    foreach (var (_, path, facts) in checks)
+                    {
+                        if (Volatile.Read(ref _shelfFileCheckGen) != gen) return;
+                        if (ShelfFiles.Facts(path) != facts)
+                        {
+                            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+                            {
+                                if (gen == _shelfFileCheckGen && IsShelfPage && _expanded && !_preview) RenderShelf();
+                            });
+                            return;
+                        }
+                    }
+                });
+            }
         }
         var now = DateTimeOffset.Now;
         foreach (var (id, time) in _shelfTimes.ToList())
@@ -84,14 +109,15 @@ public partial class MainWindow
         {
             // Only the rows in view are built (ShelfRowList); a row reaches from the list's left edge, its text 8 DIP in.
             list = new ShelfRowList(
-                item =>
+                (item, at) =>
                 {
                     var clip = (ClipEntry)item;
-                    int at = clips.IndexOf(clip);
-                    var row = layout.ClipView == ClipView.Three
-                        ? ClipRowThree(clip, layout, at > 0 ? clips[at - 1].Id : null, at >= 0 && at < clips.Count - 1 ? clips[at + 1].Id : null) : ClipRow(clip, layout);
+                    if (at < 0 || at >= clips.Count || !ReferenceEquals(clips[at], clip)) at = clips.IndexOf(clip);
+                    Guid? prev = at > 0 ? clips[at - 1].Id : null;
+                    Guid? next = at >= 0 && at < clips.Count - 1 ? clips[at + 1].Id : null;
+                    var row = layout.ClipView == ClipView.Three ? ClipRowThree(clip, layout, prev, next) : ClipRow(clip, layout);
                     row.Margin = new Thickness(0);
-                    JoinPicked(row, clip.Id, clips.Select(entry => entry.Id));
+                    JoinPicked(row, clip.Id, prev, next);
                     return row;
                 },
                 (item, row) => ForgetRow(((ClipEntry)item).Id, row))
@@ -106,10 +132,9 @@ public partial class MainWindow
     private FrameworkElement FileList(List<TransferFile> files, ShelfLayout layout)
     {
         var view = layout.FileView;
-        // The icons are asked for at once, in the list's order (ShelfFiles reads them on a thread of its own), so that most are
-        // there by the time their files scroll into view.
+        // Prefetch a small lookahead window; ShelfRowList demand-loads the rest as they scroll into view.
         int pixels = LargePixels(layout);
-        foreach (var file in files.Take(300)) { if (view == FileView.Single) ShelfFiles.Icon(file.Path); else ShelfFiles.Large(file.Path, pixels); }
+        foreach (var file in files.Take(28)) { if (view == FileView.Single) ShelfFiles.Icon(file.Path); else ShelfFiles.Large(file.Path, pixels); }
         if (view == FileView.Row)
         {
             // The row starts at the column's edge, and every file in it is the same width: the list reckons its length and where
@@ -127,13 +152,16 @@ public partial class MainWindow
             { ItemsSource = files.Chunk(layout.FileColumns).ToList(), Margin = new Thickness(-8, 0, 0, 0) };
         else
             list = new ShelfRowList(
-                item =>
+                (item, at) =>
                 {
                     var file = (TransferFile)item;
                     if (view == FileView.Column) { var tile = FileTile(file, layout, layout.FileColumn, across: false); tile.Margin = new Thickness(9, 1, 1, 1); return tile; }
+                    if (at < 0 || at >= files.Count || !ReferenceEquals(files[at], file)) at = files.IndexOf(file);
+                    Guid? prev = at > 0 ? files[at - 1].Id : null;
+                    Guid? next = at >= 0 && at < files.Count - 1 ? files[at + 1].Id : null;
                     var row = view == FileView.Two ? FileRowTwo(file, layout) : FileRow(file, layout);
                     row.Margin = new Thickness(0);
-                    JoinPicked(row, file.Id, files.Select(entry => entry.Id));
+                    JoinPicked(row, file.Id, prev, next);
                     return row;
                 },
                 (item, row) => ForgetRow(((TransferFile)item).Id, row))
@@ -246,7 +274,7 @@ public partial class MainWindow
         var (icon, picture) = LargeIcon(file, layout, exists);
         icon.HorizontalAlignment = HorizontalAlignment.Center; icon.VerticalAlignment = VerticalAlignment.Top; icon.Margin = new Thickness(0, layout.TileTop - 1, 0, 0);
 
-        TextBlock Line() => new()
+        TextBlock Line() => new BrowserLabel()
         {
             FontFamily = UI.PanelFont, FontSize = size, Foreground = UI.Brush(Look.Primary), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.NoWrap,
             Height = line, LineHeight = line, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Opacity = exists ? 1 : .45
@@ -284,7 +312,7 @@ public partial class MainWindow
         }
         text.SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Width - laid) > .5) { laid = e.NewSize.Width; Lay(); } };
         end.Narrow = narrow => { int now = narrow || !exists ? 1 : 2; if (now != lines) { lines = now; Lay(); } };
-        end.Refresh = () => picture.Source = LargeSource(file, layout, exists);
+        end.RefreshIcon = () => { var source = LargeSource(file, layout, exists); if (!ReferenceEquals(picture.Source, source)) picture.Source = source; };
 
         // The name and the buttons ask for no width of their own (Unsized): the tile is as wide as its cell, whatever they hold.
         // Buttons a little wider than the cell once made every cell of the grid's row wider while the pointer was on one file,
@@ -329,22 +357,42 @@ public partial class MainWindow
         RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
         return (new Grid { Width = layout.TileIcon, Height = layout.TileIcon, Children = { picture } }, picture);
     }
-    // The whole of a name that is shown cut: said after a moment while the pointer rests on the name, and gone the moment the
-    // pointer leaves the name. WPF's own note stays open while the pointer moves toward it; an entry's buttons lie that way, so
-    // the name stayed up over them and their own notes stood on top of it.
-    private static void WholeNameTip(FrameworkElement owner, Func<string?> whole)
+    // One shared hover timer and tooltip per MainWindow for cut file names, instead of one ToolTip + DispatcherTimer per row.
+    private ToolTip? _wholeNameTip;
+    private System.Windows.Threading.DispatcherTimer? _wholeNameTimer;
+    private (FrameworkElement Owner, Func<string?> Whole)? _wholeNameTarget;
+    private void WholeNameTip(FrameworkElement owner, Func<string?> whole)
     {
-        var tip = new ToolTip { PlacementTarget = owner, Placement = PlacementMode.Mouse };
-        var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-        wait.Tick += (_, _) =>
+        owner.MouseEnter += (_, _) =>
         {
-            wait.Stop();
-            if (!owner.IsMouseOver || whole() is not { } name) return;
-            tip.Content = name; tip.IsOpen = true;
+            _wholeNameTarget = (owner, whole);
+            if (_wholeNameTimer is null)
+            {
+                _wholeNameTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+                _wholeNameTimer.Tick += (_, _) =>
+                {
+                    _wholeNameTimer!.Stop();
+                    if (_wholeNameTarget is not { } target || !target.Owner.IsMouseOver || target.Whole() is not { } name) return;
+                    _wholeNameTip ??= new ToolTip { Placement = PlacementMode.Mouse };
+                    _wholeNameTip.PlacementTarget = target.Owner;
+                    _wholeNameTip.Content = name;
+                    _wholeNameTip.IsOpen = true;
+                };
+            }
+            _wholeNameTimer.Stop();
+            _wholeNameTimer.Start();
         };
-        owner.MouseEnter += (_, _) => { wait.Stop(); wait.Start(); };
-        owner.MouseLeave += (_, _) => { wait.Stop(); tip.IsOpen = false; };
-        owner.Unloaded += (_, _) => { wait.Stop(); tip.IsOpen = false; };
+        void Cancel(object? s, RoutedEventArgs e)
+        {
+            if (_wholeNameTarget is { } target && ReferenceEquals(target.Owner, owner))
+            {
+                _wholeNameTimer?.Stop();
+                _wholeNameTarget = null;
+                if (_wholeNameTip is not null) _wholeNameTip.IsOpen = false;
+            }
+        }
+        owner.MouseLeave += Cancel;
+        owner.Unloaded += Cancel;
     }
     // What every way of showing a file shares with the one-line row: the click, the menu, dragging out, and the flash after a paste.
     private void AttachFile(Border frame, Grid aux, TransferFile file, bool exists)
@@ -396,12 +444,10 @@ public partial class MainWindow
         Typography.SetNumeralAlignment(facts, FontNumeralAlignment.Tabular);
         // The row's end as the one-line row has it: empty at rest, the buttons under the pointer, "已粘贴" after a paste.
         var aux = AuxSlot("", layout, () => OpenDetail(ShelfSide.Files, file.Id), extras: FileDeeds(file, exists));
-        // A folder's figures arrive after the row is built (FolderFiguresChanged), a picture's own picture likewise.
-        ((RowEnd)aux.Tag).Refresh = () =>
-        {
-            picture.Source = LargeSource(file, layout, exists);
-            if (folder) facts.Text = Facts();
-        };
+        // A folder's figures arrive after the row is built (FolderFiguresChanged), a picture's own picture likewise (FileIconsChanged).
+        var end = (RowEnd)aux.Tag;
+        end.RefreshIcon = () => { var source = LargeSource(file, layout, exists); if (!ReferenceEquals(picture.Source, source)) picture.Source = source; };
+        if (folder) end.RefreshFolder = () => facts.Text = Facts();
         var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         lines.Children.Add(name); lines.Children.Add(facts);
         Grid.SetColumn(lines, 1); grid.Children.Add(lines);
@@ -488,12 +534,13 @@ public partial class MainWindow
     // The entry's text as its rows and blocks show it: wrapped onto up to `lines` lines and cut with "…" after them; code keeps
     // its own lines and is not wrapped; a link has its address after the host in the third tone.
     // width: the room the text has; it is given only what fits in it (Shelf.Shown).
-    private TextBlock ClipLines(ClipEntry clip, double size, double line, int lines, double width)
+    private TextBlock ClipLines(ClipEntry clip, double size, double line, int lines, double width, out int lineCount)
     {
         bool code = clip.Kind == ClipKind.Code, color = clip.Kind == ClipKind.Color;
-        var block = new TextBlock
+        lineCount = 1;
+        var block = new BrowserLabel
         {
-            FontFamily = code || color ? new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI") : UI.PanelFont, FontSize = code || color ? size - .5 : size, Foreground = UI.Brush(Look.Primary),
+            FontFamily = code || color ? MonoFont : UI.PanelFont, FontSize = code || color ? size - .5 : size, Foreground = UI.Brush(Look.Primary),
             VerticalAlignment = VerticalAlignment.Top, TextWrapping = code ? TextWrapping.NoWrap : TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
             LineHeight = line, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, MaxHeight = lines * line
         };
@@ -503,14 +550,25 @@ public partial class MainWindow
             block.Inlines.Add(new Run(Shelf.Shown(host, width, size, lines))); block.Inlines.Add(new Run(Shelf.Shown(rest, width, size, lines)) { Foreground = UI.Brush(Look.Tertiary) });
             return block;
         }
-        var kept = clip.Text.Replace("\r\n", "\n").Split('\n').Select(text => text.TrimEnd()).Where(text => text.Trim().Length > 0).Take(lines);
+        var kept = ClipPreviewLines(clip.Text, lines, out lineCount);
         // Code keeps its own lines and each is cut; other text wraps and is cut as a whole.
         string shown = string.Join("\n", kept.Select(text => code ? Shelf.Shown(text.Replace("\t", "  "), width, size) : text.Trim()));
         AddHighlighted(block.Inlines, code ? shown : Shelf.Shown(shown, width, size, lines), Look.Primary);
         return block;
     }
-    // The entry's own lines that have text: what its rows count as its lines.
-    private static int TextLines(ClipEntry clip) => clip.Text.Replace("\r\n", "\n").Split('\n').Count(text => text.Trim().Length > 0);
+    // Count nonempty lines but only allocate the few displayed in this row.
+    private static List<string> ClipPreviewLines(string text, int limit, out int count)
+    {
+        var kept = new List<string>(limit);
+        count = 0;
+        foreach (var range in text.AsSpan().Split('\n'))
+        {
+            var line = text.AsSpan(range).TrimEnd();
+            if (line.IsEmpty) continue;
+            if (++count <= limit) kept.Add(line.ToString());
+        }
+        return kept;
+    }
     // A picture of the entry in a frame of the height given, as wide as the picture's shape makes it within the room.
     private Border ClipThumb(ClipEntry clip, double height, double room)
     {
@@ -542,22 +600,30 @@ public partial class MainWindow
             if (marks.Children.Count > 0) glyph.Margin = new Thickness(3, 0, 0, 0);
             marks.Children.Add(glyph);
         }
-        // The middle of the letters as the screen draws them in the time's font, size and scale (InkCentredText.InkSpan): of the
-        // capitals, which stand as high as the time's digits. Not of the time's own words, whose measured ink differs a little
-        // from word to word and would put each row's marks at a slightly different height. Below the top of the time's line as
-        // laid out, without the shift given before.
+        CentreOnInk(marks, when, shift);
+        return marks;
+    }
+    // Puts the middle of a mark (a category's dot, the marks before a time) on the middle of the letters beside it, as the screen
+    // draws them in the text's font, size and scale (InkCentredText.InkSpan). The marks before a time take the middle of the
+    // capitals, which stand as high as the time's figures, not of the time's own words, whose measured ink differs a little from
+    // word to word and would put each row's marks at a slightly different height. A category's dot (ownWords) takes its name's:
+    // a Chinese name by its own ink, which stands higher than the capitals, others by the capitals. Measured below the top of the
+    // text's line as laid out, without the shift given before: the line is rounded to whole pixels on its own, so the font's own
+    // figure alone (InkShift, which shift starts from) missed by up to two pixels, and the dots of the clipboard's filters sat
+    // 2 DIP below their names.
+    private static void CentreOnInk(FrameworkElement mark, TextBlock text, TranslateTransform shift, bool ownWords = false)
+    {
         void Align()
         {
-            if (PresentationSource.FromVisual(marks) is null || PresentationSource.FromVisual(when) is null || marks.ActualHeight <= 0) return;
-            var (inkTop, inkBottom) = InkCentredText.InkSpan(when, "0", UI.PixelsPerDip(when));
-            double top = when.TranslatePoint(new Point(0, 0), marks).Y + shift.Y;
-            double y = top + (inkTop + inkBottom) / 2 - marks.ActualHeight / 2;
+            if (PresentationSource.FromVisual(mark) is null || PresentationSource.FromVisual(text) is null || mark.ActualHeight <= 0 || !text.IsVisible) return;
+            var (inkTop, inkBottom) = InkCentredText.InkSpan(text, ownWords ? text.Text : "0", UI.PixelsPerDip(text));
+            double top = text.TranslatePoint(new Point(0, 0), mark).Y + shift.Y;
+            double y = top + (inkTop + inkBottom) / 2 - mark.ActualHeight / 2;
             if (Math.Abs(y - shift.Y) > .01) shift.Y = y;
         }
-        marks.Loaded += (_, _) => Align();
-        marks.SizeChanged += (_, _) => Align();
-        when.SizeChanged += (_, _) => Align();
-        return marks;
+        mark.Loaded += (_, _) => Align();
+        mark.SizeChanged += (_, _) => Align();
+        text.SizeChanged += (_, _) => Align();
     }
     // At the left the text, on one line when it is one line and on up to three when it is longer, or the picture, or the color;
     // at the right three lines of facts: when it was copied, with the time of day (Shelf.WhenExact), and before it the marks of
@@ -585,10 +651,10 @@ public partial class MainWindow
                 BorderBrush = UI.Brush(Look.Hairline), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, Math.Round((line - 12) / 2), 8, 0) };
             var panel = new DockPanel { VerticalAlignment = VerticalAlignment.Top };
             DockPanel.SetDock(swatch, System.Windows.Controls.Dock.Left);
-            panel.Children.Add(swatch); panel.Children.Add(ClipLines(clip, layout.Body, line, 1, room));
+            panel.Children.Add(swatch); panel.Children.Add(ClipLines(clip, layout.Body, line, 1, room, out _));
             content = panel;
         }
-        else content = ClipLines(clip, layout.Body, line, 3, room);
+        else content = ClipLines(clip, layout.Body, line, 3, room, out _);
         grid.Children.Add(content);
 
         TextBlock Fact(string text)
@@ -683,10 +749,10 @@ public partial class MainWindow
         }
         else
         {
-            var text = ClipLines(clip, layout.BlockText, layout.BlockLine, layout.BlockLines, Math.Max(0, width - 2 * side));
+            var text = ClipLines(clip, layout.BlockText, layout.BlockLine, layout.BlockLines, Math.Max(0, width - 2 * side), out int lineCount);
             text.Margin = new Thickness(side, layout.BlockPad, side, 0);
             body.Children.Add(text);
-            int more = TextLines(clip) - layout.BlockLines;
+            int more = lineCount - layout.BlockLines;
             if (more > 0) left = "+" + more + Loc.T(" 行", more == 1 ? " line" : " lines");
         }
         // The bottom line has room for the note and the time together or for one of them: a color keeps its value, which is what
@@ -696,7 +762,7 @@ public partial class MainWindow
         if (left.Length > 0)
         {
             bool value = clip.Kind == ClipKind.Color;
-            double note = TextWidth(left, layout.Aux, FontWeights.Normal, value ? new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI") : null);
+            double note = TextWidth(left, layout.Aux, FontWeights.Normal, value ? MonoFont : null);
             double marks = marked.Count == 0 ? 0 : 6 + Math.Min(3, marked.Count) * 9 + (Math.Min(3, marked.Count) - 1) * 3;
             if (note + 6 + marks + TextWidth(time, layout.Aux, FontWeights.Normal) > width - 2 * side) { if (value) time = ""; else left = ""; }
         }
@@ -708,11 +774,12 @@ public partial class MainWindow
         {
             bool value = clip.Kind == ClipKind.Color;
             var note = Label(left, layout.Aux, value ? Look.Primary : Look.Tertiary, HorizontalAlignment.Left);
-            if (value) note.FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
+            if (value) note.FontFamily = MonoFont;
             bottom.Children.Add(note);
         }
         var when = Label(time, layout.Aux, picture ? "#EBFFFFFF" : Look.Tertiary, HorizontalAlignment.Right);
         Typography.SetNumeralAlignment(when, FontNumeralAlignment.Tabular);
+        if (time.Length > 0) TrackTime(clip, exact: false, when, when);
         var mark = ClipMarkStrip(clip, when, new Thickness(6, 0, 0, 0));
         if (mark is not null) { Grid.SetColumn(mark, 1); bottom.Children.Add(mark); }
         var strip = DeedStrip(ClipDeeds(clip), () => OpenDetail(ShelfSide.Clipboard, clip.Id), 20, Math.Min(layout.BlockFoot - 2, 18));
@@ -744,7 +811,6 @@ public partial class MainWindow
         for (int i = 0; i < clips.Length; i++)
         {
             var block = ClipBlock(clips[i], layout, width);
-            TrackTime(clips[i], exact: false, block, null);
             Grid.SetColumn(block, 2 * i); row.Children.Add(block);
         }
         return row;
@@ -770,7 +836,7 @@ public partial class MainWindow
         {
             double width = front ? 38 : 32, height = front ? 46 : 38, icon = front ? 21 : 17;
             // The drawing on its 24 unit field, in the middle of the card whatever its outline measures.
-            var glyph = new Path { Data = Geometry.Parse(data), Stroke = UI.Brush(color), StrokeThickness = 1.6, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+            var glyph = new Path { Data = CachedGeometry(data), Stroke = UI.Brush(color), StrokeThickness = 1.6, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
             var drawing = new Canvas { Width = 24, Height = 24, Children = { glyph }, LayoutTransform = new ScaleTransform(icon / 24, icon / 24), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var card = new Border
             {

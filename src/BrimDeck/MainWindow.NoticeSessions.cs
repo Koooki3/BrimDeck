@@ -244,7 +244,7 @@ public partial class MainWindow
         }
         var scroll = new ScrollViewer { Content = words, Margin = new Thickness(0, 14, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Focusable = false, PanningMode = PanningMode.VerticalOnly, Background = Brushes.Transparent };
-        _focusScroll = scroll;
+        _focusScroll = PassWheel(scroll);
         NoticeFade.Foot(scroll, WordsFadeHeight);
         stack.Children.Add(scroll);
         return column;
@@ -327,7 +327,7 @@ public partial class MainWindow
         string name = on ? Loc.T("返回列表", "Back to the list") : Loc.T("查看各轮记录", "Show the turns");
         var button = PillButton("", name, () => { _turnsOf = on ? null : key; _turnShown = 0; RenderNotices(); }, fill: on ? UI.FillSelected : null);
         var face = (Border)button.Content;
-        face.Child = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        face.Child = new BrowserLabel { Text = "", FontFamily = NoticeIconFont, FontSize = 13, Foreground = UI.Brush(UI.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         face.Padding = new Thickness(0); button.Width = 32; button.ToolTip = name;
         if (on) AutomationProperties.SetItemStatus(button, Loc.T("已打开", "On"));
         return button;
@@ -383,7 +383,8 @@ public partial class MainWindow
     private FrameworkElement TurnsColumn(AgentSession session, DateTimeOffset now)
     {
         var column = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var border = new Border { BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), Child = column };
+        // The hairline on its left can be dragged (NoticeListDivider).
+        var border = new Border { BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(ListPadding, 0, 0, 0), Child = new Grid { Children = { column, NoticeListDivider() } } };
         var turns = TurnsOf(session);
         var head = new DroppingLine { Height = 22 };
         DockPanel.SetDock(head, System.Windows.Controls.Dock.Top); column.Children.Add(head);
@@ -409,7 +410,7 @@ public partial class MainWindow
             none.Margin = new Thickness(8, 6, 0, 0); list.Children.Add(none);
         }
         var scroll = new ScrollViewer { Content = list, Margin = new Thickness(-8, NoticeListGap, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
-        _pageScroll = scroll;
+        _pageScroll = PassWheel(scroll);
         NoticeFade.Foot(scroll, FadeHeight);
         column.Children.Add(scroll);
         return border;
@@ -427,7 +428,7 @@ public partial class MainWindow
         var when = UI.Fixed(Clock(turn.StartedAt, now), 11, NoticeLines.RowTitleLine, UI.Tertiary);
         texts.Children.Add(when);
         var (word, color) = TurnWord(turn, session);
-        var second = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(UI.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        var second = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 12, LineHeight = NoticeLines.RowPreviewLine, Foreground = UI.Brush(UI.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
         second.Inlines.Add(new System.Windows.Documents.Run(word) { Foreground = UI.Brush(color) });
         second.Inlines.Add(new System.Windows.Documents.Run(" · " + TurnTime(turn, now)));
         texts.Children.Add(second);

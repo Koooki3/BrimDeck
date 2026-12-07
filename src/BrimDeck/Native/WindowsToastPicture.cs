@@ -39,16 +39,32 @@ internal static class WindowsToastPicture
         return rows is [{ } row, ..] && row[0] is { Length: > 0 } payload ? payload : null;
     }
 
+    private static readonly XmlReaderSettings XmlSettings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+
     // The picture's reference in a toast: the app logo override if there is one, else the first image of the toast's visual.
-    internal static string? FromToast(string payload)
+    internal static string? FromToast(string payload) => ParseToast(payload).Picture;
+
+    // Parses the toast XML once for both its picture and its launch attributes.
+    internal static (string? Picture, ToastLaunch? Launch) ParseToast(string payload)
     {
+        if (string.IsNullOrWhiteSpace(payload) || payload.Length > (1 << 20)) return (null, null);
         try
         {
-            using var reader = XmlReader.Create(new StringReader(payload), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            var images = XDocument.Load(reader).Descendants("image").ToList();
-            var image = images.FirstOrDefault(i => (string?)i.Attribute("placement") == "appLogoOverride") ?? images.FirstOrDefault(i => i.Attribute("placement") is null);
-            return NoticeIntake.IconRef((string?)image?.Attribute("src"), NoticeOrigin.Windows, null);
+            using var reader = XmlReader.Create(new StringReader(payload), XmlSettings);
+            var doc = XDocument.Load(reader);
+            XElement? overrideImage = null, plainImage = null;
+            foreach (var img in doc.Descendants("image"))
+            {
+                var placement = (string?)img.Attribute("placement");
+                if (placement == "appLogoOverride") { overrideImage = img; break; }
+                if (placement is null && plainImage is null) plainImage = img;
+            }
+            var picture = NoticeIntake.IconRef((string?)(overrideImage ?? plainImage)?.Attribute("src"), NoticeOrigin.Windows, null);
+            ToastLaunch? launch = null;
+            if (doc.Root is { } root && string.Equals(root.Name.LocalName, "toast", StringComparison.OrdinalIgnoreCase))
+                launch = ToastActivation.Kept(new ToastLaunch((string?)root.Attribute("launch") ?? "", (string?)root.Attribute("activationType") ?? ""));
+            return (picture, launch);
         }
-        catch (XmlException) { return null; }
+        catch (XmlException) { return (null, null); }
     }
 }

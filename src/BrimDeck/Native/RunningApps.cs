@@ -12,11 +12,13 @@ internal static class RunningApps
     {
         var apps = new Dictionary<string, App>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<uint>();
+        var titleProbe = new System.Text.StringBuilder(2);
         EnumWindows((window, _) =>
         {
             // The title from what Windows keeps: asking the window (GetWindowTextLength) waits for an answer a suspended app's
             // window never gives.
-            if (!IsWindowVisible(window) || InternalGetWindowText(window, new System.Text.StringBuilder(2), 2) == 0) return true;
+            titleProbe.Clear();
+            if (!IsWindowVisible(window) || InternalGetWindowText(window, titleProbe, 2) == 0) return true;
             GetWindowThreadProcessId(window, out var pid);
             // Each process is read once, however many windows it has.
             if (pid == 0 || !seen.Add(pid)) return true;

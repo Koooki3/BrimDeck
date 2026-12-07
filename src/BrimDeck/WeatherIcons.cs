@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
 using BrimDeck.Core;
@@ -15,6 +17,19 @@ public enum WeatherInk { Cloud, Sun, Moon, Rain, Snow, Mist, Dust }
 // contrast every part is the primary text.
 internal sealed class WeatherInks
 {
+    private static readonly ConditionalWeakTable<PanelLook, Cached> Cache = new();
+    private sealed class Cached { public int Generation; public bool HighContrast; public WeatherInks? Value; }
+
+    internal static WeatherInks For(PanelLook look)
+    {
+        var entry = Cache.GetOrCreateValue(look);
+        if (entry.Value is not null && entry.Generation == look.Generation && entry.HighContrast == look.HighContrast)
+            return entry.Value;
+        entry.Generation = look.Generation;
+        entry.HighContrast = look.HighContrast;
+        return entry.Value = new WeatherInks(look);
+    }
+
     private readonly Brush[] _brushes;
     private readonly string[] _colors;
     public WeatherInks(PanelLook look)
@@ -187,22 +202,26 @@ internal static class WeatherIcons
 
     // The symbols are drawn on a 960 unit grid from y = -960 to 0. Each icon is moved so that the middle of all its shapes lies at
     // the middle of the grid: an icon whose shapes sit high (a cloud with rain under it) still meets the middle line of its row.
-    private static readonly Dictionary<WeatherIconKind, (WeatherInk Ink, Geometry Shape)[]> Shapes = Data.ToDictionary(pair => pair.Key, pair =>
+    private static readonly ConcurrentDictionary<WeatherIconKind, (WeatherInk Ink, Geometry Shape)[]> Shapes = new();
+
+    private static (WeatherInk Ink, Geometry Shape)[] Build(WeatherIconKind kind)
     {
-        var parsed = pair.Value.Select(part => (part.Ink, Shape: Geometry.Parse(part.Data), part.X, Y: part.Y + 960)).ToArray();
+        var parsed = Data[kind].Select(part => (part.Ink, Shape: Geometry.Parse(part.Data), part.X, Y: part.Y + 960)).ToArray();
         var bounds = Rect.Empty;
         foreach (var (_, shape, x, y) in parsed) { var b = shape.Bounds; b.Offset(x, y); bounds.Union(b); }
         double dx = 480 - (bounds.Left + bounds.Right) / 2, dy = 480 - (bounds.Top + bounds.Bottom) / 2;
         return parsed.Select(part =>
         {
             var geometry = part.Shape.Clone();
-            geometry.Transform = new TranslateTransform(part.X + dx, part.Y + dy);
+            var translate = new TranslateTransform(part.X + dx, part.Y + dy);
+            translate.Freeze();
+            geometry.Transform = translate;
             geometry.Freeze();
             return (part.Ink, (Geometry)geometry);
         }).ToArray();
-    });
+    }
 
-    public static IReadOnlyList<(WeatherInk Ink, Geometry Shape)> Parts(WeatherIconKind kind) => Shapes[kind];
+    public static IReadOnlyList<(WeatherInk Ink, Geometry Shape)> Parts(WeatherIconKind kind) => Shapes.GetOrAdd(kind, Build);
 
     // The icon for a WMO code (WeatherCodes) by day or night. Rain and snow show their amount in one, two or three drops (one,
     // three or five flakes); at night they keep the same icon.
@@ -234,6 +253,8 @@ internal sealed class WeatherIcon : FrameworkElement
 {
     private readonly IReadOnlyList<(WeatherInk Ink, Geometry Shape)> _parts;
     private readonly WeatherInks _inks;
+    private double _lastW, _lastH;
+    private MatrixTransform? _transform;
 
     public WeatherIcon(WeatherIconKind kind, WeatherInks inks, double size)
     {
@@ -250,10 +271,16 @@ internal sealed class WeatherIcon : FrameworkElement
     {
         double side = Math.Min(ActualWidth, ActualHeight);
         if (side <= 0) return;
-        double scale = side / 960;
-        context.PushTransform(new TranslateTransform((ActualWidth - side) / 2, (ActualHeight - side) / 2));
-        context.PushTransform(new ScaleTransform(scale, scale));
+        if (_transform is null || _lastW != ActualWidth || _lastH != ActualHeight)
+        {
+            _lastW = ActualWidth;
+            _lastH = ActualHeight;
+            double scale = side / 960;
+            _transform = new MatrixTransform(new Matrix(scale, 0, 0, scale, (ActualWidth - side) / 2, (ActualHeight - side) / 2));
+            _transform.Freeze();
+        }
+        context.PushTransform(_transform);
         foreach (var (ink, shape) in _parts) context.DrawGeometry(_inks[ink], null, shape);
-        context.Pop(); context.Pop();
+        context.Pop();
     }
 }

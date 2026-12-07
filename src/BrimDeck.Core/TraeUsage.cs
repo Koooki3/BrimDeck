@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -495,6 +496,53 @@ public static class TraeUsage
             if (read < page.Length) page[read..].Clear();
         };
 
+        // Fast pre-open metadata + 32-byte WAL header check so idle refreshes skip WAL hashing, PBKDF2, and Page 1 decryption.
+        public readonly struct FastStamp
+        {
+            public long DbLength { get; init; }
+            public long DbWriteTicks { get; init; }
+            public bool HasWal { get; init; }
+            public long WalLength { get; init; }
+            public long WalWriteTicks { get; init; }
+            public byte[]? WalHeader { get; init; }
+
+            public bool Matches(in FastStamp other) =>
+                DbLength == other.DbLength && DbWriteTicks == other.DbWriteTicks &&
+                HasWal == other.HasWal && WalLength == other.WalLength && WalWriteTicks == other.WalWriteTicks &&
+                (WalHeader is null ? other.WalHeader is null : other.WalHeader is not null && WalHeader.AsSpan().SequenceEqual(other.WalHeader));
+        }
+
+        public static FastStamp? ReadFastStamp(string path)
+        {
+            var db = FileStamp(path);
+            if (db is null) return null;
+            var walPath = path + "-wal";
+            var wal = FileStamp(walPath);
+            if (wal is null)
+                return new FastStamp { DbLength = db.Value.Length, DbWriteTicks = db.Value.WriteUtc.Ticks };
+            byte[]? header = null;
+            long walLen = wal.Value.Length;
+            if (walLen >= 32)
+            {
+                try
+                {
+                    using var handle = File.OpenHandle(walPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    walLen = RandomAccess.GetLength(handle);
+                    if (walLen >= 32)
+                    {
+                        header = new byte[32];
+                        if (RandomAccess.Read(handle, header, 0) != 32) return null;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+            }
+            return new FastStamp
+            {
+                DbLength = db.Value.Length, DbWriteTicks = db.Value.WriteUtc.Ticks,
+                HasWal = true, WalLength = walLen, WalWriteTicks = wal.Value.WriteUtc.Ticks, WalHeader = header
+            };
+        }
+
         // Opens the database at path; null when it cannot be read, keeps changing while being opened, or is not a Trae database.
         public static Database? Open(string path, byte[]? keyOverride = null)
         {
@@ -577,7 +625,8 @@ public static class TraeUsage
             var walPath = _path + "-wal";
             try
             {
-                if (!File.Exists(walPath)) return true;
+                // A WAL read from that has gone was copied into the database file and deleted meanwhile.
+                if (!File.Exists(walPath)) return _walHeader is null;
                 using var wal = File.OpenHandle(walPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 var length = RandomAccess.GetLength(wal);
                 if (_walHeader is null) return length <= 32;
@@ -722,6 +771,7 @@ public static class TraeUsage
         hash.AppendData(header);
 
         var pending = new Dictionary<int, long>();
+        int maxPage = 0;
         const int frameSize = 24 + PageSize;
         var frame = new byte[frameSize];
         try
@@ -742,10 +792,20 @@ public static class TraeUsage
                 if (commit > 0)
                 {
                     int committed = (int)commit;
-                    foreach (var (page, pos) in pending) pages[page] = pos;
+                    foreach (var (page, pos) in pending)
+                    {
+                        pages[page] = pos;
+                        if (page > maxPage) maxPage = page;
+                    }
                     pending.Clear();
                     pageCount = committed;
-                    foreach (var stale in pages.Keys.Where(k => k > committed).ToList()) pages.Remove(stale);
+                    if (committed < maxPage)
+                    {
+                        List<int>? stale = null;
+                        foreach (var k in pages.Keys) if (k > committed) (stale ??= []).Add(k);
+                        if (stale is not null) foreach (var k in stale) pages.Remove(k);
+                        maxPage = committed;
+                    }
                 }
             }
         }
@@ -800,6 +860,10 @@ public static class TraeUsage
         "json_extract(context, '$.token_usage.total_tokens') " +
         "FROM chat_turn WHERE json_valid(context) AND json_type(context, '$.token_usage') = 'object'";
 
+    private sealed record ParsedCacheEntry(ProviderId Id, (TokenEntry Entry, string Session)[] Items);
+    private static readonly ConditionalWeakTable<IReadOnlyList<string?[]>, ParsedCacheEntry> ParsedCache = new();
+    public static void ClearParsedCache() => ParsedCache.Clear();
+
     public static void ReadTokens(ProviderSnapshot snapshot, IDesktopSources desktop, string roaming, Edition edition, DateTimeOffset start, DateTimeOffset now)
     {
         var name = ProviderCatalog.Name(edition.Id);
@@ -810,24 +874,35 @@ public static class TraeUsage
             snapshot.UsageNote = Loc.T(Loc.Joined($"未找到本机 {name} 记录。"), $"No local {name} records were found.");
             return;
         }
-        var rows = new List<string?[]>();
-        bool complete = true;
-        foreach (var database in databases)
-        {
-            var found = desktop.QueryTraeDatabase(database, TokenQuery);
-            if (found is null) complete = false; else rows.AddRange(found);
-        }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var entries = new List<TokenEntry>();
         var sessions = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (entry, session) in ParseTokens(rows, edition))
+        bool complete = true;
+        int queried = 0;
+        foreach (var database in databases)
         {
-            if (entry.Time < start || entry.Time > now || entry.Total <= 0) continue;
-            if (!seen.Add(entry.Key)) continue;
-            entries.Add(entry);
-            if (session.Length > 0) sessions.Add(session);
+            var found = desktop.QueryTraeDatabase(database, TokenQuery);
+            if (found is null) { complete = false; continue; }
+            queried++;
+            if (found.Count == 0) continue;
+            if (!ParsedCache.TryGetValue(found, out var cached) || cached.Id != edition.Id)
+            {
+                var list = new List<(TokenEntry Entry, string Session)>();
+                foreach (var item in ParseTokens(found, edition))
+                    if (item.Entry.Total > 0) list.Add(item);
+                list.Sort((a, b) => a.Entry.Time.CompareTo(b.Entry.Time));
+                cached = new(edition.Id, [.. list]);
+                ParsedCache.AddOrUpdate(found, cached);
+            }
+            foreach (var (entry, session) in cached.Items)
+            {
+                if (entry.Time < start || entry.Time > now) continue;
+                if (!seen.Add(entry.Key)) continue;
+                entries.Add(entry);
+                if (session.Length > 0) sessions.Add(session);
+            }
         }
-        entries.Sort((a, b) => a.Time.CompareTo(b.Time));
+        if (queried > 1) entries.Sort((a, b) => a.Time.CompareTo(b.Time));
         snapshot.Entries = entries;
         snapshot.UsageComplete = complete;
         snapshot.UsageNote = Loc.T(Loc.Joined($"本机 {name} {start.LocalDateTime:yyyy-MM-dd} 起 · {sessions.Count} 个会话 · {entries.Count} 次模型请求"),

@@ -395,7 +395,7 @@ public sealed partial class SettingsWindow
     // A step with its number in a small circle, the circle on the middle of the step's first line.
     private FrameworkElement NumberedStep(int number, string words)
     {
-        var digit = new TextBlock { Text = number.ToString(CultureInfo.InvariantCulture), FontSize = 10.5, FontFamily = SettingsFont(UiFontRole.Panel) };
+        var digit = new BrowserLabel { Text = number.ToString(CultureInfo.InvariantCulture), FontSize = 10.5, FontFamily = SettingsFont(UiFontRole.Panel) };
         digit.SetResourceReference(TextBlock.ForegroundProperty, "SettingsTextSecondary");
         var circle = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), BorderBrush = UI.Brush(_palette.InputBorder) };
         return new StepLine(circle, Paragraph(words), 9, digit);

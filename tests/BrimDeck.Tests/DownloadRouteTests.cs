@@ -12,34 +12,32 @@ internal static class DownloadRouteTests
     {
         var file = RandomNumberGenerator.GetBytes(50_000);
         var mirrors = GitHubMirrors.For(Direct);
-        check("gh-proxy mirrors put the full GitHub address after their host",
-            mirrors.Count == 4 && mirrors[0].AbsoluteUri == "https://v4.gh-proxy.org/" + Direct.AbsoluteUri);
-
         var server = new RouteServer(file);
         using var http = new HttpClient(server);
         var routes = new DownloadRoutes(http, GitHubMirrors.For, Probe);
 
-        var order = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
-        check("a fast GitHub is used first without contacting any mirror", order[0] == Direct && order.Count == 5 && server.Hosts.All(host => host == "github.test"));
+        var fastOrder = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
+        check("Fast GitHub is chosen first without probing mirrors, and mirror URLs append the full GitHub URI",
+            mirrors.Count == 4 && mirrors[0].AbsoluteUri == "https://v4.gh-proxy.org/" + Direct.AbsoluteUri
+            && fastOrder[0] == Direct && fastOrder.Count == 5 && server.Hosts.All(host => host == "github.test"));
 
         server.Reset(); server.Delays["github.test"] = 600; server.Delays["v4.gh-proxy.org"] = 400; server.Delays["v6.gh-proxy.org"] = 250;
         server.Delays["axisnow.gh-proxy.org"] = 100;
-        order = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
-        check("a slow GitHub lets all mirrors be measured at once and the fastest comes first",
-            order.Select(uri => uri.Host).SequenceEqual(["cdn.gh-proxy.org", "axisnow.gh-proxy.org", "v6.gh-proxy.org", "v4.gh-proxy.org", "github.test"]) &&
-            server.Hosts.Count(host => host != "github.test") == 4);
+        var slowOrder = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
+        check("Slow GitHub probes all mirrors concurrently and orders fastest first",
+            slowOrder.Select(uri => uri.Host).SequenceEqual(["cdn.gh-proxy.org", "axisnow.gh-proxy.org", "v6.gh-proxy.org", "v4.gh-proxy.org", "github.test"])
+            && server.Hosts.Count(host => host != "github.test") == 4);
 
         server.Reset(); server.Failing.Add("github.test"); server.Failing.Add("cdn.gh-proxy.org"); server.WrongSize.Add("v4.gh-proxy.org");
-        order = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
-        check("failed addresses and a wrong file size go last, GitHub first among them",
-            order.Select(uri => uri.Host).Take(2).Order().SequenceEqual(["axisnow.gh-proxy.org", "v6.gh-proxy.org"]) &&
-            order.Select(uri => uri.Host).Skip(2).SequenceEqual(["github.test", "v4.gh-proxy.org", "cdn.gh-proxy.org"]));
-
+        var failedOrder = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
         server.Reset(); server.Delays["github.test"] = 5000;
-        order = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
-        check("a GitHub that does not answer in time follows the mirrors", order[^1] == Direct && order.Count == 5);
+        var timedOutOrder = await routes.OrderAsync(Direct, file.Length, CancellationToken.None);
+        check("Failed, wrong-size and timed-out addresses are placed last",
+            failedOrder.Select(uri => uri.Host).Take(2).Order().SequenceEqual(["axisnow.gh-proxy.org", "v6.gh-proxy.org"])
+            && failedOrder.Select(uri => uri.Host).Skip(2).SequenceEqual(["github.test", "v4.gh-proxy.org", "cdn.gh-proxy.org"])
+            && timedOutOrder[^1] == Direct && timedOutOrder.Count == 5);
 
-        // The backend tries the next address when one sends a damaged file.
+        // Corrupt mirror failover and all-corrupt cleanup.
         var manifest = new UpdateManifest("0.2.0", "notes", "BrimDeck-0.2.0-Setup.exe", file.Length, Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant());
         server.Reset(); server.Manifest = manifest.ToJson(); server.Delays["github.test"] = 600; server.Corrupt.Add("cdn.gh-proxy.org");
         server.Delays["axisnow.gh-proxy.org"] = 100; server.Delays["v6.gh-proxy.org"] = 250; server.Delays["v4.gh-proxy.org"] = 400;
@@ -49,9 +47,9 @@ internal static class DownloadRouteTests
         var release = await backend.CheckAsync(CancellationToken.None);
         server.Downloads.Clear();
         await backend.DownloadAsync(release!, _ => { }, CancellationToken.None);
-        check("a damaged file from one address is discarded and the next address is used",
-            server.Downloads.SequenceEqual(["cdn.gh-proxy.org", "axisnow.gh-proxy.org"]) && backend.PendingRelease == release &&
-            File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
+        check("A damaged download from one mirror is discarded and the next mirror succeeds",
+            server.Downloads.SequenceEqual(["cdn.gh-proxy.org", "axisnow.gh-proxy.org"]) && backend.PendingRelease == release
+            && File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
 
         server.Reset(); server.Delays["github.test"] = 600;
         foreach (var host in GitHubMirrors.Hosts.Append("github.test")) server.Corrupt.Add(host);
@@ -60,10 +58,10 @@ internal static class DownloadRouteTests
         release = await backend.CheckAsync(CancellationToken.None);
         server.Downloads.Clear(); bool rejected = false;
         try { await backend.DownloadAsync(release!, _ => { }, CancellationToken.None); } catch (InvalidDataException) { rejected = true; }
-        check("when every address fails, the checksum error is reported and nothing is kept",
+        check("When every address fails checksum, InvalidDataException is thrown and partial files are cleaned up",
             rejected && server.Downloads.Count == 5 && backend.PendingRelease is null && !File.Exists(Path.Combine(root, "download-routes-bad", manifest.File + ".partial")));
 
-        // An address that breaks off and then brings nothing hands over at once, and the next address goes on from the bytes received.
+        // Mid-download handover resume, corrupt-prefix full retry, and cancellation stopping failover.
         server.Reset(); server.Manifest = manifest.ToJson(); server.Cuts["github.test"] = new([20_000, 0]);
         directory = Path.Combine(root, "download-routes-resume");
         backend = new InstallerUpdateBackend(http, new Uri("https://github.test/latest/update.json"), (_, _) => Direct, "0.1.0", directory,
@@ -71,24 +69,22 @@ internal static class DownloadRouteTests
         release = await backend.CheckAsync(CancellationToken.None);
         server.Starts.Clear();
         await backend.DownloadAsync(release!, _ => { }, CancellationToken.None);
-        check("an address that stops bringing data hands over at once, and the next address goes on from the bytes received",
-            server.Starts.SequenceEqual([("github.test", 0L), ("github.test", 20_000L), ("v4.gh-proxy.org", 20_000L)]) &&
-            File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
+        check("A stalled address hands over and the next mirror resumes from received bytes",
+            server.Starts.SequenceEqual([("github.test", 0L), ("github.test", 20_000L), ("v4.gh-proxy.org", 20_000L)])
+            && File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
 
-        server.Reset();
-        server.Corrupt.Add("github.test");
-        server.Cuts["github.test"] = new([20_000, 0]);
+        server.Reset(); server.Corrupt.Add("github.test"); server.Cuts["github.test"] = new([20_000, 0]);
         await backend.DownloadAsync(release!, _ => { }, CancellationToken.None);
-        check("a mirror that resumed a corrupt prefix retries the whole package from the same address",
-            server.Starts.SequenceEqual([("github.test", 0L), ("github.test", 20_000L), ("v4.gh-proxy.org", 20_000L), ("v4.gh-proxy.org", 0L)]) &&
-            File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
+        check("A mirror that resumed a corrupt prefix retries the full package from byte 0",
+            server.Starts.SequenceEqual([("github.test", 0L), ("github.test", 20_000L), ("v4.gh-proxy.org", 20_000L), ("v4.gh-proxy.org", 0L)])
+            && File.ReadAllBytes(Path.Combine(directory, manifest.File)).SequenceEqual(file));
 
         server.Reset();
         using var cancel = new CancellationTokenSource();
         server.OnDownload = cancel.Cancel;
         server.Downloads.Clear(); bool cancelled = false;
         try { await backend.DownloadAsync(release!, _ => { }, cancel.Token); } catch (OperationCanceledException) { cancelled = true; }
-        check("a cancelled download does not move on to the next address", cancelled && server.Downloads.Count == 1);
+        check("A cancelled download stops immediately without failing over", cancelled && server.Downloads.Count == 1);
     }
 
     private sealed class RouteServer(byte[] file) : HttpMessageHandler
@@ -99,7 +95,6 @@ internal static class DownloadRouteTests
         public HashSet<string> Corrupt { get; } = [];
         public List<string> Hosts { get; } = [];
         public List<string> Downloads { get; } = [];
-        // Per host, the bytes each download sends before breaking off; recorded, the host and first byte of each download.
         public Dictionary<string, Queue<int>> Cuts { get; } = [];
         public List<(string Host, long From)> Starts { get; } = [];
         public string Manifest { get; set; } = "";
@@ -123,7 +118,6 @@ internal static class DownloadRouteTests
             var body = Corrupt.Contains(host) ? [(byte)(file[0] ^ 0xFF), .. file.AsSpan(1)] : file;
             var total = WrongSize.Contains(host) ? file.Length + 1 : file.Length;
             var range = request.Headers.Range?.Ranges.SingleOrDefault();
-            // A probe asks for the first bytes; a download asks for the whole file, or the rest from where an earlier one stopped.
             if (range?.To is { } last)
             {
                 var end = (int)Math.Min(last, body.Length - 1);

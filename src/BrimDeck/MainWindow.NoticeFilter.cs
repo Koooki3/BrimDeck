@@ -39,9 +39,45 @@ public partial class MainWindow
     // What the list shows: the day (or all), unread or not, the family, and the query.
     private NoticeListFilter NoticeFilter => new(_noticeUnread, _noticeFamily, NoticeQuery, Settings.CodesHidden);
 
-    // The families the filter offers now (none: no filter).
+    private (bool Agents, bool Mail, IReadOnlyList<NoticeFamily> Items)? _shownNoticeFamilies;
+    private (int Families, string Language, FontFamily Font, System.Globalization.CultureInfo Culture, double Dpi)? _familyTextKey;
+    private double[] _familyTextWidths = [];
+
+    private void ForgetNoticeFamilies() => _shownNoticeFamilies = null;
+
+    private void ReleaseNoticeFilterMeasurements()
+    {
+        ForgetNoticeFamilies();
+        _familyTextKey = null;
+        _familyTextWidths = [];
+    }
+
+    // A width change fits the same filter. Only new notices, sessions, hooks or mail accounts
+    // can change the available families. A preview without a change subscription reads directly.
     private IReadOnlyList<NoticeFamily> ShownFamilies(NoticeCenter center)
-        => NoticeFamilies.Shown(center.Hub.Notices, AgentHookPresence.Present || _app.Agents?.All.Count > 0, Settings.MailAccounts.Count > 0);
+    {
+        bool agents = AgentHookPresence.Present || _app.Agents?.Count > 0;
+        bool mail = Settings.MailAccounts.Count > 0;
+        if (_noticesSubscribed && _shownNoticeFamilies is { } known && known.Agents == agents && known.Mail == mail) return known.Items;
+        var items = NoticeFamilies.Shown(center.Hub.Notices, agents, mail);
+        if (_noticesSubscribed) _shownNoticeFamilies = (agents, mail, items);
+        return items;
+    }
+
+    private IReadOnlyList<double> FamilyTextWidths(IReadOnlyList<NoticeFamily> families)
+    {
+        // Shown returns the families in a fixed order. Receiving another notice of the same
+        // family leaves all label widths usable even when Shown returns a different list.
+        int mask = 0;
+        for (int i = 0; i < families.Count; i++) mask |= 1 << (int)families[i];
+        var key = (mask, Loc.Language, UI.PanelFont, System.Globalization.CultureInfo.CurrentUICulture, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        if (_familyTextKey != key)
+        {
+            _familyTextWidths = families.Select(family => AgendaDraw.Width(NoticeFamilies.Label(family), FamilyFont)).ToArray();
+            _familyTextKey = key;
+        }
+        return _familyTextWidths;
+    }
 
     // A family the filter no longer offers gives way to "全部".
     private void SettleFamily(NoticeCenter center) => _noticeFamily = NoticeFamilies.Settle(_noticeFamily, ShownFamilies(center));
@@ -53,7 +89,7 @@ public partial class MainWindow
     private void RenderNoticeToolbar(bool opening = false)
     {
         var center = _app.Notices;
-        bool shown = CurrentPage == DeckPage.Notices && center is not null && (center.Hub.Notices.Count > 0 || _app.Agents?.All.Count > 0);
+        bool shown = CurrentPage == DeckPage.Notices && center is not null && (center.Hub.Notices.Count > 0 || _app.Agents?.Count > 0);
         if (!shown)
         {
             NoticeToolbar.Visibility = Visibility.Collapsed; NoticeSearchButton.Visibility = Visibility.Collapsed;
@@ -64,9 +100,9 @@ public partial class MainWindow
         var families = ShownFamilies(center!);
         _noticeFamily = NoticeFamilies.Settle(_noticeFamily, families);
         double width = ContentCanvas.Width;
-        double clock = ClockLabel.Text.Length > 0 ? TextWidth(ClockLabel.Text, 12, FontWeights.Normal) : 34;
+        double clock = ClockTextWidth();
         double gearLeft = width - _header.RightMargin - PanelHeader.SettingsWidth;
-        var plan = NoticeToolbarFit.Fit(width, clock, gearLeft, families.Select(family => AgendaDraw.Width(NoticeFamilies.Label(family), FamilyFont)).ToList());
+        var plan = NoticeToolbarFit.Fit(width, clock, gearLeft, FamilyTextWidths(families));
         double right = _header.RightMargin + PanelHeader.SettingsWidth + NoticeToolbarFit.GearGap;
         string searchName = Loc.T("搜索通知", "Search notices");
         NoticeSearchButton.ToolTip = searchName;
@@ -374,12 +410,7 @@ public partial class MainWindow
         if (center is null || CurrentPage != DeckPage.Notices || !_expanded && !_preview) return;
         if (!inPlace) { RenderNotices(); return; }
         var old = NoticesContent.Children[1];
-        foreach (var reference in _waitingPlates.Keys.ToList())
-        {
-            var plates = _waitingPlates[reference];
-            plates.RemoveAll(p => p.Plate.IsDescendantOf(old));
-            if (plates.Count == 0) _waitingPlates.Remove(reference);
-        }
+        ForgetPageParts(old);
         _pageRows.Clear(); _noticeBatches?.Cancel(); _noticeBatches = null; _scrollToFocusPending = false;
         _noticesPrebuilt = false;
         var list = ListColumn(center, _rowsFocus!, DateTimeOffset.UtcNow, null, restoreScroll: false);
@@ -410,7 +441,7 @@ public partial class MainWindow
     private double PreviewRoom()
     {
         double total = ContentCanvas.Width - PageMargin.Left - PageMargin.Right;
-        double list = Math.Max(ListMinimum, Math.Min(total - FocusMinimum, total * 308 / 760));
+        double list = NoticeListWidth(total);
         return list - 1 - 14 + 8 - 16 - 34 - 8;
     }
 

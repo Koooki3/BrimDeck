@@ -46,6 +46,7 @@ internal sealed class DeviceBatteries : IDisposable
         _linger = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = MemoryPlan.For(MemoryMode.Balanced).ReadingsLinger };
         _linger.Tick += (_, _) => { _linger.Stop(); Run(_demand); };
         _apple = new AppleBatteries(dispatcher, Report);
+        _roster.Told = _apple.Kinds;
         _encoDeck = new EncoDeckBatteries(dispatcher, Report);
         // Phone Link first: it is the primary reading for a phone, and the Bluetooth source stands in only without it.
         _sources.Add(new PhoneLinkBatteries(dispatcher, Report));
@@ -131,7 +132,7 @@ internal sealed class DeviceBatteries : IDisposable
         _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             var later = new DispatcherTimer(DispatcherPriority.Background, _dispatcher) { Interval = TimeSpan.FromSeconds(2) };
-            later.Tick += (_, _) => { later.Stop(); DeviceReadStore.Book.Again(Environment.TickCount64, woke: true); _readNowAt = 0; ReadNow(); };
+            later.Tick += (_, _) => { later.Stop(); if (_disposed) return; DeviceReadStore.Book.Again(Environment.TickCount64, woke: true); _readNowAt = 0; ReadNow(); };
             later.Start();
         });
     }

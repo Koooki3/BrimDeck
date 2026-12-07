@@ -66,6 +66,9 @@ static class CompactTextRuleTests
             ? $" ({string.Join("; ", found)}: a text block or a text drawn by hand stands up to a pixel off the row's midline)" : ""), found.Count == 0);
 
         string lineCheck = File.ReadAllText(Path.Combine(root.FullName, "tests", "BrimDeck.IslandChecks", "CompactLineChecks.cs"));
+        check("Collapsed row text: the ink tolerance is half a device pixel",
+            Regex.IsMatch(File.ReadAllText(Path.Combine(source, "CompactText.cs")), @"\bTolerance\s*=\s*0?\.5\s*;") &&
+            lineCheck.Contains("Allowed = CompactText.Tolerance", StringComparison.Ordinal));
         var unknown = Enum.GetValues<CompactPart>().Where(part => !Measured.ContainsKey(part)).ToList();
         var missing = Measured.Where(part => !lineCheck.Contains(part.Value, StringComparison.Ordinal)).Select(part => part.Key).ToList();
         check("Collapsed row text: every part of the row is measured by the line check (tests/BrimDeck.IslandChecks, \"line\")" + (unknown.Count + missing.Count > 0

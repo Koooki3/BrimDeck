@@ -16,6 +16,8 @@ namespace BrimDeck;
 public partial class MainWindow
 {
     private PlannerPage? _agenda;
+    private DispatcherTimer? _agendaRelease;
+    private DateTime? _agendaHiddenSince;
     private bool _agendaQueued;
     private AgendaReveal? _agendaReveal;
     private Func<DateTime>? _agendaClock;
@@ -33,6 +35,7 @@ public partial class MainWindow
 
     private void InitializeAgenda()
     {
+        TracePlanner();
         if (_app.Agenda is not { } agenda) return;
         agenda.Changed += AgendaChanged;
         agenda.RevealRequested += AgendaRevealRequested;
@@ -41,7 +44,7 @@ public partial class MainWindow
         // was typed.
         PreviewMouseLeftButtonDown += (_, e) =>
         {
-            PlannerTrace.Note($"press on {e.OriginalSource?.GetType().Name}, clicks {e.ClickCount}");
+            TracePress(e);
             if (PanelKeys.Holding) return;
             if (CurrentPage == DeckPage.Agenda) _agenda?.PressedAt(e.OriginalSource);
             else if (CurrentPage == DeckPage.Notices) NoticeFormPressedAt(e.OriginalSource);
@@ -56,9 +59,16 @@ public partial class MainWindow
         {
             agenda.Changed -= AgendaChanged; agenda.RevealRequested -= AgendaRevealRequested;
             if (_app.Notices?.Icons is { } loaded) loaded.Loaded -= AgendaIconLoaded;
-            _agenda?.Closed();
+            ReleaseAgendaPage();
         };
     }
+
+    // Issue 326's diagnostic log (MainWindow.PlannerTrace.cs), only in the test build made for it (PLANNER_TRACE). In every other
+    // build these are not implemented, so their calls, arguments included, are not compiled in.
+    partial void TracePlanner();
+    partial void TracePress(MouseButtonEventArgs e);
+    partial void TraceTyping(Control box, IntPtr foregroundBefore);
+    partial void TraceSettings();
 
     // RenderUsage on the planner page.
     private void RenderAgendaPage()
@@ -74,6 +84,7 @@ public partial class MainWindow
         if (_agenda is null)
         {
             _agenda = new PlannerPage(this) { Clock = _agendaClock ?? (() => DateTime.Now) };
+            _agenda.IsVisibleChanged += AgendaVisibilityChanged;
             AgendaContent.Children.Clear();
             AgendaContent.Children.Add(_agenda);
         }
@@ -156,12 +167,43 @@ public partial class MainWindow
     // The page is left for another, or the panel closes.
     private void LeaveAgenda() => _agenda?.Flush();
     private void AgendaPanelClosed() { _agenda?.Closed(); CloseNoticeForm(); }
-    // The panel opens: the planner page, if shown, puts back what the closing took away (PlannerPage.Opening).
-    private void AgendaPanelOpening() { if (CurrentPage == DeckPage.Agenda) _agenda?.Opening(); }
 
-    private void ReleaseAgenda()
+    private void AgendaVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        _agenda?.Closed();
+        _agendaHiddenSince = _agenda?.IsVisible == false ? DateTime.UtcNow : null;
+        ScheduleAgendaRelease();
+    }
+
+    internal void ScheduleAgendaRelease()
+    {
+        _agendaRelease?.Stop();
+        if (_agendaHiddenSince is not { } hidden || _app.Exiting || Settings.MemoryMode == MemoryMode.Smooth) return;
+        _agendaRelease ??= new(DispatcherPriority.ApplicationIdle, Dispatcher);
+        _agendaRelease.Tick -= ReleaseAgendaTick;
+        _agendaRelease.Tick += ReleaseAgendaTick;
+        var remaining = hidden + _app.MemoryPlan.ReleaseAfter - DateTime.UtcNow;
+        _agendaRelease.Interval = remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1);
+        _agendaRelease.Start();
+    }
+
+    private void ReleaseAgendaTick(object? sender, EventArgs args)
+    {
+        _agendaRelease?.Stop();
+        if (_agenda?.IsVisible == false)
+        {
+            ReleaseAgendaPage();
+            _app.WeatherReleased();
+        }
+    }
+
+    internal void ReleaseAgendaPage()
+    {
+        _agendaRelease?.Stop();
+        _agendaHiddenSince = null;
+        if (_agenda is null) return;
+        _agenda.IsVisibleChanged -= AgendaVisibilityChanged;
+        _agenda.Closed();
+        AgendaContent.Children.Clear();
         _agenda = null;
         _agendaIcons.Clear();
     }

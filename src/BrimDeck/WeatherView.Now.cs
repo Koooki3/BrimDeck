@@ -26,7 +26,7 @@ internal sealed partial class WeatherView
         // Too low for the hints between the temperature and the readings: the column keeps the place, the temperature and one
         // line, as under 220 high.
         bool low = Short || height < 22 + 8 + 58 + 14 + 24 + 12 + 45 + 29;
-        _place = Place(s, width + 6, 0);
+        _place = Place(s, width + 6);
         _place.Margin = new Thickness(-6, 0, 0, 0);
         _place.HorizontalAlignment = HorizontalAlignment.Left;
         column.Children.Add(_place);
@@ -65,7 +65,7 @@ internal sealed partial class WeatherView
         var head = Heading(s, now, 40, 46, 12);
         row.Children.Add(head);
         head.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var place = _place = Place(s, Math.Min(180, Math.Max(80, width - head.DesiredSize.Width - 12)), 0);
+        var place = _place = Place(s, Math.Min(180, Math.Max(80, width - head.DesiredSize.Width - 12)));
         place.HorizontalAlignment = HorizontalAlignment.Right; place.VerticalAlignment = VerticalAlignment.Center;
         place.Margin = new Thickness(12, 0, -6, 0);
         Grid.SetColumn(place, 1); row.Children.Add(place);
@@ -81,7 +81,7 @@ internal sealed partial class WeatherView
 
     // The place: the arrow when it is the current location, its name (13, semibold) and the level above it (12, secondary), and the
     // arrow down. A name too long gives up the level above first, then is cut itself. It opens the city menu.
-    private Button Place(WeatherSnapshot s, double room, double _)
+    private Button Place(WeatherSnapshot s, double room)
     {
         string full = AutoSelected ? s.Name.Length > 0 ? s.Name : state.LocatedCity?.Name ?? "" : ChosenCity!.Name;
         var (name, parent) = PlaceNames(full);
@@ -180,20 +180,21 @@ internal sealed partial class WeatherView
     {
         var stack = new StackPanel { ClipToBounds = false };
         var warnings = WeatherText.Active(s.Warnings, now);
-        var rain = WeatherSummary.Outlook(s, now);
-        bool raining = rain is { Any: true } && !Unreachable(s);
+        var (rain, sentences) = SummaryFor(s, now);
+        bool unreachable = Unreachable(s);
+        bool raining = rain is { Any: true } && !unreachable;
         if (warnings.Length > 0) stack.Children.Add(WarningRow(warnings, width));
         if (compact && warnings.Length > 0) return stack;
         bool firstUse = !compact && AutoSelected && !Prefs.LocationChosen && WeatherData.Located && !WeatherData.LocatedByWindows;
-        string sentence = firstUse ? Loc.T("位置按网络地址估计，只到城市一级。", "The location is estimated from the network address, to the city only.")
-            : Unreachable(s) ? Loc.T($"无法连接天气服务，下面是 {Age(s)}前的数据。", $"The weather service cannot be reached. Showing data from {Age(s)} ago.")
-            : WeatherSummary.Sentence(s, now, Unit);
+        string? fixedSentence = firstUse ? Loc.T("位置按网络地址估计，只到城市一级。", "The location is estimated from the network address, to the city only.")
+            : unreachable ? Loc.T($"无法连接天气服务，下面是 {Age(s)}前的数据。", $"The weather service cannot be reached. Showing data from {Age(s)} ago.")
+            : null;
         if (warnings.Length > 0 && raining) lines = 1;
         // Whole sentences only: as many as fit in the lines there are, never one cut short; a first sentence longer than them
         // takes the lines it needs.
         TextBlock? Summary(int most)
         {
-            string words = !firstUse && !Unreachable(s) ? Fit(WeatherSummary.Sentences(s, now, Unit), width, most) : sentence;
+            string words = fixedSentence ?? Fit(sentences, width, most);
             if (words.Length == 0) return null;
             var summary = Words(words, 13, 20, Look.Primary, wrap: true);
             summary.Margin = new Thickness(0, warnings.Length > 0 ? 9 : 0, 0, 0);
@@ -240,18 +241,27 @@ internal sealed partial class WeatherView
             element.Measure(new Size(width, double.PositiveInfinity));
             return element.DesiredSize.Height;
         }
+        var summaryHeights = new Dictionary<int, double>();
+        double SummaryHeight(int count)
+        {
+            if (summaryHeights.TryGetValue(count, out double cached)) return cached;
+            return summaryHeights[count] = Height(summary(count));
+        }
+        double head = first.Sum(element => Height(element));
         void Lay(double room)
         {
             (int Lines, double Canvas, bool Bare, bool Hours) choice = (lines, least, false, true);
             if (!double.IsInfinity(room))
             {
-                double head = first.Sum(element => Height(element));
-                double Left(int count) => room - head - Height(summary(count));
+                double Left(int count) => room - head - SummaryHeight(count);
                 int[] ways = lines > 1 ? [lines, 1] : [1];
                 (int, double, bool, bool)? Try(double around, double from, double to, bool bare, bool withHours)
                 {
                     foreach (int count in ways)
-                        if (Left(count) - around >= from) return (count, Math.Min(Left(count) - around, to), bare, withHours);
+                    {
+                        double avail = Left(count) - around;
+                        if (avail >= from) return (count, Math.Min(avail, to), bare, withHours);
+                    }
                     return null;
                 }
                 choice = Try(above + hours, least, most, false, true)
@@ -359,7 +369,9 @@ internal sealed partial class WeatherView
     // shown: the grade above the heaviest, so a bar shows how far it is from it. Not graded for snow, or without a wet bar.
     private static (RainLevels.Level[] Levels, int Low, int High, int Top, bool Graded) Grading(WeatherSnapshot s, RainOutlook rain)
     {
-        var levels = RainLevels.For(Geo.IsChina(new City(s.Name, 0, 0)), rain.BarMinutes);
+        // A place that could not be named ("当前位置") says nothing of its country; China's time zone does.
+        bool china = Geo.IsChina(new City(s.Name, 0, 0)) || City.FirstOf(s.Name) is "" or "当前位置" && s.TimeZoneId is "Asia/Shanghai" or "Asia/Urumqi";
+        var levels = RainLevels.For(china, rain.BarMinutes);
         var wet = rain.Bars.Where(value => value > 0).ToArray();
         if (rain.Snow || wet.Length == 0) return (levels, 0, 0, 0, false);
         int low = RainLevels.Of(levels, wet.Min()), high = RainLevels.Of(levels, wet.Max()), top = Math.Min(high + 1, levels.Length - 1);
@@ -568,7 +580,7 @@ internal sealed partial class WeatherView
         if (!_failed && source.Length > 0 && WeatherText.SourceList(s.Sources) is { } parts) words.ToolTip = parts;
         row.Children.Add(words);
         grid.Children.Add(row);
-        var refresh = IconButton(RefreshIcon, Loc.T("立即更新", "Update now"), () => _ = ManualRefresh());
+        var refresh = _refreshButton = IconButton(RefreshIcon, Loc.T("立即更新", "Update now"), () => _ = ManualRefresh());
         refresh.Margin = new Thickness(0, 0, -5, 0);
         if (_fetching) Spin(refresh);
         Grid.SetColumn(refresh, 1); grid.Children.Add(refresh);
@@ -588,7 +600,9 @@ internal sealed partial class WeatherView
     private void Spin(Button button)
     {
         if (!Soft.Enabled || button.Content is not Border { Child: Grid { Children: [Viewbox icon, ..] } }) return;
+        _refreshTurn?.BeginAnimation(RotateTransform.AngleProperty, null);
         var turn = new RotateTransform();
+        _refreshTurn = turn;
         icon.RenderTransformOrigin = new Point(.5, .5);
         icon.RenderTransform = turn;
         turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1)) { RepeatBehavior = RepeatBehavior.Forever });
