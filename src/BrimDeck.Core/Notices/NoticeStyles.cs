@@ -1,21 +1,23 @@
 namespace BrimDeck.Core.Notices;
 
-// How a notice of one level looks on the collapsed island: the "提示方式" settings page has one for levels 2 and 3
-// (NoticeLevelStyles), and an application may have its own (NoticeAppRule.Styles), which then comes first. Level 1 is BrimDeck's
-// own (its features, the command line, plug-ins) and looks the same always (NoticeLevelStyles.Text).
-// Seconds: how long levels 1 and 2 stay, one of SecondsSteps; level 3 stays until
-// handled, at most DeckSettings.NoticeStaySeconds. Liquid: levels 2 and 3 play the liquid. Light: they flash the backlight;
-// false only together with Liquid (the liquid alone), so the effects offered are the backlight, the liquid, and both. Color: the
-// backlight of levels 2 and 3, "" white (the island's own light), AppColor the application's color, else "#RRGGBB". The settings
-// page offers it for level 3 only; an application's own looks offer it for level 2 as well. Sound: what levels 2 and 3 play
-// (NoticeSounds): null the level's own default, "" nothing, a built-in sound's id, or "file:" and an imported file's name.
+// The island's shape motion for a notice: none, the viscous liquid ripples, or a quick shrink-and-rebound spring.
+public enum NoticeShapeMotion { None, Liquid, Rebound }
+
+// How a notice of one level looks on the collapsed island: the "通知 › 通用" settings page sets subtle notices (level 1: track
+// changes, clipboard, quota and device alerts), flash notices (level 2) and stay notices (level 3) via NoticeLevelStyles, and an
+// application may have its own for levels 2 and 3 (NoticeAppRule.Styles), which then comes first.
+// Seconds: how long levels 1 and 2 stay, one of SecondsSteps; level 3 stays until handled, at most DeckSettings.NoticeStaySeconds.
+// Motion: None, Liquid or Rebound (backed by Liquid for pre-1.4.1 settings migration). Light: whether levels 2 and 3 flash the
+// backlight. Color: the backlight of levels 2 and 3, "" white (the island's own light), AppColor the application's color, else
+// "#RRGGBB". Sound: what levels 2 and 3 play (NoticeSounds): null the level's own default, "" nothing, a built-in sound's id,
+// or "file:" and an imported file's name.
 public sealed class NoticeStyle
 {
     public const string AppColor = "app";
     public const double DefaultSeconds = 3;
-    // The times a level-2 notice may stay, in seconds.
+    // The times a level-1 or level-2 notice may stay, in seconds.
     public static readonly double[] SecondsSteps = [.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    // The level-3 backlights offered next to white and the application's color: blue, green, amber, red and violet, of the middle
+    // The backlights offered next to white and the application's color: blue, green, amber, red and violet, of the middle
     // lightness and softened saturation of the dark theme's state colors.
     public static readonly string[] Swatches = ["#6FA0F2", "#6CC892", "#EDA067", "#EC7B7B", "#A88DEE"];
     // The swatches offered before them, which a saved look still names, and the one of the same hue that took each one's place:
@@ -27,10 +29,14 @@ public sealed class NoticeStyle
     };
 
     public double Seconds { get; set; } = DefaultSeconds;
+    public NoticeShapeMotion? Motion { get; set; }
     public bool Liquid { get; set; }
     public bool Light { get; set; } = true;
     public string Color { get; set; } = "";
     public string? Sound { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public NoticeShapeMotion EffectiveMotion => Motion ?? (Liquid ? NoticeShapeMotion.Liquid : NoticeShapeMotion.None);
 
     public NoticeStyle Copy() => (NoticeStyle)MemberwiseClone();
 
@@ -38,25 +44,34 @@ public sealed class NoticeStyle
     public static double Step(double seconds)
         => double.IsFinite(seconds) ? SecondsSteps.MinBy(step => Math.Abs(step - seconds)) : DefaultSeconds;
 
-    internal void Normalize()
+    internal void Normalize() => Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
+
+    internal void Normalize(bool allowRebound, bool allowLiquid, bool allowLight, bool requireVisual)
     {
         Seconds = Step(Seconds);
-        // Neither the liquid nor the light would play nothing: the light alone then.
-        if (!Liquid) Light = true;
+        var motion = EffectiveMotion;
+        if (!Enum.IsDefined(motion)) motion = NoticeShapeMotion.None;
+        if (!allowLiquid && motion == NoticeShapeMotion.Liquid) motion = NoticeShapeMotion.None;
+        if (!allowRebound && motion == NoticeShapeMotion.Rebound) motion = NoticeShapeMotion.None;
+        if (!allowLight) Light = false;
+        if (requireVisual && motion == NoticeShapeMotion.None && !Light) Light = true;
+        Motion = motion;
+        Liquid = motion == NoticeShapeMotion.Liquid;
         var color = (Color ?? "").Trim();
         Color = color == AppColor ? AppColor : AppPresets.NormalizeColor(color);
         if (Replaced.TryGetValue(Color, out var replacement)) Color = replacement;
     }
 }
 
-// The three levels' looks: 文字 (Plain), 闪动 (Glow) and 常驻 (Persistent). Text is fixed, neither saved nor offered in the
-// settings. Call: an incoming call's look, which stays as level 3 does; only an application's own looks have one (a chat's
-// "来电"), null shows calls as Stay.
+// The three levels' looks: 轻提示 (Plain), 闪动 (Glow) and 常驻 (Persistent). Call: an incoming call's look, which stays as level 3
+// does; only an application's own looks have one (a chat's "来电"), null shows calls as Stay.
 public sealed class NoticeLevelStyles
 {
-    [System.Text.Json.Serialization.JsonIgnore] public NoticeStyle Text { get; } = new();
+    private static NoticeStyle DefaultText() => new() { Motion = NoticeShapeMotion.None, Light = false };
+
+    public NoticeStyle Text { get; set; } = DefaultText();
     public NoticeStyle Flash { get; set; } = new();
-    public NoticeStyle Stay { get; set; } = new() { Liquid = true };
+    public NoticeStyle Stay { get; set; } = new() { Motion = NoticeShapeMotion.Liquid, Liquid = true };
     public NoticeStyle? Call { get; set; }
 
     // The look of a level; Lively, the older name of level 2, is Flash.
@@ -65,18 +80,24 @@ public sealed class NoticeLevelStyles
     // An incoming call's look: its own while set, else level 3's.
     public NoticeStyle ForCall() => Call ?? Stay;
 
-    public NoticeLevelStyles Copy() => new() { Flash = Flash.Copy(), Stay = Stay.Copy(), Call = Call?.Copy() };
+    public NoticeLevelStyles Copy() => new() { Text = Text.Copy(), Flash = Flash.Copy(), Stay = Stay.Copy(), Call = Call?.Copy() };
 
     internal void Normalize()
     {
-        Flash ??= new(); Stay ??= new() { Liquid = true };
-        Flash.Normalize(); Stay.Normalize(); Call?.Normalize();
+        Text ??= DefaultText();
+        Flash ??= new();
+        Stay ??= new() { Motion = NoticeShapeMotion.Liquid, Liquid = true };
+        Text.Normalize(allowRebound: true, allowLiquid: false, allowLight: false, requireVisual: false);
+        Flash.Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
+        Stay.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
+        Call?.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
     }
 
-    // The look a notice of this level shows with: the application's own while it has one, else the settings'. A call that stays
-    // (level 3) shows with the call's look.
+    // The look a notice of this level shows with: subtle notices (level 1) follow the settings' own look; others use the
+    // application's own while it has one, else the settings'. A call that stays (level 3) shows with the call's look.
     public static NoticeStyle Of(NoticeLevel level, NoticeAppRule? rule, NoticeLevelStyles settings, bool call = false)
     {
+        if (level == NoticeLevel.Plain) return settings.Text;
         var styles = rule?.Styles ?? settings;
         return call && level == NoticeLevel.Persistent ? styles.ForCall() : styles.For(level);
     }

@@ -591,23 +591,64 @@ public sealed partial class SettingsWindow
         // Each cell keeps the gap between the columns at its right, which the form's right margin takes back.
         var form = new UniformGrid { Columns = 2, Margin = new Thickness(MomentNameWidth + MomentGap, 2, MomentSampleWidth + MomentGap - 40, 4) };
         if (time is not null) form.Children.Add(time);
+        bool stay = level == NoticeLevel.Persistent;
+        var currentMotion = stay && look.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : look.EffectiveMotion;
+        (NoticeShapeMotion Value, string Label)[] options = stay
+            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
+            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
+        bool currentLight = stay && currentMotion == NoticeShapeMotion.None ? true : look.Light;
+
         string colorTitle = Loc.T("辉光颜色", "Glow color");
         var colors = LookCell(colorTitle, LightSwatches(look, edit, group, name + " " + colorTitle, appColor));
-        bool Glows(bool liquid, bool light) => light || !liquid;
-        colors.Visibility = Glows(look.Liquid, look.Light) ? Visibility.Visible : Visibility.Collapsed;
-        string effect = Loc.T("效果", "Effect");
-        form.Children.Add(LookCell(effect, NoticeSegments<(bool Liquid, bool Light)>(name + " " + effect, group + "Effect", (look.Liquid, Glows(look.Liquid, look.Light)),
-            [((false, true), Loc.T("辉光", "Glow")), ((true, false), Loc.T("液态", "Liquid")), ((true, true), Loc.T("辉光 + 液态", "Glow + liquid"))], value =>
+        colors.Visibility = currentLight ? Visibility.Visible : Visibility.Collapsed;
+
+        CheckBox? lightToggle = null;
+        Border? motionSegments = null;
+        bool syncing = false;
+
+        void SyncMotionButtons(NoticeShapeMotion m)
+        {
+            if (motionSegments?.Child is not UniformGrid grid) return;
+            syncing = true;
+            for (int i = 0; i < options.Length && i < grid.Children.Count; i++)
+                if (grid.Children[i] is RadioButton rb) rb.IsChecked = options[i].Value == m;
+            syncing = false;
+        }
+
+        string effect = Loc.T("形态", "Motion");
+        double motionWidth = stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 260 : 230);
+        motionSegments = NoticeSegments<NoticeShapeMotion>(name + " " + effect, group + "Motion", currentMotion, options, value =>
+        {
+            if (syncing) return;
+            bool forceLight = stay && value == NoticeShapeMotion.None && !(lightToggle?.IsChecked == true);
+            edit(own => { own.Motion = value; own.Liquid = value == NoticeShapeMotion.Liquid; if (forceLight) own.Light = true; });
+            if (forceLight && lightToggle is not null)
             {
-                edit(own => { own.Liquid = value.Liquid; own.Light = value.Light; });
-                colors.Visibility = Glows(value.Liquid, value.Light) ? Visibility.Visible : Visibility.Collapsed;
-            }, EffectWidth)));
+                syncing = true;
+                lightToggle.IsChecked = true;
+                syncing = false;
+                colors.Visibility = Visibility.Visible;
+            }
+        }, motionWidth);
+
+        string glowTitle = Loc.T("辉光", "Glow");
+        lightToggle = NoticeToggle(name + " " + glowTitle, currentLight, on =>
+        {
+            if (syncing) return;
+            bool forceLiquid = stay && !on && motionSegments.Child is UniformGrid g && g.Children.Count > 0 && g.Children[0] is RadioButton { IsChecked: true };
+            edit(own => { own.Light = on; if (forceLiquid) { own.Motion = NoticeShapeMotion.Liquid; own.Liquid = true; } });
+            if (forceLiquid) SyncMotionButtons(NoticeShapeMotion.Liquid);
+            colors.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        });
+
+        form.Children.Add(LookCell(effect, motionSegments));
+        form.Children.Add(LookCell(glowTitle, lightToggle));
         form.Children.Add(colors);
         string sound = Loc.T("提示音", "Sound");
         form.Children.Add(LookCell(sound, SoundCombo(level, look, edit, name + " " + sound, 160)));
         // Two to a line while each cell holds its widest control (the effect, or the slider with its value), else one: a narrow
         // window would cut them off.
-        double need = Math.Max(EffectWidth, LookSliderWidth + 12 + 56);
+        double need = Math.Max(motionWidth, LookSliderWidth + 12 + 56);
         form.SizeChanged += (_, e) =>
         {
             int columns = e.NewSize.Width / 2 - 40 >= need ? 2 : 1;

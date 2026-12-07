@@ -281,8 +281,8 @@ public partial class MainWindow
     // panel closes (SetExpanded's compact track), instead of appearing all at once.
     // ui-2: being covered is its own state, shown through HoverZone's Visibility; the boot and the power-off own its Opacity.
     // The island shows only when both allow it, and neither undoes the other.
-    private bool _islandCovered;
-    internal void SetIslandCovered(bool covered, bool reveal = false)
+    private bool _islandCovered, _compactFaded, _musicWashFaded;
+    internal void SetIslandCovered(bool covered, bool reveal = false, bool instantReveal = false)
     {
         bool wasCovered = _islandCovered;
         _islandCovered = covered;
@@ -292,23 +292,63 @@ public partial class MainWindow
         // The width the content asked for while the notice showed (FitCompactToContent) is taken once this call is done: it is
         // reached from inside SetExpanded (the panel opening over the notice) and ApplySettings, which a fit must not run within.
         if (_fitAfterNotice) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, FitCompactToContent);
-        if (!_compactFaded) return;
+        bool wash = _musicWashFaded;
+        _musicWashFaded = false;
+        if (!_compactFaded)
+        {
+            if (wash && !_expanded) SyncMusicWash(instant: instantReveal);
+            return;
+        }
         // The island's own content faded out for the notice (FadeIslandContent) comes back: by its opacity alone once the notice ran
         // out, at once when the panel opens over it (its opening moves the content itself).
         _compactFaded = false;
-        bool fade = reveal && Soft.Enabled && !_expanded && !_poweringOff && !BootHoldsPointer;
+        if (wash && !_expanded) SyncMusicWash(instant: instantReveal);
+        bool fade = reveal && !instantReveal && Soft.Enabled && !_expanded && !_poweringOff && !BootHoldsPointer;
         if (fade) Animate(Compact, OpacityProperty, 1, IslandNotice.FadeIn, new Track(0, 1), Soft.Out);
         else SetImmediate(Compact, OpacityProperty, 1d);
     }
 
+    internal System.Windows.Media.Imaging.BitmapSource? CaptureCompactSnapshot(double dpi)
+    {
+        if (_expanded || _poweringOff || BootHoldsPointer || Collapsed.Style == CompactStyle.Line
+            || Compact.Visibility != Visibility.Visible || Island.ActualWidth <= 0 || Island.ActualHeight <= 0 || !(dpi > 0))
+            return null;
+        if (SurfaceOnScreen) RefreshCompactCounts();
+        double prevCompact = Compact.Opacity;
+        var wash = _musicWash is { Visibility: Visibility.Visible } ? _musicWash : null;
+        double prevWash = wash?.Opacity ?? 0;
+        double washTarget = wash is not null && MusicWashWanted ? MusicWashTargetOpacity(MusicWashMode) : 0;
+        try
+        {
+            SetImmediate(Compact, OpacityProperty, 1d);
+            if (wash is not null && washTarget > 0) Soft.Glide(wash, OpacityProperty, washTarget, false);
+            IslandContent.UpdateLayout();
+            int pxW = Math.Max(1, (int)Math.Ceiling(Island.ActualWidth * dpi));
+            int pxH = Math.Max(1, (int)Math.Ceiling(Island.ActualHeight * dpi));
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pxW, pxH, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+            bmp.Render(IslandContent);
+            bmp.Freeze();
+            return bmp;
+        }
+        finally
+        {
+            SetImmediate(Compact, OpacityProperty, prevCompact);
+            if (wash is not null) Soft.Glide(wash, OpacityProperty, prevWash, false);
+        }
+    }
+
     // The island's own content fades out before a notice takes the island, so the notice's words come in after it rather than over
     // it; done follows once it has gone (at once when nothing fades: the indicator has no content, an open panel, no animations).
-    private bool _compactFaded;
-    internal void FadeIslandContent(Action done)
+    internal void FadeIslandContent(Action done, int durationMs = IslandNotice.FadeOut)
     {
         if (_expanded || _poweringOff || BootHoldsPointer || !Soft.Enabled || Compact.Visibility != Visibility.Visible || Collapsed.Style == CompactStyle.Line) { done(); return; }
         _compactFaded = true;
-        Animate(Compact, OpacityProperty, 0, IslandNotice.FadeOut, new Track(0, 1), Soft.InOut, done);
+        if (_musicWash is { Visibility: Visibility.Visible } wash && wash.Opacity > 0)
+        {
+            _musicWashFaded = true;
+            Soft.Glide(wash, OpacityProperty, 0, true, Math.Max(50, durationMs), .02);
+        }
+        Animate(Compact, OpacityProperty, 0, Math.Max(1, durationMs), new Track(0, 1), Soft.InOut, done);
     }
 
     // The island moved or changed style, or the theme changed: a shown notice follows.
