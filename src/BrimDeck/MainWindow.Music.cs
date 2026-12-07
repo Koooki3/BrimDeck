@@ -1432,11 +1432,12 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         return CompactLyricText(track, _compactLyric);
     }
     // The collapsed lyric: the line, or the title / status without one, and for an instrumental when chosen (DeckSettings.MusicInstrumentalTitle).
+    // A song no lyrics were found for shows its title, not "No lyrics": the row then still says what is playing.
     private string CompactLyricText(MediaTrack track, string line)
     {
         if (line.Length > 0) return line;
         if (Settings.MusicInstrumentalTitle && _lyrics.Instrumental) return TrackCaption(track);
-        if (LyricsStatusLabel is { Length: > 0 } status) return status;
+        if (_lyricsState != MusicLyricsState.None && LyricsStatusLabel is { Length: > 0 } status) return status;
         return TrackCaption(track);
     }
     // Right after a song change the player has not said yet where the new song is: it says so (TimelinePending), or its timeline
