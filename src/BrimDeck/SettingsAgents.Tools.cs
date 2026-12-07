@@ -110,8 +110,8 @@ public sealed partial class SettingsWindow
         static InkCentredText Title(TextBlock text, HorizontalAlignment across) => new(text) { HorizontalAlignment = across, VerticalAlignment = VerticalAlignment.Stretch };
         var all = new StackPanel { Orientation = Orientation.Horizontal };
         all.Children.Add(Title(TextLine(Loc.T($"{found.Count} 个工具", Loc.Count(found.Count, "tool", "tools")), 11, TextTertiary), HorizontalAlignment.Left));
-        var off = found.Where(t => !IsOn(states[t.Key]) && (t.IsWsl || brim)).ToList();
-        var on = found.Where(t => IsOn(states[t.Key]) && (t.IsWsl || brim)).ToList();
+        var off = found.Where(t => !IsOn(states[t.Key]) && (t.IsWsl || brim) && !_agentWslBusy.Contains(t.Key)).ToList();
+        var on = found.Where(t => IsOn(states[t.Key]) && (t.IsWsl || brim) && !_agentWslBusy.Contains(t.Key)).ToList();
         all.Children.Add(TextAction(Loc.T("全部开启", "Turn all on"), () => TurnAgents(off, on: true), off.Count > 0));
         all.Children.Add(TextAction(Loc.T("全部关闭", "Turn all off"), () => TurnAgents(on, on: false), on.Count > 0));
         // The buttons may reach into the approvals' column, whose title stands in its middle, where the window is narrow.
@@ -171,7 +171,7 @@ public sealed partial class SettingsWindow
         var (status, card) = AgentStatus(target, state);
         var end = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         if (status is not null) { status.Margin = new Thickness(0, 0, 10, 0); end.Children.Add(status); }
-        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), Padding = new Thickness(0), IsChecked = on, IsEnabled = target.IsWsl || brim, VerticalAlignment = VerticalAlignment.Center };
+        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), Padding = new Thickness(0), IsChecked = on, IsEnabled = (target.IsWsl || brim) && !_agentWslBusy.Contains(target.Key), VerticalAlignment = VerticalAlignment.Center };
         string toggleLabel = target.Wsl is { } wslLabel ? $"{harness.Name} (WSL · {wslLabel.Distro})" : harness.Name;
         AutomationProperties.SetName(toggle, Loc.T("开启 ", "Turn on ") + toggleLabel);
         toggle.Checked += (_, _) => TurnAgents([target], on: true, one: true);
@@ -344,9 +344,17 @@ public sealed partial class SettingsWindow
             case HookState.Installed when target.NeedsWslNotices(S):
                 var enable = ActionButton(Loc.T($"开启 {target.Wsl!.Distro} 通知", $"Turn on {target.Wsl!.Distro} notices"), () => EnableWslDistro(target.Wsl!.Distro), primary: true);
                 enable.Padding = new Thickness(14, 6, 14, 6); enable.HorizontalAlignment = HorizontalAlignment.Left; enable.Margin = new Thickness(0, 2, 0, 0);
+                string noticeHint = target.Wsl!.Home == "/root"
+                    ? Loc.T($"Hooks 已写入 {target.Wsl!.Distro}（root）。请先在“通知 › WSL”中开启该发行版以转发会话；若该发行版默认用户不是 root，还需将默认用户的 ~/.local/bin/brim 链接或复制到 {target.Wsl!.BrimPath}。",
+                        $"Hooks were added in {target.Wsl!.Distro} (root). Turn on this distribution under Notices › WSL to relay sessions; if its default user is not root, also symlink or copy the default user’s ~/.local/bin/brim to {target.Wsl!.BrimPath}.")
+                    : Loc.T($"Hooks 已写入 {target.Wsl!.Distro}，还需在“通知 › WSL”中开启该发行版，为默认用户安装 ~/.local/bin/brim 并转发会话。",
+                        $"Hooks were added in {target.Wsl!.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim is installed for its default user and sessions can reach BrimDeck.");
                 return StatusWithCard(harness, Loc.T("需开启 WSL 通知", "Needs WSL notices"), false, Loc.T("需先开启 WSL 通知", "Turn on WSL notices first"),
-                    [Paragraph(Loc.T($"Hooks 已写入 {target.Wsl!.Distro}，还需在“通知 › WSL”中开启该发行版以安装 ~/.local/bin/brim 并转发会话。",
-                        $"Hooks were added in {target.Wsl!.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim is installed and sessions can reach BrimDeck.")), enable]);
+                    [Paragraph(noticeHint), enable]);
+            case HookState.Installed when target.Wsl is { } wslNoBrim && _agentWslHasBrim.TryGetValue(target.Key, out var hasBrim) && !hasBrim && !S.AgentHarnessesSeen.Contains(target.SeenKey):
+                return StatusWithCard(harness, Loc.T("缺少 brim", "brim missing"), true, Loc.T("未找到此用户的 brim 入口", "brim was not found for this WSL user"),
+                    [Paragraph(Loc.T($"Hooks 指向 {wslNoBrim.BrimPath}，但该路径尚未存在。WSL 通知默认只为发行版的默认用户安装 ~/.local/bin/brim；若在当前用户（如 root）下使用，请将默认用户的 brim 链接或复制到该路径。",
+                        $"Hooks invoke {wslNoBrim.BrimPath}, which does not exist yet. WSL notices install ~/.local/bin/brim only for the distribution’s default user; to use this tool under another user (such as root), symlink or copy the default user’s brim to that path.")), PathLine(wslNoBrim.BrimPath)]);
             case HookState.Installed when S.AgentHarnessesSeen.Contains(target.SeenKey):
                 return (StatusLabel(Loc.T("已连接", "Connected"), AnswerDot(true, _palette.Positive), TextSecondary, null), null);
             case HookState.Installed when harness.Steps.Count > 0:

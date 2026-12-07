@@ -355,7 +355,11 @@ internal sealed partial class WeatherView : Grid
         // The hours are moving: drawn once they settle (WeatherView.Hours.cs), with whatever changed meanwhile.
         if (_chartMoving) return;
         string key = ShownKey();
-        if (!force && key == _drawnKey) return;
+        if (!force && key == _drawnKey)
+        {
+            ResumeDotMatrix();
+            return;
+        }
         _drawnKey = key;
         _refreshTurn?.BeginAnimation(RotateTransform.AngleProperty, null);
         _refreshTurn = null;

@@ -153,7 +153,8 @@ internal sealed class WeatherDotPalette
     {
         WeatherDotKind.Rain or WeatherDotKind.Drizzle or WeatherDotKind.Storm => BarRain,
         WeatherDotKind.Snow or WeatherDotKind.Sleet => BarSnow,
-        WeatherDotKind.Cloud or WeatherDotKind.Mist or WeatherDotKind.Windy => BarCloud,
+        WeatherDotKind.Cloud or WeatherDotKind.Mist or WeatherDotKind.Haze or WeatherDotKind.Windy => BarCloud,
+        WeatherDotKind.Dust => BarSun,
         _ => BarSun
     };
 
@@ -183,6 +184,8 @@ internal sealed class PixelTempElement : FrameworkElement
         ['-'] = ["0000", "0000", "0000", "1111", "0000", "0000", "0000"],
         ['—'] = ["0000", "0000", "0000", "1111", "0000", "0000", "0000"],
         ['°'] = ["0110", "1001", "1001", "0110", "0000", "0000", "0000"],
+        ['C'] = ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+        ['F'] = ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
     };
 
     private string _text;
@@ -328,7 +331,8 @@ internal sealed class WeatherDotRangeBar : FrameworkElement
     {
         double width = ActualWidth, height = ActualHeight;
         if (width <= 2 || height <= 0) return;
-        int segments = _span + 1;
+        var cells = WeatherDotSky.PlanRangeBar(_scaleLow, _span, _dayLow, _dayHigh, _currentTemp);
+        int segments = cells.Count;
         double gap = segments > 12 ? 2.0 : 3.0;
         double segW = (width - gap * (segments - 1)) / segments;
         if (segW < 1.5)
@@ -339,17 +343,13 @@ internal sealed class WeatherDotRangeBar : FrameworkElement
         double barH = Math.Min(height, 5.5);
         double y = (height - barH) / 2.0;
 
-        int lo = (int)Math.Round(_dayLow, MidpointRounding.AwayFromZero);
-        int hi = (int)Math.Round(_dayHigh, MidpointRounding.AwayFromZero);
-        int? now = _currentTemp is { } c && double.IsFinite(c) ? (int)Math.Round(c, MidpointRounding.AwayFromZero) : null;
         var litBrush = _palette.BarFill(_kind);
 
         for (int i = 0; i < segments; i++)
         {
-            int t = _scaleLow + i;
-            Brush fill = now.HasValue && t == now.Value
+            Brush fill = cells.NowIndex == i
                 ? _palette.BarNow
-                : t >= lo && t <= hi
+                : i >= cells.LowIndex && i <= cells.HighIndex
                     ? litBrush
                     : _palette.BarOff;
             dc.DrawRectangle(fill, null, new Rect(i * (segW + gap), y, segW, barH));

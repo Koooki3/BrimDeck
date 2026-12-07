@@ -29,7 +29,7 @@ public sealed class WslTranscriptWatcher
 
     public bool HasActive
     {
-        get { lock (_gate) return _sessions.Values.Any(e => e.Tail is not null); }
+        get { lock (_gate) return _sessions.Values.Any(e => e.Busy && (e.Tail is not null || (e.Transcript is { Length: > 0 } file && _acceptPath(file)))); }
     }
 
     public void Observe(NoticeMessage message, DateTimeOffset now)
@@ -56,7 +56,8 @@ public sealed class WslTranscriptWatcher
             if (!string.IsNullOrWhiteSpace(message.Transcript)) entry.Transcript = message.Transcript;
             entry.UpdatedAt = now;
 
-            bool busy = message.State is AgentSessionStates.Working or AgentSessionStates.Approval or AgentSessionStates.Question;
+            bool busy = message.State is AgentSessionStates.Working or AgentSessionStates.Approval or AgentSessionStates.Question
+                || (message.State == AgentSessionStates.Started && wasBusy);
             bool fresh = message.State == AgentSessionStates.Working && !string.IsNullOrWhiteSpace(message.Title);
             bool transcriptChanged = !string.Equals(prevTranscript, entry.Transcript, StringComparison.Ordinal);
             entry.Busy = busy;
@@ -88,6 +89,7 @@ public sealed class WslTranscriptWatcher
     public List<NoticeMessage> Poll(DateTimeOffset now)
     {
         List<(string Key, TranscriptTail Tail)> active;
+        List<(string Key, string File)> pending;
         lock (_gate)
         {
             foreach (var staleKey in _sessions.Where(p => now - p.Value.UpdatedAt > WorkingSilence).Select(p => p.Key).ToList())
@@ -97,6 +99,31 @@ public sealed class WslTranscriptWatcher
                 .Where(p => p.Value.Busy && p.Value.Tail is not null)
                 .Select(p => (p.Key, p.Value.Tail!))
                 .ToList();
+            pending = _sessions
+                .Where(p => p.Value.Busy && p.Value.Tail is null && p.Value.Transcript is { Length: > 0 } file && _acceptPath(file))
+                .Select(p => (p.Key, p.Value.Transcript!))
+                .ToList();
+        }
+
+        if (pending.Count > 0)
+        {
+            var opened = new List<(string Key, string File, TranscriptTail Tail)>();
+            foreach (var (key, file) in pending)
+                if (AgentTranscripts.Length(file) >= 0)
+                    opened.Add((key, file, new TranscriptTail(file, 0)));
+            if (opened.Count > 0)
+            {
+                lock (_gate)
+                {
+                    foreach (var (key, file, tail) in opened)
+                    {
+                        if (!_sessions.TryGetValue(key, out var entry) || !entry.Busy || entry.Tail is not null
+                            || !string.Equals(entry.Transcript, file, StringComparison.Ordinal)) continue;
+                        entry.Tail = tail;
+                        active.Add((key, tail));
+                    }
+                }
+            }
         }
 
         if (active.Count == 0) return [];

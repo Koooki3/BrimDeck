@@ -108,6 +108,7 @@ internal sealed class AgentCenter
 
     private async void ReadTitle(AgentSession session)
     {
+        if (!IsLocalDrivePath(session.Transcript)) return;
         if (!_titling.Add(session.Key)) return;
         try
         {
@@ -123,6 +124,7 @@ internal sealed class AgentCenter
 
     private async void ReadPrompt(AgentSession session)
     {
+        if (!IsLocalDrivePath(session.Transcript)) return;
         string key = session.Key;
         var turn = session.Turns[^1].StartedAt;
         if (_promptRead.TryGetValue(key, out var read) && read == turn) return;
@@ -152,12 +154,15 @@ internal sealed class AgentCenter
         string key = string.IsNullOrWhiteSpace(distro) ? harness : WslAgentHarnesses.SeenKey(distro.Trim(), harness);
         _notices.MarkAgentSeen(key);
     }
+    private static bool IsLocalDrivePath(string? file)
+        => file is { Length: > 3 } && char.IsAsciiLetter(file[0]) && file[1] == ':' && file[2] is '\\' or '/';
+
     // Starts reading the session's transcript from its end. Only a file on a local drive is read: a path inside a WSL
     // distribution is none of Windows', and a network path is never opened on a sender's word.
     private void Follow(AgentSession session)
     {
         _tails.Remove(session.Key);
-        if (session.Transcript is not { Length: > 3 } file || !char.IsAsciiLetter(file[0]) || file[1] != ':' || file[2] is not ('\\' or '/')) return;
+        if (!IsLocalDrivePath(session.Transcript) || session.Transcript is not { } file) return;
         long length = AgentTranscripts.Length(file);
         if (length >= 0) _tails[session.Key] = new TranscriptTail(file, length);
     }

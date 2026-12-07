@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using BrimDeck.Core;
 
@@ -14,6 +15,9 @@ internal static class WeatherDotSkyTests
             WeatherDotSky.FromWmo(1) == WeatherDotKind.Partly
             && WeatherDotSky.FromWmo(2) == WeatherDotKind.Partly
             && WeatherDotSky.FromWmo(3) == WeatherDotKind.Cloud
+            && WeatherDotSky.FromWmo(5) == WeatherDotKind.Haze
+            && WeatherDotSky.FromWmo(7) == WeatherDotKind.Dust
+            && WeatherDotSky.FromWmo(18) == WeatherDotKind.Windy
             && WeatherDotSky.FromWmo(45) == WeatherDotKind.Mist
             && WeatherDotSky.FromWmo(53) == WeatherDotKind.Drizzle
             && WeatherDotSky.FromWmo(63) == WeatherDotKind.Rain
@@ -95,7 +99,7 @@ internal static class WeatherDotSkyTests
             Hours = Enumerable.Range(0, 24).Select(i =>
             {
                 var t = new DateTime(2026, 11, 30, 22, 0, 0).AddHours(i);
-                return new HourPoint { Time = t.ToString("yyyy-MM-ddTHH:mm"), Temperature = 26 + (i % 4), Code = i % 2 == 0 ? 2 : 61, RainProb = 22 };
+                return new HourPoint { Time = t.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture), Temperature = 26 + (i % 4), Code = i % 2 == 0 ? 2 : 61, RainProb = 22 };
             }).ToArray(),
             Days =
             [
@@ -122,6 +126,38 @@ internal static class WeatherDotSkyTests
             && daily.Rows[1].Label == "明天" && !daily.Rows[1].IsToday
             && daily.Rows[2].Label == "周三"
             && daily.ScaleLow == 25 && daily.ScaleHigh == 30 && daily.Span == 5);
+
+        // 5b. Crossing midnight uses localNow.Date instead of stale snapshot.Today
+        var afterMidnight = new DateTimeOffset(2026, 12, 1, 0, 5, 0, TimeSpan.FromHours(8));
+        var midnightDaily = WeatherDotSky.SelectDailyRows(snap, afterMidnight, maxDays: 3);
+        check("DotSky: daily planner follows localNow.Date after midnight even when snapshot.Today is stale",
+            midnightDaily.Rows.Length == 2
+            && midnightDaily.Rows[0].Date == "2026-12-01" && midnightDaily.Rows[0].Label == "今天" && midnightDaily.Rows[0].IsToday
+            && midnightDaily.Rows[1].Date == "2026-12-02" && midnightDaily.Rows[1].Label == "明天" && !midnightDaily.Rows[1].IsToday);
+
+        // 5c. Wide temperature span (>20C) preserves full scale and maps onto bounded cells
+        var wideSnap = new WeatherSnapshot
+        {
+            Name = "哈尔滨",
+            Today = "2026-11-30",
+            FetchedAt = localNow,
+            Current = new CurrentPart { Temperature = 14, Code = 0, IsDay = true },
+            Days =
+            [
+                new DayPoint { Date = "2026-11-30", LowC = -10, HighC = 0, Code = 73 },
+                new DayPoint { Date = "2026-12-01", LowC = 5, HighC = 15, Code = 2 },
+                new DayPoint { Date = "2026-12-02", LowC = 12, HighC = 20, Code = 0 },
+            ]
+        };
+        var wideDaily = WeatherDotSky.SelectDailyRows(wideSnap, localNow, maxDays: 3);
+        var day1Cells = WeatherDotSky.PlanRangeBar(wideDaily.ScaleLow, wideDaily.Span, -10, 0, null);
+        var day3Cells = WeatherDotSky.PlanRangeBar(wideDaily.ScaleLow, wideDaily.Span, 12, 20, 14);
+        var narrowCells = WeatherDotSky.PlanRangeBar(25, 5, 25, 30, 26);
+        check("DotSky: wide temperature spans keep full span and scale onto bounded range bar cells",
+            wideDaily.ScaleLow == -10 && wideDaily.ScaleHigh == 20 && wideDaily.Span == 30
+            && day1Cells.Count == 21 && day1Cells.LowIndex == 0 && day1Cells.HighIndex == 7
+            && day3Cells.Count == 21 && day3Cells.LowIndex == 15 && day3Cells.HighIndex == 20 && day3Cells.NowIndex == 16
+            && narrowCells.Count == 6 && narrowCells.LowIndex == 0 && narrowCells.HighIndex == 5 && narrowCells.NowIndex == 1);
 
         // 6. WeatherSettings persistence, Copy, and Normalize clamping
         var ws = new WeatherSettings { Style = WeatherViewStyle.DotMatrix, DotSkyAnimate = false, CompactDotGlyph = true };

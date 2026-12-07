@@ -434,7 +434,7 @@ public static class AgentHarnesses
             restAt = i;
         }
 
-        return IsBrimExecutable(token) && span[restAt..].TrimStart().StartsWith("hook ", StringComparison.Ordinal);
+        return IsBrimExecutable(token) && restAt < span.Length && char.IsWhiteSpace(span[restAt]) && span[restAt..].TrimStart().StartsWith("hook ", StringComparison.Ordinal);
     }
 
     // ----- Reading and changing a settings file's text -----

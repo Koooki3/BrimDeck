@@ -28,6 +28,14 @@ internal sealed partial class WeatherView
         _dotClockTimer?.Stop();
     }
 
+    private void ResumeDotMatrix()
+    {
+        if (!IsDotMatrixStyle || _snapshot is null || !IsVisible || Frozen) return;
+        _dotSkyCanvas?.SetPaused(false);
+        if (_dotClockTimer is not null && !_dotClockTimer.IsEnabled) _dotClockTimer.Start();
+        RefreshDotClock();
+    }
+
     internal void MotionEnvironmentChanged()
     {
         _dotSkyCanvas?.RefreshMotion();

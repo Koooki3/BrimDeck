@@ -16,6 +16,8 @@ public enum WeatherDotKind
     Snow,
     Sleet,
     Mist,
+    Haze,
+    Dust,
     Windy,
     Heat
 }
@@ -82,6 +84,12 @@ public readonly record struct WeatherDotDailyPlan(
     int ScaleHigh,
     int Span);
 
+public readonly record struct WeatherDotRangeCells(
+    int Count,
+    int LowIndex,
+    int HighIndex,
+    int? NowIndex);
+
 public static class WeatherDotSky
 {
     public const int FrameMs = 166;
@@ -109,6 +117,9 @@ public static class WeatherDotSky
         if (c is >= 61 and <= 67 or >= 80 and <= 82) return WeatherDotKind.Rain;
         if (c is >= 51 and <= 57) return WeatherDotKind.Drizzle;
         if (c is 45 or 48) return WeatherDotKind.Mist;
+        if (c == 5) return WeatherDotKind.Haze;
+        if (c == 7) return WeatherDotKind.Dust;
+        if (c == 18) return WeatherDotKind.Windy;
         if (c == 3) return WeatherDotKind.Cloud;
         if (c is 1 or 2) return windKmh is >= 42 ? WeatherDotKind.Windy : WeatherDotKind.Partly;
         if (c == 0)
@@ -131,6 +142,8 @@ public static class WeatherDotSky
         WeatherDotKind.Snow => new([new(0.25, 0.14, 5), new(0.72, 0.20, 4)], Overcast: true, Snow: 0.8),
         WeatherDotKind.Sleet => new([new(0.25, 0.16, 5, true), new(0.70, 0.22, 4)], Overcast: true, Rain: 0.4, Snow: 0.4),
         WeatherDotKind.Mist => new([], Mist: 0.8),
+        WeatherDotKind.Haze => new([], Mist: 0.6),
+        WeatherDotKind.Dust => new([], Mist: 0.55, Wind: 0.7),
         WeatherDotKind.Windy => new([new(0.40, 0.26, 3)], Wind: 0.9),
         WeatherDotKind.Heat => new([], Heat: 1.0),
         _ => new([new(0.18, 0.24, 3), new(0.62, 0.42, 5)])
@@ -492,6 +505,33 @@ public static class WeatherDotSky
             ".......",
             ".FFFFFF",
         ],
+        ["haze"] = [
+            "..SSS..",
+            ".SSSSS.",
+            "..SSS..",
+            "FFFFFF.",
+            ".......",
+            ".FFFFFF",
+            ".......",
+        ],
+        ["hazeNight"] = [
+            "MM.....",
+            "M......",
+            "MM.....",
+            "FFFFFF.",
+            ".......",
+            ".FFFFFF",
+            ".......",
+        ],
+        ["dust"] = [
+            "WWWWW..",
+            "....S.W",
+            "WWWWW..",
+            ".S...S.",
+            "WWWWWW.",
+            "..S...W",
+            "WWWW...",
+        ],
         ["windy"] = [
             "WWWWW..",
             ".....W.",
@@ -558,6 +598,8 @@ public static class WeatherDotSky
             WeatherDotKind.Snow => "snow",
             WeatherDotKind.Sleet => "sleet",
             WeatherDotKind.Mist => "mist",
+            WeatherDotKind.Haze => isDay ? "haze" : "hazeNight",
+            WeatherDotKind.Dust => "dust",
             WeatherDotKind.Windy => "windy",
             WeatherDotKind.Heat => "heat",
             _ => "cloud"
@@ -637,12 +679,7 @@ public static class WeatherDotSky
         Func<DayOfWeek, string>? weekdayFormatter = null)
     {
         maxDays = Math.Clamp(maxDays, 1, 7);
-        string todayKey = !string.IsNullOrWhiteSpace(snapshot.Today)
-            ? snapshot.Today
-            : WeatherClock.DateKey(localNow.Date);
-        DateTime todayDate = DateTime.TryParseExact(todayKey, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedToday)
-            ? parsedToday.Date
-            : localNow.Date;
+        DateTime todayDate = localNow.Date;
 
         var rows = new List<WeatherDotDayRow>(maxDays);
         foreach (var day in snapshot.Days)
@@ -677,8 +714,32 @@ public static class WeatherDotSky
         }
         int scaleLow = (int)Math.Floor(minTemp);
         int scaleHigh = (int)Math.Ceiling(maxTemp);
-        int span = Math.Clamp(scaleHigh - scaleLow, 1, 20);
+        int span = Math.Max(1, scaleHigh - scaleLow);
         return new WeatherDotDailyPlan(rows.ToArray(), scaleLow, scaleHigh, span);
+    }
+
+    // Maps a full [scaleLow, scaleLow + span] range onto at most maxCells discrete bar segments without truncating wide spans.
+    public static WeatherDotRangeCells PlanRangeBar(
+        int scaleLow,
+        int span,
+        double dayLow,
+        double dayHigh,
+        double? currentTemp,
+        int maxCells = 21)
+    {
+        int safeSpan = Math.Max(1, span);
+        int limit = Math.Max(2, maxCells);
+        int count = Math.Min(safeSpan + 1, limit);
+        int IndexOf(double temp)
+        {
+            double scaled = (temp - scaleLow) / safeSpan * (count - 1);
+            return Math.Clamp((int)Math.Round(scaled, MidpointRounding.AwayFromZero), 0, count - 1);
+        }
+        int lo = IndexOf(Math.Min(dayLow, dayHigh));
+        int hi = IndexOf(Math.Max(dayLow, dayHigh));
+        if (hi < lo) hi = lo;
+        int? now = currentTemp is { } c && double.IsFinite(c) ? IndexOf(c) : null;
+        return new WeatherDotRangeCells(count, lo, hi, now);
     }
 
     private static List<(DateTime Time, HourPoint Point)> ParseHours(HourPoint[] hours)
