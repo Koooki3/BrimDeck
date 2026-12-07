@@ -46,7 +46,7 @@ public partial class MainWindow
         MusicContent.LostMouseCapture += (_, _) => { if (_dragging) EndTrail(); };
     }
 
-    private bool GesturesAllowed => _expanded && !_preview && IsMusicPage && _detailPopup is null && MediaSourceButton.ContextMenu?.IsOpen != true;
+    private bool GesturesAllowed => _expanded && !_preview && IsMusicPage && _detailPopup is null && !ToolbarMenuOpen;
 
     private void BeginMusicDrag(MouseButtonEventArgs e)
     {
@@ -57,7 +57,11 @@ public partial class MainWindow
     private bool OnControl(DependencyObject? node)
     {
         for (; node is not null && !ReferenceEquals(node, MusicContent); node = node is Visual ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node))
+        {
             if (node is ButtonBase or RangeBase or Thumb or TextBoxBase or Hyperlink) return true;
+            // Player / lyrics column split: resizing must not start a music gesture drag.
+            if (ReferenceEquals(node, _musicSplitGrip)) return true;
+        }
         return false;
     }
 
@@ -202,8 +206,8 @@ public partial class MainWindow
     }
     private Border NewGestureLabel() => new()
     {
-        Child = new TextBlock { FontFamily = UI.PanelFont, FontSize = 12, TextWrapping = TextWrapping.NoWrap },
-        Background = UI.Brush(Look.Hex("popup")), BorderBrush = UI.Brush(Look.Hex("popupBorder")),
+        Child = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 12, TextWrapping = TextWrapping.NoWrap },
+        Background = UI.Brush(Look.Glass("popup")), BorderBrush = UI.Brush(Look.Hex("popupBorder")),
         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 3, 8, 4)
     };
     // A touchpad swipe draws no trail: the player's new volume shows in the label alone, centred in the panel, for a moment.

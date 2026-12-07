@@ -136,7 +136,7 @@ public sealed class TrayIcon : IDisposable
                     Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = current ? Visibility.Visible : Visibility.Hidden };
                 check.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "MenuInk");
                 row.Children.Add(check);
-                row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+                row.Children.Add(new BrowserLabel { Text = name, VerticalAlignment = VerticalAlignment.Center });
                 var item = new MenuItem { Header = row };
                 System.Windows.Automation.AutomationProperties.SetName(item, current ? Loc.T($"{name}（使用中）", $"{name} (in use)") : name);
                 item.Click += (_, _) => choose(); menu.Items.Add(item);

@@ -22,46 +22,63 @@ public partial class MainWindow
     }
 
     // Each page button is 28 DIP wide with 1 DIP between buttons, inside the switch's 2 DIP padding; the more button is 40 DIP.
-    private const double SwitchButtonWidth = 28, SwitchMoreWidth = 40, ClockGap = 8, PagerGap = 11;
+    // Where all the pages would fit with buttons a little narrower, down to 24 DIP (as wide as they are high), the buttons narrow
+    // and no page goes to the more button.
+    private const double SwitchButtonWidth = 28, SwitchNarrowWidth = 24, SwitchMoreWidth = 40, ClockGap = 8, PagerGap = 11;
+    private (string Text, FontFamily Font, System.Globalization.CultureInfo Culture, double Dpi)? _measuredClock;
+    private double _measuredClockWidth;
+
+    private double ClockTextWidth()
+    {
+        var key = (ClockLabel.Text, UI.PanelFont, System.Globalization.CultureInfo.CurrentUICulture, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        if (_measuredClock != key)
+        {
+            _measuredClockWidth = ClockLabel.Text.Length > 0 ? TextWidth(ClockLabel.Text, 12, FontWeights.Normal) : 34;
+            _measuredClock = key;
+        }
+        return _measuredClockWidth;
+    }
 
     // Shows as many page buttons as fit between the switch's left inset and the clock (less the usage page's application pager,
     // which stands right after the switch), and the more button for the rest.
     private void FitPageSwitch()
     {
-        var shown = DeckPages.Visible(Settings).ToList();
+        var shown = DeckPages.Visible(Settings);
         int direct = shown.Count;
-        double width = ContentCanvas.Width;
+        double width = ContentCanvas.Width, each = SwitchButtonWidth;
         if (double.IsFinite(width) && direct > 0)
         {
-            double clock = ClockLabel.Text.Length > 0 ? TextWidth(ClockLabel.Text, 12, FontWeights.Normal) : 34;
             double pager = PagerWidth();
-            double room = (width - clock) / 2 - ClockGap - _header.Side - (pager > 0 ? pager + PagerGap : 0);
-            direct = PageSwitchFit.Direct(shown.Count, room, SwitchButtonWidth, SwitchMoreWidth, 2 * PanelHeader.SwitchPadding);
+            double room = (width - ClockTextWidth()) / 2 - ClockGap - _header.Side - (pager > 0 ? pager + PagerGap : 0);
+            each = PageSwitchFit.ButtonWidth(shown.Count, room, SwitchButtonWidth, SwitchNarrowWidth, 2 * PanelHeader.SwitchPadding);
+            direct = PageSwitchFit.Direct(shown.Count, room, each, SwitchMoreWidth, 2 * PanelHeader.SwitchPadding);
         }
-        _pagesInMenu = shown.Skip(direct).ToList();
+        _pagesInMenu.Clear();
+        for (int i = direct; i < shown.Count; i++) _pagesInMenu.Add(shown[i]);
         bool first = true;
         foreach (var page in DeckPages.Order)
         {
             var button = PageButton(page);
-            int at = shown.IndexOf(page);
-            bool visible = at >= 0 && at < direct;
+            bool visible = shown.Contains(page) && !_pagesInMenu.Contains(page);
             button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            button.Width = each;
             if (visible) { button.Margin = new Thickness(first ? 0 : 1, 0, 0, 0); first = false; }
         }
         PageMoreButton.Visibility = _pagesInMenu.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PageMoreButton.Margin = new Thickness(first ? 0 : 1, 0, 0, 0);
         UpdateMoreButton();
-        double switchWidth = PageSwitchFit.Width(direct, _pagesInMenu.Count > 0, SwitchButtonWidth, SwitchMoreWidth, 2 * PanelHeader.SwitchPadding);
+        double switchWidth = PageSwitchFit.Width(direct, _pagesInMenu.Count > 0, each, SwitchMoreWidth, 2 * PanelHeader.SwitchPadding);
         ApplicationPages.Margin = new Thickness(_header.Side + switchWidth + (shown.Count <= 1 ? 4 : PagerGap), 0, 0, 0);
-        // The capsule moves when the chosen page's button changes, and also when the same button moves: the more button stands one
-        // place further left or right when a page leaves or joins the switch (the clock's text or the pager can change the room).
-        var fit = (direct, _pagesInMenu.Count > 0);
+        // The capsule moves when the chosen page's button changes, and also when the same button moves or changes its width: the
+        // more button stands one place further left or right when a page leaves or joins the switch (the clock's text or the pager
+        // can change the room), and the buttons narrow or widen with the room.
+        var fit = (direct, _pagesInMenu.Count > 0, each);
         bool moved = fit != _switchFit;
         _switchFit = fit;
         if (_capsuleOn is { } on && (moved || !ReferenceEquals(on, SwitchButton(CurrentPage)))) PlacePageCapsule();
     }
-    // The number of page buttons in the switch, and whether the more button shows, as FitPageSwitch last set them.
-    private (int Direct, bool More) _switchFit;
+    // The number of page buttons in the switch, whether the more button shows, and the buttons' width, as FitPageSwitch last set them.
+    private (int Direct, bool More, double Each) _switchFit;
     // The usage page's application pager (‹ 1/2 ›) while the usage page shows it; 0 otherwise.
     private double PagerWidth()
     {
@@ -120,7 +137,10 @@ public partial class MainWindow
         DeckPage.Devices => Loc.T("设备电量", "Device batteries"),
         DeckPage.Notices => Loc.T("通知", "Notices"),
         DeckPage.Agenda => Loc.T("计划", "Planner"),
-        _ => Loc.T("AI 用量", "AI usage")
+        DeckPage.Weather => Loc.T("天气", "Weather"),
+        DeckPage.Usage => Loc.T("AI 用量", "AI usage"),
+        // A page added later and not named here shows no name of another page.
+        _ => page.ToString()
     };
 
     // A copy of the page button's icon as it is drawn now (the clipboard page's icon and the bell's dot change). Its lines take

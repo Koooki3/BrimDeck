@@ -24,6 +24,18 @@ public static class WslAgentHarnesses
 {
     public static string SeenKey(string distro, string harnessId) => $"wsl:{distro}:{harnessId}";
 
+    public static bool TryParseSeenKey(string key, out string distro, out string harnessId)
+    {
+        distro = ""; harnessId = "";
+        if (!key.StartsWith("wsl:", StringComparison.Ordinal)) return false;
+        int split = key.LastIndexOf(':');
+        if (split <= 4 || split >= key.Length - 1) return false;
+        string d = key[4..split].Trim(), h = key[(split + 1)..].Trim();
+        if (d.Length == 0 || h.Length == 0) return false;
+        distro = d; harnessId = h;
+        return true;
+    }
+
     public static IReadOnlyList<string> TargetDistributions(IEnumerable<string> installed, IEnumerable<string> enabled, bool enabledOnly)
     {
         var distinct = installed.Where(d => !string.IsNullOrWhiteSpace(d)).Distinct(StringComparer.OrdinalIgnoreCase);

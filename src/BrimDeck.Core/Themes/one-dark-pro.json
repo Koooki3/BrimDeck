@@ -19,6 +19,8 @@
     "danger": "#E2727B",
     "success": "#98C379",
     "caution": "#E5C07B",
+    "working": "#61AFEF",
+    "reminder": "#61AFEF",
     "liked": "#E06C75",
     "clock": "#D7DAE0",
     "equalizer": "#61AFEF",

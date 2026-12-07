@@ -14,7 +14,8 @@ namespace BrimDeck.Native;
 internal sealed class GamingBatteries(Dispatcher dispatcher, Action<DeviceSource, IReadOnlyList<DeviceBattery>> report) : IDeviceSource
 {
     private DispatcherTimer? _poll;
-    private bool _running;
+    private bool _running, _reading, _rerun;
+    private int _generation;
     // Read at once when it starts; listening only, it reads nothing.
     public bool Listed => true;
 
@@ -37,7 +38,10 @@ internal sealed class GamingBatteries(Dispatcher dispatcher, Action<DeviceSource
     public void Stop()
     {
         if (!_running) return;
+        _generation++;
         _running = false;
+        _reading = false;
+        _rerun = false;
         try
         {
             RawGameController.RawGameControllerAdded -= Changed;
@@ -53,6 +57,25 @@ internal sealed class GamingBatteries(Dispatcher dispatcher, Action<DeviceSource
     private void Changed(object? sender, RawGameController controller) => dispatcher.BeginInvoke(DispatcherPriority.Background, () => { if (_running) Read(); });
 
     private void Read()
+    {
+        if (!_running) return;
+        if (_reading) { _rerun = true; return; }
+        _reading = true;
+        int generation = _generation;
+        _ = Task.Run(() =>
+        {
+            var devices = ReadBackground();
+            dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                _reading = false;
+                if (generation != _generation || !_running) return;
+                report(DeviceSource.Gaming, devices);
+                if (_rerun) { _rerun = false; Read(); }
+            });
+        });
+    }
+
+    private static List<DeviceBattery> ReadBackground()
     {
         var devices = new List<DeviceBattery>();
         bool any = false;
@@ -87,7 +110,7 @@ internal sealed class GamingBatteries(Dispatcher dispatcher, Action<DeviceSource
         string receiver = Devices.Hardware(XInputBattery.Microsoft, XInputBattery.Receiver360);
         if (any && !devices.Any(device => device.Hardware == receiver))
             try { devices.AddRange(XInput.Receiver360(receiver)); } catch { }
-        report(DeviceSource.Gaming, devices);
+        return devices;
     }
 
     // The product strings of the USB HID collections with these ids, joined, or null: Windows.Gaming.Input's DisplayName for a pad

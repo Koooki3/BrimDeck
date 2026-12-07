@@ -86,8 +86,8 @@ public static class NoticeSounds
     }
 
     // The sound of what an island starts to show: that of its level's style (levels 2 and 3; level 1 has none), whatever sent
-    // the notice. A notice shown beyond the rate limit plays as a plain one, so it has none; a quota alert and a track change
-    // have none. (Windows applications' notices were silent at first unless a switch was turned on, as most of them bring their
+    // the notice. A notice shown beyond the rate limit plays as a plain one, so it has none; a track change
+    // has none. (Windows applications' notices were silent at first unless a switch was turned on, as most of them bring their
     // own sound; the user's call, 2026-11-25: a notice of level 2 or 3 always plays.)
     public static string For(AttentionItem item) => !item.IsNotice || item.Subdued ? None : Of(item.Style?.Sound, item.Level);
 

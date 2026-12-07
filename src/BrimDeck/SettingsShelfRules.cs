@@ -51,7 +51,7 @@ public partial class SettingsWindow
     // whatever the font and scale.
     private ToggleButton KeepSwitch(ShelfCategory category)
     {
-        InkCentredText Word(string text) => new(new TextBlock { Text = text, FontFamily = SettingsFont(UiFontRole.Panel) }) { HorizontalAlignment = HorizontalAlignment.Center };
+        InkCentredText Word(string text) => new(new BrowserLabel { Text = text, FontFamily = SettingsFont(UiFontRole.Panel) }) { HorizontalAlignment = HorizontalAlignment.Center };
         var kept = Word(Loc.T("一直保留", "Kept"));
         var cleared = Word(HistoryFate());
         void Show(bool on) { kept.Visibility = on ? Visibility.Visible : Visibility.Hidden; cleared.Visibility = on ? Visibility.Hidden : Visibility.Visible; }
@@ -80,7 +80,7 @@ public partial class SettingsWindow
         // pixels, so that it stays in the middle where the label is an odd number of pixels tall.
         var lockIcon = Stroke("M 2,4.45 H 8 V 8.95 H 2 Z M 3.2,4.45 V 2.85 A 1.8,1.8 0 0 1 6.8,2.85 V 4.45", 10, 10, _palette.Accent); lockIcon.StrokeThickness = 1.2;
         lockIcon.Margin = new Thickness(0, 0, 4, 0); lockIcon.UseLayoutRounding = false;
-        var words = new InkCentredText(new TextBlock { Text = Loc.T("一直保留", "Kept"), FontFamily = SettingsFont(UiFontRole.Panel) });
+        var words = new InkCentredText(new BrowserLabel { Text = Loc.T("一直保留", "Kept"), FontFamily = SettingsFont(UiFontRole.Panel) });
         var mark = new ToggleButton { Style = (Style)FindResource("SettingsStateChip"), IsChecked = true, IsHitTestVisible = false, Focusable = false, Opacity = 0.6,
             Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { lockIcon, words } },
             Width = KeepChipWidth, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
@@ -253,7 +253,7 @@ public partial class SettingsWindow
             case RuleField.Kind or RuleField.FileType:
                 var chips = new WrapPanel { Margin = new Thickness(0, 2, 0, -6) };
                 var names = condition.Field == RuleField.Kind
-                    ? Enum.GetValues<ClipKind>().Select(kind => (kind.ToString(), ShelfRules.Name(kind)))
+                    ? Enum.GetValues<ContentKind>().Select(kind => (kind.ToString(), ShelfRules.Name(kind)))
                     : Enum.GetValues<FileKind>().Select(kind => (kind.ToString(), ShelfRules.Name(kind)));
                 foreach (var (key, name) in names)
                 {
@@ -261,6 +261,8 @@ public partial class SettingsWindow
                     AutomationProperties.SetName(chip, name);
                     if (condition.Field == RuleField.FileType && Enum.TryParse<FileKind>(key, out var kind) && ShelfRules.ExtensionsOf(kind) is { Count: > 0 } extensions)
                         chip.ToolTip = string.Join(" ", extensions.Select(e => "." + e));
+                    else if (condition.Field == RuleField.Kind && Enum.TryParse<ContentKind>(key, out var content) && ShelfRules.Example(content) is { } example)
+                        chip.ToolTip = example;
                     chip.Checked += (_, _) => { if (!condition.Values.Contains(key)) condition.Values.Add(key); Saved(); };
                     chip.Unchecked += (_, _) => { condition.Values.Remove(key); Saved(); };
                     chips.Children.Add(chip);

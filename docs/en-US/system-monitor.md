@@ -10,7 +10,7 @@ Every reading is read and shown only on this PC, never saved or sent. Unless sta
 | --- | --- | --- | --- |
 | CPU, memory, download, upload | Shown | When expanded › What the page shows | The CPU also shows the usage of each core |
 | GPU | Shown | When expanded › What the page shows | With more than one graphics card, choose which one shows |
-| Busiest apps | Shown | When expanded › What the page shows › Process list | Sorted by CPU or memory; click an app for its details |
+| Busiest apps | Shown | When expanded › What the page shows › Process list | Sorted by CPU, memory or GPU; click an app for its details |
 | Drives | Shown | When expanded › What the page shows › Drives | Internal drives only |
 | System power and this PC's battery | Shown | When expanded › What the page shows › Power and battery | PCs without a battery show no battery |
 | Temperatures | Hidden | When expanded › What the page shows › Temperatures | CPU, GPU and solid-state drives |
@@ -20,7 +20,7 @@ The readings shown in the notch and capsule are chosen under "When collapsed".
 
 ## Choosing what the expanded page shows
 
-Under "When expanded", "What the page shows" has a chip for each reading, clicked to show or hide it: CPU, GPU, memory, download, upload, frame rate, drives, power and battery, the process list, and temperatures. The temperatures are shown beside the CPU, the GPU and the drives.
+Under "When expanded", "What the page shows" has a chip for each reading, clicked to show or hide it: CPU, GPU, memory, download, upload, frame rate, drives, power and battery, the process list, and temperatures. The temperatures are shown beside the CPU and the GPU; a drive's is at the end of its line when there is room, and in the drives' tooltip.
 
 "Order on the page" under it is a sketch of the expanded page, with a block for each part of the page: the CPU and GPU are one block, memory, download and upload another, and the frame rate, drives, and power and battery one each. Drag a block, or select it and press Alt+Up/Down, to move it up or down the page. Memory and the network share a block, memory on one line and the network on the next; on a very short panel they share one line, in the same order. The download and the upload sit side by side on the network's line: drag either across the other to change sides, or up or down to move memory, download and upload as one block. Drag memory up or down within the block to change it round with the network; dragged out of the block, it takes the whole block. The process list is drawn with a dashed outline: the panel's size places it, at the side or below, and it cannot be dragged. "Restore the default order" puts the order back without changing what is shown; it is grey while the order is the default.
 
@@ -41,6 +41,10 @@ Each mode keeps its own settings, and the grid is saved in the profile. A discon
 - CPU usage is worked out from the time the processor is busy (including WSL2 and virtual machines when Hyper-V is on), as Task Manager does from Windows 11 24H2.
 - With more than one graphics card, the discrete one shows by default. Click the large GPU reading on the page to show the next card, or choose one under General › GPU.
 - GPU usage comes from the graphics driver by default (NVIDIA, AMD, Intel), which matches nvidia-smi and HWiNFO; where the driver gives no reading, it is worked out as Task Manager does. If the driver's reading is wrong, choose Windows under Sources › GPU usage.
+- In the process list, each process's GPU is the same as in the GPU column of Task Manager's Processes tab: its busiest engine across all graphics cards.
+- For an app with several processes, their use of each engine is added up first, and the busiest engine is taken then. Task Manager's group row takes only its highest process, so when several processes use the same engine at once, the figure here is higher than Task Manager's. The list here also puts every process of one program in one row, while Task Manager groups a program only with the processes it started.
+- A process's GPU reading always comes from Windows, whatever the GPU usage source, so it may not match the GPU usage on the page.
+- A wide process list shows CPU, memory and GPU in each row, each column under its sort button; a narrow one shows only the figure it is sorted by. When the list opens, GPU shows "—" until a following update brings the figure. PCs that cannot read a process's GPU show neither the GPU column nor the GPU sort.
 
 ## Core display: columns and dot matrix
 
@@ -75,7 +79,14 @@ Free memory matches Task Manager's "Available" and includes the system file cach
 
 ## Drives
 
-- Shows the space in use for each drive letter (or the space free, see the section above); when the page has no room for them all, the remaining letters share one line.
+- The expanded page has a line for each physical drive. It starts with a box for each of the drive's letters, whose outline shows the drive's activity: the share of time the drive is busy with reads and writes, the same as Task Manager's "Active time".
+- After the boxes come the data the drive reads and writes each second, and a bar and percentage of its space in use (or free, see the section above). The bar has a part for each letter, sized to the letter's capacity. With Temperatures on and room enough, the line ends with a solid-state drive's temperature.
+- High activity, a nearly full drive or a high temperature shows in the warning or critical color.
+- On a narrow page the line leaves out the temperature, then the bar, then tightens its spacing and shortens the rate units ("110 MB/s" becomes "110M"), and last leaves out the percentage. When the page has no room for every drive, the remaining drives share one line.
+- The tooltip lists each drive's space in use (and that of each letter on a split drive), temperature, reads, writes and activity.
+- In the collapsed row, each chosen letter has a box with the letter inside, and the letters on one drive sit side by side. The outline shows usage (the share of the letter's space in use, the default) or activity, chosen under Boxes in the drives' figures menu.
+- With Value on, the boxes can be followed by the read/write rates and by the share the boxes show, any of them together; read/write is the default. Layout chooses two lines or one line; in two lines, reads stand above writes. Read/write and activity belong to the physical drive, so the letters on one drive show them once. With Value off, only the boxes show. The collapsed row does not show drive temperatures.
+- Read/write and activity come from Windows' own drive statistics and are read only while the page or the collapsed row shows them. Reading them sends nothing to the drive, does not wake a sleeping drive, and needs no administrator rights.
 - Only internal drives are listed, not USB sticks, SD cards, external, network or optical drives.
 
 ## Temperatures
@@ -101,11 +112,11 @@ If the PC freezes while a temperature or a power figure is being read, BrimDeck 
 
 The page shows the whole machine's power draw in watts with the last minute as a curve; the tooltip lists what the figure is made of and where it was read. The figure is taken in this order:
 
-1. **The PC's own power meter**: the whole machine's draw, measured. Only a few tablets and servers have one.
+1. **The PC's own power meter**: a measured reading of the machine's draw, where Windows exposes one. Some desktops report a figure that misses the discrete GPU's rail; a reading below the processor plus the discrete GPU board power is treated as incomplete and replaced by the component sum.
 2. **The battery's discharge**: while a laptop runs on battery, what the battery supplies is what the machine draws.
 3. **The sum of the components**: the processor's power plus the board power of discrete graphics cards (NVIDIA, AMD, Intel). This is an estimate that leaves out the display, drives, fans and power-supply loss, and the tooltip says so.
 
-Power is read only while the system monitor page is open or the notch or capsule shows it. An NVIDIA card's power is read through nvidia-smi, which ships with its driver, and only while the card is working, so a sleeping discrete card is never woken.
+Power is read only while the system monitor page is open or the notch or capsule shows it. An NVIDIA card's board power is read through nvidia-smi, which ships with its driver, and only while the card is working, so a sleeping discrete card is never woken.
 
 PCs whose CPU power cannot be read (some AMD PCs, for example) can turn on [enhanced sensors](enhanced-sensors.md) for that too.
 

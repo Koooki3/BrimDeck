@@ -20,11 +20,13 @@ internal static class NoticeSenderIds
         var found = new Dictionary<string, Sender>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<uint>();
         uint own = (uint)Environment.ProcessId;
+        var titleProbe = new System.Text.StringBuilder(2);
         EnumWindows((window, _) =>
         {
             // The title from what Windows keeps: asking the window (GetWindowTextLength) waits for an answer a suspended app's
             // window never gives.
-            if (!IsWindowVisible(window) || InternalGetWindowText(window, new System.Text.StringBuilder(2), 2) == 0) return true;
+            titleProbe.Clear();
+            if (!IsWindowVisible(window) || InternalGetWindowText(window, titleProbe, 2) == 0) return true;
             GetWindowThreadProcessId(window, out var pid);
             if (pid == 0 || pid == own || !seen.Add(pid)) return true;
             var described = AppIdentity.Describe((int)pid);
@@ -51,16 +53,12 @@ internal static class NoticeSenderIds
                 if (described.AppId.Length > 0)
                     return new Sender(described.AppId, AppIdentity.RegisteredName(described.AppId) ?? described.ProcessName, full);
             }
-        var done = new TaskCompletionSource<Sender?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(() =>
+        return await ShellAppIcon.RunOnStaAsync(() =>
         {
-            try { done.SetResult(FromStartMenu(full)); }
+            try { return FromStartMenu(full); }
             catch (Exception ex) when (ex is COMException or InvalidCastException or ArgumentException or InvalidOperationException
-                                       or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { done.SetResult(null); }
-        }) { IsBackground = true, Name = "BrimDeck notice sender id" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return await done.Task;
+                                       or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
+        });
     }
 
     private static Sender? FromStartMenu(string full)

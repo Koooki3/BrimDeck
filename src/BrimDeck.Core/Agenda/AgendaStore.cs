@@ -60,6 +60,8 @@ public sealed class AgendaStore(string directory)
         return name;
     }
 
+    private static readonly System.Text.Encoding Utf8NoBom = new System.Text.UTF8Encoding(false);
+
     // Writes the whole file through a temporary file, so a write cut short leaves the last one whole. Throws IOException or
     // UnauthorizedAccessException when it cannot.
     public void Write(AgendaData data) => Write(Serialize(data));
@@ -69,8 +71,7 @@ public sealed class AgendaStore(string directory)
         var temporary = FilePath + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
         {
-            var bytes = new System.Text.UTF8Encoding(false).GetBytes(text);
-            stream.Write(bytes);
+            using (var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true)) writer.Write(text);
             stream.Flush(true);
         }
         File.Move(temporary, FilePath, true);
@@ -142,7 +143,6 @@ public sealed class AgendaStore(string directory)
         var node = item.Extra?.DeepClone().AsObject() ?? [];
         node["id"] = item.Id; node["text"] = item.Text;
         node["day"] = item.Day is { } day ? AgendaTime.Text(day) : null;
-        node["due"] = item.Due is { } due ? AgendaTime.Text(due) : null;
         node["done"] = item.Done; node["doneAt"] = item.DoneAt is { } at ? AgendaTime.Text(at) : null;
         node["source"] = Node(item.Source); node["created"] = AgendaTime.Text(item.Created);
         return node;
@@ -185,9 +185,12 @@ public sealed class AgendaStore(string directory)
         if (!Day(node, "day", out var day) || !Day(node, "due", out var due)) return null;
         var created = AgendaTime.Parse(Text(node["created"])) ?? DateTime.MinValue;
         var doneAt = done ? AgendaTime.Parse(Text(node["doneAt"])) ?? created : (DateTime?)null;
+        // A to-do has one day only. One written with a due day by an earlier version ("due") moves to it while unfinished, and to the
+        // day it was ticked once done; the due day is not written back.
+        if (due is { } dueDay) day = done && doneAt is { } ticked ? DateOnly.FromDateTime(ticked) : dueDay;
         return new AgendaTodo
         {
-            Id = Id(node), Text = text.Trim(), Day = day, Due = due, Done = done, DoneAt = doneAt is { } at ? AgendaTime.Second(at) : null,
+            Id = Id(node), Text = text.Trim(), Day = day, Done = done, DoneAt = doneAt is { } at ? AgendaTime.Second(at) : null,
             Source = Source(node["source"]), Created = AgendaTime.Second(created), Extra = Rest(node, TodoKeys)
         };
     }

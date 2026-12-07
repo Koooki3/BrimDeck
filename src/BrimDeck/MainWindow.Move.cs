@@ -61,6 +61,8 @@ public partial class MainWindow
     private void EnterMoveMode()
     {
         _moveArmed = true; _movePressed = false; _moveAway = 0; _moveStyle = EffectiveStyle;
+        // A notice that shows on the island leaves it and waits for the move to end (HoldsNotices), as one that arrives meanwhile does.
+        if (_noticeWindow?.Item is { } shown) { _noticeWindow.HandOver(); ShowAfterBoot(shown); }
         _hover.Stop(); _pointerInside = false;
         SetHoverEdge(ResizeEdges.None);
         _grips.Cursor = Cursors.SizeAll;
@@ -94,7 +96,7 @@ public partial class MainWindow
     }
 
     // The panel opened, hid, turned into another form or became a preview: move mode gives way.
-    private bool MoveOvertaken => _expanded || _preview || ClickThrough || IsSuppressed || !IsVisible || _poweringOff || EffectiveStyle != _moveStyle || _alert is not null && _moveOverlay is null;
+    private bool MoveOvertaken => _expanded || _preview || ClickThrough || IsSuppressed || !IsVisible || _poweringOff || EffectiveStyle != _moveStyle;
     private void CheckMoveOvertaken() { if (_moveArmed && MoveOvertaken) CancelMove(); }
 
     // The outline the highlight follows: the island's own at rest.

@@ -14,16 +14,39 @@ internal static class ChatAppIcons
     private const string Uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     private static readonly TimeSpan Retry = TimeSpan.FromMinutes(1);
     private static readonly ConcurrentDictionary<string, (string? Ref, DateTime At)> s_found = new(StringComparer.Ordinal);
+    private static int s_warming;
 
-    // "exe:<path>" for a listed chat's key ("flash:wechat") when its program is installed; null otherwise.
+    // Non-blocking lookup for UI-thread callers: returns cached "exe:<path>" if known, else warms in the background.
     public static string? Ref(string appKey)
     {
         if (!appKey.StartsWith("flash:", StringComparison.Ordinal) || ChatFlashApps.All.FirstOrDefault(app => "flash:" + app.Id == appKey) is not { } app) return null;
         var now = DateTime.UtcNow;
         if (s_found.TryGetValue(app.Id, out var known) && (known.Ref is not null || now - known.At < Retry)) return known.Ref;
-        string? found = ChatFlashApps.InstalledPath(app, DisplayIcons()) is { } path && File.Exists(path) ? "exe:" + path : null;
-        s_found[app.Id] = (found, now);
-        return found;
+        if (Interlocked.Exchange(ref s_warming, 1) == 0)
+            _ = Task.Run(() => { try { ScanAll(); } finally { Volatile.Write(ref s_warming, 0); } });
+        return null;
+    }
+
+    // Off-thread lookup used by NoticeIcons: scans the Uninstall hives once for all watched chat apps.
+    public static string? Resolve(string appKey)
+    {
+        if (!appKey.StartsWith("flash:", StringComparison.Ordinal) || ChatFlashApps.All.FirstOrDefault(app => "flash:" + app.Id == appKey) is not { } app) return null;
+        var now = DateTime.UtcNow;
+        if (s_found.TryGetValue(app.Id, out var known) && (known.Ref is not null || now - known.At < Retry)) return known.Ref;
+        ScanAll();
+        return s_found.TryGetValue(app.Id, out known) ? known.Ref : null;
+    }
+
+    private static void ScanAll()
+    {
+        var now = DateTime.UtcNow;
+        var icons = DisplayIcons().ToList();
+        foreach (var app in ChatFlashApps.All)
+        {
+            if (s_found.TryGetValue(app.Id, out var known) && known.Ref is not null) continue;
+            string? found = ChatFlashApps.InstalledPath(app, icons) is { } path && File.Exists(path) ? "exe:" + path : null;
+            s_found[app.Id] = (found, now);
+        }
     }
 
     private static IEnumerable<string?> DisplayIcons()

@@ -209,7 +209,20 @@ internal static class WslAgentHarnessesTests
             && !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslFound)));
 
         check("WSL hooks: SeenKey formats stable non-colliding distro+harness key",
-            WslAgentHarnesses.SeenKey("Ubuntu-26.04", "claude") == "wsl:Ubuntu-26.04:claude");
+            WslAgentHarnesses.SeenKey("Ubuntu-26.04", "claude") == "wsl:Ubuntu-26.04:claude"
+            && WslAgentHarnesses.TryParseSeenKey("wsl:Ubuntu-26.04:claude", out var parsedDistro, out var parsedHarness)
+            && parsedDistro == "Ubuntu-26.04" && parsedHarness == "claude"
+            && !WslAgentHarnesses.TryParseSeenKey("wsl::claude", out _, out _)
+            && !WslAgentHarnesses.TryParseSeenKey("claude", out _, out _));
+
+        var seenCurrent = new DeckSettings();
+        var seenCached = new DeckSettings();
+        string wslSeenKey = WslAgentHarnesses.SeenKey("Ubuntu-26.04", "claude");
+        check("WSL hooks: AgentHarnesses.MarkSeen accepts valid WSL seen keys and rejects unknown harnesses",
+            AgentHarnesses.MarkSeen(wslSeenKey, seenCurrent, [seenCached])
+            && !AgentHarnesses.MarkSeen(wslSeenKey, seenCurrent, [seenCached])
+            && seenCurrent.AgentHarnessesSeen.Contains(wslSeenKey) && seenCached.AgentHarnessesSeen.Contains(wslSeenKey)
+            && !AgentHarnesses.MarkSeen(WslAgentHarnesses.SeenKey("Ubuntu-26.04", "unknown-tool"), seenCurrent, [seenCached]));
 
         var current = new DeckSettings { AgentWslFound = [new("claude", "Ubuntu-26.04", "/home/alice")] };
         var imported = new DeckSettings { AgentWslFound = [new("codex", "Debian", "/home/bob")] };

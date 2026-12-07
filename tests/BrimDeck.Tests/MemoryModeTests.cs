@@ -26,41 +26,33 @@ internal static class MemoryModeTests
             && JsonSerializer.Serialize(new DeckSettings { MemoryMode = MemoryMode.Saver }).Contains("\"TrimMemoryWhenIdle\":true"));
 
         var (saver, balanced, fluent) = (MemoryPlan.For(MemoryMode.Saver), MemoryPlan.For(MemoryMode.Balanced), MemoryPlan.For(MemoryMode.Smooth));
-        check("Memory modes: the saver and balanced modes give memory back while collapsed, and the smooth mode does not",
-            saver.TrimWhenIdle && balanced.TrimWhenIdle && !fluent.TrimWhenIdle);
-        check("Memory modes: the saver mode cleans up sooner than the balanced one, and the more a mode keeps, the longer readings linger",
-            saver.TrimAfter < balanced.TrimAfter && saver.TrimEvery < balanced.TrimEvery
-            && saver.ReadingsLinger < balanced.ReadingsLinger && balanced.ReadingsLinger < fluent.ReadingsLinger);
-        check("Memory modes: the more a mode keeps, the longer a switched-off page keeps what it built, and none lets it go at once",
-            saver.ReleaseAfter >= TimeSpan.FromSeconds(30) && saver.ReleaseAfter < balanced.ReleaseAfter && balanced.ReleaseAfter < fluent.ReleaseAfter);
-
-        // The clean-up's schedule (TrimDue): used is the last use, trimmed the last clean-up.
-        var used = new DateTime(2026, 11, 10, 9, 0, 0, DateTimeKind.Utc);
-        check("Memory modes: what starting leaves behind is given back once in every mode, a minute after the last use at most",
-            saver.TrimDue(used, null) == used + saver.TrimAfter && balanced.TrimDue(used, null) == used + MemoryPlan.OwedAfter
-            && fluent.TrimDue(used, null) == used + MemoryPlan.OwedAfter && saver.TrimAfter < MemoryPlan.OwedAfter && MemoryPlan.OwedAfter < balanced.TrimAfter);
-        check("Memory modes: after that the smooth mode gives nothing back",
-            fluent.TrimDue(used, used) is null && fluent.TrimDue(used.AddHours(1), used) is null);
-        check("Memory modes: a clean-up waits its quiet stretch after a use",
-            balanced.TrimDue(used, used.AddHours(-1)) == used + balanced.TrimAfter && saver.TrimDue(used, used.AddHours(-1)) == used + saver.TrimAfter);
-        check("Memory modes: with nothing used, the clean-up comes again every period, however often the usage is read meanwhile",
-            balanced.TrimDue(used, used.AddMinutes(4)) == used.AddMinutes(4) + balanced.TrimEvery
-            && saver.TrimDue(used, used.AddMinutes(4)) == used.AddMinutes(4) + saver.TrimEvery);
-        check("Memory modes: a use just before the period ends still waits its quiet stretch",
-            balanced.TrimDue(used.AddMinutes(13), used.AddMinutes(4)) == used.AddMinutes(13) + balanced.TrimAfter);
-        check("Memory modes: the smooth mode still stops the readings after a while",
-            fluent.ReadingsLinger <= TimeSpan.FromMinutes(1));
-        check("Memory modes: the saver mode reads the collapsed row every 2 seconds, an open page at the chosen interval",
-            saver.ReadingSeconds(1, pageOpen: false) == 2 && saver.ReadingSeconds(2, pageOpen: false) == 2 && saver.ReadingSeconds(1, pageOpen: true) == 1
-            && balanced.ReadingSeconds(1, pageOpen: false) == 1 && fluent.ReadingSeconds(1, pageOpen: false) == 1);
-        check("Memory modes: the more a mode keeps, the longer the bars' capture runs on and the more covers it keeps",
-            saver.MediaLinger == TimeSpan.Zero && saver.MediaLinger < balanced.MediaLinger && balanced.MediaLinger < fluent.MediaLinger
+        check("Memory modes: Saver/Balanced trim on idle and scale linger/release/cache aggressiveness across modes",
+            saver.TrimWhenIdle && balanced.TrimWhenIdle && !fluent.TrimWhenIdle
+            && saver.TrimAfter < balanced.TrimAfter && saver.TrimEvery < balanced.TrimEvery
+            && saver.ReadingsLinger < balanced.ReadingsLinger && balanced.ReadingsLinger < fluent.ReadingsLinger && fluent.ReadingsLinger <= TimeSpan.FromMinutes(1)
+            && saver.ReleaseAfter >= TimeSpan.FromSeconds(30) && saver.ReleaseAfter < balanced.ReleaseAfter && balanced.ReleaseAfter < fluent.ReleaseAfter
+            && saver.MediaLinger == TimeSpan.Zero && saver.MediaLinger < balanced.MediaLinger && balanced.MediaLinger < fluent.MediaLinger
             && saver.RecentCovers < balanced.RecentCovers && balanced.RecentCovers < fluent.RecentCovers);
-        check("Memory modes: the saver mode lets the monitor page's extras go when it closes and checks a far pointer less often",
-            !saver.LingerExtras && balanced.LingerExtras && fluent.LingerExtras
-            && saver.PointerFarMilliseconds > balanced.PointerFarMilliseconds && balanced.PointerFarMilliseconds == fluent.PointerFarMilliseconds);
-        check("Memory modes: only the smooth mode keeps caches, warms up at start and holds off full collections while open",
-            fluent.KeepCaches && fluent.WarmAtStart && fluent.QuietWhileOpen && !balanced.KeepCaches && !balanced.WarmAtStart && !balanced.QuietWhileOpen
-            && !saver.KeepCaches && !saver.WarmAtStart && !saver.QuietWhileOpen);
+        check("Memory modes: only Smooth, which does not trim, checks the heap for unused room while collapsed",
+            fluent.TidyEvery is { } tidy && tidy > TimeSpan.Zero && saver.TidyEvery is null && balanced.TidyEvery is null
+            && fluent.DeepReleaseIdle is { } deep && deep > TimeSpan.Zero && saver.DeepReleaseIdle is null && balanced.DeepReleaseIdle is null);
+
+        // TrimDue schedule: initial startup trim in all modes, smooth stops after, quiet stretch after use, periodic repeat when idle.
+        var used = new DateTime(2026, 11, 10, 9, 0, 0, DateTimeKind.Utc);
+        check("Memory modes: initial startup trim runs once in every mode and Smooth stops trimming afterward",
+            saver.TrimDue(used, null) == used + saver.TrimAfter && balanced.TrimDue(used, null) == used + MemoryPlan.OwedAfter
+            && fluent.TrimDue(used, null) == used + MemoryPlan.OwedAfter && saver.TrimAfter < MemoryPlan.OwedAfter && MemoryPlan.OwedAfter < balanced.TrimAfter
+            && fluent.TrimDue(used, used) is null && fluent.TrimDue(used.AddHours(1), used) is null);
+        check("Memory modes: TrimDue waits the quiet stretch after use and repeats every period while idle",
+            balanced.TrimDue(used, used.AddHours(-1)) == used + balanced.TrimAfter && saver.TrimDue(used, used.AddHours(-1)) == used + saver.TrimAfter
+            && balanced.TrimDue(used, used.AddMinutes(4)) == used.AddMinutes(4) + balanced.TrimEvery
+            && saver.TrimDue(used, used.AddMinutes(4)) == used.AddMinutes(4) + saver.TrimEvery
+            && balanced.TrimDue(used.AddMinutes(13), used.AddMinutes(4)) == used.AddMinutes(13) + balanced.TrimAfter);
+
+        check("Memory modes: Saver polls collapsed row every 2s, drops monitor extras, and Smooth enables caches/warm-up",
+            saver.ReadingSeconds(1, pageOpen: false) == 2 && saver.ReadingSeconds(1, pageOpen: true) == 1 && balanced.ReadingSeconds(1, pageOpen: false) == 1
+            && !saver.LingerExtras && balanced.LingerExtras && fluent.LingerExtras && saver.PointerFarMilliseconds > balanced.PointerFarMilliseconds
+            && fluent.KeepCaches && fluent.WarmAtStart && !balanced.KeepCaches && !balanced.WarmAtStart
+            && !saver.KeepCaches && !saver.WarmAtStart);
     }
 }

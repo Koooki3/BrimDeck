@@ -14,6 +14,10 @@ Where: Settings › Enhanced sensors. For where the other readings come from, se
 
 The CPU temperature's tooltip on the monitor page names its source, such as "(processor sensors)". Which readings a PC gives depends on its processor. Discrete graphics and drives are not affected: they never needed PawnIO.
 
+On a multi-socket PC, the monitor page adds the power readings for all CPU packages from the Windows energy meter. If any package reading is missing, CPU power shows a dash. The power tooltip on the expanded page explains why. The reading in Settings shows the one package the sensor service reads.
+
+The lightning bolt in the collapsed row shows system power. When CPU power is unavailable, the system meter or battery discharge can still supply a measured value. If only a component estimate is available, the tooltip lists the parts it includes. For example, if the GPU is the only readable component and draws 40 W, the collapsed row shows “40W” and the tooltip says “System estimate includes only GPU”.
+
 ## Turning it on
 
 1. **Install PawnIO**. Click Install. BrimDeck opens a command window and runs `winget install --id namazso.PawnIO --exact --source winget`. Approve the administrator prompt if Windows asks. Once installation finishes, Settings shows Installed and the version. If installation fails, Settings displays the error and a link to the official download. If WinGet is unavailable, the download page opens directly. If PawnIO is already installed, Settings shows Installed.
@@ -37,5 +41,7 @@ BrimDeck still reads the CPU temperature (ACPI thermal zones) and power (energy 
 
 - **HWiNFO**: with Shared Memory Support turned on in its settings. The free version keeps it on for 12 hours at a time.
 - **LibreHardwareMonitor**: with Options › Remote Web Server turned on, on the default port 8085. BrimDeck connects to this PC only.
+
+On a multi-socket PC, a single-package reading from either hardware monitor cannot supply the total CPU power.
 
 BrimDeck looks for them when it starts and when the monitor page opens, and a few more times in the minutes after when they are not found.

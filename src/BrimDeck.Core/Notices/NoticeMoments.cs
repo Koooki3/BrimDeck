@@ -518,6 +518,20 @@ public static partial class NoticeMoments
             if (blocked.Any(b => token.Start < b.End && b.Start < token.End) || InWord(s, token.Start, token.End)) continue;
             kept.Add(token);
         }
+        // "周六晚上", "明天下午" without an hour: the period word belongs to the day, so the time's words take it in (as "tomorrow
+        // evening" does), and a time later without its own period takes it.
+        for (int i = 0; i < kept.Count; i++)
+        {
+            var day = kept[i];
+            if (day.IsTime) continue;
+            int at = day.End;
+            while (at < s.Length && s[at] == ' ') at++;
+            if (CnPeriodWord().Match(s, at) is not { Success: true } word || word.Index != at) continue;
+            int end = at + word.Length;
+            if (i + 1 < kept.Count && kept[i + 1].Start < end) continue;
+            day.End = end;
+            if (day.Default == Period.None) day.Default = PeriodOf(word.Value);
+        }
         return kept;
     }
 
@@ -692,6 +706,10 @@ public static partial class NoticeMoments
     // Day words, and every day ("每天"), which makes what follows recurring.
     [GeneratedRegex(@"(?<![说如聪证然最])(?<w>大后天|后天|明天|明日|今天|今日|大前天|前天|昨天|昨日|今晚上?|明晚上?|昨晚上?|今早上?|明早上?|今晨|明晨|今夜|明夜|每天|每日|每晚|每早|天天)", Options)]
     private static partial Regex CnRelative();
+
+    // A period word right after a day ("周六晚上").
+    [GeneratedRegex(CnPeriod, Options)]
+    private static partial Regex CnPeriodWord();
 
     [GeneratedRegex(@"(?<![A-Za-z])(?:(?<w>today|tonight|tomorrow|tmrw|yesterday|every\s+day|daily)(?:\s+(?<p>morning|afternoon|evening|night))?|(?<w>this|last)\s+(?<p>morning|afternoon|evening|night))(?![A-Za-z])", Options)]
     private static partial Regex EnRelative();

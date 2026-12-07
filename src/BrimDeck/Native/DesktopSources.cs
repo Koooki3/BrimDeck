@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -184,19 +185,8 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
         if (value is null || !value.StartsWith(CursorSafeStorage, StringComparison.Ordinal)) return value;
         // database is %APPDATA%\Cursor\User\globalStorage\state.vscdb.
         var folder = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(database)))!;
-        byte[]? key = null, plain = null;
-        try
-        {
-            key = ChromiumSecrets.Key(Path.Combine(folder, "Local State"));
-            plain = ChromiumSecrets.Decrypt(key, value[CursorSafeStorage.Length..]);
-            return System.Text.Encoding.UTF8.GetString(plain).Trim();
-        }
+        try { return ChromiumSecrets.DecryptUtf8(Path.Combine(folder, "Local State"), value[CursorSafeStorage.Length..]).Trim(); }
         catch (CryptographicException ex) { throw new IOException("The Cursor sign-in cannot be decrypted.", ex); }
-        finally
-        {
-            if (key is not null) CryptographicOperations.ZeroMemory(key);
-            if (plain is not null) CryptographicOperations.ZeroMemory(plain);
-        }
     }
 
     public IReadOnlyList<string?[]>? QueryDatabase(string database, string sql)
@@ -215,30 +205,48 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
         }
     }
 
-    // Decrypts Trae's SQLCipher 4 database (plus committed WAL frames) into a sqlite3_malloc64 buffer and queries it
-    // read-only in memory via sqlite3_deserialize; no plaintext database is ever written to disk.
+    // The last result of each Trae query, with its fast pre-open stamp and full version (TraeUsage.Database.Version).
+    private static readonly ConcurrentDictionary<(string Database, string Sql), (TraeUsage.Database.FastStamp Stamp, byte[] Version, IReadOnlyList<string?[]> Rows)> _trae = new();
+
+    internal static void ClearTraeCache()
+    {
+        _trae.Clear();
+        TraeUsage.ClearParsedCache();
+    }
+
+    // Queries Trae's SQLCipher 4 database (plus committed WAL frames) through TraeSqliteFiles, which decrypts only the pages
+    // SQLite reads, one at a time; no plaintext database is held whole or written to disk. While the files stay as they were,
+    // the last result is returned without opening, hashing, or decrypting them again.
     public IReadOnlyList<string?[]>? QueryTraeDatabase(string database, string sql)
     {
-        byte[]? image = TraeUsage.DecryptDatabase(database);
-        if (image is null || image.Length == 0) return null;
-        IntPtr db = IntPtr.Zero, buffer = IntPtr.Zero;
-        bool ownedBySqlite = false;
-        try
+        var key = (database, sql);
+        var fast = TraeUsage.Database.ReadFastStamp(database);
+        if (fast is { } stamp && _trae.TryGetValue(key, out var cached) && cached.Stamp.Matches(stamp))
+            return cached.Rows;
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            buffer = sqlite3_malloc64((ulong)image.Length);
-            if (buffer == IntPtr.Zero) return null;
-            Marshal.Copy(image, 0, buffer, image.Length);
-            if (sqlite3_open_v2(":memory:", out db, 6, IntPtr.Zero) != 0) return null; // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
-            if (sqlite3_deserialize(db, "main", buffer, image.Length, image.Length, 5) != 0) return null; // FREEONCLOSE | READONLY
-            ownedBySqlite = true;
-            return ExecuteQuery(db, sql);
+            fast = TraeUsage.Database.ReadFastStamp(database);
+            using var data = TraeUsage.Database.Open(database);
+            if (data is null) return null;
+            if (_trae.TryGetValue(key, out var kept) && kept.Version.AsSpan().SequenceEqual(data.Version))
+            {
+                if (fast is { } s) _trae[key] = (s, kept.Version, kept.Rows);
+                return kept.Rows;
+            }
+            var rows = TraeSqliteFiles.Query(data, sql, ExecuteQuery);
+            // Trae writing meanwhile can leave pages from two moments in what was read; read it again.
+            if (!data.Unchanged()) continue;
+            if (rows is not null)
+            {
+                var post = TraeUsage.Database.ReadFastStamp(database);
+                if (fast is { } before && post is { } after && before.Matches(after))
+                    _trae[key] = (before, data.Version, rows);
+                else if (post is { } afterOnly)
+                    _trae[key] = (afterOnly, data.Version, rows);
+            }
+            return rows;
         }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(image);
-            if (!ownedBySqlite && buffer != IntPtr.Zero) sqlite3_free(buffer);
-            if (db != IntPtr.Zero) sqlite3_close(db);
-        }
+        return null;
     }
 
     private static List<string?[]>? ExecuteQuery(IntPtr db, string sql)
@@ -397,7 +405,4 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_close(IntPtr db);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_busy_timeout(IntPtr db, int milliseconds);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_column_count(IntPtr statement);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr sqlite3_malloc64(ulong size);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern void sqlite3_free(IntPtr pointer);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_deserialize(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string schema, IntPtr data, long dbSize, long bufferSize, uint flags);
 }

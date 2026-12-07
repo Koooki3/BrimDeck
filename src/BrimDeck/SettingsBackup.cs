@@ -132,7 +132,7 @@ public sealed partial class SettingsWindow
             shell.Body.Children.Clear();
             shell.Body.Children.Add(BackupExportedView(path, () => OpenFolder(Path.GetDirectoryName(path)!, path)));
         };
-        shell.Window.ShowDialog();
+        shell.Window.ShowModal();
     }
 
     // ---- Import ----
@@ -366,7 +366,7 @@ public sealed partial class SettingsWindow
             Show(Loc.T("导入配置", "Import settings"), view.Root);
         }
         Open(first);
-        shell.Window.ShowDialog();
+        shell.Window.ShowModal();
     }
 
     // ---- Parts ----

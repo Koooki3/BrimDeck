@@ -6,6 +6,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Vortice.Direct2D1" Version="3.6.2" />
     <PackageReference Include="QRCoder" Version="1.7.0" />
     <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
@@ -48,6 +49,15 @@
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
     <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="4194304" />
   </ItemGroup>
+
+  <!-- A test build for one report passes -p:PlannerTrace=true: PlannerTrace then writes planner-trace.log. Without it (every release)
+       its calls are not compiled in. -->
+  <PropertyGroup Condition="'$(PlannerTrace)' == 'true'">
+    <DefineConstants>$(DefineConstants);PLANNER_TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(MemBench)' == 'true'">
+    <DefineConstants>$(DefineConstants);MEM_BENCH</DefineConstants>
+  </PropertyGroup>
 
   <Import Project="ReleaseVersion.targets" />
 

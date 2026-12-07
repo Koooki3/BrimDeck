@@ -74,7 +74,9 @@ public sealed class AgentSessions
         AgentSessionStates.Ended => AgentState.Ended, _ => null
     };
 
-    public AgentSession? Find(string harness, string id) => _sessions.GetValueOrDefault(harness + "\u0001" + id);
+    public int Count => _sessions.Count;
+    public AgentSession? Find(string key) => _sessions.GetValueOrDefault(key);
+    public AgentSession? Find(string harness, string id) => Find(harness + "\u0001" + id);
 
     // Takes one report (validated: NoticeProtocol.Validate). True when what is shown changed.
     public bool Apply(NoticeMessage message, DateTimeOffset now)
@@ -254,7 +256,7 @@ public sealed class AgentSessions
                 _sessions[saved.Key] = live with
                 {
                     Turns = merged, StartedAt = saved.StartedAt < live.StartedAt ? saved.StartedAt : live.StartedAt, Title = live.Title ?? saved.Title,
-                    FirstPrompt = saved.FirstPrompt.Length > 0 ? saved.FirstPrompt : live.FirstPrompt
+                    FirstPrompt = !string.IsNullOrEmpty(saved.FirstPrompt) ? saved.FirstPrompt : live.FirstPrompt
                 };
                 changed = true;
                 continue;

@@ -15,6 +15,7 @@ BrimDeck 仅读取应用已有的登录状态与用量记录，不会修改、�
 | DeepSeek Harness | 读取 DeepSeek Harness 的登录（`%USERPROFILE%\.dsh\.credentials.yaml`），向 DeepSeek 开放平台查询账户余额与累计消费金额；未登录账户时，使用其中保存的 API 密钥查询余额 | 读取本地会话记录（`%USERPROFILE%\.dsh\sessions`） |
 | Kimi Code | 读取 Kimi Code 的登录（`%USERPROFILE%\.kimi-code\credentials\` 下的 `kimi-code.json`，海外版为 `kimi-code-env-…json`）、服务地址与站点设置（`config.toml`，以及可选的 `region` 文件），向所选站点（api.kimi.com 或 api.kimi.ai）查询套餐额度与会员等级；不续期登录，不修改 Kimi Code 的任何文件 | 读取本地会话记录（`%USERPROFILE%\.kimi-code\sessions`） |
 | OpenCode | 以只读方式读取 OpenCode 数据库（`%USERPROFILE%\.local\share\opencode\opencode.db`）中的 OpenCode Console 登录，没有时读取同一目录下 `auth.json` 中的 API 密钥，向 opencode.ai 查询 OpenCode Go 额度；不续期登录，不修改 OpenCode 的任何文件 | 以只读方式读取同一数据库中的模型请求记录 |
+| Hermes | 不读取登录，不查询额度 | 以只读方式读取每个 profile 的 `state.db`（`%LOCALAPPDATA%\hermes` 及其下的 `profiles`）中的用量合计，不读取会话内容 |
 | Command Code | 读取 Command Code 的登录密钥（`%USERPROFILE%\.commandcode\auth.json`），向 api.commandcode.ai 查询套餐额度、账期与本账期用量；不修改 Command Code 的任何文件 | 读取本地会话记录（`%USERPROFILE%\.commandcode\projects`）与模型目录中的单价（`%USERPROFILE%\.commandcode\cache\model-catalog`） |
 | WorkBuddy | 使用在设置中通过 WorkBuddy 官网登录获得的凭据（加密保存在 BrimDeck 设置目录的 `secrets.dat`），向 www.workbuddy.cn 查询积分余额、套餐名称与周期，过期时向同一地址续期；不读取 WorkBuddy 桌面版的登录，不修改 WorkBuddy 的任何文件 | 读取本地会话记录（`%USERPROFILE%\.workbuddy\projects`）中的 Token 数 |
 | WorkBuddy AI | 与 WorkBuddy 相同，凭据单独保存，只发往 www.workbuddy.ai；不读取 WorkBuddy AI 桌面版的登录 | 读取本地会话记录（`%USERPROFILE%\.workbuddy-ai\projects`）中的 Token 数 |
@@ -31,6 +32,7 @@ BrimDeck 仅读取应用已有的登录状态与用量记录，不会修改、�
 - 设置了 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`ZCODE_HOME`、`DSH_HOME` 或 `KIMI_CODE_HOME`（须为绝对路径）时，从该目录读取。OpenCode 按 `XDG_DATA_HOME` 与 `OPENCODE_DB` 确定数据库位置。
 - 这些账户接口与本地数据格式并非公开的稳定接口。无法读取时，面板显示实际状态，不会显示虚构的数值。
 - QueMusic 播放本地歌曲时，BrimDeck 从 QueMusic 的设置文件（`%LOCALAPPDATA%\BroNekoX\QueMusic.ini`）的播放记录中找到正在播放的文件，读取该文件的标签，以及同一目录下同名的 `.lrc`、`.txt` 文件，用来显示歌词。这些文件只在本机读取，不修改，也不上传。QueMusic 在线播放网易云音乐、酷狗音乐或 QQ 音乐的歌曲时，BrimDeck 从同一播放记录中读取歌曲编号，发送给对应平台的歌词服务以查询这首歌的歌词。
+- 汽水音乐播放时，BrimDeck 读取汽水音乐的播放队列文件（`%APPDATA%\SodaMusic\LunaStorage\QueueCache`），按歌名、歌手和时长找到正在播放的歌曲编号，再把编号发送给汽水音乐（api.qishui.com）查询这首歌的歌词。该文件只在本机读取，不修改，也不上传。
 
 ## 本机保存的文件
 
@@ -39,7 +41,7 @@ BrimDeck 仅读取应用已有的登录状态与用量记录，不会修改、�
 | 文件 | 内容 |
 | --- | --- |
 | `settings.json` | 设置，不含任何登录令牌或 API 密钥 |
-| `secrets.dat` | 手动填写的 API 密钥、AK/SK 与 WorkBuddy、千问、QwenCloud、火山方舟、BytePlus ModelArk 的登录凭据，使用 Windows 的加密功能按当前用户加密 |
+| `secrets.dat` | 手动填写的 API 密钥、AK/SK 与 WorkBuddy、千问、QwenCloud、火山方舟、BytePlus ModelArk 的登录凭据，使用 Windows 的加密功能按当前用户加密。文件损坏无法读取时，下次保存或删除密钥会先将其原样复制为 `secrets.broken-<时间>.dat` 保留（仍为加密内容），再从空白开始，其中的密钥需要重新填写 |
 | `mimo-session.dat` | Xiaomi MiMo 的小米账号登录信息，使用 Windows 的加密功能按当前用户加密 |
 | `doubao-quota-session.dat`、`dola-quota-session.dat` | 豆包与 Dola 的浏览器登录会话，使用 Windows 的加密功能按当前用户加密 |
 | `model-prices.json`、`manual-model-prices.json` | 同步的模型单价、手动添加的单价 |
@@ -72,7 +74,7 @@ BrimDeck 仅读取应用已有的登录状态与用量记录，不会修改、�
 
 ## 联网与安全
 
-- 仅连接以下地址：各工具的官方接口、你在设置中填写的站点、OpenRouter 模型目录及记录中用到的模型的渠道列表（同步模型单价，只发送模型名称）、歌词服务（LRCLIB、网易云音乐、QQ 音乐、酷狗音乐）、播放器提供的封面地址，以及 GitHub Releases（检查更新；启用增强传感器时下载传感器服务与 PawnIO 官方模块）。
+- 仅连接以下地址：各工具的官方接口、你在设置中填写的站点、OpenRouter 模型目录及记录中用到的模型的渠道列表（同步模型单价，只发送模型名称）、歌词服务（LRCLIB、网易云音乐、QQ 音乐、酷狗音乐、汽水音乐）、播放器提供的封面地址，以及 GitHub Releases（检查更新；启用增强传感器时下载传感器服务与 PawnIO 官方模块）。
 - 下载更新时，BrimDeck 先测试直接连接 GitHub 的速度，足够快时只连接 GitHub。不够快时，同时测试 gh-proxy 的几个节点（v4、cdn、v6、axisnow.gh-proxy.org），从最快的线路下载安装包或免安装压缩包。这些节点会看到你的 IP 地址和所下载的文件名。版本信息 `update.json` 始终直接从 GitHub 读取，下载的文件必须与其中记录的大小和 SHA-256 一致才会安装。
 - Claude 桌面版的数据目录包括 `%APPDATA%\Claude`、商店版 `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude` 和 `%LOCALAPPDATA%\Packages\AnthropicPBC.Claude_*\LocalCache\Roaming\Claude`，以及 `%LOCALAPPDATA%\Claude-Data\<安装名>`。
 - 读取的登录令牌仅在内存中使用，不写入磁盘；Claude 桌面版与 Grok Bot 桌面版的登录缓存使用当前用户的 Windows 加密功能在内存中解密。
@@ -84,7 +86,8 @@ BrimDeck 仅读取应用已有的登录状态与用量记录，不会修改、�
 - 设备电量只在设备电量页、收起行的“设备电量”或“设置 › 显示与设备”显示时读取，不保存、不上传，也不联网。蓝牙设备的电量来自 Windows 自己读取的数值（与“Windows 设置 › 蓝牙和其他设备”一致），必要时读取设备的蓝牙电池服务；使用 2.4G 接收器或数据线的设备通过其 HID 接口发送只读查询；Xbox 手柄通过 Windows 游戏控制器接口；AirPods 与 Beats 只在已连接时从近距离的蓝牙广播中读取；手机的电量优先来自 Phone Link 在本机保存的“开始”面板卡片（只读该文件，不通过它联网），未连接时回退到蓝牙。支持的品牌见[设备电量支持](devices.md)。不会配对、断开或改动任何设备与 Windows 设置，不需要管理员权限，不安装驱动。在设置中调整过顺序、名称、颜色或显示位置的设备记在 `settings.json` 里（设备标识、名称、类型、自定义名称、颜色与显示位置）。
 - 剪贴板记录只在“记录剪贴板”开启时读取系统剪贴板中的文字和图片，连同复制它的应用的进程名一起保存在本机，不上传。“不记录的应用”中的应用，以及密码管理器等应用声明不希望被剪贴板历史保存的内容，不会记录。文件中转只记录文件的路径，并读取文件的图标、大小和修改时间用于显示，不读取文件内容，也不复制文件。详见[剪贴板与文件中转](clipboard.md)。
 - 律动条所用的声音仅在内存中分析，不会保存。
-- 通知（默认打开）只读取当前用户的 Windows 通知、经本地通道由 `BrimDeck.Notify.exe`（brim-notify）发来的通知，以及已开启的 WSL 发行版里的桌面通知，不联网；只有打开“统一关闭其他应用的通知横幅”时才会改动 Windows 设置（当前用户各应用的 `ShowBanner`），并在关闭、退出或卸载时按记录恢复；本地通道只接受当前用户在本机的连接。WSL 通知默认关闭，按发行版开启后才在其中安装代理。时间类通知（闹钟、邮件、日程提醒）只按应用 ID 和通知文字在本机分类，不读取邮箱、日历或时钟应用的数据；设置中的时间类来源列表只检查这些应用是否安装。详见[通知](notices.md#隐私)。
+- 天气：开启天气页、收起时显示天气或天气提醒后，BrimDeck 把所显示地点的坐标发给天气服务（中国大陆用小米天气与中国天气网，其他地区用 Open-Meteo，美国的预警用美国国家气象局；选用和风天气时发给和风天气，并带上你自己的 API Key）。定位当前位置时坐标还会发给 BigDataCloud，没有系统定位时网络地址由中国天气网或 ipwho.is 查询；添加城市时，输入的地名发给小米天气、中国天气网或 Open-Meteo 的地点搜索。这些服务都不需要账号。在设置中关闭天气页、收起时不显示天气并关闭两种天气提醒后，不再发出这些请求。详见[天气](weather.md#数据来源)。
+- 通知（默认打开）只读取当前用户的 Windows 通知、经本地通道由 `brim` 命令（以及旧名称 `BrimDeck.Notify.exe`、`brim-notify`）发来的通知，以及已开启的 WSL 发行版里的桌面通知，不联网；只有打开“统一关闭其他应用的通知横幅”时才会改动 Windows 设置（当前用户各应用的 `ShowBanner`），并在关闭、退出或卸载时按记录恢复；本地通道只接受当前用户在本机的连接。WSL 通知默认关闭，按发行版开启后才在其中安装代理。时间类通知（闹钟、邮件、日程提醒）只按应用 ID 和通知文字在本机分类，不读取邮箱、日历或时钟应用的数据；设置中的时间类来源列表只检查这些应用是否安装。详见[通知](notices.md#隐私)。
 - 邮箱（默认没有连接）：在 设置 › 通知 › 邮箱 中连接邮箱后，BrimDeck 直接连接该邮箱自己的 IMAP 服务器（993 端口，加密连接），以只读方式读取收件箱中新邮件的发件人、主题、时间和正文开头，用来显示通知；不下载附件，不改变已读状态，不发送或删除邮件。授权码或应用专用密码用 DPAPI 加密保存在本机的 `secrets.dat`，只发往邮箱自己的服务器；移除邮箱时一并删除。详见[邮箱](mail.md)。
 
 ## 网易云音乐完整控制

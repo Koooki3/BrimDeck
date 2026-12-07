@@ -49,18 +49,32 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
     // Whether the icon is being read now (Get gave null and Loaded follows), not known to be missing.
     public bool IsLoading(string? iconRef) => iconRef is not null && _loading.Contains(iconRef);
 
+    internal void TrimCache(int maxCount)
+    {
+        int limit = Math.Max(0, maxCount);
+        while (_order.Count > limit) { _cache.Remove(_order.Last!.Value); _order.RemoveLast(); }
+    }
+
+    internal void Clear()
+    {
+        _cache.Clear();
+        _order.Clear();
+    }
+
     private async Task LoadAsync(string iconRef)
     {
         BitmapSource? image = null;
         Color? accent = null;
         try
         {
-            var bytes = await Task.Run(() => ReadAsync(iconRef));
-            // Decoding and the costly part of finding the color (scaling to the sample) stay off the UI thread (perf-11);
-            // the color is finished there, since it follows the theme.
-            BitmapSource? sample = null;
-            if (bytes is not null)
-                (image, sample) = await Task.Run<(BitmapSource?, BitmapSource?)>(() => Decode(bytes) is { } decoded ? (decoded, Sample(decoded)) : (null, null));
+            // Reading, decoding and scaling to the sample stay off the UI thread in one worker hop (perf-11);
+            // the color is finished on the UI thread, since it follows the theme.
+            BitmapSource? sample;
+            (image, sample) = await Task.Run(async () =>
+            {
+                var bytes = await ReadAsync(iconRef).ConfigureAwait(false);
+                return bytes is not null && Decode(bytes) is { } decoded ? (decoded, Sample(decoded)) : ((BitmapSource?)null, (BitmapSource?)null);
+            });
             if (sample is not null) accent = AccentOf(sample);
         }
         // A damaged or unsupported picture (WIC reports those as format, COM or overflow errors) leaves the initial instead.
@@ -115,6 +129,15 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
                 return bytes;
             }
             return stored is not null ? ReadImageFile(stored) : null;
+        }
+        if (iconRef.StartsWith("chat:", StringComparison.Ordinal))
+        {
+            string appKey = iconRef[5..];
+            if (ChatAppIcons.Resolve(appKey) is { } resolved && resolved.StartsWith("exe:", StringComparison.Ordinal)
+                && await ReadProgram(resolved[4..]) is { } programBytes)
+                return programBytes;
+            return AppBrandIcons.Ref(appKey) is { } brand && brand.StartsWith("brand:", StringComparison.Ordinal)
+                ? AppBrandIcons.Read(brand[6..]) : null;
         }
         if (iconRef.StartsWith("brand:", StringComparison.Ordinal)) return AppBrandIcons.Read(iconRef[6..]);
         if (iconRef.StartsWith("file:", StringComparison.Ordinal)) return ReadLocal(iconRef[5..]);
@@ -292,7 +315,13 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
         // The frame closest to 128 pixels: icon files hold several sizes, and the transparent margin trimmed below leaves less.
         var frame = decoder.Frames.OrderBy(f => Math.Abs(f.PixelWidth - 128) + (f.PixelWidth < 32 ? 1000 : 0)).FirstOrDefault();
         if (frame is null || frame.PixelWidth == 0 || frame.PixelHeight == 0 || frame.PixelWidth > MaxPixels || frame.PixelHeight > MaxPixels) return null;
-        BitmapSource result = Trim(new FormatConvertedBitmap(frame, PixelFormats.Pbgra32, null, 0));
+        BitmapSource working = frame;
+        if (Math.Max(working.PixelWidth, working.PixelHeight) > 256)
+        {
+            double pre = 256d / Math.Max(working.PixelWidth, working.PixelHeight);
+            working = new TransformedBitmap(working, new ScaleTransform(pre, pre));
+        }
+        BitmapSource result = Trim(new FormatConvertedBitmap(working, PixelFormats.Pbgra32, null, 0));
         if (Math.Max(result.PixelWidth, result.PixelHeight) > 128)
         {
             double scale = 128d / Math.Max(result.PixelWidth, result.PixelHeight);

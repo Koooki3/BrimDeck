@@ -112,7 +112,7 @@ public sealed partial class SettingsWindow
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var fills = (roles.Length > 0 ? roles.Length : 1) is var count ? Enumerable.Range(0, count).Select(channel => new Ellipse { Width = 8, Height = 8, Margin = new Thickness(channel == 0 ? 0 : 3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }).ToArray() : [];
         foreach (var fill in fills) content.Children.Add(fill);
-        content.Children.Add(new TextBlock { Text = name, Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        content.Children.Add(new BrowserLabel { Text = name, Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         refresh.Add(() =>
         {
             var colors = MonitorThemeColors.For(S);
@@ -149,7 +149,7 @@ public sealed partial class SettingsWindow
     // The text of a block or a row of the sketch, in the accent.
     private static TextBlock SketchText(string name)
     {
-        var text = new TextBlock { Text = name, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var text = new BrowserLabel { Text = name, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         text.SetResourceReference(TextBlock.ForegroundProperty, "SettingsAccentText");
         return text;
     }
@@ -373,7 +373,7 @@ public sealed partial class SettingsWindow
     // blocks' new order (each named by its first item), after a drag or Alt+Up/Down.
     private Border SketchBlock(IReadOnlyList<ExpandedItem> block, string name, FrameworkElement? inside, SketchGrip? grip, StackPanel stack, Action<List<ExpandedItem>> moved)
     {
-        var label = new TextBlock { Text = name, FontSize = 12.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var label = new BrowserLabel { Text = name, FontSize = 12.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         label.SetResourceReference(TextBlock.ForegroundProperty, "SettingsAccentText");
         var view = new GripHandle
         {

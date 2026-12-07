@@ -13,5 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\BrimDeck\BrimDeck.csproj" />
+    <!-- The place services' answers the tests use, for the add-city scenes. -->
+    <Compile Include="..\..\tests\BrimDeck.Tests\PlaceSearchTests.Recorded.cs" Link="PlaceSearchTests.Recorded.cs" />
   </ItemGroup>
 </Project>

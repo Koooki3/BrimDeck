@@ -305,7 +305,7 @@ public sealed partial class SettingsWindow
         shell.Body.Children.Add(host);
         shell.Body.Children.Add(WeTypeFootnote());
         _ = SwitchAsync(false);
-        shell.Window.ShowDialog();
+        shell.Window.ShowModal();
         await active;
     }
 
@@ -354,7 +354,7 @@ public sealed partial class SettingsWindow
         void Start() { if (active.IsCompleted && !token.IsCancellationRequested) active = SignInAsync(); }
         shell.Window.ContentRendered += (_, _) => Start();
         retry.Click += (_, _) => Start();
-        shell.Window.ShowDialog();
+        shell.Window.ShowModal();
         await active;
     }
 
@@ -504,7 +504,7 @@ public sealed partial class SettingsWindow
 
         StartHost();
         var joining = JoinAsync(lifetime.Token);
-        shell.Window.ShowDialog();
+        shell.Window.ShowModal();
         await joining; await hosted;
     }
 }

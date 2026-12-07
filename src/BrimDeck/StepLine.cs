@@ -106,7 +106,7 @@ internal sealed class StepLine : Panel
         if (Spans.TryGetValue(key, out var span)) return span;
         static double Light(byte r, byte g, byte b) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
         double ink = Light(color.R, color.G, color.B), back = ink < 0.5 ? 1 : 0;
-        var probe = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight, FontStyle = text.FontStyle,
+        var probe = new BrowserLabel { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight, FontStyle = text.FontStyle,
             Foreground = new SolidColorBrush(Color.FromRgb(color.R, color.G, color.B)) };
         if (double.IsFinite(line)) { probe.LineHeight = line; probe.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; }
         var host = new Border { Child = probe, Background = back > 0 ? Brushes.White : Brushes.Black, UseLayoutRounding = true };

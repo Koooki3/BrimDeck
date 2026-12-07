@@ -13,8 +13,9 @@ internal sealed class CorsairReader(Action<string, DeviceBattery> received) : ID
     private readonly object _gate = new();
     private readonly AutoResetEvent _wake = new(false);
     private IReadOnlyList<HidInfo> _wanted = [];
-    private bool _stopped = true, _now;
+    private bool _stopped = true, _now, _disposed;
     private Thread? _thread;
+    private int _activeThreads;
     // The reader's own: each device's last reading, by its key.
     private readonly Dictionary<string, DeviceBattery> _last = [];
 
@@ -23,70 +24,118 @@ internal sealed class CorsairReader(Action<string, DeviceBattery> received) : ID
     {
         lock (_gate)
         {
-            if (collections.Count == 0 && _thread is null) return;
-            if (collections.Any(info => _wanted.All(known => known.Path != info.Path))) _now = true;
+            if (_disposed) return;
+            if (collections.Count == 0)
+            {
+                _wanted = [];
+                if (_thread is null) return;
+                _stopped = true;
+                _wake.Set();
+                return;
+            }
+            bool added = collections.Any(info => _wanted.All(known => known.Path != info.Path));
+            if (added) _now = true;
             _wanted = collections; _stopped = false;
             if (_thread is null)
             {
+                _activeThreads++;
                 _thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "BrimDeck Corsair batteries" };
                 _thread.Start();
             }
+            else if (added) _wake.Set();
         }
-        _wake.Set();
     }
 
-    public void ReadNow() { lock (_gate) _now = true; _wake.Set(); }
+    public void ReadNow()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _now = true;
+            if (_thread is not null) _wake.Set();
+        }
+    }
 
     public void Stop()
     {
-        lock (_gate) { _stopped = true; _wanted = []; }
-        _wake.Set();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _stopped = true; _wanted = [];
+            if (_thread is not null) _wake.Set();
+        }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true; _stopped = true; _wanted = [];
+            if (_activeThreads > 0) _wake.Set();
+            else _wake.Dispose();
+        }
+    }
 
     private void Run()
     {
         long at = DeviceAsk.Never;
-        while (true)
+        try
         {
-            IReadOnlyList<HidInfo> wanted;
+            while (true)
+            {
+                IReadOnlyList<HidInfo> wanted;
+                lock (_gate)
+                {
+                    if (_stopped || _wanted.Count == 0)
+                    {
+                        if (ReferenceEquals(_thread, Thread.CurrentThread)) _thread = null;
+                        _last.Clear();
+                        return;
+                    }
+                    bool due = _now || DevicePolling.Slow.Due(at);
+                    wanted = due ? _wanted : [];
+                    if (due) _now = false;
+                }
+                if (wanted.Count > 0)
+                {
+                    at = Environment.TickCount64;
+                    var round = new HashSet<string>();
+                    foreach (var group in wanted.GroupBy(info => info.Group))
+                    {
+                        if (Corsair.Find(group.First().Vendor, group.First().Product) is not { } model) continue;
+                        var first = group.First();
+                        // A headset's receiver and its cable share the key (the receiver's product), so they are one device.
+                        string key = $"corsair:{first.Vendor:X4}:{(model.Receiver >= 0 ? model.Receiver : model.Product):X4}";
+                        DeviceBattery? device = null;
+                        try
+                        {
+                            if (Read(model, [.. group.OrderBy(info => Corsair.Collection(info.UsagePage) && info.Usage == 0x0001 ? 0 : 1)]) is { } battery)
+                                device = new DeviceBattery(key, first.ProductName.Length > 0 ? first.ProductName : model.Name, model.Kind, DeviceSource.Hid, battery.Percent)
+                                    { Charging = battery.Charging, Hardware = Devices.Hardware(first.Vendor, first.Product) };
+                        }
+                        catch { }
+                        device ??= _last.TryGetValue(key, out var last) ? last with { Charging = false, Asleep = true, Hardware = Devices.Hardware(first.Vendor, first.Product) } : null;
+                        if (device is null) continue;
+                        // A headset answering on its receiver and its cable in one round is one device: the reading that charges wins,
+                        // and one that answered beats one asleep.
+                        if (!round.Add(key) && _last.TryGetValue(key, out var kept) && (device.Asleep || kept.Charging && !kept.Asleep && !device.Charging)) continue;
+                        _last[key] = device;
+                        try { received(key, device); } catch { }
+                    }
+                    foreach (var gone in _last.Keys.Where(key => !round.Contains(key)).ToList()) _last.Remove(gone);
+                }
+                long wait = Math.Max(500L, DevicePolling.Slow.Left(at));
+                _wake.WaitOne((int)Math.Min(wait, int.MaxValue));
+            }
+        }
+        finally
+        {
             lock (_gate)
             {
-                if (_stopped) { _thread = null; _last.Clear(); return; }
-                bool due = _now || DevicePolling.Slow.Due(at);
-                wanted = due ? _wanted : [];
-                if (due) _now = false;
+                if (ReferenceEquals(_thread, Thread.CurrentThread)) _thread = null;
+                if (--_activeThreads == 0 && _disposed) _wake.Dispose();
             }
-            if (wanted.Count > 0)
-            {
-                at = Environment.TickCount64;
-                var round = new HashSet<string>();
-                foreach (var group in wanted.GroupBy(info => info.Group))
-                {
-                    if (Corsair.Find(group.First().Vendor, group.First().Product) is not { } model) continue;
-                    var first = group.First();
-                    // A headset's receiver and its cable share the key (the receiver's product), so they are one device.
-                    string key = $"corsair:{first.Vendor:X4}:{(model.Receiver >= 0 ? model.Receiver : model.Product):X4}";
-                    DeviceBattery? device = null;
-                    try
-                    {
-                        if (Read(model, [.. group.OrderBy(info => Corsair.Collection(info.UsagePage) && info.Usage == 0x0001 ? 0 : 1)]) is { } battery)
-                            device = new DeviceBattery(key, first.ProductName.Length > 0 ? first.ProductName : model.Name, model.Kind, DeviceSource.Hid, battery.Percent)
-                                { Charging = battery.Charging, Hardware = Devices.Hardware(first.Vendor, first.Product) };
-                    }
-                    catch { }
-                    device ??= _last.TryGetValue(key, out var last) ? last with { Charging = false, Asleep = true, Hardware = Devices.Hardware(first.Vendor, first.Product) } : null;
-                    if (device is null) continue;
-                    // A headset answering on its receiver and its cable in one round is one device: the reading that charges wins,
-                    // and one that answered beats one asleep.
-                    if (!round.Add(key) && _last.TryGetValue(key, out var kept) && (device.Asleep || kept.Charging && !kept.Asleep && !device.Charging)) continue;
-                    _last[key] = device;
-                    try { received(key, device); } catch { }
-                }
-                foreach (var gone in _last.Keys.Where(key => !round.Contains(key)).ToList()) _last.Remove(gone);
-            }
-            _wake.WaitOne(TimeSpan.FromSeconds(5));
         }
     }
 
