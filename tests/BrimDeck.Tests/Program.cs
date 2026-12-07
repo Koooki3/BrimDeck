@@ -10,7 +10,6 @@ try
 {
     ClipboardSyncTests.Run(Check);
     await WeatherCacheTests.Run(Check);
-    WeatherDotSkyTests.Run(Check);
     await ActivityCoreTests.Run(root, Check);
     WeatherPageTests.Run(Check);
     WeatherDotSkyTests.Run(Check);

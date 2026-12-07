@@ -150,8 +150,6 @@ public enum WeatherPane { Hours, Days, Details }
 public enum TemperatureUnit { Celsius, Fahrenheit }
 // How wind speed is written: the Beaufort scale ("东北 3 级"), or a speed.
 public enum WindUnit { Scale, Kmh, Ms, Mph }
-// Expanded weather page visual style. Stored as int so new styles append at the end.
-public enum WeatherViewStyle { Standard = 0, DotMatrix = 1 }
 
 // Expanded weather page visual style. Stored as int so new styles append at the end.
 public enum WeatherViewStyle { Standard = 0, DotMatrix = 1 }
@@ -170,14 +168,11 @@ public sealed class WeatherSettings
     public TemperatureUnit Temperature { get; set; }
     public WindUnit Wind { get; set; }
     public WeatherPane Pane { get; set; }
-    public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
-    public bool DotSkyAnimate { get; set; } = true;
     public bool Warnings { get; set; } = true;
     public bool RainAlerts { get; set; } = true;
     // The collapsed part: the icon and the temperature always; the place (its last level) and the condition when switched on;
     // the temperature as measured or as it feels.
     public bool CompactCity { get; set; }
-    public bool CompactDotGlyph { get; set; }
     public bool CompactCondition { get; set; }
     public bool CompactFeelsLike { get; set; }
     // 「Key 是否已配置」只有一个来源：密钥存储本身，不另存布尔值，避免两者失同步。
@@ -958,9 +953,6 @@ public sealed class DeckSettings
     public bool WeatherPage { get; set; } = true;
     public double WeatherWidth { get; set; } = 760;
     public double WeatherHeight { get; set; } = 350;
-    // Dot-matrix weather style keeps its own compact horizontal card size so switching styles never squishes or stretches the other.
-    public double WeatherDotWidth { get; set; } = 650;
-    public double WeatherDotHeight { get; set; } = 250;
     // The weather page's default size the saved one was taken under: 2 is 760 x 350. A file without it was written by a build whose
     // default was 660 x 360 or 760 x 330 (SettingsMigrations.WeatherDefaultSize).
     public int WeatherLayout { get; set; } = 2;
