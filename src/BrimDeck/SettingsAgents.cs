@@ -53,7 +53,7 @@ public sealed partial class SettingsWindow
     internal Func<IReadOnlyList<string>> AgentWslDistros = WslLocations.Distributions;
     internal Func<IReadOnlyList<string>, List<WslAgentEntry>> AgentWslDiscover = distros => WslAgentHarnesses.Discover(distros);
     internal Func<WslAgentEntry, AgentHarness, HookState> AgentWslHookState = (entry, harness) => WslAgentHarnesses.State(entry, harness);
-    internal Func<WslAgentEntry, bool> AgentWslBrimPresent = entry => File.Exists(Path.Combine(entry.UncHome(), ".local", "bin", "brim"));
+    internal Func<WslAgentEntry, bool> AgentWslBrimPresent = entry => entry.HasBrimRuntime();
     internal Func<WslAgentEntry, AgentHarness, bool, string?> AgentWslHookChange = (entry, harness, on)
         => on ? WslAgentHarnesses.Install(entry, harness) : WslAgentHarnesses.Uninstall(entry, harness);
 
