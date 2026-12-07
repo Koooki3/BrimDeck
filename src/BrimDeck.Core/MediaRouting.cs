@@ -202,16 +202,18 @@ public static class MediaRouting
         return new(AudioCaptureAction.Keep);
     }
 
-    private static readonly string[] DedicatedMusicSources = ["QQ 音乐", "网易云音乐", "酷狗音乐", "Apple Music", "Spotify", "QueMusic"];
+    private static readonly string[] DedicatedMusicSources = ["QQ 音乐", "网易云音乐", "酷狗音乐", "Apple Music", "Spotify", LyricsService.QueMusicSource, LyricsService.SodaSource];
     private static readonly string[] LivePlatformMarkers = ["哔哩哔哩直播", "bilibili live", "斗鱼", "douyu", "虎牙", "huya", "twitch", "抖音直播", "快手直播", "youtube live", "tiktok live"];
     private static readonly string[] UntimedLiveMarkers = ["正在直播", "直播中", " - live", " [live]", " (live)", "【直播】"];
+
+    public static bool IsSodaMusic(string appId) => appId.Contains("sodamusic", StringComparison.OrdinalIgnoreCase);
 
     // Identifies explicit live-stream sources without misclassifying dedicated music players or ordinary media whose timeline
     // is still loading (timelinePending).
     public static bool IsLiveStream(string appId, string source, string title, string artist, string album, bool hasTimeline, bool timelinePending)
     {
         if (timelinePending) return false;
-        if (DedicatedMusicSources.Any(s => string.Equals(s, source, StringComparison.OrdinalIgnoreCase)) || IsAppleMusic(appId)) return false;
+        if (DedicatedMusicSources.Any(s => string.Equals(s, source, StringComparison.OrdinalIgnoreCase)) || IsAppleMusic(appId) || IsSodaMusic(appId)) return false;
         string combined = $"{appId}\n{source}\n{title}\n{artist}\n{album}";
         foreach (var marker in LivePlatformMarkers)
             if (combined.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;

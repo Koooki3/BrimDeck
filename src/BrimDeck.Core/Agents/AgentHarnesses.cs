@@ -320,7 +320,8 @@ public static class AgentHarnesses
     // copies its global fields back into the settings (Profiles.Store), so it must carry the mark too.
     public static bool MarkSeen(string id, DeckSettings current, IEnumerable<DeckSettings> cached)
     {
-        if (current.AgentHarnessesSeen.Contains(id) || Find(id) is null) return false;
+        bool known = Find(id) is not null || (WslAgentHarnesses.TryParseSeenKey(id, out _, out var wslHarness) && Find(wslHarness) is not null);
+        if (current.AgentHarnessesSeen.Contains(id) || !known) return false;
         current.AgentHarnessesSeen.Add(id);
         foreach (var settings in cached)
             if (!settings.AgentHarnessesSeen.Contains(id)) settings.AgentHarnessesSeen.Add(id);
