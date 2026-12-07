@@ -84,7 +84,23 @@ internal static class WslTranscriptWatchTests
             check("WSL transcript: fresh prompt resets tail to EOF and discards prior unpolled interrupt",
                 watcher.HasActive && watcher.Poll(T0.AddSeconds(34)).Count == 0);
 
+            // 5b. Started mid-turn (e.g. context compaction) keeps busy session and existing tail active.
+            watcher.Observe(Agent(AgentSessionStates.Started, file, session: "s3"), T0.AddSeconds(35));
+            File.AppendAllText(file, InterruptLine() + "\n");
+            check("WSL transcript: Started on already-busy session keeps watching and detects interrupt",
+                watcher.HasActive && watcher.Poll(T0.AddSeconds(38)) is [{ State: AgentSessionStates.Idle, Session: "s3" }]);
+
+            // 5c. Transcript file created after initial Working report is picked up on subsequent Poll.
+            string delayedFile = Path.Combine(temp, "delayed.jsonl");
+            watcher.Observe(Agent(AgentSessionStates.Working, delayedFile, title: "delayed", session: "s4"), T0.AddSeconds(40));
+            check("WSL transcript: busy session with not-yet-created transcript stays active for retry",
+                watcher.HasActive && watcher.Poll(T0.AddSeconds(43)).Count == 0);
+            File.WriteAllText(delayedFile, InterruptLine() + "\n");
+            check("WSL transcript: delayed transcript creation is detected on Poll without another hook",
+                watcher.Poll(T0.AddSeconds(46)) is [{ State: AgentSessionStates.Idle, Session: "s4" }] && !watcher.HasActive);
+
             // 6. Silent expiry prunes stale busy sessions after WorkingSilence (30 min).
+            watcher.Observe(Agent(AgentSessionStates.Working, file, title: "stale", session: "s5"), T0.AddSeconds(50));
             check("WSL transcript: silent session past WorkingSilence is pruned on Poll",
                 watcher.Poll(T0.AddMinutes(35)).Count == 0 && !watcher.HasActive);
         }
