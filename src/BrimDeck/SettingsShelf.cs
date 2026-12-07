@@ -51,6 +51,9 @@ public partial class SettingsWindow
             value => { Change(s => s.ClipboardKeepFor = value); ShowPage(_page); }, enabled: S.ClipboardKeepHistory, width: 216,
             help: Loc.T("从最后一次复制起计算。", "Counted from the last copy."));
         Group(record, _excludedHost = new Border { Child = ExcludedAppsContent() }, keep, length);
+        Group(Toggle(Loc.T("复制时在岛上提示", "Notify on the island when copying"), S.ClipboardCopyNotice, value => Change(s => s.ClipboardCopyNotice = value), enabled: S.ClipboardRecord,
+            help: Loc.T("复制文字或图片后，以通知形式在岛上短暂显示内容摘要，不进入通知记录。需要开启记录剪贴板，通知未开启时不提示。",
+                "Briefly shows a summary on the island as a notice after copying text or an image; not kept in notice history. Requires clipboard recording; nothing shows while notices are off.")));
         Group(Toggle(Loc.T("单击只复制，不粘贴", "Click copies only"), S.ClipboardClickCopyOnly, value => Change(s => s.ClipboardClickCopyOnly = value),
             help: Loc.T("开启后，单击一条记录只复制，不粘贴到当前窗口。右键菜单仍可粘贴。",
                 "On, clicking an entry only copies it, without pasting it into the current window. Its right-click menu can still paste.")));

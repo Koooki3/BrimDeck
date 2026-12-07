@@ -170,6 +170,8 @@ public partial class App : Application
         LastSeen = new UsageLastSeen(Path.Combine(folder, UsageLastSeen.FileName));
         WindowDrags = new WindowDrags();
         Shelf = new ShelfService(folder, Dispatcher); Shelf.Apply(Settings);
+        _clipboardNotices = new ClipboardNotices(this);
+        Shelf.CopyCaptured += _clipboardNotices.Observe;
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();
         Deck = new MainWindow(this); MainWindow = Deck;
         Displays = Native.Displays.Current(); AssignDisplays();
@@ -372,6 +374,7 @@ public partial class App : Application
         AssignDisplays();
         // What is read for the panels depends on every panel's profile, so it follows the displays.
         Shelf.Apply(ShelfSettings());
+        _clipboardNotices?.ApplySettings();
         ClipboardSync.Apply();
         // A panel whose collapsed row changes asks again as it is built (PresentMonitor).
         UpdateMonitorExtras();
@@ -456,7 +459,7 @@ public partial class App : Application
             var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
             Displays = Native.Displays.Current(); AssignDisplays();
             ApplyToDecks(styles);
-            StartMedia(); UpdateMonitorExtras(); Shelf.Apply(ShelfSettings());
+            StartMedia(); UpdateMonitorExtras(); Shelf.Apply(ShelfSettings()); _clipboardNotices?.ApplySettings();
             _settingsWindow?.DisplaysChanged();
         });
     }
@@ -610,6 +613,7 @@ public partial class App : Application
     // The settings' devices page lists what is connected, so it reads the devices while it is open.
     private bool _deviceSettings;
     private DeviceNotices? _deviceNotices;
+    private ClipboardNotices? _clipboardNotices;
     internal void WatchDevicesForSettings(bool open) { _deviceSettings = open; UpdateDeviceDemand(); }
     private void DeviceBatteriesChanged()
     {
@@ -815,7 +819,7 @@ public partial class App : Application
 #endif
         DisplayPower.Uninstall(); UninstallMemorySessionWatch(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
-        if (Shelf is not null) { Shelf.Exit(); Shelf.Dispose(); }
+        if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
         DeviceBatteryPaceStore.Finish(DevicePace);
         Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);

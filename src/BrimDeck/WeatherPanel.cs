@@ -182,7 +182,10 @@ internal static class CompactWeatherBadge
         }
         if (weather.CompactCity && City.FirstOf(name) is { Length: > 0 } place)
             Add(new CompactWords(place, 12 * scale, secondary) { Height = height }, 0);
-        Add(new CompactMark(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale)) { Height = height }, gap);
+        if (weather.CompactDotGlyph && code is { } dotCode)
+            Add(new CompactMark(new WeatherDotGlyph(dotCode, day, inks.Look) { Width = 15 * scale, Height = 15 * scale }) { Height = height }, gap);
+        else
+            Add(new CompactMark(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale)) { Height = height }, gap);
         double shown = weather.CompactFeelsLike ? feels ?? temperature : temperature;
         string figure = WeatherText.Degree(shown, weather.Temperature) ?? "";
         string words = weather.CompactCondition && code is { } known ? WeatherText.Condition(known, day) + " " + figure : figure;
