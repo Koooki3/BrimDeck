@@ -116,6 +116,7 @@ public static class MediaRouting
         return dash > 0 ? (artist[..dash], artist[(dash + separator.Length)..]) : (artist, album);
     }
     public static bool IsAppleMusic(string appId) => appId.Contains("applemusic", StringComparison.OrdinalIgnoreCase);
+    public static bool IsSodaMusic(string appId) => appId == LyricsService.SodaSource || appId.Contains("sodamusic", StringComparison.OrdinalIgnoreCase);
 
     // Apple Music reports its position in whole seconds, stamped with the time of the report, two to four times a
     // second (measured: 2.000 at :57.677, 2.000 at :58.219, 3.000 at :58.433). A report of n seconds at t places the song's
@@ -200,6 +201,28 @@ public static class MediaRouting
         if (PickAudioSession(others, preferredProcess) is { } next) return new(AudioCaptureAction.Switch, next, capturedSounds);
         if (sounds && captured is not null) return new(AudioCaptureAction.FallbackToPeak, null, capturedSounds);
         return new(AudioCaptureAction.Keep);
+    }
+
+    private static readonly string[] DedicatedMusicSources = ["QQ 音乐", "网易云音乐", "酷狗音乐", "Apple Music", "Spotify", LyricsService.QueMusicSource, LyricsService.SodaSource];
+    private static readonly string[] LivePlatformMarkers = ["哔哩哔哩直播", "bilibili live", "斗鱼", "douyu", "虎牙", "huya", "twitch", "抖音直播", "快手直播", "youtube live", "tiktok live"];
+    private static readonly string[] UntimedLiveMarkers = ["正在直播", "直播中", " - live", " [live]", " (live)", "【直播】"];
+
+    // Identifies explicit live-stream sources without misclassifying dedicated music players or ordinary media whose timeline
+    // is still loading (timelinePending).
+    public static bool IsLiveStream(string appId, string source, string title, string artist, string album, bool hasTimeline, bool timelinePending)
+    {
+        if (timelinePending) return false;
+        if (DedicatedMusicSources.Any(s => string.Equals(s, source, StringComparison.OrdinalIgnoreCase)) || IsAppleMusic(appId) || IsSodaMusic(appId)) return false;
+        string combined = $"{appId}\n{source}\n{title}\n{artist}\n{album}";
+        foreach (var marker in LivePlatformMarkers)
+            if (combined.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!hasTimeline)
+        {
+            string meta = $"{title}\n{artist}\n{album}";
+            foreach (var marker in UntimedLiveMarkers)
+                if (meta.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     // Apple Music reports a pause right after its position is changed and plays on half a second later (measured: Paused

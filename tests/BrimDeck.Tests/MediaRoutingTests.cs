@@ -108,6 +108,18 @@ internal static class MediaRoutingTests
             && MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(162.330))).Start is { } beyond && beyond.Latest - beyond.Earliest == TimeSpan.FromSeconds(1)
             && MediaRouting.FromWholeSeconds(tight, Report(known, 130, day.AddSeconds(163.670))).Start is { } after && after.Latest - after.Earliest == TimeSpan.FromSeconds(1));
 
+        check("Live stream detection flags explicit live sources while preserving ordinary music and pending timelines",
+            MediaRouting.IsLiveStream("Chrome", "Google Chrome", "某主播的房间 - 哔哩哔哩直播", "Bilibili", "", false, false)
+            && MediaRouting.IsLiveStream("MSEdge", "Microsoft Edge", "Valorant Finals", "Twitch", "", true, false)
+            && MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7", "YouTube Live", "", true, false)
+            && MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7 (LIVE)", "Channel", "", false, false)
+            && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "Ordinary Video", "Channel", "", false, false)
+            && !MediaRouting.IsLiveStream("Chrome", "Google Chrome", "News 24/7 (LIVE)", "Channel", "", false, true)
+            && !MediaRouting.IsLiveStream("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "Apple Music", "Song (Live)", "Artist", "Album", false, false)
+            && !MediaRouting.IsLiveStream("cloudmusic.exe", "网易云音乐", "春雪 (Live)", "周深", "", false, false)
+            && !MediaRouting.IsLiveStream("汽水音乐", "汽水音乐", "Song (Live)", "Artist", "", false, false)
+            && !MediaRouting.IsLiveStream("SodaMusic.exe", "SodaMusic", "Song (Live)", "Artist", "", false, false));
+
         check("Paused, different-song, untimed, or fractional reports bypass whole-second smoothing",
             MediaRouting.FromWholeSeconds(measured, known with { State = MediaState.Paused }) is ({ } stopped, null) && stopped == known with { State = MediaState.Paused }
             && MediaRouting.FromWholeSeconds(measured, Report(known with { Title = "Other" }, 130, day.AddSeconds(39))).Start!.Latest - day.AddSeconds(39 - 130) == TimeSpan.Zero

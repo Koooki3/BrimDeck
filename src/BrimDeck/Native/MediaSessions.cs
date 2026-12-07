@@ -734,12 +734,14 @@ internal sealed class MediaSessions : IDisposable
                 timeline.Position >= timeline.StartTime && timeline.Position <= timeline.EndTime;
             if (_disposed || revision != source.Revision) return;
             source.Cover = cover; source.CoverHash = coverHash;
+            string srcName = SourceName(source.Session.SourceAppUserModelId);
             var read = track with
             {
-                Id = source.Id, State = state, Source = SourceName(source.Session.SourceAppUserModelId),
+                Id = source.Id, State = state, Source = srcName,
                 PositionKnown = known, Start = timeline.StartTime, End = timeline.EndTime,
                 ReportedPosition = timeline.Position, PositionAt = timeline.LastUpdatedTime,
                 MinSeek = timeline.MinSeekTime, MaxSeek = timeline.MaxSeekTime, Rate = playback.PlaybackRate ?? 1,
+                IsLive = MediaRouting.IsLiveStream(source.App, srcName, track.Title, track.Artist, track.Album, known && timeline.EndTime > timeline.StartTime, false),
                 CanToggle = controls.IsPlayPauseToggleEnabled || (state == MediaState.Playing ? controls.IsPauseEnabled : controls.IsPlayEnabled),
                 CanPrevious = controls.IsPreviousEnabled, CanNext = controls.IsNextEnabled,
                 CanSeek = known && controls.IsPlaybackPositionEnabled,
