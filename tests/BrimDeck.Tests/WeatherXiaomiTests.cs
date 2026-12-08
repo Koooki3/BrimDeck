@@ -213,6 +213,13 @@ static class WeatherXiaomiTests
             && part?.Current?.Temperature == 21.1 && part.Warnings is { Count: 0 } && part.Minutes is { Count: 24 }
             && sources.GetValueOrDefault("Current") == "中国天气网 + 小米天气" && alls == 2 && hourlies == 1 && grids == 2);
 
+        var firstHour = new DateTimeOffset(2026, 12, 1, 1, 0, 0, TimeSpan.FromHours(8));
+        check("The combined response caches the city's hourly temperature without a separate hourly request",
+            XiaomiSource.CachedHour(city, firstHour.AddMinutes(59)) is { Temperature: 20, Code: 0 }
+            && XiaomiSource.CachedHour(city, firstHour.AddHours(23)) is null
+            && XiaomiSource.CachedHour(city with { Latitude = 24 }, firstHour) is null
+            && hourlies == 1);
+
         Clear();
         WeatherCnGrid.Get = (_, _) => Task.FromResult(new HttpResult(null, 500));
         var noGrid = await WeatherAggregator.FetchAsync(city, settings, WeatherSettings.AutoSource, CancellationToken.None);

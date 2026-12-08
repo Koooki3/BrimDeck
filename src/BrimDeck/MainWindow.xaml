@@ -75,6 +75,11 @@
                 <local:BrowserLabel x:Name="ClockLabel" FontFamily="{DynamicResource FontPanel}" FontSize="12" Foreground="{DynamicResource PanelTertiary}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                 <Border x:Name="PageSwitch" Background="{DynamicResource PanelSwitchFill}" CornerRadius="{DynamicResource PanelR8}" Padding="2" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0">
                  <Grid>
+                 <!-- The window onto the row of page buttons (MainWindow.PageRow.cs): its width holds the whole slots that fit, and the row
+                      slides inside it to keep the chosen page in the middle. A side with pages beyond the window fades out (its OpacityMask). -->
+                 <Canvas x:Name="PageWindow" ClipToBounds="True">
+                 <Grid x:Name="PageRow">
+                 <Grid.RenderTransform><TranslateTransform x:Name="PageRowShift"/></Grid.RenderTransform>
                  <!-- The chosen page's fill glides between the buttons, as the monitor page's sort pill does (MainWindow.PlacePageCapsule). -->
                  <Border x:Name="PageCapsule" Background="{DynamicResource PanelFillSelected}" HorizontalAlignment="Left" VerticalAlignment="Center"
                          Width="28" Height="24" CornerRadius="6" IsHitTestVisible="False">
@@ -122,21 +127,12 @@
                 <Button x:Name="AgendaPageButton" Style="{StaticResource PanelIconButton}" Width="28" Height="24" Margin="1,0,0,0" Click="AgendaPage_Click">
                   <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M8 2.5V6M16 2.5V6M5 4.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM3 10h18M9 15.5l2 2 4-4" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox>
                 </Button>
-                <!-- The pages the switch has no room for, listed one per row (MainWindow.PageSwitch.cs). It shows three dots, or the chosen
-                     page's icon while that page is one of them, and a chevron. -->
-                <Button x:Name="PageMoreButton" Style="{StaticResource PanelIconButton}" Width="40" Height="24" Margin="1,0,0,0" Click="PageMore_Click" Visibility="Collapsed">
-                  <StackPanel Orientation="Horizontal">
-                    <Grid Width="16" Height="16">
-                      <ContentControl x:Name="PageMoreGlyph" Focusable="False" IsTabStop="False"/>
-                      <Path x:Name="PageMoreBadge" Fill="{DynamicResource PanelAccent}" Visibility="Collapsed" IsHitTestVisible="False">
-                        <Path.Data><EllipseGeometry Center="14,2" RadiusX="2" RadiusY="2"/></Path.Data>
-                      </Path>
-                    </Grid>
-                    <Path Data="M 0.5,0.5 L 3.5,3.5 L 6.5,0.5" Width="7" Height="4" Margin="3,1,0,0" VerticalAlignment="Center"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                  </StackPanel>
-                </Button>
                  </StackPanel>
+                 </Grid>
+                 </Canvas>
+                 <!-- Unseen notices on a page beyond the window, or in the faded slot at its edge: a dot at that edge, outside the fade. -->
+                 <Ellipse x:Name="PageEdgeDotLeft" Width="4" Height="4" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Fill="{DynamicResource PanelAccent}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                 <Ellipse x:Name="PageEdgeDotRight" Width="4" Height="4" Margin="0,0,1,0" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource PanelAccent}" Visibility="Collapsed" IsHitTestVisible="False"/>
                  </Grid>
                 </Border>
                 <StackPanel x:Name="ApplicationPages" Margin="82,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>

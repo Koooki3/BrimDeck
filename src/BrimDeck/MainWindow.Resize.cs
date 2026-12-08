@@ -10,6 +10,7 @@ namespace BrimDeck;
 // - Open, on any page (AI usage, system monitor, media), the bottom edge changes the page's height, a side edge its width (both
 //   sides move, so the panel keeps the centre it opened with; see SetExpanded) and a bottom corner both. Each page keeps its own size
 //   and lays itself out for it as it changes.
+//   The handle above the clock does not resize: dragging it closes the panel and moves the collapsed surface (MainWindow.Move.cs).
 // - Collapsed, either end of the notch, the capsule or the line changes its width. Pointing at an end shows the resize cursor
 //   instead of opening the panel. The content reflows as the width changes: the readings, the rings and the lyric take what
 //   fits. A width set this way is kept, so the surface no longer widens to its content; a double click on an end turns that
@@ -68,13 +69,13 @@ public partial class MainWindow
         Stage.Children.Add(_grips);
         _grips.MouseMove += GripMove;
         _grips.MouseLeftButtonDown += GripDown;
-        _grips.MouseLeftButtonUp += (_, e) => { if (_movePressed) { e.Handled = true; EndMovePress(); } else if (Dragging) { e.Handled = true; EndResize(); } };
-        _grips.LostMouseCapture += (_, _) => { if (_movePressed) EndMovePress(); else if (Dragging) EndResize(); };
+        _grips.MouseLeftButtonUp += (_, e) => { if (Lifting) { e.Handled = true; LiftReleased(); } else if (_movePressed) { e.Handled = true; EndMovePress(); } else if (Dragging) { e.Handled = true; EndResize(); } };
+        _grips.LostMouseCapture += (_, _) => { if (Lifting) LiftReleased(); else if (_movePressed) EndMovePress(); else if (Dragging) EndResize(); };
         // The grips outside the panel are part of it: arriving there from the panel is not leaving it.
         _grips.MouseEnter += (_, _) => { if (_expanded) PointerChanged(true); };
         _grips.MouseLeave += (_, _) =>
         {
-            if (Dragging) return;
+            if (Dragging || Lifting) return;
             SetHoverEdge(ResizeEdges.None);
             if (_expanded && !Island.IsMouseOver) PointerChanged(InsideOpenPanel(WindowsHost.Cursor()));
         };
@@ -109,7 +110,7 @@ public partial class MainWindow
             : CompactResizable && !ClickThrough && Settings.GripDoubleClick != GripDoubleClick.Off || Resizing && _resizeCompact ? ResizeGripLayer.Form.Compact : ResizeGripLayer.Form.None;
         if (Resizing && !_resizeCompact) form = ResizeGripLayer.Form.Panel;
         _grips.Show(form, IslandBox(), GripHeaderHeight, PanelRadius, EffectiveStyle == CompactStyle.Line);
-        if (form == ResizeGripLayer.Form.None && _hoverEdge != ResizeEdges.None && !Dragging) SetHoverEdge(ResizeEdges.None);
+        if (form == ResizeGripLayer.Form.None && _hoverEdge != ResizeEdges.None && !Dragging && !Lifting) SetHoverEdge(ResizeEdges.None);
     }
 
     // From TrackPointer, which polls the cursor: arms the collapsed surface's end the pointer is at, and shows the open panel's
@@ -134,7 +135,15 @@ public partial class MainWindow
             double distance = Math.Max(0, Math.Min(Math.Min(point.X - r.X, r.Right - point.X), r.Bottom - point.Y) - ResizeGrips.PanelInner);
             near = 1 - Math.Clamp(distance / HintReach, 0, 1);
         }
-        _grips.Near(near);
+        // The handle above the clock shows as the pointer nears it in the header.
+        double nearTop = 0;
+        if (point.X >= r.X && point.X <= r.Right && point.Y >= r.Y && point.Y <= r.Y + GripHeaderHeight)
+        {
+            var top = ResizeGrips.PanelTop(r);
+            double distance = Math.Max(Math.Max(0, Math.Abs(point.X - (top.X + top.Width / 2)) - top.Width / 2), Math.Max(0, point.Y - top.Bottom));
+            nearTop = 1 - Math.Clamp(distance / HintReach, 0, 1);
+        }
+        _grips.Near(near, nearTop);
         // Messages reach the layer while it is on top; when another window has them, the polling still lights the edge.
         if (!_grips.IsMouseOver) SetHoverEdge(edge);
         return edge;
@@ -164,6 +173,7 @@ public partial class MainWindow
     // The grips are in the edge's frame (MainWindow.Edge.cs); the cursor points the way the edge moves on the screen.
     private Cursor? EdgeCursor(ResizeEdges edge)
     {
+        if (edge == ResizeEdges.Top) return Cursors.SizeAll;
         double fx = edge.HasFlag(ResizeEdges.Left) ? -1 : edge.HasFlag(ResizeEdges.Right) ? 1 : 0, fy = edge.HasFlag(ResizeEdges.Bottom) ? 1 : 0;
         if (fx == 0 && fy == 0) return null;
         var (x, y) = _frame.ToScreen(fx, fy);
@@ -172,6 +182,7 @@ public partial class MainWindow
 
     private void GripMove(object sender, MouseEventArgs e)
     {
+        if (Lifting) { e.Handled = true; LiftDrag(); return; }
         if (_moveArmed) { if (_movePressed) { e.Handled = true; MoveDrag(); } return; }
         if (!Dragging) { if (!_resizeSettling) SetHoverEdge(_grips.EdgeAt(e.GetPosition(_grips))); return; }
         e.Handled = true;
@@ -213,6 +224,8 @@ public partial class MainWindow
         var edge = _grips.EdgeAt(e.GetPosition(_grips));
         if (edge == ResizeEdges.None) return;
         e.Handled = true;
+        // The handle above the clock lifts the panel to move it (MainWindow.Move.cs).
+        if (edge == ResizeEdges.Top) { BeginLiftPress(); return; }
         bool compact = _grips.Shape == ResizeGripLayer.Form.Compact;
         var style = EffectiveStyle;
         // A double click on an end does what the settings choose (MainWindow.Move.cs).
@@ -297,6 +310,9 @@ public partial class MainWindow
         ApplyResize(Math.Round(_springWidth.Value), Math.Round(_springHeight.Value));
         if (moving) return;
         StopSpring();
+        // The pointer held still: the row is built for the size the surface came to rest at (RowWaitsFor). After the button is
+        // released FinishResize builds it, with the settings saved.
+        if (_resizeCompact && !_resizeSettling) CatchUpRow();
         if (_resizeSettling) FinishResize();
         // The pointer held still during a drag: the weather page is drawn for the size it stopped at.
         else if (_weatherResizeStale && !_resizeCompact && _resizePage == DeckPage.Weather) ResizeWeather();
@@ -335,7 +351,9 @@ public partial class MainWindow
             // The surface is drawn at the scale; its width is saved before it.
             Settings.SetCompactWidth(style, width / _scale); Settings.SetCompactAutoWidth(style, false);
             UpdateCollapsedGeometry();
-            SetExpanded(false, instant: true);
+            // The surface follows every frame; the row is built again only once in a while (RowWaitsFor).
+            _rowWaits = true;
+            try { SetExpanded(false, instant: true); } finally { _rowWaits = false; }
             _grips.Light(LitEdges, true, SizeLabel(Collapsed.Surface.Width, 0));
             return;
         }

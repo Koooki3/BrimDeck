@@ -16,6 +16,9 @@ namespace BrimDeck;
 // Move mode ends with the drop, Esc, a right click, a press anywhere else, or once the pointer has stayed away from the surface for
 // MoveIdle; a click that does not drag keeps it. While it lasts the panel does not open, and afterwards it opens only once the
 // pointer has left the surface and come back, as after a window drag.
+// The open panel has a handle above its clock (ResizeGripLayer, ResizeEdges.Top) for the same move without the double click:
+// dragging it closes the panel, and once the panel has closed the surface lifts into the overlay with its centre under the pointer
+// and goes on as above. Released before the panel has closed, the surface still goes to where the button came up.
 public partial class MainWindow
 {
     private bool _moveArmed, _movePressed;
@@ -32,6 +35,88 @@ public partial class MainWindow
     private const int MoveIdle = 3000;
 
     private static bool Movable(CompactStyle style) => Enum.IsDefined(style);
+
+    // The handle above the clock is pressed and the pointer has not yet moved far enough; the panel is closing for the move; the
+    // button came up meanwhile.
+    private bool _liftPress, _lifting, _liftReleased;
+    private long _liftSince;
+    private System.Windows.Threading.DispatcherTimer? _liftWait;
+    private bool Lifting => _liftPress || _lifting;
+    // The longest the move waits for the panel to close, in ms.
+    private const int LiftWaitMost = 2000;
+
+    private void BeginLiftPress()
+    {
+        _liftPress = true; _liftReleased = false; _movePress = WindowsHost.Cursor();
+        SetHoverEdge(ResizeEdges.Top);
+        _grips.Light(ResizeEdges.Top, true, "");
+        _grips.CaptureMouse();
+    }
+
+    // Past the same distance a surface needs to lift, the panel closes; the move starts once it has.
+    private void LiftDrag()
+    {
+        if (!_liftPress) return;
+        var cursor = WindowsHost.Cursor();
+        if (Math.Abs(cursor.X - _movePress.X) < MoveThreshold && Math.Abs(cursor.Y - _movePress.Y) < MoveThreshold) return;
+        _liftPress = false; _lifting = true; _liftSince = Environment.TickCount64;
+        _hover.Stop(); _leave.Stop(); _pointerInside = false;
+        // As quickly as a hotkey closes it: the pointer is already on its way.
+        SetExpanded(false, keyboard: true);
+        WaitForLift();
+    }
+
+    // The closing, and a change of width that carries it on, take until these ticks; the line that opened the panel turns back first.
+    private void WaitForLift()
+    {
+        long left = Math.Max(_collapseEnds, _contentResizeEnds) - Environment.TickCount64;
+        _liftWait ??= new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal, Dispatcher);
+        _liftWait.Stop();
+        _liftWait.Interval = TimeSpan.FromMilliseconds(Math.Max(16, left));
+        _liftWait.Tick -= LiftWaited; _liftWait.Tick += LiftWaited;
+        _liftWait.Start();
+    }
+
+    private void LiftWaited(object? sender, EventArgs e)
+    {
+        _liftWait?.Stop();
+        if (!_lifting) return;
+        long now = Environment.TickCount64;
+        if ((now < Math.Max(_collapseEnds, _contentResizeEnds) || IslandFromLine) && now - _liftSince < LiftWaitMost) { WaitForLift(); return; }
+        _lifting = false;
+        bool released = _liftReleased;
+        _liftReleased = false;
+        _hoverEdge = ResizeEdges.None; _grips.Light(ResizeEdges.None, false, "");
+        // Something else opened the panel again, hid it or turned on pass-through meanwhile: no move.
+        if (_expanded || _preview || ClickThrough || IsSuppressed || !IsVisible || _poweringOff || Resizing)
+        {
+            if (_grips.IsMouseCaptured) _grips.ReleaseMouseCapture();
+            _grips.Cursor = null;
+            return;
+        }
+        EnterMoveMode();
+        _movePressed = true; _movePress = WindowsHost.Cursor();
+        if (!released && !_grips.IsMouseCaptured) _grips.CaptureMouse();
+        StartMoveOverlay(grabCentre: true);
+        _moveOverlay?.Pointer(OnMonitor(_movePress));
+        if (released) EndMovePress();
+    }
+
+    // The button came up on the handle above the clock: a press that did not drag does nothing; during the closing, the surface goes
+    // to where it came up once it lifts.
+    private void LiftReleased()
+    {
+        if (_liftPress)
+        {
+            _liftPress = false;
+            if (_grips.IsMouseCaptured) _grips.ReleaseMouseCapture();
+            _grips.Light(ResizeEdges.None, false, "");
+            SetHoverEdge(_grips.EdgeAt(Mouse.GetPosition(_grips)));
+            return;
+        }
+        _liftReleased = true;
+        if (_grips.IsMouseCaptured) _grips.ReleaseMouseCapture();
+    }
 
     // While the notch or the line is dragged, the edge and anchor it is on: the hidden island lays itself out there (UpdateCollapsedGeometry)
     // and reports its size to the overlay (ReportMoveShape), which shows the surface at the size it takes there.
@@ -178,19 +263,22 @@ public partial class MainWindow
     }
 
     // The surface lifts: the overlay takes it over from the island where it is, and hides the island and the highlight once it has
-    // drawn its first frame, so nothing blinks in between.
-    private void StartMoveOverlay()
+    // drawn its first frame, so nothing blinks in between. It is held where it was pressed, or, lifted from the open panel, by its
+    // centre, which then eases to the pointer.
+    private void StartMoveOverlay(bool grabCentre = false)
     {
         var (bounds, work, scale) = WindowsHost.MonitorScreen(MonitorHandle) ?? WindowsHost.PrimaryScreen();
         if (!(scale > 0) || !double.IsFinite(scale)) scale = 1;
         _moveMonitor = (bounds, scale);
         var screenWork = new DipRect((work.Left - bounds.Left) / scale, (work.Top - bounds.Top) / scale, work.Width / scale, work.Height / scale);
         var surface = Collapsed.Surface;
+        var shown = _frame.ToScreen(surface);
+        var grab = grabCentre ? new Point(shown.X + shown.Width / 2, shown.Y + shown.Height / 2) : OnMonitor(_movePress);
         double otherDepth = Collapsed.Style == CompactStyle.Line ? surface.Height : CollapsedGeometry.SurfaceHeight(CompactStyle.Notch, Settings.NotchHeight, MonitorBoundsDip, WorkDip, _scale);
         // The frame starts at the line the surface hangs from, so the line's distance from it is its place in the frame.
-        var start = new MoveStart(Collapsed.Style, bounds.Width / scale, bounds.Height / scale, screenWork, _frame.ToScreen(surface), _frame.Edge,
+        var start = new MoveStart(Collapsed.Style, bounds.Width / scale, bounds.Height / scale, screenWork, shown, _frame.Edge,
             Settings.Dock(Collapsed.Style).OverTaskbar, Collapsed.Style == CompactStyle.Line ? Settings.LineAnchor : Settings.NotchAnchor, surface.Width, surface.Height, otherDepth, Collapsed.Shoulder, Collapsed.BottomRadius,
-            Collapsed.Style == CompactStyle.Line ? surface.Y : 0, OnMonitor(_movePress));
+            Collapsed.Style == CompactStyle.Line ? surface.Y : 0, grab);
         var overlay = new MoveOverlay(bounds, scale, start);
         PanelLook.Set(overlay, Look);
         _moveStart = start; _moveOverlay = overlay;

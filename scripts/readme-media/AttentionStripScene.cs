@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using BrimDeck;
 using BrimDeck.Core;
 using BrimDeck.Core.Notices;
@@ -27,12 +27,12 @@ internal sealed partial class Renderer
         var sessions = (BrimDeck.Core.Agents.AgentSessions)agents.GetType().GetField("_sessions", Program.Any)!.GetValue(agents)!;
         var hub = (NoticeHub)center.GetType().GetProperty("Hub", Program.Any)!.GetValue(center)!;
         int serial = 0;
-        Notice Add(string appKey, string name, string iconRef, bool call = false)
+        Notice Add(string appKey, string name, string iconRef, bool call = false, string? title = null, string? body = null)
         {
             hub.Receive(new NoticeInput
             {
                 Origin = NoticeOrigin.Windows, AppKey = "windows:" + appKey, AppName = name, AppId = appKey, InstanceKey = "windows:" + appKey + ":" + ++serial,
-                Title = Loc.T("消息", "Message"), Body = Loc.T("内容", "Body"), IconRef = iconRef, CreatedAt = _now.AddSeconds(serial), Call = call
+                Title = title ?? Loc.T("消息", "Message"), Body = body ?? Loc.T("内容", "Body"), IconRef = iconRef, CreatedAt = _now.AddSeconds(serial), Call = call
             }, _now.ToUniversalTime().AddSeconds(serial));
             return hub.Notices.First(notice => notice.InstanceKey == "windows:" + appKey + ":" + serial);
         }
@@ -66,6 +66,67 @@ internal sealed partial class Renderer
         Add("QQ", "QQ", "", call: true).SourcePresent = false;
         await Shot("notices-call");
         Clear();
+
+        // The newest notice's words after the icons (DeckSettings.NoticeStripSummary, off by default).
+        _settings.NoticeStripSummary = true;
+        Add("QQ", "QQ", "aumid:QQ", title: "张三", body: "晚上一起吃饭吗？");
+        await Shot("summary-1");
+        Add("QQ", "QQ", "aumid:QQ", title: "张三", body: "好，七点见");
+        await Shot("summary-2");
+        Add("ali.dingtalk.release", "钉钉", "aumid:ali.dingtalk.release", title: "2026 年第四季度产品规划讨论组", body: "王敏：本周完成登录模块重构，下周开始支付流程联调，请各位按时参加");
+        await Shot("summary-long");
+        Add("QQ", "QQ", "aumid:QQ", title: "QQ", body: "你收到了一条新消息");
+        await Shot("summary-appname");
+        Add("com.electron.Feishu", "飞书", "aumid:com.electron.Feishu", title: "飞书", body: "验证码 482913，5 分钟内有效");
+        bool codeCopy = _settings.NoticeCodeCopy, codes = _settings.NoticeCodes;
+        _settings.NoticeCodeCopy = true; _settings.NoticeCodes = true;
+        await Shot("summary-code");
+        _settings.NoticeCodeCopy = codeCopy; _settings.NoticeCodes = codes;
+        Add("QQ", "QQ", "aumid:QQ", title: "Alex Chen", body: "Are we still on for dinner tonight at seven, by the river?");
+        await Shot("summary-english");
+        Add("QQ", "QQ", "aumid:QQ", title: "李四", body: "👍👍 好的🎉🎉🎉 明天见");
+        await Shot("summary-emoji");
+        Add("QQ", "QQ", "", call: true, title: "张三", body: "").SourcePresent = false;
+        await Shot("summary-call");
+        _settings.NoticeStripIcons = false;
+        await Shot("summary-bell");
+        _settings.NoticeStripIcons = true;
+        _settings.NoticeStripSummary = false;
+        await Shot("summary-off");
+        _settings.NoticeStripSummary = true;
+        Clear();
+        Add("ali.dingtalk.release", "钉钉", "aumid:ali.dingtalk.release", title: "产品群", body: "小林：下午三点的会改到四点，会议室不变");
+        Add("QQ", "QQ", "aumid:QQ", title: "张三", body: "晚上一起吃饭吗？今晚七点在江边那家店");
+        _settings.CapsuleAutoWidth = false;
+        foreach (var width in new[] { 640, 560, 480, 400, 300, 240 })
+        {
+            _settings.CapsuleWidth = width;
+            await Shot("summary-fixed-" + width);
+        }
+        // The devices' batteries beside them: both narrow together with the rings, each by a share of its whole width (MainWindow.ShrinkShares).
+        _settings.CapsuleDevices = true;
+        foreach (var width in new[] { 760, 680, 600, 520, 440, 360, 300 })
+        {
+            _settings.CapsuleWidth = width;
+            await Shot("scroll-devices-" + width);
+        }
+        _settings.CapsuleDevices = false;
+        _settings.CapsuleAutoWidth = true; _settings.CapsuleWidth = CollapsedLimits.CapsuleWidthDefault;
+        // The indicator's unread dot (MainWindow.LineDot.cs).
+        _settings.Style = CompactStyle.Line;
+        await Shot("line-dot");
+        foreach (var edge in new[] { ScreenEdge.Bottom, ScreenEdge.Left })
+        {
+            _settings.LineEdge = edge;
+            await Shot("line-dot-" + edge.ToString().ToLowerInvariant());
+        }
+        _settings.LineEdge = ScreenEdge.Top;
+        _settings.LineThickness = 8;
+        await Shot("line-dot-8");
+        _settings.LineThickness = CollapsedLimits.LineThicknessDefault;
+        Clear();
+        await Shot("line-read");
+        _settings.Style = CompactStyle.Capsule;
 
         // The agents.
         Session("claude", "Claude Code", "a", "working", 3);
@@ -114,7 +175,7 @@ internal sealed partial class Renderer
         _settings.NotchEdge = ScreenEdge.Top;
 
         Clear();
-        _settings.NotchNotices = false; _settings.CapsuleNotices = false;
+        _settings.NotchNotices = false; _settings.CapsuleNotices = false; _settings.NoticeStripSummary = false;
         _settings.Occupied = occupied; _settings.Animations = animations; Refresh();
         Program.SetProperty(app, "Exiting", false);
         await Settle();

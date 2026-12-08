@@ -165,7 +165,7 @@ static class StorageTests
         CompactMonitor.Apply(readings, CompactMonitorMode.Full);
         bool fullOk = (CompactMonitor.Shown(readings) & Storage_) != 0 && CompactMonitor.Preset(readings) == CompactMonitorMode.Full
             && readings.Single(r => r.Item == Storage_) is { Figures: [CompactFigures.Speed], Sources: ["D:"], ShowValue: true, Gauge: DriveGauge.Space };
-        readings.Single(r => r.Item == Storage_).Figures = [CompactFigures.Speed, CompactFigures.Usage];
+        readings.Single(r => r.Item == Storage_).Figures = [CompactFigures.Speed, CompactFigures.Space];
         bool brokenFull = CompactMonitor.Preset(readings) is null;
         CompactMonitor.Apply(readings, CompactMonitorMode.Brief);
         check("Compact drive: hidden by default, Full shows rates preserving letters, and Brief hides it",
@@ -177,25 +177,28 @@ static class StorageTests
         var every = CompactMonitor.Every & ~CompactMonitorItems.Power & ~CompactMonitorItems.Charge & ~CompactMonitorItems.Battery & ~CompactMonitorItems.Frames & ~CompactMonitor.Traffic;
         double full = CompactMonitor.Width(every, width, 10);
         var snapshot = MonitorSnapshot.Empty(4, "test") with { Storage = Storage.Group([(Volume("C:", 100, 5), 0)], Disks) };
-        var gauges = CompactMonitor.Normalize([new CompactReading { Item = Storage_ }, new CompactReading { Item = CompactMonitorItems.Cpu, Gauge = DriveGauge.Activity }]);
-        check("Compact drive: width/drop priority, level, figures normalization, and gauge defaults",
+        var gauges = CompactMonitor.Normalize([new CompactReading { Item = Storage_, OnlyHighest = true }, new CompactReading { Item = CompactMonitorItems.Cpu, Gauge = DriveGauge.Activity, OnlyHighest = true }]);
+        check("Compact drive: width/drop priority, level, figures normalization, gauge defaults, and only-highest kept for drives alone",
             width(Storage_) == 40 && CompactMonitor.Fit(every, width, 10, full) == every && CompactMonitor.Fit(every, width, 10, full - 1) == CompactMonitorItems.All
             && ReadingLevels.Of(Storage_, snapshot) == MemoryLevel.Critical && ReadingLevels.Of(Storage_, null) == MemoryLevel.Normal
             && CompactFigures.Of(new CompactReading { Item = Storage_ }).SequenceEqual([CompactFigures.Speed])
-            && CompactFigures.Offered(Storage_).SequenceEqual([CompactFigures.Speed, CompactFigures.Usage])
-            && CompactFigures.Normalize(Storage_, ["Usage", "Activity", "Speed"]) is [CompactFigures.Speed, CompactFigures.Usage]
-            && CompactFigures.Normalize(Storage_, ["Temperature"]) is null && CompactFigures.Values([CompactFigures.Speed, CompactFigures.Usage]) == 3
-            && gauges.Single(r => r.Item == Storage_).Gauge == DriveGauge.Space && gauges.Where(r => r.Item != Storage_).All(r => r.Gauge is null));
+            && CompactFigures.Offered(Storage_).SequenceEqual([CompactFigures.Speed, CompactFigures.Space, CompactFigures.Activity, CompactFigures.Temperature])
+            && CompactFigures.Normalize(Storage_, ["Temperature", "Activity", "Space", "Speed"]) is [CompactFigures.Speed, CompactFigures.Space, CompactFigures.Activity, CompactFigures.Temperature]
+            && CompactFigures.Normalize(Storage_, ["Usage"]) is null && CompactFigures.Values([CompactFigures.Speed, CompactFigures.Space]) == 3
+            && gauges.Single(r => r.Item == Storage_) is { Gauge: DriveGauge.Space, OnlyHighest: true } && gauges.Where(r => r.Item != Storage_).All(r => r.Gauge is null && !r.OnlyHighest));
 
-        // Drive migration: pre-box figures reset to default space boxes + rates with ShowValue=true; converted Gauge persists; profiles migrate too.
+        // Drive migration: pre-box figures reset to default space boxes + rates with ShowValue=true, a chosen temperature kept beside the
+        // rates; converted Gauge persists; profiles migrate too.
         CompactReading Drives(string figures, string extra = "") => SettingsMigrations.Read(
             $$"""{"AppVersion":"1.4.0","CompactReadings":[{"Item":128,"Visible":true,"ShowValue":false{{figures}}{{extra}}}]}""")
             .CompactReadings.Single(r => r.Item == CompactMonitorItems.Storage);
         var profile = SettingsMigrations.Read("""{"AppVersion":"1.4.0","Profiles":[{"Name":"A","Values":{"CompactReadings":[{"Item":128,"Figures":["Activity"]}]}}]}""");
-        check("Drive boxes migration: legacy figures reset to defaults, converted choices stay, and profiles migrate",
+        check("Drive boxes migration: legacy figures reset to defaults keeping the temperature, converted choices stay, and profiles migrate",
             Drives(""","Figures":["Speed","Activity"]""") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true }
-            && Drives(""","Figures":["Temperature"]""") is { Gauge: DriveGauge.Space, Figures: null } && Drives("") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true }
-            && Drives(""","Figures":["Usage"]""", ""","Gauge":1""") is { Gauge: DriveGauge.Activity, Figures: [CompactFigures.Usage], ShowValue: false }
+            && Drives(""","Figures":["Usage","Temperature"]""") is { Gauge: DriveGauge.Space, Figures: [CompactFigures.Speed, CompactFigures.Temperature], ShowValue: true } && Drives("") is { Gauge: DriveGauge.Space, Figures: null, ShowValue: true }
+            && Drives(""","Figures":["Usage"]""", ""","Gauge":1""") is { Gauge: DriveGauge.Activity, Figures: [CompactFigures.Activity], ShowValue: false }
+            && Drives(""","Figures":["Speed","Usage"]""", ""","Gauge":0""") is { Gauge: DriveGauge.Space, Figures: [CompactFigures.Speed, CompactFigures.Space] }
+            && Drives(""","Figures":["Space","Activity"]""", ""","Gauge":0""") is { Gauge: DriveGauge.Space, Figures: [CompactFigures.Space, CompactFigures.Activity] }
             && profile.Profiles.Single().Values?["CompactReadings"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>()
                 .Single() is { } converted && converted["Gauge"]?.GetValue<int>() == (int)DriveGauge.Space && !converted.ContainsKey("Figures"));
     }

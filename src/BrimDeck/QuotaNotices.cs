@@ -8,7 +8,7 @@ namespace BrimDeck;
 
 // A quota that rose to its warning or critical level (QuotaLevels), as a level-1 notice of BrimDeck's own: shown once across the
 // island with the other notices, and listed on the notices page. It shows a ring of the quota's share in the application's color in
-// place of an icon (IslandMark, StripMark, PagePlate).
+// place of an icon (IslandMark, PagePlate).
 internal static class QuotaNotices
 {
     public static readonly string AppKey = NoticeKeys.Internal("usage");
@@ -74,18 +74,6 @@ internal static class QuotaNotices
         return new Grid { Width = size, Height = size, Children = { ring } };
     }
 
-    // In the collapsed row's stack of unread notices: the ring on a disc of the island's own surface, so that where the icons overlap
-    // the ring stands clear of the icon under it, as each icon's outline does (CompactStacks.Icon); on the island the disc does not show.
-    public static FrameworkElement? StripMark(Notice notice, DeckSettings settings, PanelLook look, double size)
-    {
-        if (Ring(notice, settings, look, Math.Round(size * .7), .157) is not { } ring) return null;
-        ring.HorizontalAlignment = HorizontalAlignment.Center; ring.VerticalAlignment = VerticalAlignment.Center;
-        // Over a see-through surface the disc would show as a dark round: the stack cuts the icon under it away instead (CompactStacks.Stack).
-        var mark = new Grid { Width = size, Height = size, IsHitTestVisible = false };
-        if (!look.Translucent) mark.Children.Add(new System.Windows.Shapes.Ellipse { Fill = UI.Brush(look.Hex("surface")) });
-        mark.Children.Add(ring);
-        return mark;
-    }
 
     // On the notices page: the ring on a plate tinted with its color, as an application without an icon shows its letter
     // (NoticeLetter.Plate).

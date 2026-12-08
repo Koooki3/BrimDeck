@@ -72,6 +72,8 @@ public static class SonixQuery
             0x80AA, 0x80AB, 0x80B2, 0x80B5, 0x80B7, 0x80BB, 0x80D3, 0x80E1, 0x8501, 0x880C }.Select(product => (SonixVendor, product)),
         // AULA's A HUB 3.0: the MINI 60 HE on 8032 and the MINI 60 HE PRO on 80A2 (its hfd class, the same read).
         (SonixVendor, 0x8032), (SonixVendor, 0x80A2),
+        // ajazz-hub.com's tri-mode AK980, MK87 and AK820 cable configurations (FF68:0061).
+        .. new[] { 0x8039, 0x8047, 0x80C1, 0x8016, 0x8019 }.Select(product => (SonixVendor, product)),
         (AppleVendor, 0x0250),
     ];
     // Their device-info collection (the drivers' first function block): the 2.4 GHz receivers' usage 0x61 on page 0xFF60 on

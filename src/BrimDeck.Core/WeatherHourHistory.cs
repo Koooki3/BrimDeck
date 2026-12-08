@@ -68,6 +68,11 @@ public static class WeatherHourHistory
         lock (Lock) return new Dictionary<string, HourPoint>(LoadLocked(key), StringComparer.Ordinal);
     }
 
+    internal static HourPoint? Find(string key, string hour)
+    {
+        lock (Lock) return LoadLocked(key).GetValueOrDefault(hour);
+    }
+
     // 把一份快照里的整点数据并入历史，写盘失败不影响刷新。保留当前整点之前 KeepHours 小时以来的数据：预报里的小时
     // 过去之后仍留着，过去的小时和当前小时用的就是同一来源当时的预报。没有给出当前整点时以最新整点为基准。
     public static void Record(string key, IEnumerable<HourPoint> hours, string? now = null) => Merge(key, hours, now, replace: true);
