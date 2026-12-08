@@ -1,21 +1,17 @@
+using System.Windows;
 using BrimDeck.Core;
 
 namespace BrimDeck.Native;
 
 // Cloudy's UI tree contains hearts for playlist entries and comments as well as the one for the
 // current track. Identify the transport by its neighbouring controls, never by a label alone.
-internal sealed record CloudyNode(string Id, string Role, string Label, int Parent, double[]? Bounds,
-    string[]? Actions, bool Offscreen = false, bool Disabled = false)
+internal sealed record CloudyNode(string Label, string Parent, Rect Bounds, Action Invoke)
 {
-    public bool Button => Role == "button" && !Offscreen && !Disabled && Bounds is [_, _, > 0, > 0]
-        && Actions?.Contains("activate") == true;
-
     public bool DirectlyBefore(CloudyNode next, double maxGap)
     {
-        if (Parent != next.Parent || Bounds is not [var x, var y, var w, var h] ||
-            next.Bounds is not [var nx, var ny, _, var nh]) return false;
-        double gap = nx - x - w;
-        return gap >= -1 && gap <= maxGap && Math.Abs(y + h / 2 - ny - nh / 2) <= 3;
+        double gap = next.Bounds.Left - Bounds.Right;
+        return Parent == next.Parent && gap >= -1 && gap <= maxGap &&
+            Math.Abs(Bounds.Y + Bounds.Height / 2 - next.Bounds.Y - next.Bounds.Height / 2) <= 3;
     }
 }
 
@@ -29,9 +25,8 @@ internal sealed record CloudyControls(CloudyNode? Heart, CloudyNode? Mode)
         "单曲循环" => MusicPlaybackMode.Track, "随机播放" => MusicPlaybackMode.Shuffle, _ => null
     };
 
-    public static CloudyControls Read(CloudyNode[] nodes, bool nowPlaying, bool mini = false)
+    public static CloudyControls Read(IReadOnlyList<CloudyNode> buttons, bool nowPlaying, bool mini = false)
     {
-        var buttons = nodes.Where(n => n.Button).ToArray();
         var hearts = buttons.Where(n => n.Label is "喜欢" or "取消喜欢").ToArray();
         if (mini) return new(hearts.Length == 1 ? hearts[0] : null, null);
         var previous = buttons.Where(n => n.Label == "上一首").ToArray();

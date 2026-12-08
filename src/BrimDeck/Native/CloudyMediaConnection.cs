@@ -6,24 +6,22 @@ using BrimDeck.Core;
 
 namespace BrimDeck.Native;
 
-// Cloudy's local automation socket accepts one JSON request per line. Playback commands are native
-// actions. The heart and playback mode are reported by the player's own accessibility controls.
-internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaPlayerConnection
+// Cloudy's socket supplies song and account state. Windows accessibility supplies the heart and mode.
+internal sealed class CloudyMediaConnection(string? socketPath = null,
+    Func<int, CloudyWindowControls.Window, bool, CloudyControls>? readControls = null) : IMediaPlayerConnection
 {
+    private readonly Func<int, CloudyWindowControls.Window, bool, CloudyControls> _controls = readControls ?? CloudyWindowControls.Read;
     private readonly string _path = socketPath ?? Path.Combine(Path.GetTempPath(), "cloudy-automation.sock");
     private readonly SemaphoreSlim _access = new(1);
     private readonly object _lifetime = new();
     private CancellationTokenSource? _enabled;
     private volatile Reading? _reading;
-    private sealed record Reading(int Pid, State State, CloudyControls Controls, string HeartWindow, DesktopMediaSnapshot Track);
+    private sealed record Reading(int Pid, State State, CloudyControls Controls, DesktopMediaSnapshot Track);
     private sealed record Track(string Id, string Name, string? Artist, long DurationMs, bool Local);
-    private sealed record Window(string Name);
-    private sealed record State(Track? Track, bool SignedIn, long UserId, bool Playing, bool Ready,
-        long PositionMs, long DurationMs, bool NowPlaying, Window[] Windows);
-    private sealed record ActionInfo(string Name);
-    private sealed record AppInfo(int Pid, ActionInfo[] Actions);
-    private sealed record Tree(CloudyNode[] Nodes);
-    private sealed record Reply(string? Error, int Protocol, AppInfo? App, State? State, Tree? Ui);
+    private sealed record State(Track? Track, bool SignedIn, long UserId, bool Playing,
+        long PositionMs, long DurationMs, bool NowPlaying, CloudyWindowControls.Window[] Windows);
+    private sealed record AppInfo(int Pid);
+    private sealed record Reply(int Protocol, AppInfo? App, State? State);
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     public event Action? Changed;
@@ -31,6 +29,21 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
     public int? ProcessId => _reading?.Pid;
     public string? Error => null;
     public Task StartAsync() => Task.CompletedTask;
+
+    // Playback events arrive before the next heart/mode poll. Keep the position and its
+    // timestamp together so pausing freezes the timeline where Cloudy actually paused.
+    internal static MediaTrack WithSystemPlayback(MediaTrack track, MediaTrack session)
+    {
+        var timeline = session.HasTimeline ? session : track;
+        return track with
+        {
+            Album = session.Album, State = session.State == MediaState.Unknown ? track.State : session.State,
+            PositionKnown = timeline.PositionKnown, ReportedPosition = timeline.ReportedPosition, PositionAt = timeline.PositionAt,
+            Start = timeline.Start, End = timeline.End, MinSeek = timeline.MinSeek, MaxSeek = timeline.MaxSeek, Rate = timeline.Rate,
+            CanToggle = session.CanToggle, CanPrevious = session.CanPrevious, CanNext = session.CanNext, CanSeek = session.CanSeek
+        };
+    }
+
     public bool Enabled
     {
         get { lock (_lifetime) return _enabled != null; }
@@ -56,8 +69,6 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
         }
     }
 
-    // Keep reads and writes in order. A timeout discards this socket, so a late reply cannot
-    // acknowledge a different command. Losing an acknowledgement never repeats a heart press.
     private sealed class Wire : IDisposable
     {
         private readonly Socket _socket = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -79,31 +90,20 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
         public void Dispose() { _reader?.Dispose(); _stream?.Dispose(); _socket.Dispose(); }
     }
 
-    private static async Task<CloudyControls> InspectAsync(Wire wire, State state, string window, CancellationToken token)
-    {
-        var reply = await wire.RequestAsync(new { action = "ui", window, ui = new { action = "inspect" } }, token).ConfigureAwait(false);
-        return CloudyControls.Read(reply.Ui?.Nodes ?? [], state.NowPlaying, window == "mini");
-    }
-
-    private static async Task<Reading?> ReadAsync(Wire wire, CancellationToken token)
+    private async Task<Reading?> ReadAsync(Wire wire, CancellationToken token)
     {
         var hello = await wire.RequestAsync(new { action = "hello" }, token).ConfigureAwait(false);
-        if (hello is not { Protocol: 4, App: { Pid: > 0, Actions: not null } app, State: { Track: { } track } state }
+        if (hello is not { Protocol: 4, App: { Pid: > 0 } app, State: { Track: { } track } state }
             || string.IsNullOrEmpty(track.Name) || string.IsNullOrEmpty(track.Id)) return null;
-        var controls = await InspectAsync(wire, state, "main", token).ConfigureAwait(false);
-        string heartWindow = "main";
-        if (controls.Heart == null && state.SignedIn && state.Windows?.Any(w => w.Name == "mini") == true)
-        {
-            var mini = await InspectAsync(wire, state, "mini", token).ConfigureAwait(false);
-            controls = controls with { Heart = mini.Heart };
-            heartWindow = "mini";
-        }
+        var controls = state.Windows?.FirstOrDefault(w => w.Name == "main") is { } main
+            ? _controls(app.Pid, main, state.NowPlaying) : new CloudyControls(null, null);
+        if (controls.Heart == null && state.SignedIn && state.Windows?.FirstOrDefault(w => w.Name == "mini") is { } mini)
+            controls = controls with { Heart = _controls(app.Pid, mini, state.NowPlaying).Heart };
         // An inspection and a track change can cross. Bind the inspected controls to the same
         // song and account on both sides, including when the UI is open on a playlist of other songs.
         var latest = (await wire.RequestAsync(new { action = "state" }, token).ConfigureAwait(false)).State;
         if (latest?.Track != track || latest.UserId != state.UserId || latest.SignedIn != state.SignedIn ||
             latest.NowPlaying != state.NowPlaying) return null;
-        bool Offers(string name) => app.Actions.Any(a => a.Name == name);
         var mode = controls.PlaybackMode;
         // Cloudy keeps a heart on downloaded songs it has matched to a NetEase id.
         bool canLike = latest.SignedIn && controls.Heart != null && (!track.Local || long.TryParse(track.Id, out long id) && id > 0);
@@ -111,13 +111,13 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
         var snapshot = new DesktopMediaSnapshot(track.Name, track.Artist ?? "", "",
             TimeSpan.FromMilliseconds(latest.PositionMs), TimeSpan.FromMilliseconds(duration),
             latest.Playing ? MediaState.Playing : MediaState.Paused,
-            Offers("pause") && Offers("resume"), Offers("previous"), Offers("next"), latest.Ready && duration > 0 && Offers("seek"),
+            CanToggle: false, CanPrevious: false, CanNext: false, CanSeek: false,
             SongId: "cloudy:" + track.Id, CanShuffle: mode.HasValue, CanRepeat: mode.HasValue,
             Shuffle: mode == MusicPlaybackMode.Shuffle,
             Repeat: mode switch { MusicPlaybackMode.Track => MediaRepeat.Track, MusicPlaybackMode.List => MediaRepeat.List, _ => MediaRepeat.None },
             CanLike: canLike, Liked: canLike && controls.Liked,
             PositionAt: DateTimeOffset.UtcNow);
-        return new(app.Pid, latest, controls, heartWindow, snapshot);
+        return new(app.Pid, latest, controls, snapshot);
     }
 
     private void Publish(Reading? value, CancellationToken token)
@@ -161,15 +161,15 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
     private static bool TransportFailure(Exception ex) => ex is IOException or SocketException or JsonException
         or OperationCanceledException or ArgumentException or OverflowException;
 
-    public Task<DesktopCommandResult> SeekAsync(TimeSpan position) => ExecuteAsync(position: position);
-    public Task<DesktopCommandResult> SetPlaybackModeAsync(MusicPlaybackMode mode) => ExecuteAsync(mode: mode);
+    public Task<DesktopCommandResult> SeekAsync(TimeSpan position) => Task.FromResult(DesktopCommandResult.Unavailable);
+    public Task<DesktopCommandResult> SetPlaybackModeAsync(MusicPlaybackMode mode) => SetControlAsync(mode: mode);
     public Task<DesktopCommandResult> SetLikedAsync(string songId, bool liked) =>
-        ExecuteAsync(command: MediaCommand.Like, songId: songId, liked: liked);
+        SetControlAsync(songId: songId, liked: liked);
     public Task<DesktopCommandResult> CommandAsync(MediaCommand command, MediaState state) =>
-        ExecuteAsync(command: command, playing: state == MediaState.Playing);
+        command == MediaCommand.Like && Snapshot is { CanLike: true, SongId: { } id } track
+            ? SetLikedAsync(id, !track.Liked) : Task.FromResult(DesktopCommandResult.Unavailable);
 
-    private async Task<DesktopCommandResult> ExecuteAsync(MediaCommand? command = null, bool playing = false,
-        TimeSpan? position = null, MusicPlaybackMode? mode = null, string? songId = null, bool? liked = null)
+    private async Task<DesktopCommandResult> SetControlAsync(MusicPlaybackMode? mode = null, string? songId = null, bool liked = false)
     {
         var expected = _reading;
         CancellationToken lifetime;
@@ -182,14 +182,14 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         var token = timeout.Token;
-        bool dispatched = false, entered = false;
+        bool entered = false;
+        int presses = 0;
         try
         {
             await _access.WaitAsync(token).ConfigureAwait(false);
             entered = true;
             using var wire = new Wire();
             await wire.ConnectAsync(_path, token).ConfigureAwait(false);
-            int presses = 0;
             MusicPlaybackMode? lastModePressed = null;
             while (true)
             {
@@ -197,7 +197,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
                 Publish(current, lifetime);
                 if (current == null || current.Pid != expected.Pid || current.State.Track != expected.State.Track ||
                     current.State.UserId != expected.State.UserId) break;
-                object? request;
+                CloudyNode button;
                 if (mode != null)
                 {
                     if (current.Controls.PlaybackMode == mode) return DesktopCommandResult.Sent;
@@ -211,50 +211,28 @@ internal sealed class CloudyMediaConnection(string? socketPath = null) : IMediaP
                     }
                     if (presses >= 3) break;
                     lastModePressed = current.Controls.PlaybackMode;
-                    request = Activate("main", current.Controls.Mode);
+                    button = current.Controls.Mode;
                 }
-                else if (command == MediaCommand.Like)
+                else
                 {
                     if (!current.Track.CanLike || current.Controls.Heart == null) break;
-                    if (current.Track.Liked == (liked ?? !expected.Track.Liked)) return DesktopCommandResult.Sent;
+                    if (current.Track.Liked == liked) return DesktopCommandResult.Sent;
                     if (presses != 0)
                     {
                         await Task.Delay(100, token).ConfigureAwait(false);
                         continue;
                     }
-                    request = Activate(current.HeartWindow, current.Controls.Heart);
+                    button = current.Controls.Heart;
                 }
-                else if (position is { } at && current.Track.CanSeek && at >= TimeSpan.Zero && at <= current.Track.Duration)
-                    request = new { action = "seek", position_ms = (long)at.TotalMilliseconds };
-                else
-                {
-                    string? action = command switch
-                    {
-                        MediaCommand.PlayPause when current.Track.CanToggle => playing ? "pause" : "resume",
-                        MediaCommand.Next when current.Track.CanNext => "next",
-                        MediaCommand.Previous when current.Track.CanPrevious => "previous",
-                        _ => null
-                    };
-                    if (action == null) break;
-                    request = new { action };
-                }
-                dispatched = true;
+                token.ThrowIfCancellationRequested();
                 presses++;
-                var response = await wire.RequestAsync(request, token).ConfigureAwait(false);
-                if (response.Error != null) break;
-                if (mode == null && command != MediaCommand.Like)
-                {
-                    Publish(await ReadAsync(wire, token).ConfigureAwait(false), lifetime);
-                    return DesktopCommandResult.Sent;
-                }
+                button.Invoke();
             }
         }
-        catch (Exception ex) when (TransportFailure(ex)) { }
+        catch (Exception ex) when (TransportFailure(ex) || CloudyWindowControls.Lost(ex)) { }
         finally { if (entered) _access.Release(); }
-        return dispatched ? DesktopCommandResult.Uncertain : DesktopCommandResult.Unavailable;
+        return presses > 0 ? DesktopCommandResult.Uncertain : DesktopCommandResult.Unavailable;
     }
 
-    private static object Activate(string window, CloudyNode button) =>
-        new { action = "ui", window, ui = new { action = "activate", element = button.Id } };
     public void Dispose() => Enabled = false;
 }

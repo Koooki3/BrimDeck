@@ -10,19 +10,51 @@ internal static class CloudyConnectionTests
     // song in the transport, including when Cloudy or its server reverses a previous decision.
     public static async Task RunAsync(Action<string, bool> check)
     {
+        var at = DateTimeOffset.UtcNow;
+        var poll = new MediaTrack { SongId = "cloudy:42", State = MediaState.Playing, End = TimeSpan.FromMinutes(3),
+            ReportedPosition = TimeSpan.FromSeconds(15), PositionAt = at, CanLike = true, Liked = true, Repeat = MediaRepeat.Track };
+        var session = new MediaTrack { State = MediaState.Paused, End = poll.End, ReportedPosition = TimeSpan.FromSeconds(15.4),
+            PositionAt = at.AddMilliseconds(400), CanToggle = true, CanSeek = true };
+        var paused = CloudyMediaConnection.WithSystemPlayback(poll, session);
+        check("A Cloudy pause event freezes the panel immediately alongside the polled heart and mode",
+            paused is { State: MediaState.Paused, SongId: "cloudy:42", Liked: true, Repeat: MediaRepeat.Track } &&
+            paused.Position(at.AddSeconds(1)) == session.ReportedPosition);
+        var resumed = CloudyMediaConnection.WithSystemPlayback(poll with { State = MediaState.Paused }, session with { State = MediaState.Playing });
+        check("A Cloudy play event advances the panel from the session timestamp before the next poll",
+            resumed.State == MediaState.Playing && resumed.Position(session.PositionAt.AddSeconds(1)) == session.ReportedPosition.Add(TimeSpan.FromSeconds(1)));
+        check("An incomplete Cloudy session keeps the player's known state and timeline",
+            CloudyMediaConnection.WithSystemPlayback(poll, new MediaTrack { State = MediaState.Unknown, PositionKnown = false }) == poll);
+
         var path = Path.GetFullPath($"bd-cloudy-{Guid.NewGuid():N}.sock");
         using var stop = new CancellationTokenSource();
         using var server = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         server.Bind(new UnixDomainSocketEndPoint(path));
         server.Listen();
         bool liked = false, signedIn = true, dropReply = false;
-        int song = 42, heartPresses = 0;
+        int song = 42, heartPresses = 0, mode = 0, modePresses = 0, stateReads = 0;
+        string[] modes = ["顺序播放", "列表循环", "单曲循环", "随机播放"];
         var task = Serve();
-        using var connection = new CloudyMediaConnection(path);
+        using var connection = new CloudyMediaConnection(path, ReadControls);
         try
         {
             connection.Enabled = true;
             await Until(() => connection.Snapshot is { CanLike: true, Liked: false });
+            int initialReads = Volatile.Read(ref stateReads);
+            await Until(() => Volatile.Read(ref stateReads) >= initialReads + 2);
+            check("Cloudy keeps polling a tray-hidden window using only passive socket requests",
+                connection.Snapshot is { CanLike: true, CanToggle: false, CanPrevious: false, CanNext: false, CanSeek: false });
+            check("Cloudy's local adapter leaves transport and seeking to SMTC",
+                await connection.CommandAsync(MediaCommand.PlayPause, MediaState.Playing) == DesktopCommandResult.Unavailable &&
+                await connection.CommandAsync(MediaCommand.PlayPause, MediaState.Paused) == DesktopCommandResult.Unavailable &&
+                await connection.CommandAsync(MediaCommand.Previous, MediaState.Playing) == DesktopCommandResult.Unavailable &&
+                await connection.CommandAsync(MediaCommand.Next, MediaState.Playing) == DesktopCommandResult.Unavailable &&
+                await connection.SeekAsync(TimeSpan.FromSeconds(5)) == DesktopCommandResult.Unavailable);
+            check("Cloudy cycles three confirmed modes while hidden",
+                await connection.SetPlaybackModeAsync(MusicPlaybackMode.Shuffle) == DesktopCommandResult.Sent &&
+                connection.Snapshot?.Shuffle == true && modePresses == 3);
+            Volatile.Write(ref mode, 2);
+            await Until(() => connection.Snapshot?.Repeat == MediaRepeat.Track);
+            check("Changing mode in Cloudy reaches the panel", modePresses == 3);
             check("Cloudy adds the displayed song using its transport heart",
                 await connection.SetLikedAsync("cloudy:42", true) == DesktopCommandResult.Sent &&
                 connection.Snapshot?.Liked == true && heartPresses == 1);
@@ -59,9 +91,29 @@ internal static class CloudyConnectionTests
         }
 
         object State() => new { track = new { id = Volatile.Read(ref song).ToString(), name = "Fixture", duration_ms = 12000 },
-            signed_in = Volatile.Read(ref signedIn), user_id = 7, ready = true, duration_ms = 12000, windows = Array.Empty<object>() };
-        static object Button(string id, string label, int x, int y, int parent = -1) =>
-            new { id, label, role = "button", parent, bounds = new[] { x, y, 32, 32 }, actions = new[] { "activate" } };
+            signed_in = Volatile.Read(ref signedIn), user_id = 7, ready = true, duration_ms = 12000,
+            windows = new[] { new { name = "main", title = "Fixture - Cloudy", visible = false } } };
+        CloudyControls ReadControls(int pid, CloudyWindowControls.Window window, bool nowPlaying)
+        {
+            if (pid != 101 || window.Title != "Fixture - Cloudy" || window.Visible) throw new InvalidOperationException();
+            Action unrelated = () => throw new InvalidOperationException("An unrelated button was pressed.");
+            return CloudyControls.Read([
+                new("喜欢", "playlist", new(10, 20, 32, 32), unrelated),
+                new("打开正在播放", "bar", new(10, 300, 32, 32), unrelated),
+                new(Volatile.Read(ref liked) ? "取消喜欢" : "喜欢", "bar", new(46, 300, 32, 32), () =>
+                {
+                    Interlocked.Increment(ref heartPresses);
+                    Volatile.Write(ref liked, !Volatile.Read(ref liked));
+                    if (Volatile.Read(ref dropReply)) { Volatile.Write(ref dropReply, false); throw new IOException(); }
+                }),
+                new(modes[Volatile.Read(ref mode)], "bar", new(100, 300, 32, 32), () =>
+                {
+                    Interlocked.Increment(ref modePresses);
+                    Volatile.Write(ref mode, (mode + 1) % modes.Length);
+                }),
+                new("上一首", "bar", new(140, 300, 32, 32), unrelated),
+            ], nowPlaying);
+        }
         async Task Serve()
         {
             while (!stop.IsCancellationRequested)
@@ -75,27 +127,14 @@ internal static class CloudyConnectionTests
                     using var json = JsonDocument.Parse(line);
                     var request = json.RootElement;
                     object reply;
-                    if (request.TryGetProperty("ui", out var input) && input.GetProperty("action").GetString() == "activate")
-                    {
-                        if (input.GetProperty("element").GetString() != "heart")
-                            throw new InvalidOperationException("An unrelated control received the heart command.");
-                        Interlocked.Increment(ref heartPresses);
-                        Volatile.Write(ref liked, !Volatile.Read(ref liked));
-                        if (Volatile.Read(ref dropReply)) { Volatile.Write(ref dropReply, false); break; }
-                        await writer.WriteLineAsync(JsonSerializer.Serialize(new { state = State() }));
-                        continue;
-                    }
                     switch (request.GetProperty("action").GetString())
                     {
                         case "hello":
-                            reply = new { protocol = 4, app = new { pid = 101, actions = new[] { new { name = "seek" } } }, state = State() };
+                            reply = new { protocol = 4, app = new { pid = 101, actions = new[] { "resume", "pause", "previous", "next", "seek" }.Select(name => new { name }) }, state = State() };
                             break;
                         case "state":
+                            Interlocked.Increment(ref stateReads);
                             reply = new { state = State() };
-                            break;
-                        case "ui" when request.GetProperty("ui").GetProperty("action").GetString() == "inspect":
-                            reply = new { ui = new { nodes = new[] { Button("playlist", "喜欢", 10, 20, 5),
-                                Button("song", "打开正在播放", 10, 300), Button("heart", Volatile.Read(ref liked) ? "取消喜欢" : "喜欢", 46, 300) } } };
                             break;
                         default:
                             throw new InvalidOperationException("Unexpected Cloudy request.");

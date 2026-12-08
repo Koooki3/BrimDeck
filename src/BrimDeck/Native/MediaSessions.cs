@@ -456,10 +456,11 @@ internal sealed class MediaSessions : IDisposable
                         if (leading is not null)
                             artwork = MediaRouting.LogMatchesSession(log, leading) && cache.Cover is { } logCover ? logCover : route.System!.Cover ?? cache.Cover ?? cache.Previous;
                         else artwork = native.IsNeteaseLog && native.Title.Length == 0 ? route.System?.Cover : cache.Cover ?? cache.Previous;
-                        // Cloudy's automation state omits the album and artwork that its system session publishes.
+                        // Use the matching Cloudy session's artwork and standard transport. The
+                        // player supplies the song identity, playback mode and heart.
                         if (route.Connection is CloudyMediaConnection && route.System?.Track is { } systemTrack && MediaRouting.SameSong(track, systemTrack))
                         {
-                            track = track with { Album = systemTrack.Album };
+                            track = CloudyMediaConnection.WithSystemPlayback(track, systemTrack);
                             artwork ??= route.System.Cover;
                         }
                     }
@@ -562,7 +563,15 @@ internal sealed class MediaSessions : IDisposable
                 _cloudyOwner = (pid, AppIdentity.Describe(pid).AppId);
             var systems = _sessions.Values.Where(s => MediaAppTarget.SessionOf(s.App, name) ||
                 connection == Cloudy && s.App.Length > 0 && s.App.Equals(_cloudyOwner.AppId, StringComparison.OrdinalIgnoreCase)).ToArray();
-            var system = systems.FirstOrDefault(s => s.Session == current) ?? systems.FirstOrDefault();
+            SystemSource? system;
+            if (connection == Cloudy && systems.Length > 1)
+            {
+                // Separate Cloudy instances can publish under the same Windows application id.
+                var song = FromDesktop(snapshot);
+                var matching = systems.Where(s => s.Track is { } track && MediaRouting.SameSong(song, track)).Take(2).ToArray();
+                system = matching is [var only] ? only : null;
+            }
+            else system = systems.FirstOrDefault(s => s.Session == current) ?? systems.FirstOrDefault();
             // A disconnected QQ pipe falls back as a whole to GSMTC. Retain its last
             // song without capabilities only when there is no system replacement.
             if (connection is QqMediaConnection { Ready: false } && system is not null) continue;
@@ -833,8 +842,14 @@ internal sealed class MediaSessions : IDisposable
         var state = current.State;
         try
         {
-            if (route.Connection is CloudyMediaConnection cloudy && command == MediaCommand.Like)
-                return await cloudy.SetLikedAsync(displayed.SongId, !displayed.Liked) == DesktopCommandResult.Sent;
+            if (route.Connection is CloudyMediaConnection cloudy)
+            {
+                if (command == MediaCommand.Like)
+                    return await cloudy.SetLikedAsync(displayed.SongId, !displayed.Liked) == DesktopCommandResult.Sent;
+                return command is (MediaCommand.PlayPause or MediaCommand.Previous or MediaCommand.Next) &&
+                    route.System?.Track is { } system && MediaRouting.SameSong(current, system) &&
+                    await SystemCommandAsync(route.System.Session, command).WaitAsync(TimeSpan.FromSeconds(2));
+            }
             if (command is MediaCommand.Shuffle or MediaCommand.Repeat && current.SeparateModes && _appleMusic is { } apple)
                 return await (command == MediaCommand.Shuffle ? apple.ToggleShuffleAsync() : apple.CycleRepeatAsync()).WaitAsync(TimeSpan.FromSeconds(3));
             return await MediaRouting.DispatchAsync(async () => route.Connection is { } connection
@@ -902,13 +917,13 @@ internal sealed class MediaSessions : IDisposable
         }
         try
         {
-            return await MediaRouting.DispatchAsync(async () => route.Connection is { } connection
-                ? DispatchResult(await connection.SeekAsync(TimeSpan.FromTicks(current.SeekTicks(fraction))))
-                : MediaDispatchResult.Unavailable,
-                async () => route.Connection is null && route.System?.Track is { CanSeek: true } system && MediaRouting.SameSong(track, system) &&
-                    (MediaRouting.IsAppleMusic(route.System.App) && _appleMusic is { } apple
-                        ? await apple.SeekAsync(TimeSpan.FromTicks(system.SeekTicks(fraction)) - system.Start).WaitAsync(TimeSpan.FromSeconds(3))
-                        : await route.System.Session.TryChangePlaybackPositionAsync(system.SeekTicks(fraction)).AsTask().WaitAsync(TimeSpan.FromSeconds(2))));
+            if (route.Connection is { } connection && connection is not CloudyMediaConnection)
+                return await connection.SeekAsync(TimeSpan.FromTicks(current.SeekTicks(fraction))) == DesktopCommandResult.Sent;
+            if (route.System?.Track is not { CanSeek: true } system || !MediaRouting.SameSong(track, system)) return false;
+            var ticks = system.SeekTicks(fraction);
+            return MediaRouting.IsAppleMusic(route.System.App) && _appleMusic is { } appleControls
+                ? await appleControls.SeekAsync(TimeSpan.FromTicks(ticks) - system.Start).WaitAsync(TimeSpan.FromSeconds(3))
+                : await route.System.Session.TryChangePlaybackPositionAsync(ticks).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         }
         catch { return false; }
         finally { Invalidate(route); }
