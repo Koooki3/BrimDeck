@@ -170,6 +170,33 @@ internal static class MusicTests
             return (await servedService.FindAsync(track, true, default), served.Requested);
         }
         const string LrclibReply = "{\"trackName\":\"测试曲目\",\"artistName\":\"测试歌手\",\"duration\":200,\"syncedLyrics\":\"[00:01]歌词\"}";
+        using var cloudyHandler = new ReplyHandler(uri =>
+        {
+            if (uri.Host == "music.163.com" && uri.AbsolutePath == "/api/song/lyric" && uri.Query.StartsWith("?id=2692035029&", StringComparison.Ordinal))
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"lrc":{"lyric":"[00:01]指定版本"}}""") };
+            return uri.Host == "lrclib.net" ? new(HttpStatusCode.OK) { Content = new StringContent(LrclibReply) } : new(HttpStatusCode.NotFound);
+        });
+        using var cloudyHttp = new HttpClient(cloudyHandler);
+        using var cloudyService = new LyricsService(cloudyHttp);
+        var cloudy = track with { Source = "Cloudy", SongId = "cloudy:2692035029" };
+        await cloudyService.FindAsync(cloudy, false, default);
+        check("Cloudy sends no lyric requests when lyrics are disabled", cloudyHandler.Requested.Count == 0);
+        var exact = await cloudyService.FindAsync(cloudy, true, default);
+        check("Cloudy's NetEase ID selects the exact recording over a matching title", exact.At(1.5).Current == "指定版本"
+            && !cloudyHandler.Requested.Any(uri => uri.Host == "music.163.com" && uri.AbsolutePath.Contains("search")));
+        var incomplete = await cloudyService.FindAsync(cloudy with { Artist = "", End = TimeSpan.Zero }, true, default);
+        check("Cloudy's NetEase ID works before artist and duration arrive", incomplete.At(1.5).Current == "指定版本");
+        var fallback = await cloudyService.FindAsync(cloudy with { SongId = "cloudy:42" }, true, default);
+        check("A different Cloudy ID with the same title falls back when NetEase has no lyrics", fallback.At(1.5).Current == "歌词"
+            && cloudyHandler.Requested.Any(uri => uri.Query.StartsWith("?id=42&", StringComparison.Ordinal)));
+        int exactRequests = cloudyHandler.Requested.Count(uri => uri.AbsolutePath == "/api/song/lyric");
+        foreach (string songId in new[] { "cloudy:-42", "cloudy:0", "" })
+        {
+            var searched = await cloudyService.FindAsync(cloudy with { SongId = songId }, true, default);
+            check($"Cloudy uses metadata for '{songId}' without an exact lyric request", searched.At(1.5).Current == "歌词"
+                && cloudyHandler.Requested.Count(uri => uri.AbsolutePath == "/api/song/lyric") == exactRequests);
+        }
+
         HttpResponseMessage Moved(string location) { var moved = new HttpResponseMessage(HttpStatusCode.Found); moved.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute); return moved; }
         var sameHost = await Served(uri => uri.AbsolutePath == "/moved" ? new(HttpStatusCode.OK) { Content = new StringContent(LrclibReply) } : Moved("/moved"));
         var elsewhere = await Served(uri => uri.Host == "lrclib.net" ? Moved("https://lyrics.example/get") : new(HttpStatusCode.OK) { Content = new StringContent(LrclibReply) });

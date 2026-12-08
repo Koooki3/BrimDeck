@@ -433,8 +433,10 @@ public sealed partial class LyricsService : IDisposable
     }
     public async Task<Lyrics> FindAsync(MediaTrack track, bool enabled, CancellationToken token)
     {
-        // A track without an artist is told by its title and length (FitOf), so one without a length either is not looked up.
-        if (!enabled || string.IsNullOrWhiteSpace(track.Title) || string.IsNullOrWhiteSpace(track.Artist) && track.Duration <= TimeSpan.Zero) return Lyrics.Empty;
+        if (!enabled) return Lyrics.Empty;
+        // An exact NetEase ID also works while the player is still filling in the metadata used for searching.
+        bool canSearch = !string.IsNullOrWhiteSpace(track.Title) && (!string.IsNullOrWhiteSpace(track.Artist) || track.Duration > TimeSpan.Zero);
+        if (!canSearch && NeteaseSongId(track.SongId) == 0) return Lyrics.Empty;
         if (!track.IsQqMusic && !string.IsNullOrWhiteSpace(track.EmbeddedLyrics))
             return Lyrics.Parse(track.EmbeddedLyrics, null, track.Duration.TotalSeconds, track.Source);
         if (track.IsQueMusic)
@@ -466,13 +468,13 @@ public sealed partial class LyricsService : IDisposable
             Func<CancellationToken, Task<Lyrics>>? own = null;
             if (track.IsAppleMusic) own = stop => FindApple(track, stop);
             else if (track.IsQqMusic) { own = stop => FindQq(track, stop); qq = true; }
-            else if (track.SongId.StartsWith("netease:", StringComparison.Ordinal)) { own = stop => FindNeteaseId(track.SongId[8..], track.Duration.TotalSeconds, stop); netease = true; }
+            else if (NeteaseSongId(track.SongId) is > 0 and var id) { own = stop => FindNeteaseId(id, track.Duration.TotalSeconds, stop); netease = true; }
             else if (track.SongId.StartsWith("kugou:", StringComparison.Ordinal)) { own = stop => FindKugou(track, stop); kugou = true; }
             else if (track.IsSodaMusic) own = stop => FindSoda(track, stop);
             // A third-party result kept for Apple Music stays until Apple Music caches its own lyrics. A QQ song without its length
             // is not matched elsewhere yet: a preview reports the clip's length, which keeps other providers from taking the whole
             // song's lyrics for it.
-            bool shared = !(track.IsAppleMusic && hit) && !(track.IsQqMusic && track.Duration <= TimeSpan.Zero);
+            bool shared = canSearch && !(track.IsAppleMusic && hit) && !(track.IsQqMusic && track.Duration <= TimeSpan.Zero);
             (lyrics, bool expired) = await FindAll(track, own, shared, kugou, qq, netease, token);
             if (track.IsAppleMusic && hit && !Timed(lyrics)) lyrics = cached!;
             token.ThrowIfCancellationRequested();
@@ -731,9 +733,15 @@ public sealed partial class LyricsService : IDisposable
             .Select(row => row.Item);
     // The words to search a provider with: the title, then the artist when the player reported one.
     private static string SearchWords(MediaTrack track) => (track.Title + " " + track.Artist).Trim();
-    private async Task<Lyrics> FindNeteaseId(string id, double duration, CancellationToken token)
+    // Cloudy reports NetEase IDs for online songs and matched downloads, and negative IDs for unmatched local files.
+    private static long NeteaseSongId(string songId)
     {
-        if (!NumericIdRegex().IsMatch(id)) return Lyrics.Empty;
+        var number = songId.StartsWith("cloudy:", StringComparison.Ordinal) ? songId.AsSpan("cloudy:".Length)
+            : songId.StartsWith("netease:", StringComparison.Ordinal) ? songId.AsSpan("netease:".Length) : default;
+        return long.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out long id) && id > 0 ? id : 0;
+    }
+    private async Task<Lyrics> FindNeteaseId(long id, double duration, CancellationToken token)
+    {
         // lv, kv, tv and yv name the lyric versions the caller already holds; the reply leaves out a version that is
         // not newer. lv=1 therefore received an empty lyric for every song still at its first version (measured), and
         // yv asks for the word-timed yrc the same way.
@@ -781,7 +789,8 @@ public sealed partial class LyricsService : IDisposable
         static string Artists(JsonElement song) => song.TryGetProperty("artists", out var artists) && artists.ValueKind == JsonValueKind.Array ? string.Join(" / ", artists.EnumerateArray().Select(a => Str(a, "name"))) : "";
         foreach (var song in Fitting(track, songs.EnumerateArray().Where(song => song.TryGetProperty("id", out _)), song => (Str(song, "name"), Artists(song), Num(song, "duration") / 1000)))
         {
-            var lyrics = await FindNeteaseId(song.GetProperty("id").ToString(), track.Duration.TotalSeconds, token);
+            if (!long.TryParse(song.GetProperty("id").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0) continue;
+            var lyrics = await FindNeteaseId(id, track.Duration.TotalSeconds, token);
             if (lyrics.Lines.Count > 0 || lyrics.Instrumental) return lyrics;
         }
         return Lyrics.Empty;

@@ -51,6 +51,8 @@ Turn on **Enable full control** under **Settings › Players › Cloudy**, or en
 
 Playback mode and the heart follow the controls Cloudy exposes for the current track. Selecting the heart in Cloudy updates the panel too. The heart appears when you are signed in and the track supports likes. Widen Cloudy's main window if its compact layout has folded the playback mode button away.
 
+With full control and lyrics enabled, BrimDeck prefers lyrics for the exact NetEase song ID reported by Cloudy, including for local files matched to a NetEase track. For tracks without a NetEase ID, BrimDeck searches by song metadata.
+
 ## Several players and ignored apps
 
 - When several players are playing or paused, switch between them or pin one in the source menu at the top right of the music page.
