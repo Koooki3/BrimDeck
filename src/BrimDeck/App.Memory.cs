@@ -315,6 +315,7 @@ public partial class App
     private void SmoothDeepRelease(bool synchronous)
     {
         _darkRelease?.Stop();
+        StopKeptReadings();
         if (Exiting || MemoryPlan.TrimWhenIdle || PanelOrSettingsBusy()) return;
         _smoothDeepReleased = true;
         _smoothPrewarming = false;
@@ -337,6 +338,7 @@ public partial class App
     // warms the scratch D2D target, active weather snapshot, and hidden label drawings in small ApplicationIdle slices.
     internal void TriggerSmoothPrewarm()
     {
+        ResumeKeptReadings();
         if (Exiting || !_smoothDeepReleased || _smoothPrewarming || MemoryPlan.TrimWhenIdle) return;
         _smoothDeepReleased = false;
         _smoothPrewarming = true;
@@ -355,7 +357,49 @@ public partial class App
     internal void OnPointerApproaching()
     {
         if (HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
+        ResumeKeptReadings();
         if (_smoothDeepReleased && !MemoryPlan.TrimWhenIdle) TriggerSmoothPrewarm();
+    }
+
+    // The smooth mode's monitor readings kept for a closed page (MemoryPlan.KeepReading). Away: the display off, the session locked,
+    // or the deep release after DeepReleaseIdle without input; the kept readings stop then, and start again when the user is back.
+    private bool _keptReadingsAway;
+    private bool UserAway => DisplayPower.Off || _sessionLocked;
+    private bool KeepsPageReadings => MemoryPlan.KeepReading && !UserAway && !_keptReadingsAway && ShownSettings.Any(s => DeckPages.Shown(s, DeckPage.Monitor));
+    private void StopKeptReadings()
+    {
+        if (!MemoryPlan.KeepReading || Exiting) return;
+        _keptReadingsAway = true;
+        // An open page goes on being read; once it closes, its readings linger as in the other modes (LingerPageExtras).
+        if (!_pageExtras || _presentingMonitor.Count > 0) return;
+        _pageLinger?.Stop(); _pageExtras = false;
+        ApplyMonitorDemand(lingered: true);
+    }
+    private void ResumeKeptReadings()
+    {
+        if (!_keptReadingsAway || Exiting || UserAway) return;
+        _keptReadingsAway = false;
+        // Still lingering since the user left: the linger stops and the readings go on.
+        if (_pageExtras) { LingerPageExtras(); return; }
+        StartKeptReadings();
+    }
+    // The smooth mode reads what the panels' monitor pages show from the start, before a page is first opened, and again when the
+    // user is back or the page is switched on: as if the page had just closed. Called on the UI thread.
+    internal void StartKeptReadings()
+    {
+        if (Exiting || _presentingMonitor.Count > 0 || !KeepsPageReadings) return;
+        var demand = ExpandedDemand.None;
+        bool power = false;
+        foreach (var deck in Decks)
+            if (deck.KeptMonitorDemand is { } shown) { demand |= shown; power |= deck.KeptMonitorPower; }
+        if (demand == ExpandedDemand.None) return;
+        // A page opened before has said whether it has room for the power line; one never opened goes by the settings.
+        if (_lastPageDemand == ExpandedDemand.None) _pagePower = power;
+        // Already read for: only a page whose items changed in the settings asks again.
+        if (_pageExtras && demand == _lastPageDemand) return;
+        _lastPageDemand = demand;
+        _pageExtras = true;
+        ApplyMonitorDemand(lingered: false);
     }
 
     // Called from MainWindow.SetExpanded(true): cancels any pending dark release and marks the session active.
@@ -410,6 +454,7 @@ public partial class App
     {
         if (DisplayPower.Off)
         {
+            StopKeptReadings();
             if (!MemoryPlan.TrimWhenIdle && !_smoothDeepReleased && !Exiting)
             {
                 _darkRelease ??= new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(10) };
@@ -423,6 +468,7 @@ public partial class App
         _darkRelease?.Stop();
         _litAt = DateTime.UtcNow;
         _trimmedDark = false;
+        ResumeKeptReadings();
         if (!MemoryPlan.TrimWhenIdle && _smoothDeepReleased) TriggerSmoothPrewarm();
         ScheduleTrim();
     }
@@ -438,6 +484,7 @@ public partial class App
     internal void ApplyMemoryMode()
     {
         var plan = MemoryPlan;
+        _keptReadingsAway = false;
         BrowserLabel.KeepDrawingsWhenHidden = plan.KeepCaches;
         if (!plan.KeepCaches)
         {
@@ -451,6 +498,8 @@ public partial class App
         Devices?.UsePlan(plan);
         if (Media is not null) UseMediaPlan(Media, plan);
         if (plan.WarmAtStart) { WarmMonitor(); WarmPowerIfNeeded(); PageWarm.Start(Dispatcher, Settings); }
+        // Once the start (or the settings) has settled, so the panels' settings are their own.
+        if (plan.KeepReading) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, StartKeptReadings);
         RequestTrim();
         ScheduleTidy();
     }

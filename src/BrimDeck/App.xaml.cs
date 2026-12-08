@@ -358,6 +358,10 @@ public partial class App : Application
         // A monitor page switched on in the smooth mode has its counters set up ahead, as at start, and a planner or weather page
         // or the island's notices switched on their code (PageWarm).
         else if (MemoryPlan.WarmAtStart) { WarmMonitor(); WarmPowerIfNeeded(); PageWarm.Start(Dispatcher, Settings); }
+        // Readings kept for a closed page (MemoryPlan.KeepReading) start their linger once the mode or the page no longer keeps them,
+        // and start for a page switched on.
+        LingerPageExtras();
+        StartKeptReadings();
         if (Settings.DeviceBatteryEstimates) EnsureDevicePaceLoaded();
         SyncDevicePaceTick();
         // What a page switched off leaves behind is let go once the settings have rested a while.
@@ -675,11 +679,14 @@ public partial class App : Application
             _pageLinger?.Stop();
             _lastPageDemand = PageDemand();
             _pageExtras = true; _pagePower = _presentingPower.Count > 0; _pageFrames = _presentingMonitor.Any(deck => deck.PageShowsFrames);
+            _keptReadingsAway = false;
             return;
         }
         if (!_pageExtras) return;
         var plan = MemoryPlan;
         if (!plan.LingerExtras || Exiting) { _pageLinger?.Stop(); _pageExtras = false; return; }
+        // The smooth mode reads on without an end while the user is here (MemoryPlan.KeepReading); away, the linger below runs out as usual.
+        if (KeepsPageReadings) { _pageLinger?.Stop(); return; }
         if (_pageLinger is null)
         {
             _pageLinger = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
