@@ -38,7 +38,7 @@ internal sealed class EncoDeckBatteries(Dispatcher dispatcher, Action<DeviceSour
     }
 
     public void Refresh() => Try();
-    public void ReadNow() => Try();
+    public void ReadNow(bool woke) => Try();
 
     // The Bluetooth source's list: a device that connects (EncoDeck's headset among them) is the moment to look for EncoDeck.
     public void Consider(IReadOnlyList<DeviceBattery> bluetooth)
