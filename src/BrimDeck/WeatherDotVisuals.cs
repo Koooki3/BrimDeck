@@ -47,6 +47,7 @@ internal sealed class WeatherDotPalette
     internal Brush BarDust { get; }
 
     private readonly Brush[] _layers;
+    private readonly Brush[] _glyphLayers;
 
     internal WeatherDotPalette(PanelLook look)
     {
@@ -69,6 +70,7 @@ internal sealed class WeatherDotPalette
         _layers = new Brush[18];
         if (HighContrast)
         {
+            _glyphLayers = _layers;
             WellBg = Freeze(SystemColors.WindowColor);
             WellBorder = Freeze(SystemColors.WindowTextColor);
             Color hcText = SystemColors.WindowTextColor;
@@ -131,6 +133,27 @@ internal sealed class WeatherDotPalette
             _layers[(int)WeatherDotLayer.Hill] = Freeze(c.Hill);
             _layers[(int)WeatherDotLayer.Horizon] = Freeze(c.Horizon);
 
+            var g = c.Glyphs;
+            _glyphLayers = new Brush[18];
+            _glyphLayers[(int)WeatherDotLayer.Off] = Freeze(g.Off);
+            _glyphLayers[(int)WeatherDotLayer.Glow] = Freeze(g.Glow);
+            _glyphLayers[(int)WeatherDotLayer.Star] = Freeze(g.Star);
+            _glyphLayers[(int)WeatherDotLayer.MoonDark] = Freeze(g.MoonDark);
+            _glyphLayers[(int)WeatherDotLayer.Moon] = Freeze(g.Moon);
+            _glyphLayers[(int)WeatherDotLayer.Sun] = Freeze(g.Sun);
+            _glyphLayers[(int)WeatherDotLayer.Ray] = Freeze(g.Ray);
+            _glyphLayers[(int)WeatherDotLayer.Heat] = Freeze(g.Heat);
+            _glyphLayers[(int)WeatherDotLayer.Bird] = Freeze(g.Bird);
+            _glyphLayers[(int)WeatherDotLayer.Snow] = Freeze(g.Snow);
+            _glyphLayers[(int)WeatherDotLayer.Rain] = Freeze(g.Rain);
+            _glyphLayers[(int)WeatherDotLayer.Bolt] = Freeze(g.Bolt);
+            _glyphLayers[(int)WeatherDotLayer.Cloud] = Freeze(g.Cloud);
+            _glyphLayers[(int)WeatherDotLayer.CloudDark] = Freeze(g.CloudDark);
+            _glyphLayers[(int)WeatherDotLayer.Fog] = Freeze(g.Fog);
+            _glyphLayers[(int)WeatherDotLayer.Wind] = Freeze(g.Wind);
+            _glyphLayers[(int)WeatherDotLayer.Hill] = Freeze(g.Hill);
+            _glyphLayers[(int)WeatherDotLayer.Horizon] = Freeze(g.Horizon);
+
             BarOff = Freeze(c.BarOff);
             BarNow = Freeze(c.BarNow);
             BarSun = Freeze(c.BarSun);
@@ -147,6 +170,7 @@ internal sealed class WeatherDotPalette
     }
 
     internal Brush Layer(WeatherDotLayer layer) => _layers[(int)layer];
+    internal Brush GlyphLayer(WeatherDotLayer layer) => _glyphLayers[(int)layer];
 
     internal Brush BarFill(WeatherDotKind kind) => kind switch
     {
@@ -294,7 +318,7 @@ internal sealed class WeatherDotGlyph : FrameworkElement
             {
                 var layer = cells[y * 7 + x];
                 if (layer == WeatherDotLayer.Off) continue;
-                dc.DrawRectangle(_palette.Layer(layer), null, new Rect(ox + x * pitch + pad, oy + y * pitch + pad, dot, dot));
+                dc.DrawRectangle(_palette.GlyphLayer(layer), null, new Rect(ox + x * pitch + pad, oy + y * pitch + pad, dot, dot));
             }
     }
 }

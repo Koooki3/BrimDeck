@@ -131,7 +131,7 @@ The weather page's dot-matrix style is ported from bilibili-margin's dot-matrix 
 the 7 x 7 weather glyphs, and the card layout inspiration (WeatherDotSky, WeatherDotVisuals, WeatherView.DotMatrix).
 The theme-derived palette (WeatherDotThemeColors) is BrimDeck's own. bilibili-margin's dot-matrix sky is itself
 ported from the "Weather Widget" component by vijayksingh on 21st.dev
-(https://21st.dev/vijayksingh/weather-widget, MIT License).
+(https://21st.dev/@vijayksingh/components/weather, MIT License).
 
 MIT License
 

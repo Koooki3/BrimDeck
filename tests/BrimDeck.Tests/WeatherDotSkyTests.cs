@@ -222,28 +222,53 @@ internal static class WeatherDotSkyTests
             foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
             {
                 var pal = PanelThemes.Resolve(entry, dl);
-                var surface = pal["surface"].Over(ThemeColor.Black);
                 var c = WeatherDotThemeColors.From(pal);
-                bool contrastOk =
-                    ThemeColor.Contrast(c.Sun, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Sun, surface) >= 3.0
-                    && ThemeColor.Contrast(c.Rain, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Rain, surface) >= 3.0
-                    && ThemeColor.Contrast(c.Snow, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Snow, surface) >= 3.0
-                    && ThemeColor.Contrast(c.Moon, c.WellRef) >= 4.4 && ThemeColor.Contrast(c.Moon, surface) >= 4.4
-                    && ThemeColor.Contrast(c.Star, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Star, surface) >= 3.0
-                    && ThemeColor.Contrast(c.Cloud, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Cloud, surface) >= 3.0
-                    && ThemeColor.Contrast(c.BarSun, surface) >= 2.9
-                    && ThemeColor.Contrast(c.BarRain, surface) >= 2.9
-                    && ThemeColor.Contrast(c.BarCloud, surface) >= 2.7;
+                var surfaceStops = pal.SurfaceStops;
+                var wellStops = surfaceStops.Select(s => c.WellBg.Over(s)).Distinct().ToArray();
+                bool skyOk =
+                    c.Sun.MinimumContrast(wellStops) >= 3.0
+                    && c.Rain.MinimumContrast(wellStops) >= 3.0
+                    && c.Snow.MinimumContrast(wellStops) >= 3.0
+                    && c.Moon.MinimumContrast(wellStops) >= 4.4
+                    && c.Star.MinimumContrast(wellStops) >= 3.0
+                    && c.Cloud.MinimumContrast(wellStops) >= 3.0;
+                bool surfaceOk =
+                    c.Glyphs.Sun.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Rain.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Snow.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Moon.MinimumContrast(surfaceStops) >= 4.4
+                    && c.Glyphs.Star.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Cloud.MinimumContrast(surfaceStops) >= 3.0
+                    && c.BarSun.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarRain.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarCloud.MinimumContrast(surfaceStops) >= 2.7;
                 bool distinctOk =
                     ThemeColor.Difference(c.Cloud, c.CloudDark) >= 0.04
                     && ThemeColor.Difference(c.Cloud, c.Off.Over(c.WellRef)) >= 0.12
                     && ThemeColor.Difference(c.Hill, c.Off.Over(c.WellRef)) >= 0.06
                     && ThemeColor.Difference(c.BarRain, c.BarOff) >= 0.10
                     && ThemeColor.Difference(c.BarCloud, c.BarOff) >= 0.10;
-                if (!contrastOk || !distinctOk) allDotPalettesValid = false;
+                if (!skyOk || !surfaceOk || !distinctOk) allDotPalettesValid = false;
             }
         }
         check("DotSky: WeatherDotThemeColors meets contrast and layer separation across all built-in themes", allDotPalettesValid);
+
+        // Adversarial custom theme: bright input well (#FFFFFF) over a mid-gray surfaceGradient (#6D6D6D) with dark surface (#000000).
+        // Sky canvas layers calibrate against composited well stops, while 7x7 glyphs & range bars calibrate independently against SurfaceStops.
+        var clashPalette = PanelThemes.Build("clash-gradient", new PanelThemeFile
+        {
+            Base = "dark",
+            Colors = new() { ["surface"] = "#000000", ["popup"] = "#000000", ["input"] = "#FFFFFF", ["accent"] = "#FFFFFF" },
+            Effects = new() { SurfaceGradient = ["#6D6D6D", "#6D6D6D"] }
+        });
+        var clashDot = WeatherDotThemeColors.From(clashPalette);
+        var clashWellStops = clashPalette.SurfaceStops.Select(s => clashDot.WellBg.Over(s)).Distinct().ToArray();
+        check("DotSky: WeatherDotThemeColors keeps sky and surface glyphs legible separately when input well clashes with surfaceGradient",
+            clashDot.Rain.MinimumContrast(clashWellStops) >= 3.0
+            && clashDot.Glyphs.Rain.MinimumContrast(clashPalette.SurfaceStops) >= 3.0
+            && clashDot.BarRain.MinimumContrast(clashPalette.SurfaceStops) >= 3.0
+            && clashDot.Cloud.MinimumContrast(clashWellStops) >= 3.0
+            && clashDot.Glyphs.Cloud.MinimumContrast(clashPalette.SurfaceStops) >= 3.0);
 
         var cyber = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.Demo, true, []), DaylightLook.Night));
         var dracula = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find("dracula", true, []), DaylightLook.Night));
