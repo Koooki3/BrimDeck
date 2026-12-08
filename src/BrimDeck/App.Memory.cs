@@ -352,12 +352,14 @@ public partial class App
     // Called from MainWindow.TrackPointer when the cursor approaches the collapsed surface.
     internal void OnPointerApproaching()
     {
+        if (HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
         if (_smoothDeepReleased && !MemoryPlan.TrimWhenIdle) TriggerSmoothPrewarm();
     }
 
     // Called from MainWindow.SetExpanded(true): cancels any pending dark release and marks the session active.
     internal void OnPanelExpanded()
     {
+        if (HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
         _darkRelease?.Stop();
         _smoothDeepReleased = false;
     }
@@ -376,10 +378,25 @@ public partial class App
         }
     }
 
-    internal void InstallMemorySessionWatch() => SystemEvents.SessionSwitch += OnSessionSwitchMemory;
+    internal void InstallMemorySessionWatch()
+    {
+        SystemEvents.SessionSwitch += OnSessionSwitchMemory;
+        _heapPages = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = HeapPagesEvery };
+        _heapPages.Tick += (_, _) =>
+        {
+            // Not while a panel or the settings are open: what they show uses its pages on every frame.
+            if (Exiting || PanelOrSettingsBusy()) return;
+            ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
+        };
+        _heapPages.Start();
+    }
+
+    private DispatcherTimer? _heapPages;
+    private static readonly TimeSpan HeapPagesEvery = TimeSpan.FromSeconds(30);
     internal void UninstallMemorySessionWatch()
     {
         SystemEvents.SessionSwitch -= OnSessionSwitchMemory;
+        _heapPages?.Stop();
         _finalizerPass?.Stop();
         _darkRelease?.Stop();
         _askedRelease?.Stop();
