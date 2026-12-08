@@ -82,7 +82,7 @@ public sealed partial class SettingsWindow
         var rows = new StackPanel();
         _partOptions.Clear();
         foreach (var part in S.CompactOrder(style))
-            rows.Children.Add(part switch { CompactPart.Clock => ClockRow(style, rows), CompactPart.Rings => QuotaRingsRow(style, rows), _ => PartRow(style, part, rows) });
+            rows.Children.Add(part switch { CompactPart.Clock => ClockRow(style, rows), _ => PartRow(style, part, rows) });
         UpdateDividers(rows);
         Group(rows);
     }
@@ -135,28 +135,6 @@ public sealed partial class SettingsWindow
         AttachPartDrag(handle, title, style, rows);
         return new Border { Child = row, Height = PartRowHeight, BorderBrush = UI.Brush(_palette.RowDivider), BorderThickness = new Thickness(0), Tag = part, RenderTransform = new TranslateTransform() };
     }
-    // The quota rings' row among the collapsed parts; expands to toggle name, percentage and reset countdown beside each ring.
-    private Border QuotaRingsRow(CompactStyle style, StackPanel rows)
-    {
-        bool notch = style == CompactStyle.Notch;
-        var options = new StackPanel();
-        options.Children.Add(Toggle(Loc.T("显示工具名称", "Show app name"), S.QuotaRingNames, v => Change(s => s.QuotaRingNames = v)));
-        options.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        options.Children.Add(Toggle(Loc.T("显示额度说明", "Show quota label"), S.QuotaRingLabels, v => Change(s => s.QuotaRingLabels = v),
-            help: Loc.T("显示主配额的周期或指标说明（例如 5h、周）。", "Shows the primary quota's period or label (such as 5h or 1w).")));
-        options.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        options.Children.Add(Toggle(Loc.T("显示配额百分比", "Show quota percentage"), S.QuotaRingFigures, v => Change(s => s.QuotaRingFigures = v),
-            help: Loc.T("显示主配额的已用或剩余百分比，跟随“AI 用量 › 配额显示”中的设置。", "Shows the primary quota percentage (used or left), following the AI usage › Quota display setting.")));
-        options.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        options.Children.Add(Toggle(Loc.T("显示重置时间", "Show reset time"), S.QuotaRingResets, v => Change(s => s.QuotaRingResets = v)));
-        options.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        options.Children.Add(Toggle(Loc.T("显示全部配额", "Show all quotas"), S.QuotaRingAll, v => Change(s => s.QuotaRingAll = v),
-            help: Loc.T("开启后在收起外观中显示每个工具的全部可用配额；关闭时仅显示主配额，或按“AI 用量”中各应用的勾选显示。",
-                "Shows every available quota for each app when collapsed; when off, shows only the primary quota or the ones selected under AI usage.")));
-        return OptionsPartRow(style, CompactPart.Rings, rows, Loc.T("配额环", "Quota rings"), Loc.T("配额环设置", "Quota ring settings"), S.ShowsSummary(style),
-            on => Change(s => { if (notch) s.NotchSummary = on; else s.CapsuleSummary = on; }), options, new Thickness(16, 4, 16, 4));
-    }
-
     // Dropped in a new place, the collapsed row takes the new order at once. The open options close when a drag begins, so every
     // row is one line high while they move.
     private void AttachPartDrag(Border handle, string name, CompactStyle style, StackPanel rows) => AttachDrag(handle, name, () => rows, PartRowHeight, list =>
@@ -224,7 +202,36 @@ public sealed partial class SettingsWindow
                 v => Change(s => s.QuotaRingRemaining = v), help: Loc.T("已用额度：显示已用的比例，用得越多，配额环和进度条越长。\n剩余额度：显示剩余的比例，用得越多，配额环和进度条越短。\n配额环、展开面板的进度条和百分比、积分等计数的已用或剩余数量、配额提醒都按这里显示；余额、扣费等金额不受影响。",
                     "Used: shows the share used; the more is used, the longer the rings and bars.\nLeft: shows the share left; the more is used, the shorter the rings and bars.\nThe quota rings, the panel's bars and percentages, the credit counts, and the quota notices all follow it; amounts such as balances and spending stay as they are."), width: 200),
             Toggle(Loc.T("环内显示首字母", "Letter in the rings"), S.QuotaRingLetters, v => Change(s => s.QuotaRingLetters = v),
-                help: Loc.T("在配额环中间显示应用名称的首字母，名称以下方“显示名称”一栏为准。", "Shows the first letter of the app's name inside its quota ring, taken from the Display name column below.")));
+                help: Loc.T("在配额环中间显示应用名称的首字母，名称以下方“显示名称”一栏为准。", "Shows the first letter of the app's name inside its quota ring, taken from the Display name column below.")),
+            QuotaDetailRow());
+    }
+    // What is written beside each collapsed ring, as chips that are on or off; none leaves the rings alone. Which quotas are
+    // written is each application's own choice (RingDetails). Turning the first chip on or the last off shows or hides that
+    // choice in the application rows, so they are built again.
+    private Grid QuotaDetailRow()
+    {
+        var chips = new StackPanel { Orientation = Orientation.Horizontal };
+        void Add(string name, bool value, Action<DeckSettings, bool> save)
+        {
+            var chip = new ToggleButton { Style = (Style)FindResource("SettingsPickChip"), Content = new BrowserLabel { Text = name, VerticalAlignment = VerticalAlignment.Center },
+                IsChecked = value, Margin = new Thickness(chips.Children.Count == 0 ? 0 : 8, 0, 0, 0) };
+            AutomationProperties.SetName(chip, Loc.T("环旁显示", "Beside the rings: ") + name);
+            void Set(bool on)
+            {
+                bool before = S.ShowsQuotaDetails;
+                Change(s => save(s, on));
+                if (before != S.ShowsQuotaDetails) foreach (var entry in S.Apps) RefreshAppRow(entry.InstanceId);
+            }
+            chip.Checked += (_, _) => Set(true); chip.Unchecked += (_, _) => Set(false);
+            chips.Children.Add(chip);
+        }
+        Add(Loc.T("名称", "Name"), S.QuotaRingNames, (s, on) => s.QuotaRingNames = on);
+        Add(Loc.T("额度说明", "Quota label"), S.QuotaRingLabels, (s, on) => s.QuotaRingLabels = on);
+        Add(Loc.T("百分比", "Percentage"), S.QuotaRingFigures, (s, on) => s.QuotaRingFigures = on);
+        Add(Loc.T("重置时间", "Reset time"), S.QuotaRingResets, (s, on) => s.QuotaRingResets = on);
+        return Row(Loc.T("环旁文字", "Beside the rings"), chips, help: () => Loc.T(
+            "在收起形态的每个配额环旁写上所选内容：应用名称、额度说明（例如 5h、周）、已用或剩余百分比（按上方“显示已用或剩余”）、距重置的时间。都不选时只显示配额环。\n写哪几项额度，在下方展开各应用后的“环旁额度”中选择。",
+            "Writes the chosen items beside each collapsed quota ring: the app's name, the quota's label (such as 5h or 1w), the share used or left (as set above), and the time to its reset. With none chosen, only the rings show.\nWhich quotas are written is chosen under Quotas beside the ring, in each app's row below."));
     }
     // The clock's swatches but the gradient: the theme's color (theme), the presets, a custom color and the cover's. Used for the
     // equalizer and for the music page's current lyric; save gets the chosen color and the custom one.

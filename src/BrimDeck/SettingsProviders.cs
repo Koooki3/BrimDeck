@@ -843,113 +843,138 @@ public sealed partial class SettingsWindow
         }
         Targets();
 
-        void CompactDetails()
+        // The quotas written beside this application's collapsed ring, as chips; none writes the ones its ring shows
+        // (QuotaRing.DetailMetrics). Shown only while something is written beside the rings and there is more than one to choose.
+        // A chosen quota the source does not report now stays as a chip, so it can be taken off.
+        void BesideRing()
         {
-            var detailChoices = QuotaRing.DetailChoices(snapshot);
-            List<(string Id, string Label)> options = [.. detailChoices.Select(metric => (metric.Id, Name(metric)))];
+            if (!S.ShowsQuotaDetails) return;
+            List<(string Id, string Label)> options = [.. QuotaRing.DetailChoices(snapshot).Select(metric => (metric.Id, Name(metric)))];
             foreach (var saved in entry.CompactQuotas)
-                if (options.All(option => !string.Equals(option.Id, saved, StringComparison.Ordinal)))
-                    options.Add((saved, Label(saved)));
+                if (options.All(option => !string.Equals(option.Id, saved, StringComparison.Ordinal))) options.Add((saved, Label(saved)));
             if (options.Count <= 1 && entry.CompactQuotas.Count == 0) return;
-            var wrap = new WrapPanel { Orientation = Orientation.Horizontal };
+            var chips = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var selected = entry.CompactQuotas.ToHashSet(StringComparer.Ordinal);
             foreach (var (metricId, metricLabel) in options)
             {
-                var box = new CheckBox
+                var chip = new ToggleButton { Style = (Style)FindResource("SettingsPickChip"), Content = new BrowserLabel { Text = metricLabel, VerticalAlignment = VerticalAlignment.Center },
+                    IsChecked = selected.Contains(metricId), Margin = new Thickness(0, 3, 8, 3) };
+                AutomationProperties.SetName(chip, entry.Name + Loc.T(" 环旁额度 ", " beside the ring: ") + metricLabel);
+                void Choose(bool on) => Change(s =>
                 {
-                    Content = metricLabel,
-                    IsChecked = selected.Contains(metricId),
-                    Foreground = UI.Brush(TextPrimary),
-                    FontFamily = UI.PanelFont,
-                    FontSize = 12,
-                    Margin = new Thickness(0, 4, 14, 4),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    IsEnabled = !S.QuotaRingAll
-                };
-                void UpdateSelection(bool check)
-                {
-                    Change(s =>
-                    {
-                        var target = s.Entry(id);
-                        if (target is null) return;
-                        var next = target.CompactQuotas.ToList();
-                        if (check) { if (!next.Contains(metricId, StringComparer.Ordinal)) next.Add(metricId); }
-                        else next.RemoveAll(q => string.Equals(q, metricId, StringComparison.Ordinal));
-                        target.CompactQuotas = next;
-                    });
-                }
-                box.Checked += (_, _) => UpdateSelection(true);
-                box.Unchecked += (_, _) => UpdateSelection(false);
-                wrap.Children.Add(box);
+                    if (s.Entry(id) is not { } target) return;
+                    var next = target.CompactQuotas.Where(quota => !string.Equals(quota, metricId, StringComparison.Ordinal)).ToList();
+                    if (on) next.Add(metricId);
+                    target.CompactQuotas = next;
+                });
+                chip.Checked += (_, _) => Choose(true); chip.Unchecked += (_, _) => Choose(false);
+                chips.Children.Add(chip);
             }
-            var container = new StackPanel();
-            container.Children.Add(wrap);
-            container.Children.Add(Note(S.QuotaRingAll
-                ? Loc.T("当前已在“收起外观”中开启显示全部配额。", "Show all quotas is currently enabled in Collapsed appearance.")
-                : Loc.T("不勾选时只显示主配额；勾选后会在收起外观中显示所选额度。", "Shows only the primary quota when none are checked; otherwise shows the selected quotas when collapsed.")));
-            Line(Loc.T("收起详情额度", "Collapsed detail quotas"), null, container);
+            Line(Loc.T("环旁额度", "Beside the ring"), () => Loc.T("选择在收起形态的配额环旁写出哪几项额度。都不选时，写配额环上显示的额度；全部选中即写出全部额度。写哪些内容，在上方“环旁文字”中选择。",
+                "Chooses which quotas are written beside the collapsed ring. With none chosen, those the ring shows are written; choose all to write every quota. What is written is chosen under Beside the rings above."), chips, top: true);
         }
 
-        void GroupPriority()
+        // The order of the quota groups in the expanded panel (Claude's organizations, Antigravity's models), as chips dragged
+        // sideways into place, or moved with Alt+Left/Right.
+        void GroupOrder()
         {
             if (entry.QuotaSource is not (ProviderId.Claude or ProviderId.Antigravity)) return;
             var groups = QuotaRing.OrderGroups(choices, m => m.Label, entry.QuotaGroupOrder, entry.QuotaSource, m => m.Window)
-                .Select(g => QuotaRing.GroupName(g[0].Label))
-                .Where(name => name.Length > 0)
-                .ToList();
+                .Select(g => QuotaRing.GroupName(g[0].Label)).Where(name => name.Length > 0).ToList();
             if (groups.Count <= 1) return;
-            var list = new StackPanel();
-            for (int i = 0; i < groups.Count; i++)
+            const double gap = 8;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            void Save(int from, int to)
             {
-                int index = i;
-                string groupName = groups[i];
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, i > 0 ? 4 : 0, 0, 0) };
-                var label = new TextBlock
-                {
-                    Text = $"{i + 1}. {groupName}",
-                    Foreground = UI.Brush(TextPrimary),
-                    FontFamily = UI.PanelFont,
-                    FontSize = 12,
-                    Width = 110,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                };
-                var up = ActionButton("↑", () =>
-                {
-                    if (index <= 0) return;
-                    Change(s => s.Entry(id)!.QuotaGroupOrder = QuotaRing.SwapGroupOrder(s.Entry(id)!.QuotaGroupOrder, groups, index - 1, index));
-                    RefreshAppRow(id);
-                });
-                up.FontSize = 11; up.Padding = new Thickness(7, 2, 7, 2); up.Margin = new Thickness(6, 0, 0, 0); up.IsEnabled = index > 0;
-                AutomationProperties.SetName(up, groupName + Loc.T(" 上移", " move up"));
-                var down = ActionButton("↓", () =>
-                {
-                    if (index >= groups.Count - 1) return;
-                    Change(s => s.Entry(id)!.QuotaGroupOrder = QuotaRing.SwapGroupOrder(s.Entry(id)!.QuotaGroupOrder, groups, index, index + 1));
-                    RefreshAppRow(id);
-                });
-                down.FontSize = 11; down.Padding = new Thickness(7, 2, 7, 2); down.Margin = new Thickness(4, 0, 0, 0); down.IsEnabled = index < groups.Count - 1;
-                AutomationProperties.SetName(down, groupName + Loc.T(" 下移", " move down"));
-                row.Children.Add(label); row.Children.Add(up); row.Children.Add(down);
-                list.Children.Add(row);
+                if (from == to) return;
+                var shown = groups.ToList();
+                Change(s => { if (s.Entry(id) is { } target) target.QuotaGroupOrder = QuotaRing.MoveGroupOrder(target.QuotaGroupOrder, shown, from, to); });
+                var moved = groups[from]; groups.RemoveAt(from); groups.Insert(to, moved);
             }
-            var container = new StackPanel();
-            container.Children.Add(list);
-            container.Children.Add(Note(Loc.T("调整展开面板中各模型分组从上到下的显示顺序。", "Sets the top-to-bottom display order of quota groups in the expanded panel.")));
-            Line(Loc.T("展开分组顺序", "Expanded group order"), null, container);
+            foreach (var group in groups)
+            {
+                var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                content.Children.Add(Grip(TextTertiary));
+                content.Children.Add(new BrowserLabel { Text = group, FontSize = 12.5, Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                var chip = new GripHandle { Height = 32, CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), Padding = new Thickness(8, 0, 10, 0),
+                    Margin = new Thickness(0, 0, gap, 0), Child = content, Background = Brushes.Transparent, Cursor = Cursors.SizeWE, Focusable = true,
+                    FocusVisualStyle = (Style)FindResource("SettingsFocus"), RenderTransform = new TranslateTransform() };
+                chip.SetResourceReference(Border.BorderBrushProperty, "SettingsInputBorder");
+                AutomationProperties.SetName(chip, Loc.T($"{group}：拖动，或按 Alt+←/→ 调整顺序", $"{group}: drag, or press Alt+Left/Right, to move it"));
+                Border[] chips = []; double[] lefts = [], widths = [];
+                int from = -1, target = -1; double grab = 0;
+                void Begin(MouseButtonEventArgs e)
+                {
+                    chips = [.. row.Children.OfType<Border>()];
+                    widths = [.. chips.Select(c => c.ActualWidth)];
+                    lefts = new double[chips.Length];
+                    for (int i = 1; i < chips.Length; i++) lefts[i] = lefts[i - 1] + widths[i - 1] + gap;
+                    from = target = Array.IndexOf(chips, chip);
+                    grab = e.GetPosition(row).X - lefts[from];
+                    chip.Focus(); Panel.SetZIndex(chip, 2);
+                    if (!chip.CaptureMouse()) { from = -1; Panel.SetZIndex(chip, 0); }
+                }
+                void Place(int to)
+                {
+                    var others = chips.Where((_, i) => i != from).ToList();
+                    others.Insert(to, chips[from]);
+                    double x = 0;
+                    foreach (var other in others)
+                    {
+                        int i = Array.IndexOf(chips, other);
+                        if (i != from) ((TranslateTransform)other.RenderTransform).X = x - lefts[i];
+                        x += widths[i] + gap;
+                    }
+                }
+                void End(bool commit)
+                {
+                    if (from < 0) return;
+                    int start = from, end = target; from = -1;
+                    if (chip.IsMouseCaptured) chip.ReleaseMouseCapture();
+                    foreach (var other in chips) ((TranslateTransform)other.RenderTransform).X = 0;
+                    Panel.SetZIndex(chip, 0);
+                    if (!commit || end == start) return;
+                    row.Children.Remove(chip); row.Children.Insert(end, chip);
+                    Save(start, end);
+                }
+                chip.MouseLeftButtonDown += (_, e) => { Begin(e); e.Handled = true; };
+                chip.MouseMove += (_, e) =>
+                {
+                    if (from < 0 || !chip.IsMouseCaptured) return;
+                    double left = Math.Clamp(e.GetPosition(row).X - grab, 0, lefts[^1] + widths[^1] - widths[from]);
+                    ((TranslateTransform)chip.RenderTransform).X = left - lefts[from];
+                    // A chip passes a neighbour once its edge passes the neighbour's middle.
+                    int to = Enumerable.Range(0, chips.Length).Count(i => i < from ? left >= lefts[i] + widths[i] / 2 : i > from && left + widths[from] > lefts[i] + widths[i] / 2);
+                    if (to != target) { target = to; Place(to); }
+                };
+                chip.MouseLeftButtonUp += (_, e) => { if (from >= 0) { End(true); e.Handled = true; } };
+                chip.LostMouseCapture += (_, e) => { if (e.OriginalSource == chip) End(false); };
+                chip.PreviewKeyDown += (_, e) =>
+                {
+                    if (Keyboard.Modifiers != ModifierKeys.Alt || e.Key != Key.System || e.SystemKey is not (Key.Left or Key.Right)) return;
+                    int at = row.Children.IndexOf(chip), to = at + (e.SystemKey == Key.Right ? 1 : -1);
+                    e.Handled = true;
+                    if (to < 0 || to >= row.Children.Count) return;
+                    row.Children.Remove(chip); row.Children.Insert(to, chip); chip.Focus();
+                    Save(at, to);
+                };
+                row.Children.Add(chip);
+            }
+            Line(Loc.T("展开顺序", "Group order"), () => Loc.T("拖动分组，调整展开面板中各分组的先后顺序。", "Drag the groups to set their order in the expanded panel."), row);
         }
 
         if (S.QuotaRingStyle == QuotaRingStyle.Single)
         {
-            // Empty ID selects automatically (sole compact choice, else account balance, else most used); explicit IDs override it.
-            List<(string Id, string Label)> options = [("", Loc.T("自动选择", "Automatic")),
-                .. choices.Select(metric => (metric.Id, Name(metric)))];
+            // By default the single ring shows the account balance where the source has one, else the most used quota (QuotaRing.For).
+            var account = choices.FirstOrDefault(QuotaRing.IsAccountBalance);
+            List<(string Id, string Label)> options = [("", account is not null ? Name(account) : hasAccount && snapshot.Metrics.Count == 0 ? Loc.T("账户余额", "Account balance") : Loc.T("已用最高的一项", "Most used")),
+                .. choices.Where(metric => metric != account).Select(metric => (metric.Id, Name(metric)))];
             if (entry.SingleRingQuota.Length > 0 && choices.All(metric => metric.Id != entry.SingleRingQuota)) options.Add((entry.SingleRingQuota, Label(entry.SingleRingQuota)));
             string title = Loc.T("配额环额度", "Ring quota");
-            Line(title, null, Combo(title, options, entry.SingleRingQuota,
+            Line(title, null, Combo(title, options, account is not null && entry.SingleRingQuota == account.Id ? "" : entry.SingleRingQuota,
                 quota => { Change(s => s.Entry(id)!.SingleRingQuota = quota); RefreshAppRow(id); }));
-            CompactDetails();
-            GroupPriority();
+            BesideRing();
+            GroupOrder();
             return grid;
         }
 
@@ -962,7 +987,7 @@ public sealed partial class SettingsWindow
             // Nothing read yet, or a source whose figures have nothing to draw (text only).
             Line(Loc.T("外环额度", "Outer ring"), null, Note(snapshot.Metrics.Count == 0 ? Loc.T("读取到额度后可以选择。", "Can be chosen once quotas are read.")
                 : Loc.T("这个来源没有可按比例显示的额度，配额环显示为满环。", "This source has no quota with a share to show; its ring is drawn full.")));
-            CompactDetails();
+            BesideRing();
             return grid;
         }
         while (slots.Count < QuotaRing.MaximumRings) slots.Add("");
@@ -1000,8 +1025,8 @@ public sealed partial class SettingsWindow
             }
             Line(names[slot], null, line);
         }
-        CompactDetails();
-        GroupPriority();
+        BesideRing();
+        GroupOrder();
         return grid;
     }
 

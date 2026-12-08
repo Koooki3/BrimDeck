@@ -1798,7 +1798,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
 
     private string _compactResetState = "";
     private string CompactResetSignature(IReadOnlyList<AppEntry> apps, DateTimeOffset now)
-        => string.Join('\n', apps.SelectMany(entry => QuotaRing.DetailMetrics(DashboardUsage.Quota(entry, Snapshots), entry, Settings.QuotaRingAll))
+        => string.Join('\n', apps.SelectMany(entry => QuotaRing.DetailMetrics(DashboardUsage.Quota(entry, Snapshots), entry, Settings.QuotaRingStyle))
             .Select(metric => QuotaRing.CompactReset(metric.ResetAt, now)));
 
     private bool CompactResetsChanged()
@@ -1814,10 +1814,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     private IReadOnlyList<QuotaStripItem> QuotaDetailItems(IReadOnlyList<AppEntry> apps)
     {
         var now = DateTimeOffset.Now;
-        bool hasPerQuotaField = Settings.QuotaRingLabels || Settings.QuotaRingFigures || Settings.QuotaRingResets;
-        bool showLabel = Settings.QuotaRingLabels || Settings.QuotaRingAll && !hasPerQuotaField;
-        bool showFigure = Settings.QuotaRingFigures || Settings.QuotaRingAll && !hasPerQuotaField;
-        bool showReset = Settings.QuotaRingResets;
+        bool showLabel = Settings.QuotaRingLabels, showFigure = Settings.QuotaRingFigures, showReset = Settings.QuotaRingResets;
         if (showReset) _compactResetState = CompactResetSignature(apps, now);
         return apps.Select(entry =>
         {
@@ -1828,7 +1825,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             string name = Settings.QuotaRingNames ? entry.Name : "";
             string? lastGroup = null;
             var details = new List<QuotaDetailEntry>();
-            foreach (var metric in QuotaRing.DetailMetrics(snapshot, entry, Settings.QuotaRingAll))
+            foreach (var metric in QuotaRing.DetailMetrics(snapshot, entry, Settings.QuotaRingStyle))
             {
                 string group = QuotaRing.GroupName(metric.Label);
                 bool sameGroup = group.Length > 0 && string.Equals(group, lastGroup, StringComparison.Ordinal);

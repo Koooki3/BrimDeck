@@ -337,7 +337,7 @@ public sealed class AppEntry
     // notices all follow it (DashboardUsage.Quota).
     public string SingleRingQuota { get; set; } = "";
     public List<string> RingQuotas { get; set; } = [];
-    // Quotas chosen for collapsed detail text (UsageMetric.Id); empty follows the primary quota unless QuotaRingAll is on.
+    // The quotas written beside the collapsed ring (UsageMetric.Id); empty writes the ones the ring shows (QuotaRing.DetailMetrics).
     public List<string> CompactQuotas { get; set; } = [];
     // Display priority for quota groups in the expanded panel (group names in preferred order).
     public List<string> QuotaGroupOrder { get; set; } = [];
@@ -669,8 +669,7 @@ public sealed class DeckSettings
     public bool QuotaRingLabels { get; set; }
     public bool QuotaRingFigures { get; set; }
     public bool QuotaRingResets { get; set; }
-    public bool QuotaRingAll { get; set; }
-    [JsonIgnore] public bool ShowsQuotaDetails => QuotaRingNames || QuotaRingLabels || QuotaRingFigures || QuotaRingResets || QuotaRingAll;
+    [JsonIgnore] public bool ShowsQuotaDetails => QuotaRingNames || QuotaRingLabels || QuotaRingFigures || QuotaRingResets;
     // The quota rings' style (QuotaRingStyle), in every style and in the side column; each application's choice of quotas for it is
     // its own (AppEntry.SingleRingQuota, AppEntry.RingQuotas).
     public QuotaRingStyle QuotaRingStyle { get => _quotaRingStyle; set => _quotaRingStyle = Enum.IsDefined(value) ? value : QuotaRingStyle.Single; }

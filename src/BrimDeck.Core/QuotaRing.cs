@@ -135,7 +135,6 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
             return null;
         }
         if (entry?.SingleRingQuota is { Length: > 0 } single && Find(single) is { } chosen) return chosen;
-        if (entry?.CompactQuotas is { Count: 1 } compact && Find(compact[0]) is { } onlyCompact) return onlyCompact;
         for (int i = 0; i < choices.Count; i++) if (IsAccountBalance(choices[i])) return choices[i];
         UsageMetric? maxMetric = null; double maxUsed = double.NegativeInfinity;
         for (int i = 0; i < choices.Count; i++)
@@ -155,18 +154,44 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
         return $"{shown:0}%";
     }
 
-    // Selects which metrics to render in the collapsed detail strip: all available, per-app selected, or the primary metric.
-    public static IReadOnlyList<UsageMetric> DetailMetrics(ProviderSnapshot snapshot, AppEntry? entry, bool showAll)
+    // The quotas written beside an application's collapsed ring: those chosen for it (AppEntry.CompactQuotas), else the ones its
+    // ring shows: the single ring's quota, or the nested rings' quotas in their order.
+    public static IReadOnlyList<UsageMetric> DetailMetrics(ProviderSnapshot snapshot, AppEntry? entry, QuotaRingStyle style)
     {
         var choices = DetailChoices(snapshot);
         if (choices.Count == 0) return [];
-        if (showAll) return choices;
         if (entry?.CompactQuotas is { Count: > 0 } picked)
         {
             var matched = choices.Where(metric => picked.Contains(metric.Id, StringComparer.Ordinal)).ToList();
             if (matched.Count > 0) return matched;
         }
-        return PrimaryMetric(Choices(snapshot), entry) is { } primary ? [primary] : [choices[0]];
+        var ringChoices = Choices(snapshot);
+        if (style == QuotaRingStyle.Nested && ringChoices.Count > 0)
+        {
+            if (entry?.RingQuotas is { Count: > 0 } rings)
+            {
+                var shown = rings.Take(MaximumRings).Select(id => ringChoices.FirstOrDefault(metric => metric.Id == id)).OfType<UsageMetric>().ToList();
+                if (shown.Count > 0) return shown;
+            }
+            return [.. ringChoices.Take(MaximumRings)];
+        }
+        return PrimaryMetric(ringChoices, entry) is { } primary ? [primary] : [choices[0]];
+    }
+
+    // Moves one visible group from one place to another in the persisted group order, one neighbour at a time
+    // (SwapGroupOrder), so groups not present now keep their places.
+    public static List<string> MoveGroupOrder(IReadOnlyList<string>? existingOrder, IReadOnlyList<string> visibleGroups, int from, int to)
+    {
+        var order = SwapGroupOrder(existingOrder, visibleGroups, -1, -1);
+        var visible = visibleGroups.ToList();
+        if (from < 0 || to < 0 || from >= visible.Count || to >= visible.Count) return order;
+        int step = to > from ? 1 : -1;
+        for (int i = from; i != to; i += step)
+        {
+            order = SwapGroupOrder(order, visible, i, i + step);
+            (visible[i], visible[i + step]) = (visible[i + step], visible[i]);
+        }
+        return order;
     }
 
     // Formats a compact reset countdown for the collapsed row; returns empty when there is no reset time.

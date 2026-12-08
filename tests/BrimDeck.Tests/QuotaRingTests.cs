@@ -162,18 +162,22 @@ internal static class QuotaRingTests
             readDetails.QuotaRingNames && readDetails.QuotaRingLabels && readDetails.QuotaRingFigures && readDetails.QuotaRingResets && readDetails.ShowsQuotaDetails);
 
         var pickedEntry = new AppEntry { CompactQuotas = ["5 小时额度", "missing-id"] };
-        check("Quota ring detail metrics: primary, selected and all modes",
-            QuotaRing.DetailMetrics(detailSnap, null, false).Select(m => m.Id).SequenceEqual(["每周额度"])
-            && QuotaRing.DetailMetrics(detailSnap, pickedEntry, false).Select(m => m.Id).SequenceEqual(["5 小时额度"])
-            && QuotaRing.DetailMetrics(detailSnap, null, true).Select(m => m.Id).SequenceEqual(["5 小时额度", "每周额度"]));
+        check("Quota ring detail metrics: the chosen quotas, else those the single or nested rings show",
+            QuotaRing.DetailMetrics(detailSnap, null, QuotaRingStyle.Single).Select(m => m.Id).SequenceEqual(["每周额度"])
+            && QuotaRing.DetailMetrics(detailSnap, new AppEntry { SingleRingQuota = "5 小时额度" }, QuotaRingStyle.Single).Select(m => m.Id).SequenceEqual(["5 小时额度"])
+            && QuotaRing.DetailMetrics(detailSnap, pickedEntry, QuotaRingStyle.Single).Select(m => m.Id).SequenceEqual(["5 小时额度"])
+            && QuotaRing.DetailMetrics(detailSnap, pickedEntry, QuotaRingStyle.Nested).Select(m => m.Id).SequenceEqual(["5 小时额度"])
+            && QuotaRing.DetailMetrics(detailSnap, null, QuotaRingStyle.Nested).Select(m => m.Id).SequenceEqual(["5 小时额度", "每周额度"])
+            && QuotaRing.DetailMetrics(detailSnap, new AppEntry { RingQuotas = ["每周额度"] }, QuotaRingStyle.Nested).Select(m => m.Id).SequenceEqual(["每周额度"])
+            && QuotaRing.DetailMetrics(detailSnap, new AppEntry { CompactQuotas = ["5 小时额度", "每周额度"] }, QuotaRingStyle.Single).Select(m => m.Id).SequenceEqual(["5 小时额度", "每周额度"]));
         var copiedEntry = pickedEntry.Copy(); copiedEntry.CompactQuotas.Add("每周额度");
         check("Quota ring detail settings: copied app keeps its own CompactQuotas", pickedEntry.CompactQuotas.Count == 2 && copiedEntry.CompactQuotas.Count == 3);
-        check("Quota ring detail: single ring follows lone CompactQuotas choice when SingleRingQuota is empty and respects explicit override",
-            QuotaRing.PrimaryFigure(detailSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, false) == "35%"
-            && QuotaRing.For(detailSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.Single, false).Shares.SequenceEqual([35d])
+        check("Quota ring detail: the quotas chosen beside the ring leave the ring's own quota alone",
+            QuotaRing.PrimaryFigure(detailSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, false) == "70%"
+            && QuotaRing.For(detailSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.Single, false).Shares.SequenceEqual([70d])
             && QuotaRing.For(detailSnap, new AppEntry { SingleRingQuota = "每周额度", CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.Single, false).Shares.SequenceEqual([70d]));
 
-        // Explicit account balance selection overrides lone CompactQuotas choice.
+        // The account balance stays the single ring's default whatever is chosen beside the ring.
         var accountSnap = new ProviderSnapshot(ProviderId.NewApi)
         {
             Metrics =
@@ -182,8 +186,8 @@ internal static class QuotaRingTests
                 new(MetricKind.Percent, "5 小时额度") { Id = "5 小时额度", Percent = 35, Window = 300 }
             ]
         };
-        check("Quota ring detail: explicit account balance overrides automatic single-ring selection",
-            QuotaRing.For(accountSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.Single, false).Shares.SequenceEqual([35d])
+        check("Quota ring detail: the account balance stays the single ring's quota with or without quotas chosen beside it",
+            QuotaRing.For(accountSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.Single, false).Shares.SequenceEqual([80d])
             && QuotaRing.For(accountSnap, new AppEntry { SingleRingQuota = "账户余额", CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.Single, false).Shares.SequenceEqual([80d]));
 
         // Custom text metrics without percent appear in detail choices/metrics without altering ring choices.
@@ -194,7 +198,7 @@ internal static class QuotaRingTests
         check("Quota ring detail: label-bearing text metrics without percent stay in detail choices while ring choices stay unchanged",
             QuotaRing.Choices(textOnlySnap).Count == 0
             && QuotaRing.DetailChoices(textOnlySnap).Select(m => m.Id).SequenceEqual(["monthly"])
-            && QuotaRing.DetailMetrics(textOnlySnap, null, true).Select(m => m.Id).SequenceEqual(["monthly"]));
+            && QuotaRing.DetailMetrics(textOnlySnap, null, QuotaRingStyle.Single).Select(m => m.Id).SequenceEqual(["monthly"]));
 
         // Non-generic labels and group prefixes localize in English while keeping the raw GroupName matching key.
         string savedLang = Loc.Language;
@@ -209,13 +213,13 @@ internal static class QuotaRingTests
         }
         finally { Loc.Use(savedLang); }
 
-        // CompactQuotas supports up to 100 metrics (matching parser cap) and QuotaRingAll enables ShowsQuotaDetails.
+        // CompactQuotas supports up to 100 metrics (matching parser cap); any one chip beside the rings shows the details.
         var manyEntry = new AppEntry { CompactQuotas = [.. Enumerable.Range(1, 105).Select(i => $"m{i}")] };
         manyEntry.Normalize();
-        var allOnlySettings = new DeckSettings { QuotaRingAll = true };
-        check("Quota ring detail settings: CompactQuotas keeps up to 100 items and QuotaRingAll enables details",
+        check("Quota ring detail settings: CompactQuotas keeps up to 100 items and any one item beside the rings shows details",
             manyEntry.CompactQuotas.Count == 100 && manyEntry.CompactQuotas[39] == "m40"
-            && allOnlySettings.ShowsQuotaDetails && !new DeckSettings().ShowsQuotaDetails);
+            && new DeckSettings { QuotaRingResets = true }.ShowsQuotaDetails && new DeckSettings { QuotaRingNames = true }.ShowsQuotaDetails
+            && !new DeckSettings().ShowsQuotaDetails);
 
         // Discrete GlideCycle with Step covers middle stops when animations are disabled.
         var discreteMulti = new GlideCycle(200, Discrete: true, Step: 100);
@@ -240,5 +244,11 @@ internal static class QuotaRingTests
         check("Quota group order: SwapGroupOrder preserves absent groups when swapping visible neighbors",
             QuotaRing.SwapGroupOrder(["A", "B", "C", "D"], ["A", "C", "D"], 1, 2).SequenceEqual(["A", "B", "D", "C"])
             && QuotaRing.SwapGroupOrder([], ["A", "B", "C"], 0, 1).SequenceEqual(["B", "A", "C"]));
+        // A group dragged several places passes its neighbours one by one; groups absent now keep their places.
+        check("Quota group order: MoveGroupOrder moves a visible group across several places and keeps absent groups where they were",
+            QuotaRing.MoveGroupOrder(["A", "B", "C", "D"], ["A", "C", "D"], 0, 2).SequenceEqual(["C", "B", "D", "A"])
+            && QuotaRing.MoveGroupOrder([], ["A", "B", "C"], 2, 0).SequenceEqual(["C", "A", "B"])
+            && QuotaRing.MoveGroupOrder(["A", "B"], ["A", "B"], 1, 1).SequenceEqual(["A", "B"])
+            && QuotaRing.MoveGroupOrder(["A", "B"], ["A", "B"], 0, 5).SequenceEqual(["A", "B"]));
     }
 }
