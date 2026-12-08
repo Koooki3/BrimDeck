@@ -97,8 +97,84 @@ static class WeatherPageTests
             && WeatherText.Active([yellow, past, new WarningItem { Type = "寒潮", Level = "orange" }], Now).Select(w => w.Type).SequenceEqual(["寒潮", "大风"])
             && WeatherText.Paragraphs("* WHAT...Coastal flooding\nexpected.\n\n* WHERE...Seattle.\r\n").SequenceEqual(["* WHAT...Coastal flooding expected.", "* WHERE...Seattle."])
             && WeatherText.WarningName(new WarningItem { Id = "urn:oid:2.49.0.1.840.0.abc.001.1", Type = "Small Craft Hazard", Level = "minor" }) == "Small Craft Hazard"
-            && WeatherCodes.FromHeFeng("502") == 5 && WeatherCodes.FromHeFeng("507") == 7 && WeatherText.Condition(5) == "霾"
+            && WeatherCodes.FromHeFeng("502") == 5 && WeatherCodes.FromHeFeng("507") == 9 && WeatherCodes.FromHeFeng("503") == 7 && WeatherText.Condition(5) == "霾"
             && WeatherCodes.FromText("冻雨") == 66 && WeatherCodes.FromText("小雨") == 61);
+
+        // P1: Exhaustive provider code mapping (QWeather 60+, CMA/Xiaomi 35+, FromText, expanded WMO Condition, MoonPhase epoch, JsonIgnore proxies).
+        string[] qweatherKnown =
+        [
+            "100", "101", "102", "103", "104", "150", "151", "152", "153",
+            "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "350", "351", "399",
+            "400", "401", "402", "403", "404", "405", "406", "407", "408", "409", "410", "456", "457", "499",
+            "500", "501", "502", "503", "504", "507", "508", "509", "510", "511", "512", "513", "514", "515",
+            "900", "901"
+        ];
+        bool allQwMapped = qweatherKnown.All(c => WeatherCodes.FromHeFeng(c).HasValue);
+        bool qwSpecific = WeatherCodes.FromHeFeng("150") == 0 && WeatherCodes.HeFengIsDay("150") == false
+            && WeatherCodes.FromHeFeng("102") == 1 && WeatherCodes.FromHeFeng("152") == 1
+            && WeatherCodes.FromHeFeng("303") == 97 && WeatherCodes.FromHeFeng("304") == 96
+            && WeatherCodes.FromHeFeng("309") == 51 && WeatherCodes.FromHeFeng("350") == 80 && WeatherCodes.FromHeFeng("351") == 82
+            && WeatherCodes.FromHeFeng("403") == 38 && WeatherCodes.FromHeFeng("456") == 68 && WeatherCodes.FromHeFeng("457") == 85
+            && WeatherCodes.FromHeFeng("500") == 10 && WeatherCodes.FromHeFeng("501") == 45 && WeatherCodes.FromHeFeng("509") == 47
+            && WeatherCodes.FromHeFeng("504") == 6 && WeatherCodes.FromHeFeng("503") == 7 && WeatherCodes.FromHeFeng("507") == 9 && WeatherCodes.FromHeFeng("508") == 34
+            && WeatherCodes.FromHeFeng("999") is null && WeatherCodes.FromHeFeng("unknown") is null;
+        string[] cmaKnown =
+        [
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+            "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "49", "53", "54", "55", "56", "57", "58", "301", "302"
+        ];
+        bool cmaMapped = cmaKnown.All(c => XiaomiSource.CodeOf(c).HasValue)
+            && XiaomiSource.CodeOf("17") == 38 && XiaomiSource.CodeOf("28") == 38 && XiaomiSource.CodeOf("20") == 9
+            && XiaomiSource.CodeOf("29") == 6 && XiaomiSource.CodeOf("30") == 7 && XiaomiSource.CodeOf("31") == 34
+            && XiaomiSource.CodeOf("32") == 47 && XiaomiSource.CodeOf("58") == 47 && XiaomiSource.CodeOf("301") == 61 && XiaomiSource.CodeOf("302") == 71
+            && XiaomiSource.CodeOf("99") is null;
+        bool fromTextOk = WeatherCodes.FromText("大雨") == 65 && WeatherCodes.FromText("强阵雨") == 82 && WeatherCodes.FromText("毛毛雨") == 51
+            && WeatherCodes.FromText("强雷阵雨") == 97 && WeatherCodes.FromText("雷阵雨伴有冰雹") == 96 && WeatherCodes.FromText("冻雾") == 48
+            && WeatherCodes.FromText("强浓雾") == 47 && WeatherCodes.FromText("薄雾") == 10 && WeatherCodes.FromText("暴雪") == 38
+            && WeatherCodes.FromText("强沙尘暴") == 34 && WeatherCodes.FromText("沙尘暴") == 9 && WeatherCodes.FromText("扬沙") == 7
+            && WeatherCodes.FromText("浮尘") == 6 && WeatherCodes.FromText("少云") == 1 && WeatherCodes.FromText("无") is null && WeatherCodes.FromText("") is null;
+        int[] expandedWmo = [0, 1, 2, 3, 5, 6, 7, 9, 10, 18, 34, 38, 45, 47, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 68, 69, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99];
+        bool allConditionsOk = expandedWmo.All(c => WeatherText.Condition(c) != "未知") && WeatherText.Condition((int?)null) == "未知"
+            && WeatherText.Condition(1) == "少云" && WeatherText.Condition(2) == "多云" && WeatherText.Condition(97) == "强雷阵雨"
+            && WeatherText.Condition(48) == "冻雾" && WeatherText.Condition(38) == "暴雪" && WeatherText.Precipitation(38) && WeatherText.Snow(38)
+            && !WeatherText.Precipitation(105) && WeatherText.MoonPhase(new DateOnly(2026, 9, 26)) == "满月";
+        var snapJson = System.Text.Json.JsonSerializer.Serialize(Snapshot(), new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
+        bool jsonClean = !snapJson.Contains("\"WeatherCode\":", StringComparison.Ordinal) && !snapJson.Contains("\"HasData\":", StringComparison.Ordinal);
+        check("P1: exhaustive QWeather/CMA/FromText mappings, expanded WMO conditions, MoonPhase epoch, and JsonIgnore proxies",
+            allQwMapped && qwSpecific && cmaMapped && fromTextOk && allConditionsOk && jsonClean);
+
+        // P4: Warning lifecycle, black/white/unknown levels, hazard icons, supersedes/dedup/offline expiry, NoticeGlyphs case-insensitivity, snow minutes.
+        var blackWarn = new WarningItem { Id = "w-blk", Type = "暴雨", Level = "black" };
+        var whiteWarn = new WarningItem { Id = "w-wht", Type = "台风", Level = "white" };
+        var noLevelWarn = new WarningItem { Id = "w-none", Type = "大风", Level = "" };
+        var oldSup = new WarningItem { Id = "hf-1", Type = "暴雨", Level = "yellow", IssuedAt = Now.AddHours(-2), ExpireTime = Now.AddHours(4) };
+        var newSup = new WarningItem { Id = "hf-2", Type = "暴雨", Level = "orange", SupersedesId = "hf-1", IssuedAt = Now.AddMinutes(-10), ExpireTime = Now.AddHours(6) };
+        var upcoming = new WarningItem { Id = "hf-up", Type = "大风", Level = "orange", EffectiveAt = Now.AddMinutes(40), ExpireTime = Now.AddHours(5) };
+        var expiring = new WarningItem { Id = "hf-exp", Type = "雷电", Level = "yellow", ExpireTime = Now.AddMinutes(15) };
+        var offlineXiaomi = new WarningItem { Id = "weathercn:101-1-寒潮blue", Type = "寒潮", Level = "blue" };
+        var activeDedup = WeatherText.Active([oldSup, newSup, upcoming, expiring, new WarningItem { Id = "hf-2-dup", Type = "暴雨", Level = "orange", IssuedAt = Now.AddMinutes(-30), ExpireTime = Now.AddHours(6) }], Now, Now);
+        var offlineExpired = WeatherText.Active([offlineXiaomi], Now, Now.AddHours(-13));
+        var snowMinSnap = Snapshot();
+        snowMinSnap.Minutes = [new MinutePoint { Time = Now.ToString("yyyy-MM-ddTHH:mmzzz", CultureInfo.InvariantCulture), Precip = 0.4, SpanMinutes = 5, PrecipType = "snow" }];
+        var snowOutlook = WeatherSummary.Outlook(snowMinSnap, Now);
+        check("P4: warning naming, 7 hazard icons, lifecycle status, supersedes/dedup/offline expiry, NoticeGlyphs, and snow minutes",
+            WeatherText.WarningName(blackWarn) == "暴雨黑色预警" && WeatherText.WarningName(whiteWarn) == "台风白色预警"
+            && WeatherText.WarningName(noLevelWarn) == "大风预警"
+            && WeatherText.WarningIcon(blackWarn) == WarningIconFamily.Rain
+            && WeatherText.WarningIcon(whiteWarn) == WarningIconFamily.Wind
+            && WeatherText.WarningIcon(expiring) == WarningIconFamily.Thunder
+            && WeatherText.WarningIcon(offlineXiaomi) == WarningIconFamily.Cold
+            && WeatherText.WarningIcon(new WarningItem { Type = "高温" }) == WarningIconFamily.Heat
+            && WeatherText.WarningIcon(new WarningItem { Type = "大雾" }) == WarningIconFamily.FogDust
+            && WeatherText.WarningIcon(new WarningItem { Type = "地质" }) == WarningIconFamily.Rain
+            && WeatherText.WarningIcon(new WarningItem { Type = "其他" }) == WarningIconFamily.Generic
+            && WeatherText.WarningStatusText(upcoming, Now).Contains("后生效", StringComparison.Ordinal)
+            && WeatherText.WarningStatusText(expiring, Now).Contains("后解除", StringComparison.Ordinal)
+            && activeDedup.Select(w => w.Id).SequenceEqual(["hf-2", "hf-up", "hf-exp"])
+            && offlineExpired.Length == 0
+            && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, "glyph:warning") == BrimDeck.Core.Notices.NoticeGlyph.Warning
+            && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, BrimDeck.Core.Notices.NoticeGlyphs.GlyphRef(BrimDeck.Core.Notices.NoticeGlyph.Warning)) == BrimDeck.Core.Notices.NoticeGlyph.Warning
+            && snowOutlook is { Raining: true, Snow: true });
     }
 
     private static void Alerted(Action<string, bool> check)
@@ -145,6 +221,24 @@ static class WeatherPageTests
             && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddHours(20)), listedUntil.AddHours(20)) != WarningSeen.New
             && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddDays(3)), listedUntil.AddDays(3)) == WarningSeen.New
             && WeatherAlerted.Until(new WarningItem { ExpireTime = Now.AddHours(3) }, Now.AddDays(5), Now) == Now.AddHours(3));
+
+        // P4b: HeFeng supersedes transfer (same tone -> Known/Extended, upgraded tone -> New) and NWS severity escalation.
+        var lifRec = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var lifTones = new Dictionary<string, WarningTone>(StringComparer.Ordinal);
+        var hf1 = new WarningItem { Id = "hf-100", Type = "暴雨", Level = "yellow", ExpireTime = Now.AddHours(4) };
+        var hf2Same = new WarningItem { Id = "hf-101", Type = "暴雨", Level = "yellow", SupersedesId = "hf-100", ExpireTime = Now.AddHours(6) };
+        var hf3Up = new WarningItem { Id = "hf-102", Type = "暴雨", Level = "orange", SupersedesId = "hf-101", ExpireTime = Now.AddHours(8) };
+        var nwsMod = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.100", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "moderate", ExpireTime = Now.AddHours(4) };
+        var nwsSev = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.101", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "severe", ExpireTime = Now.AddHours(6) };
+        var s1 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf1, Now);
+        var s2 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2Same, Now.AddMinutes(30));
+        var s3 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf3Up, Now.AddHours(1));
+        var n1 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsMod, Now);
+        var n2 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsSev, Now.AddMinutes(30));
+        check("P4b: HeFeng supersedes transfers same-level updates and re-alerts on upgrade; NWS severity escalation re-alerts",
+            s1 == WarningSeen.New && s2 == WarningSeen.Extended && s3 == WarningSeen.New
+            && !lifRec.ContainsKey("id:1|hf-100") && lifRec.ContainsKey("id:1|hf-102")
+            && n1 == WarningSeen.New && n2 == WarningSeen.New && lifTones["id:2|nws|Wind Advisory|NWS Seattle WA"] == WarningTone.Orange);
     }
 
     private static void English(Action<string, bool> check)

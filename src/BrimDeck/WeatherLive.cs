@@ -12,8 +12,27 @@ namespace BrimDeck;
 // application dispatcher.
 internal sealed class WeatherLive
 {
-    internal sealed record Reading(string Name, double Temperature, double? Feels, int? Code, bool Day, DateTimeOffset At);
+    internal sealed record WarningDigest(WarningTone Tone, int Count, string Summary, DateTimeOffset? NextExpireAt);
+    internal sealed record Reading(string Name, double Temperature, double? Feels, int? Code, bool Day, DateTimeOffset At)
+    {
+        public WarningDigest? Warning { get; init; }
+        public double? WindKmh { get; init; }
+    }
     internal sealed record Selection(City? City, string Source, string Host, int Generation);
+
+    internal static WarningDigest? DigestOf(IEnumerable<WarningItem> warnings, DateTimeOffset now, DateTimeOffset? fetchedAt = null)
+    {
+        var active = WeatherText.Active(warnings, now, fetchedAt);
+        if (active.Length == 0) return null;
+        DateTimeOffset? nextExpiry = null;
+        foreach (var w in active)
+            if (w.ExpireTime is { } exp && (nextExpiry is null || exp < nextExpiry)) nextExpiry = exp;
+        return new WarningDigest(
+            WeatherText.Tone(active[0]),
+            active.Length,
+            WeatherText.WarningName(active[0]) + WeatherText.WarningCount(active.Length),
+            nextExpiry);
+    }
     private static readonly Dictionary<Selection, WeatherLive> Active = [];
     private static (City City, string Source, Reading Value)? _recent;
     private static (City City, DateTimeOffset At)? _lastLocation;
@@ -59,15 +78,20 @@ internal sealed class WeatherLive
             return;
         }
         if (snapshot.Current.ObservedAt is not { } at || snapshot.Temperature is not double temp || !double.IsFinite(temp)) return;
-        var reading = new Reading(city.Brief, temp, snapshot.Current.FeelsLike, snapshot.WeatherCode, snapshot.IsDay, at);
-        if (_recent is { } previous && previous.City == city && previous.Source == source && previous.Value.At > at) return;
+        var digest = DigestOf(snapshot.Warnings, WeatherClock.Now(snapshot), snapshot.FetchedAt);
+        var reading = new Reading(city.Brief, temp, snapshot.Current.FeelsLike, snapshot.WeatherCode, snapshot.IsDay, at)
+        {
+            Warning = digest,
+            WindKmh = snapshot.WindKmh
+        };
+        if (_recent is { } previous && previous.City == city && previous.Source == source && previous.Value.At > at && previous.Value.Warning == digest) return;
         _recent = (city, source, reading);
         bool shown = false;
         foreach (var live in Active.Values.ToArray())
         {
             if (live.Key.Source != source || (live.Key.City ?? live._located) != city) continue;
             shown = true;
-            if (live.Latest?.At >= at) continue;
+            if (live.Latest?.At >= at && live.Latest?.Warning == digest) continue;
             live.Latest = reading;
             live.UpdateDisplay();
             live.Changed?.Invoke();
@@ -109,20 +133,30 @@ internal sealed class WeatherLive
     {
         until = DateTimeOffset.MaxValue;
         if (city is null || observation is null) return observation;
-        until = observation.At.AddHours(2);
-        if (now < until) return observation;
+        WarningDigest? activeWarning = observation.Warning is { } w && (w.NextExpireAt is not { } wExp || wExp > now) ? w : null;
+        Reading BaseReading() => activeWarning == observation.Warning ? observation : observation with { Warning = activeWarning };
+        DateTimeOffset ClampUntil(DateTimeOffset candidate)
+            => activeWarning?.NextExpireAt is { } exp && exp < candidate ? exp : candidate;
+
+        until = ClampUntil(observation.At.AddHours(2));
+        if (now < observation.At.AddHours(2)) return BaseReading();
 
         HourPoint? point = source is WeatherSettings.AutoSource or XiaomiSource.Id ? XiaomiSource.CachedHour(city, now) : null;
         WeatherSnapshot? snapshot = null;
         if (point is null) WeatherData.TryReadSnapshot(WeatherData.CacheKey(city, source), out snapshot);
         var local = now.ToOffset(point is not null ? TimeSpan.FromHours(8) : WeatherClock.Offset(snapshot?.TimeZoneId ?? city.TimeZoneId, city, now));
         var hour = new DateTimeOffset(local.Year, local.Month, local.Day, local.Hour, 0, 0, local.Offset);
-        until = hour.AddHours(1);
+        until = ClampUntil(hour.AddHours(1));
         string key = hour.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture);
         if (point?.Temperature is null)
             point = snapshot?.Hours.FirstOrDefault(h => h.Time == key && h.Temperature is { } t && double.IsFinite(t));
-        if (point?.Temperature is not { } temperature || !double.IsFinite(temperature)) return observation;
-        return new(observation.Name, temperature, point.FeelsLike, point.Code, local.Hour is >= 6 and < 18, hour);
+        if (point?.Temperature is not { } temperature || !double.IsFinite(temperature)) return BaseReading();
+        bool day = WeatherPhenomenon.SolarIsDay(city.Latitude, city.Longitude, now);
+        return new Reading(observation.Name, temperature, point.FeelsLike, point.Code, day, hour)
+        {
+            Warning = activeWarning,
+            WindKmh = point.WindKmh ?? observation.WindKmh
+        };
     }
 
     private void UpdateDisplay() => Displayed = ChooseReading(_selection.City ?? _located, _selection.Source, Latest, DateTimeOffset.UtcNow, out _displayUntil);
@@ -230,22 +264,33 @@ internal sealed class WeatherLive
                 {
                     var view = new WeatherSnapshot
                     {
-                        Name = city.Name, TimeZoneId = part.TimeZone ?? city.TimeZoneId ?? "", UtcOffsetMinutes = (int)Math.Round(Geo.UtcOffsetHours(city) * 60),
+                        Name = city.Name, FetchedAt = now, TimeZoneId = part.TimeZone ?? city.TimeZoneId ?? "", UtcOffsetMinutes = (int)Math.Round(Geo.UtcOffsetHours(city) * 60),
                         Current = part.Current ?? new(), Minutes = [.. part.Minutes ?? []], MinuteSummary = part.MinuteSummary ?? "", Warnings = [.. part.Warnings ?? []],
                         Sources = sources
                     };
                     WeatherNotices.Check(app, city, view);
                 }
+                WarningDigest? digest = part?.Warnings is not null ? DigestOf(part.Warnings, now, now) : Latest?.Warning;
                 if (part?.Current is { Temperature: double temp } current && double.IsFinite(temp))
                 {
                     var at = current.ObservedAt ?? now;
-                    if (Latest is null || Latest.At <= at)
+                    if (Latest is null || Latest.At <= at || Latest.Warning != digest)
                     {
-                        Latest = new(city.Brief, temp, current.FeelsLike, current.Code, current.IsDay ?? true, at);
+                        Latest = new Reading(city.Brief, temp, current.FeelsLike, current.Code, current.IsDay ?? WeatherPhenomenon.SolarIsDay(city.Latitude, city.Longitude, now), at)
+                        {
+                            Warning = digest,
+                            WindKmh = current.WindKmh
+                        };
                         _recent = (city, _selection.Source, Latest);
                         Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                     }
                     _next = now + Interval;
+                }
+                else if (Latest is not null && part?.Warnings is not null && Latest.Warning != digest)
+                {
+                    Latest = Latest with { Warning = digest };
+                    _recent = (city, _selection.Source, Latest);
+                    Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                 }
             }
         }

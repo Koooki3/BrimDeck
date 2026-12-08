@@ -21,7 +21,8 @@ public sealed record WeatherDotGlyphColors(
     ThemeColor Fog,
     ThemeColor Wind,
     ThemeColor Hill,
-    ThemeColor Horizon);
+    ThemeColor Horizon,
+    ThemeColor Dust);
 
 // Theme-derived color roles for the dot-matrix weather style (sky canvas, 7x7 mini glyphs, and segmented range bars).
 // Every role is computed from the active PanelPalette's semantic tokens (matching WeatherInks' conventions: caution for sun/bolt,
@@ -51,6 +52,7 @@ public sealed record WeatherDotThemeColors(
     ThemeColor Wind,
     ThemeColor Hill,
     ThemeColor Horizon,
+    ThemeColor Dust,
     WeatherDotGlyphColors Glyphs,
     ThemeColor BarOff,
     ThemeColor BarNow,
@@ -62,9 +64,25 @@ public sealed record WeatherDotThemeColors(
     ThemeColor LiveLed,
     ThemeColor LiveHalo,
     ThemeColor StaleLed,
-    ThemeColor StaleHalo)
+    ThemeColor StaleHalo,
+    ThemeColor WarnBlueBg,
+    ThemeColor WarnBlueBorder,
+    ThemeColor WarnBlueInk,
+    ThemeColor WarnYellowBg,
+    ThemeColor WarnYellowBorder,
+    ThemeColor WarnYellowInk,
+    ThemeColor WarnOrangeBg,
+    ThemeColor WarnOrangeBorder,
+    ThemeColor WarnOrangeInk,
+    ThemeColor WarnRedBg,
+    ThemeColor WarnRedBorder,
+    ThemeColor WarnRedInk)
 {
     private static readonly ThemeColor MoonIndigo = ThemeColor.Parse("#9B9DF4");
+    private static readonly ThemeColor WarnBlueAnchor = ThemeColor.Parse("#4DA3FF");
+    private static readonly ThemeColor WarnYellowAnchor = ThemeColor.Parse("#E5B54F");
+    private static readonly ThemeColor WarnOrangeAnchor = ThemeColor.Parse("#ED8B49");
+    private static readonly ThemeColor WarnRedAnchor = ThemeColor.Parse("#EC5E5E");
 
     public static WeatherDotThemeColors From(PanelPalette palette)
     {
@@ -159,6 +177,8 @@ public sealed record WeatherDotThemeColors(
         ThemeColor hill = FitWell(ThemeColor.Mix(hillBase, wellRef, wellIsLight ? 0.18 : 0.22), 2.4);
         ThemeColor horizon = FitWell(ThemeColor.Mix(hill, wellRef, 0.34), 1.65);
         ThemeColor bird = FitWell(ThemeColor.Mix(primary, secondary, 0.35), 3.5);
+        ThemeColor dustBase = ThemeColor.Mix(caution, secondary, 0.35);
+        ThemeColor dust = FitWell(dustBase, 3.0);
 
         // 7x7 mini glyph layers (drawn directly on the panel surface against surfaceStops).
         ThemeColor gOff = secondary.WithAlpha(isLight ? (byte)0x1E : (byte)0x1C);
@@ -190,6 +210,7 @@ public sealed record WeatherDotThemeColors(
         ThemeColor gHill = FitSurface(ThemeColor.Mix(hillBase, surface, isLight ? 0.18 : 0.22), 2.4);
         ThemeColor gHorizon = FitSurface(ThemeColor.Mix(gHill, surface, 0.34), 1.65);
         ThemeColor gBird = FitSurface(ThemeColor.Mix(primary, secondary, 0.35), 3.5);
+        ThemeColor gDust = FitSurface(dustBase, 3.0);
 
         var glyphs = new WeatherDotGlyphColors(
             Off: gOff,
@@ -209,7 +230,8 @@ public sealed record WeatherDotThemeColors(
             Fog: gFog,
             Wind: gWind,
             Hill: gHill,
-            Horizon: gHorizon);
+            Horizon: gHorizon,
+            Dust: gDust);
 
         ThemeColor barOff = ThemeColor.Mix(surface, secondary, isLight ? 0.14 : 0.18);
         ThemeColor barNow = FitSurface(primary, 4.5);
@@ -221,6 +243,21 @@ public sealed record WeatherDotThemeColors(
 
         ThemeColor liveLed = FitSurface(success, 3.0);
         ThemeColor staleLed = FitSurface(caution, 3.0);
+
+        (ThemeColor Bg, ThemeColor Border, ThemeColor Ink) FitWarning(ThemeColor anchor)
+        {
+            ThemeColor tinted = ThemeColor.Mix(wellRef, anchor, wellIsLight ? 0.14 : 0.22);
+            ThemeColor bg = tinted.WithAlpha(wellIsLight ? (byte)0xEC : (byte)0xE6);
+            ThemeColor[] bgStops = [.. wellStops.Select(stop => bg.Over(stop)).Distinct()];
+            ThemeColor border = anchor.Over(wellRef).EnsureContrast(wellStops, 2.8);
+            ThemeColor ink = anchor.Over(bgStops[0]).EnsureContrast(bgStops, 4.5);
+            return (bg, border, ink);
+        }
+
+        var wBlue = FitWarning(WarnBlueAnchor);
+        var wYellow = FitWarning(WarnYellowAnchor);
+        var wOrange = FitWarning(WarnOrangeAnchor);
+        var wRed = FitWarning(WarnRedAnchor);
 
         return new WeatherDotThemeColors(
             IsLight: isLight,
@@ -245,6 +282,7 @@ public sealed record WeatherDotThemeColors(
             Wind: wind,
             Hill: hill,
             Horizon: horizon,
+            Dust: dust,
             Glyphs: glyphs,
             BarOff: barOff,
             BarNow: barNow,
@@ -256,6 +294,18 @@ public sealed record WeatherDotThemeColors(
             LiveLed: liveLed,
             LiveHalo: liveLed.WithAlpha(0x38),
             StaleLed: staleLed,
-            StaleHalo: staleLed.WithAlpha(0x38));
+            StaleHalo: staleLed.WithAlpha(0x38),
+            WarnBlueBg: wBlue.Bg,
+            WarnBlueBorder: wBlue.Border,
+            WarnBlueInk: wBlue.Ink,
+            WarnYellowBg: wYellow.Bg,
+            WarnYellowBorder: wYellow.Border,
+            WarnYellowInk: wYellow.Ink,
+            WarnOrangeBg: wOrange.Bg,
+            WarnOrangeBorder: wOrange.Border,
+            WarnOrangeInk: wOrange.Ink,
+            WarnRedBg: wRed.Bg,
+            WarnRedBorder: wRed.Border,
+            WarnRedInk: wRed.Ink);
     }
 }

@@ -33,7 +33,7 @@ public partial class MainWindow
         UpdateAmbient(); UpdateMusicTimer(); UpdateMonitorDemand(); _weatherView?.MotionEnvironmentChanged(); _activityView?.MotionEnvironmentChanged();
     }
 
-    private MotionConditions MotionState() => MotionEnvironment.Conditions(IsVisible, IsSuppressed, _poweringOff, _expanded || EffectiveStyle != CompactStyle.Line,
+    internal MotionConditions MotionState() => MotionEnvironment.Conditions(IsVisible, IsSuppressed, _poweringOff, _expanded || EffectiveStyle != CompactStyle.Line,
         covered: !_preview && _context != ScreenContext.Desktop);
 
     // After the theme has dressed the island: the light takes the new theme, and whatever the pointer had lit ends.
@@ -44,12 +44,14 @@ public partial class MainWindow
     private void UpdateAmbient()
     {
         _ambient?.Update();
+        _weatherView?.MotionEnvironmentChanged();
         if (!_expanded) _fx?.Release(); else _fx?.Refresh();
     }
 
     private void UpdateMotion()
     {
         _ambient?.Update();
+        _weatherView?.MotionEnvironmentChanged();
         if (!_expanded) _fx?.Release();
         else Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (_expanded) _fx?.Refresh(); });
     }

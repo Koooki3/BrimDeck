@@ -60,4 +60,50 @@ public static class WeatherAlerted
         record[key] = until;
         return WarningSeen.New;
     }
+
+    // Lifecycle-aware check that handles QWeather supersedes chains (transferring known status on same-level updates,
+    // re-alerting on severity escalation) and NWS severity escalations without changing the stable base Key format.
+    public static WarningSeen See(
+        IDictionary<string, DateTimeOffset> record,
+        IDictionary<string, WarningTone>? tones,
+        string site,
+        WarningItem warning,
+        DateTimeOffset now)
+    {
+        string key = Key(site, warning);
+        var currentTone = WeatherText.Tone(warning);
+        DateTimeOffset? known = record.TryGetValue(key, out var existing) && existing >= now ? existing : null;
+
+        // QWeather update chain: transfer active record from superseded ID unless severity escalated.
+        if (known is null && !string.IsNullOrWhiteSpace(warning.SupersedesId))
+        {
+            string oldKey = site + "|" + warning.SupersedesId!.Trim();
+            if (record.TryGetValue(oldKey, out var oldUntil) && oldUntil >= now)
+            {
+                bool escalated = tones is not null && tones.TryGetValue(oldKey, out var oldTone) && currentTone > oldTone;
+                record.Remove(oldKey);
+                tones?.Remove(oldKey);
+                DateTimeOffset nextUntil = Until(warning, oldUntil, now);
+                record[key] = nextUntil;
+                if (tones is not null) tones[key] = currentTone;
+                if (escalated) return WarningSeen.New;
+                return nextUntil > oldUntil ? WarningSeen.Extended : WarningSeen.Known;
+            }
+        }
+
+        // NWS severity escalation on the same event/sender key re-alerts immediately.
+        if (known is not null && FromNws(warning) && tones is not null
+            && tones.TryGetValue(key, out var prevTone) && currentTone > prevTone)
+        {
+            DateTimeOffset nextUntil = Until(warning, known, now);
+            record[key] = nextUntil;
+            tones[key] = currentTone;
+            return WarningSeen.New;
+        }
+
+        DateTimeOffset until = Until(warning, known, now);
+        var seen = See(record, key, until, now);
+        if (tones is not null) tones[key] = currentTone;
+        return seen;
+    }
 }

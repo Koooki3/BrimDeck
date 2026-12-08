@@ -68,8 +68,8 @@ internal sealed partial class WeatherView : Grid
         ClipToBounds = false;
         Background = Brushes.Transparent;
         _timer.Tick += async (_, _) => { _timer.Stop(); if (IsVisible && !_fetching) await Refresh(); };
-        // The time moves the "now" of the hours and the summary's minutes; the page is drawn again only when what it shows changed.
-        _minute.Tick += (_, _) => { if (!IsVisible) return; Show(); MoveNow?.Invoke(); };
+        // The time moves the "now" of the hours, the summary's minutes, and the dot-matrix sun arc; the page redraws only on visible changes.
+        _minute.Tick += (_, _) => { if (!IsVisible) return; Show(); MoveNow?.Invoke(); RefreshDotSky(); };
         IsVisibleChanged += async (_, _) =>
         {
             if (!IsVisible) { Pause(); return; }
@@ -164,6 +164,32 @@ internal sealed partial class WeatherView : Grid
     private City? ChosenCity => AutoSelected ? null : state.Cities[state.Selected];
     private string CurrentKey() => ChosenCity is { } city ? state.KeyFor(city) : state.AutoKey;
 
+    // Opens the unified warning reader on the warning matching `title` (or the highest-severity active warning).
+    // Returns false when no active warnings exist so callers can fall back to the notices page.
+    internal bool OpenWarningFor(string? title = null)
+    {
+        if (_snapshot is null)
+        {
+            var key = CurrentKey();
+            if (key.Length > 0 && _shownKey != key) ShowKey(key);
+        }
+        if (_snapshot is not { } s) return false;
+        var active = WeatherText.Active(s.Warnings, Now(s), s.FetchedAt);
+        if (active.Length == 0) return false;
+        int idx = 0;
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            int found = Array.FindIndex(active, w =>
+                string.Equals(WeatherText.WarningName(w), title, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
+            if (found >= 0) idx = found;
+        }
+        _warning = idx;
+        _dotMode = DotRightMode.Warning;
+        Show(force: true);
+        return true;
+    }
+
     // The settings changed (a city added or removed, the source): fetch again for what they say now.
     internal void ReloadSettings()
     {
@@ -177,7 +203,7 @@ internal sealed partial class WeatherView : Grid
         CloseMenu();
         if (state.Selected == index) return;
         state.Selected = index; _app.QueueSave();
-        _warning = null; _hourShift = HourDefault; DropMove();
+        _warning = null; _dotMode = DotRightMode.Forecast; _hourShift = HourDefault; DropMove();
         foreach (var deck in _app.Decks) deck.WeatherSelectionChanged(this);
         await Refresh();
     }
@@ -187,7 +213,7 @@ internal sealed partial class WeatherView : Grid
     {
         if (key.Length > 0 && state.TrySnapshot(key, out var cached)) { _snapshot = cached; _shownKey = key; }
         else { _snapshot = null; _shownKey = key; }
-        _warning = null; _hourShift = HourDefault; DropMove();
+        _warning = null; _dotMode = DotRightMode.Forecast; _hourShift = HourDefault; DropMove();
     }
 
     // ---- Fetching ----
@@ -337,12 +363,18 @@ internal sealed partial class WeatherView : Grid
         {
             var now = Now(s);
             var (rain, sentences) = SummaryFor(s, now);
+            var activeWarnings = WeatherText.Active(s.Warnings, now, s.FetchedAt);
+            bool countdownTick = activeWarnings.Any(w =>
+                (w.EffectiveAt is { } eff && eff > now && eff - now <= TimeSpan.FromMinutes(60))
+                || (w.ExpireTime is { } exp && exp > now && exp - now <= TimeSpan.FromMinutes(30)));
+            string warnSig = string.Join(",", activeWarnings.Select(w => w.Id + ":" + w.Level));
+            string minuteBucket = countdownTick ? now.ToString("mm", CultureInfo.InvariantCulture) : "";
             timed = string.Join('/', now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture), Outdated(s), Unreachable(s) ? Age(s) : "",
-                WeatherText.Active(s.Warnings, now).Length, string.Concat(sentences),
+                warnSig, minuteBucket, string.Concat(sentences),
                 rain is not null ? string.Join(",", rain.Bars.Select(bar => bar.ToString("0.##", CultureInfo.InvariantCulture))) : "");
         }
         return string.Join('|', _width, _height, _panelHeight, Look.Generation, Loc.Language, s?.GetHashCode() ?? 0, s?.FetchedAt.Ticks ?? 0, timed,
-            s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.Style, _dotDetails, Soft.At(this), Prefs.LocationChosen, HasPlace, state.Selected,
+            s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.Style, _dotMode, Soft.At(this), Prefs.LocationChosen, HasPlace, state.Selected,
             WeatherData.Located, WeatherData.LocatedByWindows, SystemParameters.HighContrast);
     }
 
@@ -463,8 +495,10 @@ internal sealed partial class WeatherView : Grid
         double left = Math.Max(0, _height - used);
         FrameworkElement below;
         var now = Now(s);
+        var activeWarnings = WeatherText.Active(s.Warnings, now, s.FetchedAt);
         if (!low) below = Pane(s, _width, left);
-        else if (WeatherText.Active(s.Warnings, now).Length > 0 || left < CellsHeight(false)) below = Hints(s, now, _width, 1, compact: true);
+        else if (_warning is not null && activeWarnings.Length > 0) below = BuildWarningPane(activeWarnings, now, () => { _warning = null; Show(force: true); });
+        else if (activeWarnings.Length > 0 || left < CellsHeight(false)) below = Hints(s, now, _width, 1, compact: true);
         else below = Hours(s, now, _width, left, out _);
         below.Margin = new Thickness(0, low ? 6 : 8, 0, 0);
         SetRow(below, 1); Children.Add(below);

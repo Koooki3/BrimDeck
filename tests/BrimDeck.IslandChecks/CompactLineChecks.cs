@@ -298,16 +298,18 @@ internal static class CompactLineChecks
                     agenda.Width = Math.Ceiling(agenda.DesiredSize.Width);
                     yield return ($"agenda {eventForm} {todoForm} level {level}", agenda);
                 }
-        // The weather: the temperature; with the place and the condition.
-        FrameworkElement Weather(WeatherSettings weather)
+        // The weather: the temperature; with the place and the condition; and with active warning dots (standard & dot-matrix).
+        FrameworkElement Weather(WeatherSettings weather, WeatherLive.WarningDigest? warning = null)
         {
-            var badge = CompactWeatherBadge.Build("Southampton", 13, 12, 61, true, weather, scale, look.Primary, look.Secondary, new WeatherInks(look));
+            var badge = CompactWeatherBadge.Build("Southampton", 13, 12, 61, true, weather, scale, look.Primary, look.Secondary, new WeatherInks(look), dpi, look, warning);
             badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             badge.Width = Math.Ceiling(badge.DesiredSize.Width); badge.Height = badge.DesiredSize.Height;
             return badge;
         }
         yield return ("weather", Weather(new WeatherSettings()));
         yield return ("weather with place and condition", Weather(new WeatherSettings { CompactCity = true, CompactCondition = true }));
+        yield return ("weather standard with warning dot", Weather(new WeatherSettings(), new WeatherLive.WarningDigest(WarningTone.Red, 2, "暴雨红色预警 等 2 条", null)));
+        yield return ("weather dot-matrix with warning dot", Weather(new WeatherSettings { Style = WeatherViewStyle.DotMatrix }, new WeatherLive.WarningDigest(WarningTone.Orange, 1, "大风橙色预警", null)));
         // Every clock style, 24 and 12 hours, with and without seconds; then each place of the date, in digits and in words.
         var time = new DateTime(2026, 12, 2, 21, 44, 38);
         ClockFace Clock(ClockStyle style, bool h24, bool seconds, ClockDate? date)

@@ -361,7 +361,7 @@ internal sealed partial class Renderer
             var prefs = _settings.Weather.Copy();
             prefs.CompactCity = city; prefs.CompactCondition = condition; prefs.CompactFeelsLike = feels;
             var type = Type.GetType("BrimDeck.CompactWeatherBadge, BrimDeck")!;
-            return (FrameworkElement)type.GetMethod("Build", Program.Any)!.Invoke(null, [Loc.T("五常街道 · 余杭区", "San Francisco · California"), temperature, (double?)12.0, (int?)code, true, prefs, 1.0, Ink("Primary"), Ink("Secondary"), Activator.CreateInstance(Type.GetType("BrimDeck.WeatherInks, BrimDeck")!, Program.Any, null, [look], null), 1.0])!;
+            return (FrameworkElement)type.GetMethod("Build", Program.Any)!.Invoke(null, [Loc.T("五常街道 · 余杭区", "San Francisco · California"), temperature, (double?)12.0, (int?)code, true, prefs, 1.0, Ink("Primary"), Ink("Secondary"), Activator.CreateInstance(Type.GetType("BrimDeck.WeatherInks, BrimDeck")!, Program.Any, null, [look], null), 1.0, look, null, null])!;
         }
         shots.Add(("collapsed-default", Badge(false, false, false)));
         shots.Add(("collapsed-place-condition", Badge(true, true, false)));
