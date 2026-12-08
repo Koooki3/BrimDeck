@@ -292,9 +292,12 @@ internal sealed partial class FxSurface : FrameworkElement
         else if (e.Key == Key.Enter) LiftOff(true);
     }
 
+    internal static bool IsSpaceRelease(Key key, Key systemKey)
+        => key == Key.Space || key == Key.System && systemKey == Key.Space;
+
     private void KeyWentUp(object sender, KeyEventArgs e)
     {
-        if (_keyPress && e.Key == Key.Space) LiftOff(true);
+        if (_keyPress && IsSpaceRelease(e.Key, e.SystemKey)) LiftOff(true);
     }
 
     // win2 C-L9: Space held while the focus leaves (Alt+Tab, a click on another window, Tab) never sees its key come up here;

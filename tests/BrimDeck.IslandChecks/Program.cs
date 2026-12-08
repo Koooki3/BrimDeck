@@ -35,6 +35,12 @@ internal static class Checks
                 return Fail("reversing before an animation starts should detach the old clock at the requested position");
             Console.WriteLine("PASS: settled, changed and reversing animation targets");
 
+            if (!FxSurface.IsSpaceRelease(System.Windows.Input.Key.Space, System.Windows.Input.Key.None)
+                || !FxSurface.IsSpaceRelease(System.Windows.Input.Key.System, System.Windows.Input.Key.Space)
+                || FxSurface.IsSpaceRelease(System.Windows.Input.Key.System, System.Windows.Input.Key.A))
+                return Fail("Space release should match both Key.Space and Alt-modified Key.System+Space");
+            Console.WriteLine("PASS: Space release matches Key.Space and Alt-modified Key.System+Space");
+
             var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
             Set(app, "Settings", new DeckSettings());
             var center = (NoticeCenter)RuntimeHelpers.GetUninitializedObject(typeof(NoticeCenter));
