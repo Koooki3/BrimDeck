@@ -291,6 +291,6 @@ You are welcome to report problems, suggest features or ask for more tools, play
 BrimDeck is licensed under the [Apache License 2.0](LICENSE). Third-party licenses are listed in [ThirdPartyNotices.txt](src/BrimDeck/ThirdPartyNotices.txt).
 
 - The system monitor page is adapted from [ftop](https://github.com/Nongfsq/ftop) by Nongfsq, licensed under the MIT License; thanks to its author.
-- The weather page's dot-matrix sky style and 7×7 weather glyphs are ported from [bilibili-margin](https://github.com/jiuyang5354/bilibili-margin) by jiuyang5354 (MIT License), which adapts [Weather Widget](https://21st.dev/vijayksingh/weather-widget) by vijayksingh on 21st.dev (MIT License); thanks to their authors.
+- The weather page's dot-matrix sky style and 7×7 weather glyphs are ported from [bilibili-margin](https://github.com/jiuyang5354/bilibili-margin) by jiuyang5354 (MIT License), which adapts [Weather Widget](https://21st.dev/@vijayksingh/components/weather) by vijayksingh on 21st.dev (MIT License); thanks to their authors.
 - Parts of the device battery protocols are ported from several open-source projects, listed in [Supported devices](docs/en-US/devices.md#acknowledgements); thanks to their authors.
 - The icons of third-party apps, mail services and AI coding tools built into BrimDeck (such as WeChat, QQ, Gmail, Outlook, Claude and Cursor) are trademarks of their respective owners. They are used only to show which app or service something belongs to, and are not covered by the Apache License 2.0.
