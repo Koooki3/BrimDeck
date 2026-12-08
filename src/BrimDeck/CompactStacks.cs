@@ -349,14 +349,13 @@ internal static class CompactStacks
         return StreamedGeometry.From(new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-width, -height, 3 * width, 3 * height)), hole));
     }
 
-    // Drives all visible repeating collapsed-row animations (agent spinners, waiting pulses, ringing calls) on one shared 30 FPS
-    // PromptTimer instead of per-element WPF RepeatBehavior.Forever AnimationClocks. Periodic WPF clocks allocate TimeIntervalCollection
-    // (TimeSpan[]/Boolean[]) on every tick and wake MediaContext's 60-80 Hz AnimatedRenderMessageHandler; one shared timer updates
-    // transforms/opacity directly with zero per-tick animation allocations and stops completely when nothing is visible or display is off.
+    // Drives the visible repeating collapsed-row animations (agent spinners, waiting pulses, ringing calls) on the row clock
+    // (RowFrames) at 15 frames a second, on the frames the bars and the scrolling text also take, instead of per-element WPF
+    // RepeatBehavior.Forever AnimationClocks, which woke MediaContext at the display's refresh rate. The spinner turns 24° a
+    // frame at this rate. Nothing runs when nothing is visible or the display is off.
     private sealed class DrivenMotion(FrameworkElement element, Action<double> step, Action reset)
     {
-        private static readonly List<DrivenMotion> Active = [];
-        private static PromptTimer? s_timer;
+        private const int Every = 2;
         private bool _running, _watchingDisplay;
         private double _start;
 
@@ -381,25 +380,15 @@ internal static class CompactStacks
             {
                 _start = Eased.Now;
                 step(0);
-                if (!Active.Contains(this)) Active.Add(this);
-                s_timer ??= new PromptTimer(element.Dispatcher, Tick) { Interval = TimeSpan.FromMilliseconds(1000.0 / 30) };
-                if (!s_timer.IsEnabled) s_timer.Start();
+                RowFrames.Start(this, Advance, Every);
             }
             else
             {
-                Active.Remove(this);
+                RowFrames.Stop(this);
                 reset();
-                if (Active.Count == 0) s_timer?.Stop();
             }
         }
-        private void Advance(double now) => step(now - _start);
-        private static void Tick()
-        {
-            if (Active.Count == 0) { s_timer?.Stop(); return; }
-            double now = Eased.Now;
-            for (int i = Active.Count - 1; i >= 0; i--)
-                Active[i].Advance(now);
-        }
+        private bool Advance(double now) { step(now - _start); return _running; }
     }
 
     // Where the picture's opaque part lies (relative to its size), whether it is a plate or a mark on a transparent ground, and
