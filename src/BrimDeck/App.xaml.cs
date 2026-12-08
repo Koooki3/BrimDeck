@@ -287,7 +287,7 @@ public partial class App : Application
                 NoticeEntry = () => !Settings.NoticesEnabled ? null
                     : Notices.Paused ? (Loc.T("恢复通知提醒", "Resume notices"), () => Notices.Pause(null))
                     : (Loc.T("暂停通知提醒 1 小时", "Pause notices for 1 hour"), () => Notices.Pause(TimeSpan.FromHours(1))),
-                ReleaseMemory = ReleaseMemoryNow
+                ReleaseMemory = () => ReleaseMemoryNow()
             };
         else if (!Settings.ShowTrayIcon && _tray is not null) { _tray.Dispose(); _tray = null; }
     }

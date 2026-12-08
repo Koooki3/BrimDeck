@@ -57,13 +57,15 @@ public partial class App
     // The second pass of the collection runs about 120 ms after the first (CollectAndCompact); the figure is read after it.
     private static readonly TimeSpan MeasureAfter = TimeSpan.FromMilliseconds(1500);
 
-    internal void ReleaseMemoryNow()
+    // False when the request is turned down: a release ran less than MemoryNotice.Cooldown ago.
+    internal bool ReleaseMemoryNow()
     {
-        if (Exiting || _releaseAsked) return;
-        if (MemoryNotice.Cooling(_askedReleaseAt, DateTime.UtcNow)) { PostMemoryNotice(MemoryNotice.Kind.Recent); return; }
+        if (Exiting || _releaseAsked) return true;
+        if (MemoryNotice.Cooling(_askedReleaseAt, DateTime.UtcNow)) { PostMemoryNotice(MemoryNotice.Kind.Recent); return false; }
         _releaseAsked = true;
         if (!Decks.Any(deck => deck.IsExpanded) && PanelOrSettingsBusy()) PostMemoryNotice(MemoryNotice.Kind.AfterSettings);
         ScheduleAskedRelease(AskedNow);
+        return true;
     }
 
     private void ScheduleAskedRelease(TimeSpan after)

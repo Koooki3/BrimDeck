@@ -232,14 +232,14 @@ public partial class MainWindow : Window
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) { WindowState = WindowState.Normal; SetExpanded(false); } };
         // The collapsed island opens on hover, so a right click there does nothing, except leave move mode.
         MouseWheel += PanelWheel;
-        // Three clicks on the open panel's clock free memory once the panels have collapsed (App.ReleaseMemoryNow). The clock takes
-        // no clicks itself (IsHitTestVisible false), so a press is told by where it lands, with a few pixels of room around the words.
+        // Three clicks on the open panel's clock free memory once the panels have collapsed (App.ReleaseMemoryNow); the clock gives
+        // way to a mark meanwhile (ShowMemoryMark). The clock takes no clicks itself (IsHitTestVisible false), so a press is told by where it lands, with a few pixels of room around the words.
         PreviewMouseLeftButtonDown += (_, e) =>
         {
             if (e.ClickCount != 3 || !_expanded || !ClockLabel.IsVisible || ClockLabel.ActualWidth <= 0) return;
             var at = e.GetPosition(ClockLabel);
             const double room = 4;
-            if (at.X >= -room && at.Y >= -room && at.X <= ClockLabel.ActualWidth + room && at.Y <= ClockLabel.ActualHeight + room) _app.ReleaseMemoryNow();
+            if (at.X >= -room && at.Y >= -room && at.X <= ClockLabel.ActualWidth + room && at.Y <= ClockLabel.ActualHeight + room) ShowMemoryMark(_app.ReleaseMemoryNow());
         };
         AttachMusicGestures();
         MouseRightButtonUp += (_, e) => { if (_moveArmed) { CancelMove(); e.Handled = true; return; } if (!_expanded || !Settings.RightClickSettings) return; _app.OpenSettings(); e.Handled = true; };

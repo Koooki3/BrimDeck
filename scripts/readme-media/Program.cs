@@ -221,6 +221,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("shelf-notice")) await ShelfNotice();
             // The file transfer's settings, and the word beside the pointer while files are dragged out; for checking.
             if (scenes.Contains("transfer-settings")) { await DragHints(); await SettingsPage("transfer-settings", 14, tips: true); }
+            // The open panel's clock giving way to the memory release's mark (MemoryMarkScene); for checking.
+            if (scenes.Contains("memory-mark")) await MemoryMarkScene();
             // A notice on the island at each level and alignment, in each collapsed form; for checking, not for the README.
             if (scenes.Contains("notice-levels")) await NoticeLevelsScene();
             // A quota notice (QuotaNotices) over the whole island and in the quota rings' place, with the island under it; for checking.
