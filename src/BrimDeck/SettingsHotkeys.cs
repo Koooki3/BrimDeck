@@ -29,15 +29,36 @@ public sealed partial class SettingsWindow
 
     private void HotkeysSettings()
     {
+        FrameworkElement AnchoredHotkey(HotkeyKind kind)
+        {
+            var row = HotkeyRow(kind);
+            string? id = kind switch
+            {
+                HotkeyKind.Hide => "hotkeys.panel.hide",
+                HotkeyKind.Expand => "hotkeys.panel.expand",
+                HotkeyKind.OpenSettings => "hotkeys.panel.openSettings",
+                HotkeyKind.ClickThrough => "hotkeys.panel.clickThrough",
+                HotkeyKind.HoldClickThrough => "hotkeys.panel.holdClickThrough",
+                HotkeyKind.CycleStyle => "hotkeys.panel.cycleStyle",
+                HotkeyKind.LineStyle => "hotkeys.panel.lineStyle",
+                HotkeyKind.Move => "hotkeys.panel.move",
+                HotkeyKind.Resize => "hotkeys.panel.resize",
+                HotkeyKind.Refresh => "hotkeys.panel.refresh",
+                HotkeyKind.NextProfile => "hotkeys.panel.nextProfile",
+                HotkeyKind.Notices => "hotkeys.panel.notices",
+                _ => null
+            };
+            return id is not null ? Anchor(id, row) : row;
+        }
         SectionTitle(Loc.T("展开与显示", "Expand and show"));
-        Group([.. new[] { HotkeyKind.Hide, HotkeyKind.Expand, HotkeyKind.CycleStyle, HotkeyKind.LineStyle }.Select(HotkeyRow)]);
+        Group([.. new[] { HotkeyKind.Hide, HotkeyKind.Expand, HotkeyKind.CycleStyle, HotkeyKind.LineStyle }.Select(AnchoredHotkey)]);
         // Counted in the order of the page switch; a page that is not shown has no place, so its shortcut does nothing.
         SectionTitle(Loc.T("切换页面", "Switch pages"));
-        Group([.. Enumerable.Range(0, 10).Select(place => HotkeyRow(HotkeyKind.Page1 + place))]);
+        AnchorGroup("hotkeys.pages.jump", [.. Enumerable.Range(0, 10).Select(place => HotkeyRow(HotkeyKind.Page1 + place))]);
         SectionTitle(Loc.T("位置与大小", "Position and size"));
-        Group([.. new[] { HotkeyKind.Move, HotkeyKind.Resize }.Select(HotkeyRow)]);
+        Group([.. new[] { HotkeyKind.Move, HotkeyKind.Resize }.Select(AnchoredHotkey)]);
         SectionTitle(Loc.T("其他", "Other"));
-        Group([.. new[] { HotkeyKind.ClickThrough, HotkeyKind.HoldClickThrough, HotkeyKind.OpenSettings, HotkeyKind.Refresh, HotkeyKind.NextProfile, HotkeyKind.Notices }.Select(HotkeyRow)]);
+        Group([.. new[] { HotkeyKind.ClickThrough, HotkeyKind.HoldClickThrough, HotkeyKind.OpenSettings, HotkeyKind.Refresh, HotkeyKind.NextProfile, HotkeyKind.Notices }.Select(AnchoredHotkey)]);
     }
 
     private static string HotkeyTitle(HotkeyKind kind) => kind switch

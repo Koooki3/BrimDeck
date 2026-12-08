@@ -20,7 +20,8 @@ public sealed partial class SettingsWindow
     {
         SectionTitle(Loc.T("备份", "Backup"));
         Button Action(string text, Action action) { var button = ActionButton(text, action); button.Style = (Style)FindResource("SettingsOutlineButton"); return button; }
-        Group(Row(Loc.T("导出配置", "Export settings"), Action(Loc.T("导出…", "Export…"), ExportBackup)),
+        AnchorGroup("profiles.backup.exportImport",
+            Row(Loc.T("导出配置", "Export settings"), Action(Loc.T("导出…", "Export…"), ExportBackup)),
             Row(Loc.T("导入配置", "Import settings"), Action(Loc.T("导入…", "Import…"), ImportBackup)),
             Row(Loc.T("数据文件夹", "Data folder"), Action(Loc.T("打开", "Open"), () => OpenFolder(_app.Store.DirectoryPath))));
     }

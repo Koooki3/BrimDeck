@@ -352,10 +352,10 @@ public sealed partial class SettingsWindow
                     var enable = ActionButton(Loc.T($"开启 {wslTarget.Distro} 通知", $"Turn on {wslTarget.Distro} notices"), () => EnableWslDistro(wslTarget.Distro), primary: true);
                     enable.Padding = new Thickness(14, 6, 14, 6); enable.HorizontalAlignment = HorizontalAlignment.Left; enable.Margin = new Thickness(0, 2, 0, 0);
                     string noticeHint = wslTarget.Home == "/root"
-                        ? Loc.T($"Hooks 已写入 {wslTarget.Distro}（root）。请先在“通知 › WSL”中开启该发行版；WSL 通知仅为发行版的默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent，若默认用户不是 root，请改在默认用户下运行该工具，或将该发行版的默认用户切换为 root 后重新开启通知。",
-                            $"Hooks were added in {wslTarget.Distro} (root). Turn on this distribution under Notices › WSL; WSL notices deploy ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent only for the distribution’s default user. If its default user is not root, run this tool as the default user or switch the distribution’s default user to root and re-enable notices.")
-                        : Loc.T($"Hooks 已写入 {wslTarget.Distro}，还需在“通知 › WSL”中开启该发行版，为默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent 并转发会话。",
-                            $"Hooks were added in {wslTarget.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent are deployed for its default user and sessions can reach BrimDeck.");
+                        ? Loc.T($"Hooks 已写入 {wslTarget.Distro}（root）。请先在“通知 › 应用与 WSL”中开启该发行版；WSL 通知仅为发行版的默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent，若默认用户不是 root，请改在默认用户下运行该工具，或将该发行版的默认用户切换为 root 后重新开启通知。",
+                            $"Hooks were added in {wslTarget.Distro} (root). Turn on this distribution under Notices › Apps & WSL; WSL notices deploy ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent only for the distribution’s default user. If its default user is not root, run this tool as the default user or switch the distribution’s default user to root and re-enable notices.")
+                        : Loc.T($"Hooks 已写入 {wslTarget.Distro}，还需在“通知 › 应用与 WSL”中开启该发行版，为默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent 并转发会话。",
+                            $"Hooks were added in {wslTarget.Distro}. Turn on this distribution under Notices › Apps & WSL so ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent are deployed for its default user and sessions can reach BrimDeck.");
                     return StatusWithCard(harness, Loc.T("需开启 WSL 通知", "Needs WSL notices"), false, Loc.T("需先开启 WSL 通知", "Turn on WSL notices first"),
                         [Paragraph(noticeHint), enable]);
                 }

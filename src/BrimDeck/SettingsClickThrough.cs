@@ -20,9 +20,9 @@ public sealed partial class SettingsWindow
                 "An assistive option that works like Windows keyboard navigation. When on, a panel expanded by a shortcut takes Tab, the arrow keys, Space and Enter, and Esc collapses it. Your game does not get these keys meanwhile."));
         var more = new StackPanel { Visibility = S.ClickThrough ? Visibility.Visible : Visibility.Collapsed };
         more.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        more.Children.Add(clickable);
+        more.Children.Add(Anchor("general.compat.clickThroughPanel", clickable));
         more.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        more.Children.Add(keyboard);
+        more.Children.Add(Anchor("general.compat.clickThroughKeyboard", keyboard));
         var main = Toggle(Loc.T("鼠标穿透模式", "Mouse pass-through"), S.ClickThrough, value =>
         {
             // The user's choice stays when a rule that turned it on stops holding.
@@ -32,7 +32,7 @@ public sealed partial class SettingsWindow
             "When on, the pointer passing over does not expand the panel and clicks go to the window beneath, which suits games. Set shortcuts in Settings › Shortcuts."));
         _clickThroughBox = ((Panel)main).Children.OfType<CheckBox>().FirstOrDefault();
         var group = new StackPanel();
-        group.Children.Add(main); group.Children.Add(more);
+        group.Children.Add(Anchor("general.compat.clickThrough", main)); group.Children.Add(more);
         return group;
     }
 

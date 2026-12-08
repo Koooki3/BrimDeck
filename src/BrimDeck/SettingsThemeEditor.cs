@@ -52,7 +52,7 @@ public sealed partial class SettingsWindow
         }
         SectionTitle(Loc.T("颜色", "Colors"), undoAll, () => Loc.T("修改只在保存后生效：保存前，面板和主题卡片都保持原样，下方“自定义”中会出现保存卡片。修改背景、前景或强调色时，与它相关的颜色会按它重新生成，可在“高级设置”中逐项调整。",
             "Changes take effect only once saved: until then the panel and the theme cards stay as they are, and save cards appear under Custom below. Changing the background, foreground or accent makes the colors that follow from it again; adjust them one by one under Advanced."));
-        Group(
+        AnchorGroup("appearance.theme.editor",
             ColorRow(theme, palette, draft, PanelThemes.BackgroundKey, Loc.T("背景", "Background"), Loc.T("刘海、胶囊与展开面板的底色", "The surface of the notch, capsule and panel"), seed: true),
             ColorRow(theme, palette, draft, PanelThemes.ForegroundKey, Loc.T("前景", "Foreground"), Loc.T("主要文字；次要文字、分隔线与控件底色由它生成", "Primary text; secondary text, dividers and fills follow from it"), seed: true),
             ColorRow(theme, palette, draft, PanelThemes.AccentKey, Loc.T("强调色", "Accent"), Loc.T("键盘焦点与选中的日期", "Keyboard focus and chosen dates"), seed: true));

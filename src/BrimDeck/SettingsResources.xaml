@@ -234,8 +234,8 @@
         </Grid>
       </StackPanel>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#74747C"/><Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#529DFF"/><Setter TargetName="Selection" Property="Visibility" Value="Visible"/><Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource SettingsInputBorder}"/><Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource SettingsAccent}"/><Setter TargetName="Selection" Property="Visibility" Value="Visible"/><Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
         <Trigger Property="IsPressed" Value="True"><Setter TargetName="Preview" Property="Opacity" Value="0.85"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
       </ControlTemplate.Triggers>
@@ -259,7 +259,7 @@
         </Grid>
       </StackPanel>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#74747C"/><Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource SettingsInputBorder}"/><Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/></Trigger>
         <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plus" Property="Opacity" Value="0.7"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
@@ -305,7 +305,7 @@
         </Grid>
       </Border>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#74747C"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource SettingsInputBorder}"/></Trigger>
         <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource SettingsAccent}"/><Setter TargetName="Selection" Property="Visibility" Value="Visible"/></Trigger>
         <Trigger Property="IsPressed" Value="True"><Setter TargetName="Preview" Property="Opacity" Value="0.85"/></Trigger>
       </ControlTemplate.Triggers>
@@ -330,7 +330,7 @@
   <Style x:Key="SettingsNumber" TargetType="TextBox">
     <Setter Property="Foreground" Value="{DynamicResource SettingsTextPrimary}"/><Setter Property="Background" Value="Transparent"/>
     <Setter Property="CaretBrush" Value="{DynamicResource SettingsAccent}"/><Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="SelectionBrush" Value="#0A84FF"/><Setter Property="FontSize" Value="12"/>
+    <Setter Property="SelectionBrush" Value="{DynamicResource SettingsAccent}"/><Setter Property="FontSize" Value="12"/>
     <Setter Property="TextAlignment" Value="Right"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Padding" Value="0"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
       <ScrollViewer x:Name="PART_ContentHost" Background="Transparent" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Focusable="False"/>
@@ -584,6 +584,7 @@
         <Border x:Name="Focus" IsHitTestVisible="False" Visibility="Collapsed" BorderBrush="{DynamicResource SettingsAccent}" BorderThickness="2" CornerRadius="6"/>
       </Grid>
       <ControlTemplate.Triggers>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
         <!-- Keep the time horizontally centred; offset its natural line box to centre the visible digits vertically. -->
         <Trigger Property="HorizontalContentAlignment" Value="Center">
           <Setter TargetName="Selection" Property="Margin" Value="22,0,22,0"/>

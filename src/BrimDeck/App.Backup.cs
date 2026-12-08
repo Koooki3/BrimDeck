@@ -130,7 +130,11 @@ public partial class App
                 try { Secrets.Write(account.Id, code); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException) { }
             }
-        UpdateSettings(prepared);
+        _suppressModifiedTracking = true;
+        try { UpdateSettings(prepared); }
+        finally { _suppressModifiedTracking = false; }
+        SettingsCenterState.ClearRecentModified();
+        SaveSettingsCenterState();
         foreach (var (id, key) in package.Keys)
             if (Settings.Entry(id) is not null)
             {

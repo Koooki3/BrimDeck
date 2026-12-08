@@ -105,19 +105,21 @@ public sealed partial class SettingsWindow
             $"支持：{SupportedAgents()}。\n不支持：{UnsupportedAgents()}。\n开启时在工具的设置文件中加入 Hooks，关闭时删除。",
             $"Supported: {SupportedAgents()}.\nNot supported: {UnsupportedAgents()}.\nOn adds hooks to the tool’s settings file; off removes them."));
         WatchAgents(targets);
-        AgentToolsGroup(targets, states, brim);
+        var toolsBlock = Collect(() => AgentToolsGroup(targets, states, brim));
+        Target.Children.Add(Anchor("notices.agents.tools", toolsBlock));
 
         if (AgentWslDistros().Count > 0 || wslTargets.Count > 0)
         {
             string title = Loc.T("仅扫描已启用通知的 WSL 发行版", "Only scan WSL distributions with notices enabled");
-            var sub = TextLine(Loc.T("默认扫描全部已安装的 WSL 发行版；开启后，查找工具时仅检查“通知 › WSL”中已开启的发行版。",
-                "Scans all installed WSL distributions by default. When on, only distributions enabled under Notices › WSL are scanned."), 11.5, TextSecondary);
+            var sub = TextLine(Loc.T("默认扫描全部已安装的 WSL 发行版；开启后，查找工具时仅检查“通知 › 应用与 WSL”中已开启的发行版。",
+                "Scans all installed WSL distributions by default. When on, only distributions enabled under Notices › Apps & WSL are scanned."), 11.5, TextSecondary);
             sub.TextWrapping = TextWrapping.Wrap;
             var toggle = NoticeToggle(title, S.AgentWslEnabledOnly, v => Change(s => s.AgentWslEnabledOnly = v));
             Group(Row(title, toggle, sub));
         }
 
-        AgentStylesSection([.. targets.Where(t => IsOn(states[t.Key])).Select(t => t.Harness).DistinctBy(h => h.Id)]);
+        var stylesBlock = Collect(() => AgentStylesSection([.. targets.Where(t => IsOn(states[t.Key])).Select(t => t.Harness).DistinctBy(h => h.Id)]));
+        Target.Children.Add(Anchor("notices.agents.styles", stylesBlock));
         OtherToolsSection();
     }
 

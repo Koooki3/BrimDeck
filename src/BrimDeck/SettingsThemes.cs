@@ -46,8 +46,9 @@ public sealed partial class SettingsWindow
         var chosen = PanelThemes.NormalizeId(S.PanelTheme);
         var users = PanelTheme.UserThemes;
         ThemeSection(Loc.T("基础", "Basics"));
-        ThemeCards([(PanelThemes.SystemId, Loc.T("跟随系统", "System"), PanelTheme.Find(PanelThemes.SystemId)),
-            .. WithGlassAuto(PanelThemes.BuiltIns.Where(t => t.Kind == PanelThemeKind.Basic).Select(Card).ToList())], chosen);
+        var baseCards = Collect(() => ThemeCards([(PanelThemes.SystemId, Loc.T("跟随系统", "System"), PanelTheme.Find(PanelThemes.SystemId)),
+            .. WithGlassAuto(PanelThemes.BuiltIns.Where(t => t.Kind == PanelThemeKind.Basic).Select(Card).ToList())], chosen));
+        Target.Children.Add(Anchor("appearance.theme.panel", baseCards));
         ThemeSection(Loc.T("更多主题", "More themes"));
         ThemeCards([.. PanelThemes.BuiltIns.Where(t => t.Kind == PanelThemeKind.Extension).Select(Card)], chosen);
         CustomSection(users, chosen);
@@ -175,9 +176,14 @@ public sealed partial class SettingsWindow
                 help: Loc.T("0 阅读优先 · 50 平衡（推荐） · 100 光学优先。越清透，背景的颜色和变化越明显，文字在某些背景上可能不清楚。背景始终经过系统模糊，清透度不会让它变清晰。",
                     "0 favors reading · 50 balanced (recommended) · 100 favors the glass. Clearer glass shows more of the backdrop's colour and motion; text may be hard to read on some backdrops. The backdrop stays blurred by Windows; clarity does not sharpen it."));
             glass.IsEnabled = MainWindow.GlassAvailable;
-            rows.Add(glass);
+            rows.Add(Anchor("appearance.transparency.glass", glass));
         }
-        if (theme.File.Night is not null) rows.AddRange(DaylightRows(theme.File));
+        if (theme.File.Night is not null)
+        {
+            var dl = DaylightRows(theme.File).ToList();
+            if (dl.Count > 0) dl[0] = Anchor("appearance.theme.daylight", dl[0]);
+            rows.AddRange(dl);
+        }
         // A file that carries the chosen id (or is named after it) but cannot be used is there, with its error listed below.
         bool broken = missing && users.Any(t => !t.Usable && (PanelThemes.NormalizeId(t.File.Id) == chosen || t.Path is { } file && PanelThemes.NormalizeId(PanelThemes.FileName(file)) == chosen));
         if (missing)
@@ -216,7 +222,7 @@ public sealed partial class SettingsWindow
         FrameworkElement Slider(string label, int value, Action<DeckSettings, int> apply)
             => SliderRow(label, value, 0, DeckSettings.MaxPanelTransparency, 1, "%",
                 percent => Change(settings => apply(settings, (int)percent)));
-        Group(
+        AnchorGroup("appearance.transparency.panel",
             Slider(Loc.T("收起背景", "Collapsed background"), S.PanelBackgroundTransparency(false, glass),
                 (settings, value) => settings.CollapsedBackgroundTransparency = value),
             Slider(Loc.T("展开背景", "Expanded background"), S.PanelBackgroundTransparency(true, glass),

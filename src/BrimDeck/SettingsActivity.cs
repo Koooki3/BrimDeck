@@ -206,7 +206,7 @@ public sealed partial class SettingsWindow
             basicRows.Add(Row(Loc.T("自定义区间", "Custom range"), customPanel));
         }
 
-        Group([.. basicRows]);
+        AnchorGroup("ai.activity.display", [.. basicRows]);
 
         // ---- 2. Visible views & drag-to-reorder (1:1 parity with SettingsWindow's "显示的页面") ----
         SectionTitle(Loc.T("显示的视图", "Views shown"),
@@ -233,7 +233,7 @@ public sealed partial class SettingsWindow
         {
             var emptyHint = TextLine(Loc.T("尚未添加数据源，点击右上角「+ 添加」配置。", "No sources yet. Click + Add above to configure."), 12.5, TextSecondary);
             emptyHint.Margin = new Thickness(0, 12, 0, 12);
-            Group(emptyHint);
+            AnchorGroup("ai.activity.sources", emptyHint);
         }
         else
         {
@@ -241,7 +241,7 @@ public sealed partial class SettingsWindow
             foreach (var src in S.ActivitySources)
                 sourceRows.Children.Add(BuildActivitySourceRow(src, sourceRows));
             UpdateDividers(sourceRows);
-            Group(sourceRows);
+            AnchorGroup("ai.activity.sources", sourceRows);
         }
 
         // ---- 4. Progressive Disclosure: Advanced ----
@@ -357,7 +357,7 @@ public sealed partial class SettingsWindow
                 advRows.Insert(1, Row(Loc.T($"阈值（{ActivityMetrics.Label(S.ActivityView.Metric)}）", $"Thresholds ({ActivityMetrics.Label(S.ActivityView.Metric)})"), thPanel));
             }
 
-            Group([.. advRows]);
+            AnchorGroup("ai.activity.advanced", [.. advRows]);
         }
     }
 

@@ -60,23 +60,24 @@ public sealed partial class SettingsWindow
         string matrixTitle = Loc.T("点阵每行核心数", "Cores per matrix row");
         var matrixCount = NumericControls(matrixTitle, S.CoreMatrixColumns, 0, CoreMatrix.MaxPreferredColumns, 1, "",
             v => Resize(s => s.CoreMatrixColumns = (int)v, DeckPage.Monitor)).Number;
-        Group(Row(Loc.T("各项颜色", "Reading colors"), roles),
+        Group(
+            Anchor("monitor.display.palette", Row(Loc.T("各项颜色", "Reading colors"), roles)),
             QuickRow(Loc.T("快捷预设", "Presets"), presets),
             GpuChoiceRow(),
-            MusicChoice(Loc.T("核心显示", "Core display"), S.CoreDisplay,
+            Anchor("monitor.expanded.layout", MusicChoice(Loc.T("核心显示", "Core display"), S.CoreDisplay,
                 [(CoreDisplay.Auto, Loc.T("自动", "Auto")), (CoreDisplay.Columns, Loc.T("柱状", "Columns")), (CoreDisplay.Matrix, Loc.T("点阵", "Dot matrix"))],
                 v => Change(s => s.CoreDisplay = v), keepPreview: true,
                 help: Loc.T("自动：核心较少时用柱状，柱子多到看不清时用点阵。",
-                    "Auto: columns while there are few cores, the dot matrix when there are too many columns to read.")),
+                    "Auto: columns while there are few cores, the dot matrix when there are too many columns to read."))),
             Row(matrixTitle, KeepPreview(matrixCount),
                 help: () => Loc.T("0 为自动。仅影响点阵。空间不足时自动排列，保留保存的设置。",
                     "0 for automatic. Applies to the dot matrix. Tight spaces use automatic layout and keep the saved choice.")),
-            MusicChoice(Loc.T("流量统计时长", "Traffic period"), S.MonitorTrafficPeriod,
+            Anchor("monitor.network.trafficPeriod", MusicChoice(Loc.T("流量统计时长", "Traffic period"), S.MonitorTrafficPeriod,
                 [(TrafficPeriod.Today, TrafficPeriods.Name(TrafficPeriod.Today)), (TrafficPeriod.Day, TrafficPeriods.Name(TrafficPeriod.Day)),
                     (TrafficPeriod.Week, TrafficPeriods.Name(TrafficPeriod.Week)), (TrafficPeriod.Month, TrafficPeriods.Name(TrafficPeriod.Month))],
                 v => Change(s => s.MonitorTrafficPeriod = v),
                 help: Loc.T("与 Windows 流量统计一致，最近的流量稍后计入。当天从 0 点算起。",
-                    "Matches Windows' data usage; recent traffic is counted a little later. Today counts from midnight.")),
+                    "Matches Windows' data usage; recent traffic is counted a little later. Today counts from midnight."))),
             MusicChoice(Loc.T("内存与硬盘", "Memory and drives"), S.MonitorShowFree,
                 [(false, Loc.T("已用", "Used")), (true, Loc.T("剩余", "Free"))],
                 v => Change(s => s.MonitorShowFree = v), keepPreview: true,
@@ -92,12 +93,12 @@ public sealed partial class SettingsWindow
             (S.ExpandedCustomCards && S.ExpandedGridTiles is { } tiles
                 ? tiles.Any(tile => tile.Item == ExpandedItem.Frames) : ExpandedOf(S, ExpandedItem.Frames).Visible)
             && !Reading(S, CompactMonitorItems.Frames).Visible)), sketch,
-            MusicChoice(Loc.T("刷新间隔", "Update interval"), S.MonitorInterval, [(1, Loc.T("1 秒", "1 s")), (2, Loc.T("2 秒", "2 s"))], v => Change(s => s.MonitorInterval = v)));
+            Anchor("monitor.sampling.interval", MusicChoice(Loc.T("刷新间隔", "Update interval"), S.MonitorInterval, [(1, Loc.T("1 秒", "1 s")), (2, Loc.T("2 秒", "2 s"))], v => Change(s => s.MonitorInterval = v))));
         SectionTitle(Loc.T("来源", "Sources"));
-        Group(MusicChoice(Loc.T("显卡占用率", "GPU usage"), S.MonitorGpuUsage,
+        Group(Anchor("monitor.gpu.source", MusicChoice(Loc.T("显卡占用率", "GPU usage"), S.MonitorGpuUsage,
             [(GpuUsageSource.Driver, Loc.T("显卡驱动", "GPU driver")), (GpuUsageSource.Windows, "Windows")], v => Change(s => s.MonitorGpuUsage = v),
             help: Loc.T("显卡驱动：与 nvidia-smi、HWiNFO 一致；驱动没有读数时使用 Windows。Windows：与任务管理器一致，驱动读数不正确时选择。",
-                "GPU driver: matches nvidia-smi and HWiNFO; Windows is used where the driver gives no reading. Windows: matches Task Manager; choose it when the driver's reading is wrong.")));
+                "GPU driver: matches nvidia-smi and HWiNFO; Windows is used where the driver gives no reading. Windows: matches Task Manager; choose it when the driver's reading is wrong."))));
     }
 
     // Under the last row of "展开时": a line in amber for every reading stopped because its driver did not answer (SensorGuard),
@@ -374,7 +375,11 @@ public sealed partial class SettingsWindow
             [(CompactSmoothing.Off, Loc.T("不平滑", "Off")), (CompactSmoothing.Ten, Loc.T("10 帧", "10 fps")), (CompactSmoothing.Thirty, Loc.T("30 帧", "30 fps"))],
             v => Change(s => s.CompactSmoothing = v));
         Refresh();
-        Group(WithFrameAccess(table, () => Reading(S, CompactMonitorItems.Frames).Visible), quick, status, smoothing);
+        Group(
+            Anchor("monitor.compact.readings", WithFrameAccess(table, () => Reading(S, CompactMonitorItems.Frames).Visible)),
+            quick,
+            status,
+            Anchor("monitor.sampling.smoothing", smoothing));
     }
 
     private static Grid ReadingColumns()
