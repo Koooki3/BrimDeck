@@ -214,5 +214,46 @@ internal static class WeatherDotSkyTests
             }
         }
         check("DotSky: all built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
+
+        // 10. Theme-derived WeatherDotThemeColors preserves theme hue and contrast across every built-in theme (day & night)
+        bool allDotPalettesValid = PanelThemes.BuiltIns.Count >= 13;
+        foreach (var entry in PanelThemes.BuiltIns)
+        {
+            foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
+            {
+                var pal = PanelThemes.Resolve(entry, dl);
+                var surface = pal["surface"].Over(ThemeColor.Black);
+                var c = WeatherDotThemeColors.From(pal);
+                bool contrastOk =
+                    ThemeColor.Contrast(c.Sun, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Sun, surface) >= 3.0
+                    && ThemeColor.Contrast(c.Rain, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Rain, surface) >= 3.0
+                    && ThemeColor.Contrast(c.Snow, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Snow, surface) >= 3.0
+                    && ThemeColor.Contrast(c.Moon, c.WellRef) >= 4.4 && ThemeColor.Contrast(c.Moon, surface) >= 4.4
+                    && ThemeColor.Contrast(c.Star, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Star, surface) >= 3.0
+                    && ThemeColor.Contrast(c.Cloud, c.WellRef) >= 3.0 && ThemeColor.Contrast(c.Cloud, surface) >= 3.0
+                    && ThemeColor.Contrast(c.BarSun, surface) >= 2.9
+                    && ThemeColor.Contrast(c.BarRain, surface) >= 2.9
+                    && ThemeColor.Contrast(c.BarCloud, surface) >= 2.7;
+                bool distinctOk =
+                    ThemeColor.Difference(c.Cloud, c.CloudDark) >= 0.04
+                    && ThemeColor.Difference(c.Cloud, c.Off.Over(c.WellRef)) >= 0.12
+                    && ThemeColor.Difference(c.Hill, c.Off.Over(c.WellRef)) >= 0.06
+                    && ThemeColor.Difference(c.BarRain, c.BarOff) >= 0.10
+                    && ThemeColor.Difference(c.BarCloud, c.BarOff) >= 0.10;
+                if (!contrastOk || !distinctOk) allDotPalettesValid = false;
+            }
+        }
+        check("DotSky: WeatherDotThemeColors meets contrast and layer separation across all built-in themes", allDotPalettesValid);
+
+        var cyber = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.Demo, true, []), DaylightLook.Night));
+        var dracula = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find("dracula", true, []), DaylightLook.Night));
+        var holiday = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.IslandHoliday, false, []), DaylightLook.Day));
+        var glassDark = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.GlassDark, true, []), DaylightLook.Night));
+        check("DotSky: WeatherDotThemeColors adapts well, clouds, rain, and sun hues to each theme identity",
+            cyber.WellRef.B > cyber.WellRef.R && cyber.Cloud.B > cyber.Cloud.R && cyber.Rain.G > 200 && cyber.Rain.B > 200 && cyber.Rain.R < 80
+            && cyber.Sun.R > 200 && cyber.Sun.G > 200 && cyber.WellBg.A < 255
+            && dracula.WellRef.B > dracula.WellRef.G && dracula.Rain.B > dracula.Rain.G
+            && holiday.IsLight && holiday.WellRef.R > holiday.WellRef.B && holiday.Rain.G > holiday.Rain.R
+            && !glassDark.IsLight && glassDark.WellBg.A < 200);
     }
 }

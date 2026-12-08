@@ -128,8 +128,10 @@ bilibili-margin (src/content/ui/dotsky.ts, commit ff8329e, 2026-11-30)
 https://github.com/jiuyang5354/bilibili-margin
 
 The weather page's dot-matrix style is ported from bilibili-margin's dot-matrix sky: the sky scene and its animation,
-the 7 x 7 weather glyphs and the palette (WeatherDotSky, WeatherDotVisuals). bilibili-margin's dot-matrix sky is itself
-ported from the "Weather Widget" component by vijayksingh on 21st.dev (https://21st.dev).
+the 7 x 7 weather glyphs, and the card layout inspiration (WeatherDotSky, WeatherDotVisuals, WeatherView.DotMatrix).
+The theme-derived palette (WeatherDotThemeColors) is BrimDeck's own. bilibili-margin's dot-matrix sky is itself
+ported from the "Weather Widget" component by vijayksingh on 21st.dev
+(https://21st.dev/vijayksingh/weather-widget, MIT License).
 
 MIT License
 

@@ -11,6 +11,7 @@ using BrimDeck.Core;
 
 namespace BrimDeck;
 
+// Dot-matrix weather page layout (inspired by jiuyang5354/bilibili-margin and 21st "Weather Widget" by vijayksingh, MIT; see ThirdPartyNotices.txt).
 internal sealed partial class WeatherView
 {
     private WeatherDotSkyCanvas? _dotSkyCanvas;
@@ -64,7 +65,7 @@ internal sealed partial class WeatherView
         _dotClockText.Visibility = showClock ? Visibility.Visible : Visibility.Collapsed;
         if (_dotLiveLabel is not null) _dotLiveLabel.Margin = new Thickness(0, 0, showClock ? 5 : 0, 0);
         if (showClock) _dotClockText.Text = now.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (_dotSkyCanvas is not null) SetDotSky(snap, now, _dotPalette ??= new WeatherDotPalette(Look));
+        if (_dotSkyCanvas is not null) SetDotSky(snap, now, _dotPalette ??= WeatherDotPalette.For(Look));
     }
 
     // The sky for the city's hour now: the sun along the arc from today's sunrise to its sunset, the moon after.
@@ -91,7 +92,7 @@ internal sealed partial class WeatherView
 
     private void BuildDotMatrix(WeatherSnapshot s)
     {
-        var palette = _dotPalette = new WeatherDotPalette(Look);
+        var palette = _dotPalette = WeatherDotPalette.For(Look);
         var now = Now(s);
 
         var dotRoot = new Grid { Margin = new Thickness(0, 2, 0, 2) };
