@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -6,10 +7,23 @@ using BrimDeck.Core;
 
 namespace BrimDeck;
 
-// Theme-aware color palette for the dot-matrix weather style across all built-in themes + High Contrast.
-// Adapted from jiuyang5354/bilibili-margin (MIT) and harmonized with BrimDeck PanelLook & ThemeMotion.
+// Theme-aware color palette for the dot-matrix weather style across all built-in, custom, and High Contrast themes.
+// Sky layout/glyph design adapted from jiuyang5354/bilibili-margin (MIT) and 21st "Weather Widget" (vijayksingh, MIT);
+// palette derivation is BrimDeck's own (WeatherDotThemeColors); see ThirdPartyNotices.txt.
 internal sealed class WeatherDotPalette
 {
+    private static readonly ConditionalWeakTable<PanelLook, Cached> Cache = new();
+    private sealed class Cached { public int Generation; public bool HighContrast; public WeatherDotPalette? Value; }
+
+    internal static WeatherDotPalette For(PanelLook look)
+    {
+        var entry = Cache.GetOrCreateValue(look);
+        if (entry.Value is not null && entry.Generation == look.Generation && entry.HighContrast == look.HighContrast)
+            return entry.Value;
+        entry.Generation = look.Generation;
+        entry.HighContrast = look.HighContrast;
+        return entry.Value = new WeatherDotPalette(look);
+    }
     internal bool IsLight { get; }
     internal bool IsPixel { get; }
     internal bool HighContrast { get; }
@@ -30,6 +44,7 @@ internal sealed class WeatherDotPalette
     internal Brush BarCloud { get; }
     internal Brush BarRain { get; }
     internal Brush BarSnow { get; }
+    internal Brush BarDust { get; }
 
     private readonly Brush[] _layers;
 
@@ -37,9 +52,6 @@ internal sealed class WeatherDotPalette
     {
         var palette = look.Current;
         var effects = palette.Effects;
-        var surface = palette["surface"];
-        double lum = (0.299 * surface.R + 0.587 * surface.G + 0.114 * surface.B) / 255.0;
-        IsLight = lum > 0.52;
         IsPixel = effects.Pixel > 0;
         HighContrast = look.HighContrast;
 
@@ -51,88 +63,87 @@ internal sealed class WeatherDotPalette
         Tertiary = UI.Brush(look.Tertiary);
         Divider = UI.Brush(look.Hairline);
 
-        Color surfaceColor = Color.FromRgb(surface.R, surface.G, surface.B);
+        var c = WeatherDotThemeColors.From(palette);
+        IsLight = c.IsLight;
 
+        _layers = new Brush[18];
         if (HighContrast)
         {
             WellBg = Freeze(SystemColors.WindowColor);
             WellBorder = Freeze(SystemColors.WindowTextColor);
-        }
-        else if (IsLight)
-        {
-            // Recessed slightly darker than the theme's own light surface (works for Light, GitHub Light, Island Holiday).
-            Color well = Mix(surfaceColor, Color.FromRgb(18, 22, 28), 0.065);
-            WellBg = Freeze(well);
-            WellBorder = IsPixel ? UI.Brush(look.Hairline) : Freeze(Color.FromArgb(28, 23, 24, 26));
+            Color hcText = SystemColors.WindowTextColor;
+            Color hcHighlight = SystemColors.HighlightColor;
+            Color hcGray = SystemColors.GrayTextColor;
+
+            _layers[(int)WeatherDotLayer.Off] = Freeze(WithAlpha(hcGray, 56));
+            _layers[(int)WeatherDotLayer.Glow] = Freeze(WithAlpha(hcHighlight, 90));
+            _layers[(int)WeatherDotLayer.Star] = Freeze(hcText);
+            _layers[(int)WeatherDotLayer.MoonDark] = Freeze(WithAlpha(hcText, 58));
+            _layers[(int)WeatherDotLayer.Moon] = Freeze(hcText);
+            _layers[(int)WeatherDotLayer.Sun] = Freeze(hcHighlight);
+            _layers[(int)WeatherDotLayer.Ray] = Freeze(hcHighlight);
+            _layers[(int)WeatherDotLayer.Heat] = Freeze(WithAlpha(hcHighlight, 104));
+            _layers[(int)WeatherDotLayer.Bird] = Freeze(hcGray);
+            _layers[(int)WeatherDotLayer.Snow] = Freeze(hcText);
+            _layers[(int)WeatherDotLayer.Rain] = Freeze(hcHighlight);
+            _layers[(int)WeatherDotLayer.Bolt] = Freeze(hcHighlight);
+            _layers[(int)WeatherDotLayer.Cloud] = Freeze(hcText);
+            _layers[(int)WeatherDotLayer.CloudDark] = Freeze(hcGray);
+            _layers[(int)WeatherDotLayer.Fog] = Freeze(WithAlpha(hcText, 140));
+            _layers[(int)WeatherDotLayer.Wind] = Freeze(hcGray);
+            _layers[(int)WeatherDotLayer.Hill] = Freeze(hcGray);
+            _layers[(int)WeatherDotLayer.Horizon] = Freeze(hcText);
+
+            BarOff = Freeze(WithAlpha(hcGray, 72));
+            BarNow = Primary;
+            BarSun = Freeze(hcHighlight);
+            BarCloud = Freeze(hcGray);
+            BarRain = Freeze(hcHighlight);
+            BarSnow = Freeze(hcText);
+            BarDust = Freeze(hcHighlight);
+
+            LiveLed = Freeze(hcHighlight);
+            LiveHalo = Freeze(WithAlpha(hcHighlight, 56));
+            StaleLed = Freeze(hcGray);
+            StaleHalo = Freeze(WithAlpha(hcGray, 56));
         }
         else
         {
-            // Deepened version of the theme's own dark surface (preserves Dracula purple, Night Owl navy).
-            Color well = Mix(surfaceColor, Color.FromRgb(4, 6, 10), 0.42);
-            WellBg = Freeze(well);
-            WellBorder = IsPixel ? UI.Brush(look.Hairline) : Freeze(Color.FromArgb(28, 255, 255, 255));
+            WellBg = Freeze(c.WellBg);
+            WellBorder = Freeze(c.WellBorder);
+
+            _layers[(int)WeatherDotLayer.Off] = Freeze(c.Off);
+            _layers[(int)WeatherDotLayer.Glow] = Freeze(c.Glow);
+            _layers[(int)WeatherDotLayer.Star] = Freeze(c.Star);
+            _layers[(int)WeatherDotLayer.MoonDark] = Freeze(c.MoonDark);
+            _layers[(int)WeatherDotLayer.Moon] = Freeze(c.Moon);
+            _layers[(int)WeatherDotLayer.Sun] = Freeze(c.Sun);
+            _layers[(int)WeatherDotLayer.Ray] = Freeze(c.Ray);
+            _layers[(int)WeatherDotLayer.Heat] = Freeze(c.Heat);
+            _layers[(int)WeatherDotLayer.Bird] = Freeze(c.Bird);
+            _layers[(int)WeatherDotLayer.Snow] = Freeze(c.Snow);
+            _layers[(int)WeatherDotLayer.Rain] = Freeze(c.Rain);
+            _layers[(int)WeatherDotLayer.Bolt] = Freeze(c.Bolt);
+            _layers[(int)WeatherDotLayer.Cloud] = Freeze(c.Cloud);
+            _layers[(int)WeatherDotLayer.CloudDark] = Freeze(c.CloudDark);
+            _layers[(int)WeatherDotLayer.Fog] = Freeze(c.Fog);
+            _layers[(int)WeatherDotLayer.Wind] = Freeze(c.Wind);
+            _layers[(int)WeatherDotLayer.Hill] = Freeze(c.Hill);
+            _layers[(int)WeatherDotLayer.Horizon] = Freeze(c.Horizon);
+
+            BarOff = Freeze(c.BarOff);
+            BarNow = Freeze(c.BarNow);
+            BarSun = Freeze(c.BarSun);
+            BarCloud = Freeze(c.BarCloud);
+            BarRain = Freeze(c.BarRain);
+            BarSnow = Freeze(c.BarSnow);
+            BarDust = Freeze(c.BarDust);
+
+            LiveLed = Freeze(c.LiveLed);
+            LiveHalo = Freeze(c.LiveHalo);
+            StaleLed = Freeze(c.StaleLed);
+            StaleHalo = Freeze(c.StaleHalo);
         }
-
-        Color Fit(Color c, double minContrast = PanelThemes.GraphicContrast)
-            => HighContrast ? c : look.Readable(c, minContrast);
-
-        Color off = HighContrast ? Color.FromArgb(56, SystemColors.GrayTextColor.R, SystemColors.GrayTextColor.G, SystemColors.GrayTextColor.B)
-            : IsLight ? Color.FromArgb(22, 23, 24, 26)
-            : Color.FromArgb(18, 255, 255, 255);
-
-        Color sun = HighContrast ? SystemColors.HighlightColor
-            : Fit(IsLight ? Color.FromRgb(0xD9, 0x82, 0x0B) : Color.FromRgb(0xF5, 0xA5, 0x24));
-        Color moon = HighContrast ? SystemColors.WindowTextColor
-            : Fit(IsLight ? Color.FromRgb(0x5F, 0x5C, 0x54) : Color.FromRgb(0xEC, 0xEC, 0xEE));
-        Color star = HighContrast ? SystemColors.WindowTextColor
-            : Fit(IsLight ? Color.FromRgb(0x6E, 0x74, 0x7E) : Color.FromRgb(0xC9, 0xCC, 0xD2));
-        Color cloud = HighContrast ? SystemColors.WindowTextColor
-            : IsLight ? Color.FromRgb(0x88, 0x8E, 0x99) : Color.FromRgb(0x8B, 0x8F, 0x98);
-        Color cloudDark = HighContrast ? SystemColors.GrayTextColor
-            : IsLight ? Color.FromRgb(0x5E, 0x64, 0x70) : Color.FromRgb(0x5D, 0x61, 0x69);
-        Color rainBase = IsLight ? Color.FromRgb(0xCC, 0x26, 0x5E) : Color.FromRgb(0xDF, 0x3B, 0x73);
-        Color rain = HighContrast ? SystemColors.HighlightColor : Fit(rainBase);
-        Color snow = HighContrast ? SystemColors.WindowTextColor
-            : Fit(IsLight ? Color.FromRgb(0x5B, 0x7B, 0xA2) : Color.FromRgb(0xDB, 0xE6, 0xF3));
-        Color hill = HighContrast ? SystemColors.GrayTextColor
-            : IsLight ? Color.FromRgb(0x64, 0x67, 0x6F) : Color.FromRgb(0x9A, 0x9B, 0xA0);
-        Color hz = HighContrast ? SystemColors.WindowTextColor
-            : IsLight ? Color.FromRgb(0x8C, 0x90, 0x98) : Color.FromRgb(0x64, 0x65, 0x6A);
-
-        _layers = new Brush[18];
-        _layers[(int)WeatherDotLayer.Off] = Freeze(off);
-        _layers[(int)WeatherDotLayer.Glow] = Freeze(WithAlpha(sun, 90));
-        _layers[(int)WeatherDotLayer.Star] = Freeze(star);
-        _layers[(int)WeatherDotLayer.MoonDark] = Freeze(WithAlpha(moon, 58));
-        _layers[(int)WeatherDotLayer.Moon] = Freeze(moon);
-        _layers[(int)WeatherDotLayer.Sun] = Freeze(sun);
-        _layers[(int)WeatherDotLayer.Ray] = Freeze(sun);
-        _layers[(int)WeatherDotLayer.Heat] = Freeze(WithAlpha(sun, 104));
-        _layers[(int)WeatherDotLayer.Bird] = Freeze(hill);
-        _layers[(int)WeatherDotLayer.Snow] = Freeze(snow);
-        _layers[(int)WeatherDotLayer.Rain] = Freeze(rain);
-        _layers[(int)WeatherDotLayer.Bolt] = Freeze(sun);
-        _layers[(int)WeatherDotLayer.Cloud] = Freeze(cloud);
-        _layers[(int)WeatherDotLayer.CloudDark] = Freeze(cloudDark);
-        _layers[(int)WeatherDotLayer.Fog] = Freeze(WithAlpha(cloud, 140));
-        _layers[(int)WeatherDotLayer.Wind] = Freeze(cloudDark);
-        _layers[(int)WeatherDotLayer.Hill] = Freeze(hill);
-        _layers[(int)WeatherDotLayer.Horizon] = Freeze(hz);
-
-        BarOff = HighContrast ? Freeze(Color.FromArgb(72, SystemColors.GrayTextColor.R, SystemColors.GrayTextColor.G, SystemColors.GrayTextColor.B))
-            : Freeze(IsLight ? Color.FromArgb(28, 23, 24, 26) : Color.FromArgb(30, 255, 255, 255));
-        BarNow = Primary;
-        BarSun = _layers[(int)WeatherDotLayer.Sun];
-        BarCloud = _layers[(int)WeatherDotLayer.CloudDark];
-        BarRain = _layers[(int)WeatherDotLayer.Rain];
-        BarSnow = _layers[(int)WeatherDotLayer.Snow];
-
-        Color live = HighContrast ? SystemColors.HighlightColor : look.ColorOf("success");
-        Color stale = HighContrast ? SystemColors.GrayTextColor : look.ColorOf("caution");
-        LiveLed = Freeze(live);
-        LiveHalo = Freeze(WithAlpha(live, 56));
-        StaleLed = Freeze(stale);
-        StaleHalo = Freeze(WithAlpha(stale, 56));
     }
 
     internal Brush Layer(WeatherDotLayer layer) => _layers[(int)layer];
@@ -142,15 +153,12 @@ internal sealed class WeatherDotPalette
         WeatherDotKind.Rain or WeatherDotKind.Drizzle or WeatherDotKind.Storm => BarRain,
         WeatherDotKind.Snow or WeatherDotKind.Sleet => BarSnow,
         WeatherDotKind.Cloud or WeatherDotKind.Mist or WeatherDotKind.Haze or WeatherDotKind.Windy => BarCloud,
-        WeatherDotKind.Dust => BarSun,
+        WeatherDotKind.Dust => BarDust,
         _ => BarSun
     };
 
-    private static Color Mix(Color a, Color b, double t) => Color.FromRgb(
-        (byte)Math.Round(a.R + (b.R - a.R) * t),
-        (byte)Math.Round(a.G + (b.G - a.G) * t),
-        (byte)Math.Round(a.B + (b.B - a.B) * t));
     private static Color WithAlpha(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
+    private static Brush Freeze(ThemeColor c) => Freeze(PanelTheme.ToColor(c));
     private static Brush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 }
 
@@ -267,7 +275,7 @@ internal sealed class WeatherDotGlyph : FrameworkElement
     }
 
     internal WeatherDotGlyph(int wmoCode, bool day, PanelLook look)
-        : this(WeatherDotSky.FromWmo(wmoCode), day, new WeatherDotPalette(look))
+        : this(WeatherDotSky.FromWmo(wmoCode), day, WeatherDotPalette.For(look))
     {
     }
 
