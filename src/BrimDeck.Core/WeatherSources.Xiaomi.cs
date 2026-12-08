@@ -44,7 +44,7 @@ public sealed class XiaomiSource : IWeatherSource
         string site = key + "|" + WeatherRoute.Site(city) + "|" + (chinese ? "zh" : "en");
         bool wantAll = need.Any(domain => domain is not WeatherDomain.Hourly);
         // 失败时不用旧的副本：小米连不上时这个地点改用 Open-Meteo，比显示旧数据好。直接缓存解析后的结构化数据，避免二次解析。
-        var all = wantAll ? FetchPart("v2|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token) : Task.FromResult<WeatherPart?>(null);
+        var all = wantAll ? FetchPart("v2|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token, city) : Task.FromResult<WeatherPart?>(null);
         var hourly = need.Contains(WeatherDomain.Hourly) ? FetchPart("v2|hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", chinese, token) : Task.FromResult<WeatherPart?>(null);
         var grid = need.Contains(WeatherDomain.Current) ? WeatherCnGrid.FetchAsync(city, token) : Task.FromResult<CurrentPart?>(null);
         await Task.WhenAll(all, hourly, grid).ConfigureAwait(false);
@@ -68,12 +68,12 @@ public sealed class XiaomiSource : IWeatherSource
         return part;
     }
 
-    private static Task<WeatherPart?> FetchPart(string key, TimeSpan life, string url, string kind, bool chinese, CancellationToken token)
+    private static Task<WeatherPart?> FetchPart(string key, TimeSpan life, string url, string kind, bool chinese, CancellationToken token, City? city = null)
         => WeatherCache.GetAsync<WeatherPart>(Id, key, life, async ct =>
         {
             var result = await Get(url, ct).ConfigureAwait(false);
             if (result.Body is not { } body || !Usable(kind, body)) return null;
-            return kind == "all" ? Parse(body, null, null, chinese) : Parse(null, body, null, chinese);
+            return kind == "all" ? Parse(body, null, null, chinese, city) : Parse(null, body, null, chinese);
         }, token, allowStale: false);
 
     private static WeatherPart? Combine(WeatherPart? all, WeatherPart? hourly, CurrentPart? grid)
@@ -115,7 +115,7 @@ public sealed class XiaomiSource : IWeatherSource
     }
 
     // 两份正文合成一份数据；grid 是中国天气网的格点实况（没有时为 null）。chinese：界面为中文，来源的中文句子才用。
-    internal static WeatherPart? Parse(string? all, string? hourly, CurrentPart? grid, bool chinese)
+    internal static WeatherPart? Parse(string? all, string? hourly, CurrentPart? grid, bool chinese, City? city = null)
     {
         var part = new WeatherPart { TimeZone = "Asia/Shanghai" };
         try
@@ -125,6 +125,9 @@ public sealed class XiaomiSource : IWeatherSource
                 using var doc = JsonDocument.Parse(all);
                 var root = doc.RootElement;
                 part.Current = Current(root, grid);
+                // The combined response includes the next 23 hours even when the separate hourly endpoint was not requested.
+                if (city is not null && Json.Get(root, "forecastHourly") is { } bundled && Hours(bundled, compact: true) is { Count: > 0 } forecast)
+                    WeatherHourHistory.Record(CompactForecastKey(city), forecast.Where(hour => hour.Temperature is { } t && double.IsFinite(t)), forecast[0].Time);
                 if (grid is not null && part.Current is not null)
                     part.Credits = new() { [WeatherDomain.Current] = WeatherCnGrid.Name + " + " + Name };
                 part.Days = Days(root);
@@ -258,16 +261,21 @@ public sealed class XiaomiSource : IWeatherSource
         return days.Count > 0 ? days : null;
     }
 
-    // 逐小时（weather/forecast/hourly）：pubTime 起每小时一项；风的每项自带时刻，以它为准。
-    private static List<HourPoint>? Hours(JsonElement root)
+    private static string CompactForecastKey(City city) => "compact/" + WeatherKeys.CacheKey(city, Id);
+
+    public static HourPoint? CachedHour(City city, DateTimeOffset instant)
+        => WeatherHourHistory.Find(CompactForecastKey(city), instant.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture));
+
+    // pubTime marks the first hour. The dedicated hourly endpoint also timestamps its wind readings.
+    private static List<HourPoint>? Hours(JsonElement root, bool compact = false)
     {
         var temperature = Json.Get(root, "temperature");
         var start = temperature is { } t ? Time(Json.Text(t, "pubTime")) : null;
         var temperatures = Values(root, "temperature");
         var codes = Values(root, "weather");
-        var chances = Values(root, "precipitationProbability");
-        var aqi = Values(root, "aqi");
-        var wind = Values(root, "wind");
+        var chances = compact ? [] : Values(root, "precipitationProbability");
+        var aqi = compact ? [] : Values(root, "aqi");
+        var wind = compact ? [] : Values(root, "wind");
         if (start is null || temperatures.Count == 0) return null;
         var hours = new List<HourPoint>();
         for (int i = 0; i < temperatures.Count; i++)

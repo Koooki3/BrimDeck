@@ -16,14 +16,14 @@ namespace BrimDeck;
 
 public partial class MainWindow
 {
-    internal static readonly DependencyProperty SuppressMusicToolTipsProperty = DependencyProperty.RegisterAttached(
-        "SuppressMusicToolTips", typeof(bool), typeof(MainWindow), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
+    internal static readonly DependencyProperty SuppressToolTipsProperty = DependencyProperty.RegisterAttached(
+        "SuppressToolTips", typeof(bool), typeof(MainWindow), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
     static MainWindow()
     {
         // ToolTipOpening is a direct event. A class handler covers nested template elements as well as their controls.
         static void Suppress(object sender, ToolTipEventArgs e)
         {
-            if (sender is DependencyObject element && (bool)element.GetValue(SuppressMusicToolTipsProperty)) e.Handled = true;
+            if (sender is DependencyObject element && (bool)element.GetValue(SuppressToolTipsProperty)) e.Handled = true;
         }
         EventManager.RegisterClassHandler(typeof(FrameworkElement), ToolTipService.ToolTipOpeningEvent, new ToolTipEventHandler(Suppress), true);
         EventManager.RegisterClassHandler(typeof(FrameworkContentElement), ToolTipService.ToolTipOpeningEvent, new ToolTipEventHandler(Suppress), true);
@@ -288,7 +288,7 @@ public partial class MainWindow
         Toolbar.Height = header.Height;
         PageSwitch.Margin = new Thickness(header.Side, 0, 0, 0);
         FitPageButtons(header);
-        foreach (var button in new[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, PageMoreButton })
+        foreach (var button in new[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton })
         {
             // A local corner for these two buttons only; PanelIconButton keeps its 5 DIP corner elsewhere.
             button.ApplyTemplate();
@@ -303,10 +303,10 @@ public partial class MainWindow
     }
     private void RenderPageSwitch()
     {
-        if ((bool)GetValue(SuppressMusicToolTipsProperty) != IsMusicPage)
+        if ((bool)GetValue(SuppressToolTipsProperty) != IsMusicPage)
         {
-            SetValue(SuppressMusicToolTipsProperty, IsMusicPage);
-            foreach (var control in new FrameworkElement[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, PageMoreButton, MediaSourceButton, ClockLabel })
+            SetValue(SuppressToolTipsProperty, IsMusicPage);
+            foreach (var control in new FrameworkElement[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, MediaSourceButton, ClockLabel })
                 ToolTipService.SetIsEnabled(control, !IsMusicPage);
         }
         PageSwitch.Visibility = _details && IsUsagePage || IsShelfPage && ShelfHidesSwitch ? Visibility.Collapsed : Visibility.Visible;
@@ -560,7 +560,7 @@ public partial class MainWindow
         if (MediaSourceButton.ContextMenu?.IsOpen == true) { CloseSourceMenu(); return; }
         if (_mediaTrack is null) { if (FullControlEntryShown) _ = StartNeteaseFullControl(); return; }
         var menu = new ContextMenu { Style = (Style)FindResource("MediaSourceMenu") };
-        menu.SetValue(SuppressMusicToolTipsProperty, true);
+        menu.SetValue(SuppressToolTipsProperty, true);
         foreach (var track in _mediaTracks)
         {
             var state = track.State switch { MediaState.Playing => Loc.T("播放中", "Playing"), MediaState.Paused => Loc.T("已暂停", "Paused"),
@@ -1177,13 +1177,13 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     // The scrolling title does the same while it overhangs its room.
     private static void ShowCutText(MusicMarquee title, string text)
     {
-        title.SetValue(SuppressMusicToolTipsProperty, false);
+        title.SetValue(SuppressToolTipsProperty, false);
         title.ToolTip = text.Length > 0 ? text : null;
         title.ToolTipOpening += (_, e) => { if (!title.Overflows) e.Handled = true; };
     }
     private static void ShowCutText(TextBlock block, string text)
     {
-        block.SetValue(SuppressMusicToolTipsProperty, false);
+        block.SetValue(SuppressToolTipsProperty, false);
         block.ToolTip = text.Length > 0 ? text : null;
         block.ToolTipOpening += (_, e) => { if (!UI.IsCut(block)) e.Handled = true; };
     }
@@ -1515,30 +1515,46 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         _stripLayout = _stripAdmission.Layout;
         // Readings that do not fit scroll through a window of whole readings, as the rings do (CompactSpacing.Window).
         double ringDiameter = QuotaRing.Diameter(Settings.QuotaRingStyle);
-        // A surface with a width of its own keeps it: the notices give up what would widen it (CompactAttention).
-        if (!Settings.CompactAutoWidth(EffectiveStyle) && (notices is not null || agenda is not null))
+        // A surface with a width of its own keeps it. Short of room, the notices' part and the devices' batteries keep their whole
+        // content and glide through a narrower window (CompactScroll); the planner's part gives way after them.
+        double noticesWhole = noticesWidth, devicesWhole = devicesWidth;
+        // The fixed parts the surface must hold at the least (CompactMusicLayout.RequiredWidth), which is as narrow as it can be
+        // dragged or set: with auto width, the parts as they show; with a width of its own, the notices' part, the devices'
+        // batteries and the planner's part at their least, so the surface narrows to where they glide or give way.
+        double leastFace = fixedFace;
+        if (!Settings.CompactAutoWidth(EffectiveStyle) && (notices is not null || agenda is not null || devices is not null))
         {
             double given = GivenContentWidth();
+            double noticesLeast = notices is null ? 0 : Math.Min(noticesWhole, CompactAttention(scale, AttentionLevels - 1)?.Width ?? noticesWhole);
+            // The smallest form was built only to be measured: the row shows the whole part again.
+            if (notices is not null) notices = CompactAttention(scale, 0);
+            double devicesLeast = devices is null ? 0 : Math.Min(devicesWhole, DevicePixels.Up(devices.LeastWidth, dpi));
+            double agendaLeast = agenda is null ? 0 : Math.Min(agendaWidth, CompactAgendaLeast(scale));
+            leastFace = FixedFace(scale, clock?.ReservedWidth ?? 0, transferWidth, devicesLeast, weatherWidth, noticesLeast, agendaLeast);
             bool textShown = media && !hideText && Settings.MusicText != CompactMusicText.None;
             double ringNeed = apps.Count > 0 ? CompactMusicLayout.RingSizeFor(ringDiameter, scale) : 0, readingNeed = CompactSpacing.Minimum(strip?.ItemWidths() ?? [], strip?.Gap ?? 0);
-            double Need() => CompactMusicLayout.RequiredWidth(scale, media, textShown, fixedFace, ringNeed, readingNeed, equalizer, Settings.EqualizerBars, showCover);
-            // The planner's part gives way first (CompactAgendaFitted): it is fitted into what the surface has for it, the given
-            // width less what everything else needs and the gap the part brings.
-            if (agenda is not null && Need() > given + .5)
+            // The rings and the readings at their whole widths: every ring (as CompactMusicLayout.Calculate spaces them) and every
+            // reading the strip asks for.
+            double ringsWhole = apps.Count == 0 ? 0 : apps.Count * ringNeed + (apps.Count - 1) * CompactMusicLayout.Whole(8 * CompactMusicLayout.SafeScale(scale));
+            double readingsWhole = strip is null ? 0 : Math.Max(readingNeed, strip.PreferredWidth);
+            double lack = CompactMusicLayout.RequiredWidth(scale, media, textShown, fixedFace, ringsWhole, readingsWhole, equalizer, Settings.EqualizerBars, showCover) - given;
+            // Short of room, the parts that can narrow all narrow together, each giving up a share in proportion to its whole width
+            // (ShrinkShares) down to its least: the rings and the readings (one carousel's room: they turn through what is left for
+            // them, CompactSpacing.Share), the notices' part (gliding, down to its smallest form: one icon for each group and the
+            // number), the devices' batteries (gliding, down to one device) and the planner's part (CompactAgendaFitted, down to
+            // its marks).
+            if (lack > .5)
             {
-                double Face(double width) => FixedFace(scale, clock?.ReservedWidth ?? 0, transferWidth, devicesWidth, weatherWidth, noticesWidth, width);
-                fixedFace = Face(0);
-                double without = Need();
-                fixedFace = Face(1);
-                double gap = Need() - without - 1;
-                agenda = CompactAgendaFitted(scale, agenda, given - without - gap);
-                agendaWidth = agenda?.Width ?? 0;
-                fixedFace = Face(agendaWidth);
-            }
-            for (int level = 1; notices is not null && level < AttentionLevels && Need() > given + .5; level++)
-            {
-                notices = CompactAttention(scale, level);
-                noticesWidth = notices?.Width ?? 0;
+                var gives = ShrinkShares(lack, [(ringsWhole + readingsWhole, ringNeed + readingNeed), (noticesWhole, noticesLeast), (devicesWhole, devicesLeast), (agendaWidth, agendaLeast)]);
+                // On whole device pixels, rounded down so the row never needs more than the surface has.
+                double Window(double whole, double give, double least) => give <= 0 ? whole : Math.Max(least, DevicePixels.Down(whole - give, dpi));
+                noticesWidth = Window(noticesWhole, gives[1], noticesLeast);
+                devicesWidth = Window(devicesWhole, gives[2], devicesLeast);
+                if (agenda is not null && gives[3] > 0)
+                {
+                    agenda = CompactAgendaFitted(scale, agenda, agendaWidth - gives[3]);
+                    agendaWidth = agenda?.Width ?? 0;
+                }
                 fixedFace = FixedFace(scale, clock?.ReservedWidth ?? 0, transferWidth, devicesWidth, weatherWidth, noticesWidth, agendaWidth);
             }
         }
@@ -1562,7 +1578,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         _compactTextSlot = textSlot;
         // The surface is never narrower than what the row must show (CompactMusicLayout.RequiredWidth).
         var readingWidths = strip?.ItemWidths() ?? [];
-        double required = CompactMusicLayout.RequiredWidth(scale, media, steadyText, fixedFace,
+        double required = CompactMusicLayout.RequiredWidth(scale, media, steadyText, leastFace,
             steadyRings > 0 ? CompactMusicLayout.RingSizeFor(ringDiameter, scale) : 0, CompactSpacing.Minimum(readingWidths, strip?.Gap ?? 0), equalizer, Settings.EqualizerBars, showCover);
         if (double.IsNaN(_compactWanted) || Math.Abs(wanted - _compactWanted) > .5 || Math.Abs(required - _compactRequired) > .5)
         { _compactWanted = wanted; _compactRequired = required; Dispatcher.BeginInvoke(DispatcherPriority.Background, FitCompactToContent); }
@@ -1649,9 +1665,23 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
                 case CompactPart.Transfer:
                     element = CompactRegion(transfer!, room, transferWidth, transfer!.Height, row, RegionAnchor.Left, dpi); break;
                 case CompactPart.Devices:
+                    if (devicesWidth < devicesWhole - .5)
+                    {
+                        string key = "devices|" + devices!.PreferredWidth.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+                        element = CompactRegion(Scrolled(devices, devicesWhole, devices.Height, devicesWidth, scale, key), room, devicesWidth, devices.Height, row, RegionAnchor.Left, dpi);
+                        break;
+                    }
                     devices!.Width = devicesWidth;
                     element = CompactRegion(devices, room, devicesWidth, devices.Height, row, RegionAnchor.Left, dpi); break;
                 case CompactPart.Notices:
+                    if (noticesWidth < noticesWhole - .5)
+                    {
+                        var scroll = Scrolled(notices!, noticesWhole, notices!.Height, noticesWidth, scale, "notices|" + _noticeStripShown + "|" + _agentStripShown);
+                        // The pointer on the window, not on the part gliding through it, opens the notices page (PointerOnNotices).
+                        if (_compactNotices is not null) _compactNotices = scroll;
+                        element = CompactRegion(scroll, room, noticesWidth, notices.Height, row, RegionAnchor.Left, dpi);
+                        break;
+                    }
                     element = CompactRegion(notices!, room, noticesWidth, notices!.Height, row, RegionAnchor.Left, dpi); break;
                 case CompactPart.Agenda:
                     element = CompactRegion(agenda!, room, agendaWidth, agenda!.Height, row, RegionAnchor.Left, dpi); break;

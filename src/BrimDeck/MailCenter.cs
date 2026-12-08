@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using BrimDeck.Core;
 using BrimDeck.Core.Mail;
+using BrimDeck.Core.Notices;
 
 namespace BrimDeck;
 
@@ -74,6 +75,23 @@ internal sealed class MailCenter : IDisposable
 
     // Tries a mailbox the server refused once more, at the user's request.
     public void Retry(Guid id) { if (_entries.TryGetValue(id, out var entry)) entry.Watch.Nudge(); }
+
+    // The key saved with the preview also identifies messages in notice history from earlier versions.
+    public Func<CancellationToken, Task<string?>>? BodyReader(Notice notice)
+    {
+        if (notice.Origin != NoticeOrigin.Internal || !notice.InstanceKey.StartsWith("mail:", StringComparison.Ordinal)) return null;
+        var fields = notice.InstanceKey.Split(':');
+        if (fields.Length != 4 || !Guid.TryParseExact(fields[1], "N", out var account)
+            || notice.AppKey != NoticeKeys.Internal("mail:" + fields[1])
+            || !uint.TryParse(fields[2], out uint validity) || validity == 0
+            || !uint.TryParse(fields[3], out uint uid) || uid == 0) return null;
+        return stop =>
+        {
+            if (!_entries.TryGetValue(account, out var entry) || entry.Status.State == MailState.Refused)
+                throw new MailSecretException("");
+            return Task.Run(() => entry.Watch.ReadBodyAsync(validity, uid, stop), stop);
+        };
+    }
 
     // What signs the mailbox in, read as the connection is made. A code or password as saved; for Microsoft, an access token
     // made from the saved refresh token (and the newer refresh token saved in its place when Microsoft gives one).

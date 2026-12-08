@@ -93,7 +93,7 @@ internal sealed class DeviceNoticeMark : FrameworkElement
         var middle = new Point(ring / 2, ring / 2);
         int? percent = _device.Percent;
         double badge = Math.Round(7.5 * _scale * grow, MidpointRounding.AwayFromZero);
-        bool cut = DevicesView.PushBadgeCut(drawing, _device.Charging, middle, (ring - stroke) / 2, badge, _look);
+        bool cut = DevicesView.PushBadgeCut(drawing, _device.Charging, middle, (ring - stroke) / 2, badge);
         DevicesView.Ring(drawing, middle, ring, stroke, percent is { } p ? Devices.Clamp(p) / 100.0 : null, _ring, look: _look);
         if (percent is null) drawing.PushOpacity(.5);
         DeviceGlyphs.Draw(drawing, _device.Kind, new Rect(middle.X - icon / 2, middle.Y - icon / 2, icon, icon), _look.Primary);

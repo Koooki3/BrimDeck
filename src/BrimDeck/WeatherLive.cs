@@ -69,6 +69,7 @@ internal sealed class WeatherLive
             shown = true;
             if (live.Latest?.At >= at) continue;
             live.Latest = reading;
+            live.UpdateDisplay();
             live.Changed?.Invoke();
         }
         // A place the collapsed row shows is kept for the next start as its own readings are (Read): in the smooth mode with the
@@ -85,14 +86,13 @@ internal sealed class WeatherLive
     private DateTimeOffset _locatedAt;
     private DateTimeOffset _next;
     internal Reading? Latest { get; private set; }
+    internal Reading? Displayed { get; private set; }
+    private DateTimeOffset _displayUntil;
     // How often it reads, by the memory mode: smooth every 10 minutes (QWeather) or 15 (the others), balanced every 15, saver every
     // 30; it locates every hour, every two in the saver mode.
     private static MemoryMode Mode => (System.Windows.Application.Current as App)?.Settings.MemoryMode ?? MemoryMode.Balanced;
     internal TimeSpan Interval => WeatherPlan.Interval(Mode, _selection.Source);
     private static TimeSpan LocateEvery => WeatherPlan.LocateEvery(Mode);
-    // The collapsed part shows nothing after two hours without a reading.
-    internal bool Stale => Latest is not { } reading || IsStale(reading);
-    private static bool IsStale(Reading reading) => DateTimeOffset.UtcNow - reading.At >= TimeSpan.FromHours(2);
 
     private static Reading? CachedReading(Selection selection) =>
         _recent is { } cached && cached.City == (selection.City ?? _lastLocation?.City) && cached.Source == selection.Source
@@ -101,8 +101,31 @@ internal sealed class WeatherLive
     internal static Reading? ForPreview(Selection selection)
     {
         Restore();
-        return CachedReading(selection) is { } reading && !IsStale(reading) ? reading : null;
+        return ChooseReading(selection.City ?? _lastLocation?.City, selection.Source, CachedReading(selection), DateTimeOffset.UtcNow, out _);
     }
+
+    // Only the displayed value can come from the forecast. Latest and compact-current.json always keep the observation.
+    internal static Reading? ChooseReading(City? city, string source, Reading? observation, DateTimeOffset now, out DateTimeOffset until)
+    {
+        until = DateTimeOffset.MaxValue;
+        if (city is null || observation is null) return observation;
+        until = observation.At.AddHours(2);
+        if (now < until) return observation;
+
+        HourPoint? point = source is WeatherSettings.AutoSource or XiaomiSource.Id ? XiaomiSource.CachedHour(city, now) : null;
+        WeatherSnapshot? snapshot = null;
+        if (point is null) WeatherData.TryReadSnapshot(WeatherData.CacheKey(city, source), out snapshot);
+        var local = now.ToOffset(point is not null ? TimeSpan.FromHours(8) : WeatherClock.Offset(snapshot?.TimeZoneId ?? city.TimeZoneId, city, now));
+        var hour = new DateTimeOffset(local.Year, local.Month, local.Day, local.Hour, 0, 0, local.Offset);
+        until = hour.AddHours(1);
+        string key = hour.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        if (point?.Temperature is null)
+            point = snapshot?.Hours.FirstOrDefault(h => h.Time == key && h.Temperature is { } t && double.IsFinite(t));
+        if (point?.Temperature is not { } temperature || !double.IsFinite(temperature)) return observation;
+        return new(observation.Name, temperature, point.FeelsLike, point.Code, local.Hour is >= 6 and < 18, hour);
+    }
+
+    private void UpdateDisplay() => Displayed = ChooseReading(_selection.City ?? _located, _selection.Source, Latest, DateTimeOffset.UtcNow, out _displayUntil);
     internal Selection Key => _selection;
 
     private WeatherLive(Selection selection, Func<WeatherSettings> settings)
@@ -122,6 +145,7 @@ internal sealed class WeatherLive
             if (selection.City is null && DateTimeOffset.UtcNow - _locatedAt >= LocateEvery) _next = default;
         }
         _timer.Tick += Tick;
+        UpdateDisplay();
         Schedule(TimeSpan.Zero);
     }
 
@@ -233,7 +257,8 @@ internal sealed class WeatherLive
             if (!token.IsCancellationRequested)
             {
                 if (_next <= now) _next = now.AddMinutes(2);
-                Schedule(_next - DateTimeOffset.UtcNow);
+                UpdateDisplay();
+                Schedule((_next < _displayUntil ? _next : _displayUntil) - DateTimeOffset.UtcNow);
                 Changed?.Invoke();
             }
         }

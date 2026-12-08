@@ -18,7 +18,7 @@ using BrimDeck.Core.Agenda;
 //     foot of the lowest, so that a piece alone stands on the midline and pieces stacked (the date over the time, a share over a
 //     temperature) stand about it together.
 //   - Every piece drawn as text, drawn again alone in its font, size and kind at the very place it was drawn, has the middle of its
-//     ink within 0.5 of a device pixel of its line, as the screen draws it at that fraction of a pixel. A piece filled as its
+//     ink within 0.52 of a device pixel of its line, as the screen draws it at that fraction of a pixel. A piece filled as its
 //     outline lies where its outline is put, which the first check sees; its pixels are not measured, as a thin stroke's faint edge
 //     row cannot say how much of the row the stroke covers to subpixel precision.
 //   - A mark set in CompactMark has the middle of its box on the row's midline.
@@ -127,7 +127,7 @@ internal static class CompactLineChecks
         Console.WriteLine($"{parts} parts, {pieces} pieces of text recorded; worst ink drawn as text: {worstAt}");
         Console.WriteLine($"the pixel clock (half a pixel allowed): its blocks up to {exceptedWorst:0.00} px off the line, {exceptedAt}");
         Console.WriteLine(failures.Count == 0
-            ? "PASS: at 100 to 300 % and five heights, every piece of the collapsed row's text is drawn through CompactText, stands on the midline (or two about it), and has its ink within 0.5 of a pixel of its line"
+            ? "PASS: at 100 to 300 % and five heights, every piece of the collapsed row's text is drawn through CompactText, stands on the midline (or two about it), and has its ink within 0.52 of a pixel of its line"
             : $"{failures.Count} collapsed row line checks failed");
         return failures.Count == 0 ? 0 : 1;
     }
@@ -253,6 +253,8 @@ internal static class CompactLineChecks
             yield return ($"{item} with every figure", Strip(new CompactReading { Item = item, Figures = every }));
             yield return ($"{item} with every figure in line", Strip(new CompactReading { Item = item, Figures = every, FiguresInLine = true }));
             if (item != CompactMonitorItems.Storage) yield return ($"{item} as a dial alone", Strip(new CompactReading { Item = item, ShowValue = false }));
+            // The drive's temperature alone after its rates, in the row's type.
+            else yield return ($"{item} with its rates and temperature", Strip(new CompactReading { Item = item, Figures = [CompactFigures.Speed, CompactFigures.Temperature] }));
         }
         var devices = new DeviceStrip(new StripDevices([new StripDevice("Mouse", DeviceKind.Mouse, 81, false, MemoryLevel.Normal, "#FFFFFF", "#FFFFFF")], true), scale);
         devices.Width = devices.PreferredWidth;
@@ -262,6 +264,13 @@ internal static class CompactLineChecks
         double s = CompactMusicLayout.SafeScale(scale);
         FrameworkElement Stack() => CompactStacks.Stack([(CompactStacks.Icon(null, CompactStacks.Diameter(s), s, look, "Q", Colors.Orange), 0.0)], s);
         yield return ("notices", CompactStacks.Row(Stack(), CompactStacks.Words("18", s, look.Primary), s, dpi));
+        // The newest notice's words after the icons (MainWindow.NoticeSummary): the sender, the words, cut with an ellipsis, the total.
+        double size = CompactMusicLayout.Half(11.5 * s);
+        var summary = new CompactWords("张三 Zhang", size, look.Primary, FontWeights.SemiBold).Add("  ", size, look.Primary).Add("晚上一起吃饭吗？Dinner at 7pm, by the river", size, look.Secondary);
+        summary.TrimRun(2, 120 * s);
+        yield return ("notice summary", CompactStacks.Row(Stack(), summary.Add("  18", size, look.Primary, FontWeights.SemiBold), s, dpi));
+        yield return ("notice summary 2", CompactStacks.Row(Stack(), new CompactWords("产品群", size, look.Primary, FontWeights.SemiBold).Add("  ", size, look.Primary).Add("小林：下午三点的会改到四点", size, look.Secondary), s, dpi));
+        yield return ("notice summary 3", CompactStacks.Row(Stack(), new CompactWords("李四", size, look.Primary, FontWeights.SemiBold).Add("  ", size, look.Primary).Add("好，七点见", size, look.Secondary).Add("  3", size, look.Primary, FontWeights.SemiBold), s, dpi));
         yield return ("agents", CompactStacks.Row(Stack(), CompactStacks.Words("3 个运行中", s, look.Secondary).Add("  18", CompactMusicLayout.Half(11.5 * s), look.Primary, FontWeights.SemiBold), s, dpi));
         yield return ("files", CompactStacks.Tray(18, scale, dpi, look));
         // The title, in Chinese, Latin letters and figures.

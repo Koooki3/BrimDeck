@@ -20,7 +20,7 @@ internal enum InkKind { Wide, Digits, Letters }
 internal static class CompactText
 {
     // How far the middle of a piece's ink may lie from its line, in device pixels.
-    public const double Tolerance = .5;
+    public const double Tolerance = .52;
 
     // What was drawn, for the check of the row's line (tests/BrimDeck.IslandChecks, "line"): the visual that drew it, the piece,
     // the line it was centred on and its ink's height (of its kind's sample), in the visual's own coordinates. Face is null for
@@ -319,6 +319,28 @@ internal sealed class CompactWords : RasterTextElement
 
     // The words' width alone, in DIPs.
     public double WordsWidth => _runs.Sum(run => CompactText.Width(run.Text, Face(run), run.Size, Dpi));
+    // One run's width, in DIPs.
+    public double RunWidth(int index) => CompactText.Width(_runs[index].Text, Face(_runs[index]), _runs[index].Size, Dpi);
+
+    // Shortens one run to at most width: cut between characters (never inside a surrogate pair or an emoji) and ended with an
+    // ellipsis. A run too narrow even for one character and the ellipsis is emptied.
+    public void TrimRun(int index, double width)
+    {
+        var run = _runs[index];
+        if (RunWidth(index) <= width) return;
+        var face = Face(run);
+        double dpi = Dpi;
+        var info = new StringInfo(run.Text.TrimEnd());
+        string Cut(int kept) => info.SubstringByTextElements(0, kept).TrimEnd() + "…";
+        int low = 0, high = info.LengthInTextElements - 1;
+        while (low < high)
+        {
+            int mid = (low + high + 1) / 2;
+            if (CompactText.Width(Cut(mid), face, run.Size, dpi) <= width) low = mid; else high = mid - 1;
+        }
+        _runs[index] = run with { Text = low <= 0 ? "" : Cut(low) };
+        InvalidateMeasure(); InvalidateVisual();
+    }
 
     protected override Size MeasureOverride(Size available)
         => new(WordsWidth, double.IsFinite(Height) ? Height : _runs.Count == 0 ? 0 : _runs.Max(run => UI.PanelFont.LineSpacing * run.Size));

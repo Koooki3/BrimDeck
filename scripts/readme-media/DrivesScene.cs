@@ -55,17 +55,32 @@ internal sealed partial class Renderer
             await Save("drives-strip-" + name, scale);
         }
         await Strip("default", _ => { }, usual);
-        await Strip("space-both", r => r.Figures = [CompactFigures.Speed, CompactFigures.Usage], usual);
-        await Strip("space-both-inline", r => { r.Figures = [CompactFigures.Speed, CompactFigures.Usage]; r.FiguresInLine = true; }, usual);
-        await Strip("space-share", r => r.Figures = [CompactFigures.Usage], usual);
-        await Strip("space-share-inline", r => { r.Figures = [CompactFigures.Usage]; r.FiguresInLine = true; }, usual);
-        await Strip("busy-both", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Usage]; }, usual);
-        await Strip("busy-share", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Usage]; }, usual);
+        await Strip("space-both", r => r.Figures = [CompactFigures.Speed, CompactFigures.Space], usual);
+        await Strip("space-both-inline", r => { r.Figures = [CompactFigures.Speed, CompactFigures.Space]; r.FiguresInLine = true; }, usual);
+        await Strip("space-share", r => r.Figures = [CompactFigures.Space], usual);
+        await Strip("space-share-inline", r => { r.Figures = [CompactFigures.Space]; r.FiguresInLine = true; }, usual);
+        // The figures apart from the boxes: boxes tracing the busy share with the space as figures, and the other way round; every figure.
+        await Strip("busy-boxes-space-figures", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Space]; }, usual);
+        await Strip("space-boxes-busy-figures", r => r.Figures = [CompactFigures.Speed, CompactFigures.Activity], usual);
+        await Strip("every-figure", r => r.Figures = [CompactFigures.Speed, CompactFigures.Space, CompactFigures.Activity, CompactFigures.Temperature], usual);
+        await Strip("every-figure-inline", r => { r.Figures = [CompactFigures.Speed, CompactFigures.Space, CompactFigures.Activity, CompactFigures.Temperature]; r.FiguresInLine = true; }, usual);
+        await Strip("busy-both", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Activity]; }, usual);
+        await Strip("busy-share", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Activity]; }, usual);
         await Strip("boxes-only", r => r.ShowValue = false, usual);
         await Strip("busy-boxes-only", r => { r.Gauge = DriveGauge.Activity; r.ShowValue = false; }, usual);
-        await Strip("extreme-both", r => r.Figures = [CompactFigures.Speed, CompactFigures.Usage], extreme);
-        await Strip("extreme-busy-inline", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Usage]; r.FiguresInLine = true; }, extreme);
-        await Strip("unread", r => r.Figures = [CompactFigures.Speed, CompactFigures.Usage], unread);
+        await Strip("extreme-both", r => r.Figures = [CompactFigures.Speed, CompactFigures.Space], extreme);
+        await Strip("extreme-busy-inline", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Activity]; r.FiguresInLine = true; }, extreme);
+        await Strip("unread", r => r.Figures = [CompactFigures.Speed, CompactFigures.Space], unread);
+        await Strip("heat", r => r.Figures = [CompactFigures.Speed, CompactFigures.Temperature], usual);
+        await Strip("heat-inline", r => { r.Figures = [CompactFigures.Speed, CompactFigures.Temperature]; r.FiguresInLine = true; }, usual);
+        await Strip("space-heat", r => r.Figures = [CompactFigures.Speed, CompactFigures.Space, CompactFigures.Temperature], usual);
+        await Strip("busy-heat", r => { r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Activity, CompactFigures.Temperature]; }, usual);
+        await Strip("extreme-heat", r => r.Figures = [CompactFigures.Speed, CompactFigures.Space, CompactFigures.Temperature], extreme);
+        // One letter alone: the fullest, and the busiest.
+        await Strip("highest-space", r => { r.OnlyHighest = true; r.Figures = [CompactFigures.Speed, CompactFigures.Space, CompactFigures.Temperature]; }, usual);
+        await Strip("highest-busy", r => { r.OnlyHighest = true; r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Activity, CompactFigures.Temperature]; }, usual);
+        await Strip("highest-busy-second", r => { r.OnlyHighest = true; r.Gauge = DriveGauge.Activity; r.Figures = [CompactFigures.Speed, CompactFigures.Temperature]; },
+            usual with { Storage = [.. usual.Storage.Select((drive, i) => drive with { Activity = busy[1 - i] })] });
         _settings.NotchMonitor = false; _settings.NotchMusic = true;
         (_settings.NotchSummary, _settings.NotchClock, _settings.NotchAutoWidth) = (summary, clock, auto);
         _settings.CompactReadings = readings;

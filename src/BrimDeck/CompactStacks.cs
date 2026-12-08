@@ -13,10 +13,9 @@ using BrimDeck.Core.Agents;
 namespace BrimDeck;
 
 // The collapsed row's stacks of round icons (the unread notices' applications, the coding agents' sessions): each icon round,
-// in an outline of the surface's color so that the one on top stands apart from the one it covers, each next one further right
-// and on top. Over a see-through surface (PanelLook.Translucent) an outline in the surface's color would show as a dark ring:
-// there the outline is left out and what lies under it is cut away instead (Stack's cut, State's badge), so that the desktop
-// shows through the gap as it does through the surface. The front icon of the agents carries the state of its session: a ring around it (turning while it works, slowly
+// each next one further right and on top. The one on top stands apart from the one it covers by a gap: what lies under its round
+// is cut away (Stack, State's badge) rather than covered by an outline of the surface's color, which showed as a white or black
+// ring over anything else behind the row (a see-through surface, the cover's backdrop, a theme's gradient). The front icon of the agents carries the state of its session: a ring around it (turning while it works, slowly
 // brightening and dimming while it waits for the user, still once it is done) and a badge at its upper right.
 internal static class CompactStacks
 {
@@ -26,7 +25,7 @@ internal static class CompactStacks
     private static readonly Geometry s_badgeDone = FrozenGeometry("M 3,5.2 L 4.4,6.6 L 7.1,3.7");
     private static Geometry FrozenGeometry(string data) { var g = Geometry.Parse(data); g.Freeze(); return g; }
 
-    // An icon's diameter with its outline, at the row's scale.
+    // An icon's diameter with the gap around it, at the row's scale.
     public static double Diameter(double s) => CompactMusicLayout.Whole(19 * s);
     private static double Outline(double s) => Math.Max(1, Math.Round(1.5 * s * 2) / 2);
     // How far each next icon stands from the one before it: they overlap by about 40%.
@@ -34,14 +33,14 @@ internal static class CompactStacks
     // The room the state's ring takes around the front icon.
     public static double RingPad(double s) => Math.Max(1.5, Math.Round(1.5 * s * 2) / 2);
 
-    // The application's icon in a round outline. The picture is cut round: one with a plate of its own (most icons) fills the
+    // The application's icon, inside the gap around it. The picture is cut round: one with a plate of its own (most icons) fills the
     // circle, its transparent margin left out; a mark on a transparent ground (a logo with no plate) sits smaller on a plate of
     // the panel's fill, so that it reads on any theme. Without a picture, the name's first letter in the accent color, or the glyph
     // iconRef names (NoticeLetter.GlyphOf).
     public static FrameworkElement Icon(BitmapSource? image, double size, double s, PanelLook look, string? name, Color accent, string? iconRef = null)
     {
         double edge = Outline(s), inner = size - 2 * edge;
-        var grid = Round(size, look);
+        var grid = Round(size);
         FrameworkElement face;
         if (image is null)
         {
@@ -78,11 +77,11 @@ internal static class CompactStacks
         return grid;
     }
 
-    // A round plate of the panel's fill in the same outline, holding a glyph (the bell, a phone).
+    // A round plate of the panel's fill inside the same gap, holding a glyph (the bell, a phone).
     public static FrameworkElement Plate(double size, double s, PanelLook look, FrameworkElement glyph)
     {
         double inner = size - 2 * Outline(s);
-        var grid = Round(size, look);
+        var grid = Round(size);
         var disc = Disc(inner, UI.Brush(look.FillSelected));
         disc.HorizontalAlignment = HorizontalAlignment.Center; disc.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(disc);
@@ -125,12 +124,7 @@ internal static class CompactStacks
 
     // The circles inside one another are placed at their exact middles: an outline of 1.5 leaves 1.5 on each side, which layout rounding
     // took as 2 on the left and the top, one rounding per circle, so the icon stood about a DIP right of and below its ring.
-    private static Grid Round(double size, PanelLook look)
-    {
-        var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false, UseLayoutRounding = false };
-        if (!look.Translucent) grid.Children.Add(Disc(size, UI.Brush(look.Hex("surface"))));
-        return grid;
-    }
+    private static Grid Round(double size) => new() { Width = size, Height = size, IsHitTestVisible = false, UseLayoutRounding = false };
 
     // A filled or stroked circle backed by a cached frozen StreamGeometry so WPF never re-converts EllipseGeometry on bounds passes.
     private static Path Disc(double size, Brush fill) => new()
@@ -145,9 +139,9 @@ internal static class CompactStacks
     };
 
     // The icons from left to right, each next one on top. An icon may stand in a state's ring (Pad: the ring's room around it),
-    // which leaves the icons' spacing as it is: the icons themselves keep one step apart. cut (a see-through surface): each icon
-    // is cut away where the round of any icon after it lies, as that icon's outline covers it over an opaque surface.
-    public static FrameworkElement Stack(IReadOnlyList<(FrameworkElement Icon, double Pad)> icons, double s, bool cut = false)
+    // which leaves the icons' spacing as it is: the icons themselves keep one step apart. Each icon is cut away where the round of
+    // any icon after it lies, so that whatever is behind the row shows through the gap.
+    public static FrameworkElement Stack(IReadOnlyList<(FrameworkElement Icon, double Pad)> icons, double s)
     {
         double size = Diameter(s), step = Step(s);
         double most = icons.Count == 0 ? 0 : icons.Max(item => item.Pad), first = icons.Count == 0 ? 0 : icons[0].Pad, last = icons.Count == 0 ? 0 : icons[^1].Pad;
@@ -159,20 +153,19 @@ internal static class CompactStacks
             Canvas.SetLeft(icon, first + i * step - pad); Canvas.SetTop(icon, most - pad);
             canvas.Children.Add(icon);
         }
-        if (cut)
-            for (int i = 0; i < icons.Count - 1; i++)
+        for (int i = 0; i < icons.Count - 1; i++)
+        {
+            var (under, pad) = icons[i];
+            double left = first + i * step - pad, top = most - pad;
+            var rounds = new GeometryGroup();
+            for (int j = i + 1; j < icons.Count; j++)
             {
-                var (under, pad) = icons[i];
-                double left = first + i * step - pad, top = most - pad;
-                var rounds = new GeometryGroup();
-                for (int j = i + 1; j < icons.Count; j++)
-                {
-                    var (over, overPad) = icons[j];
-                    double rx = over.Width / 2, ry = over.Height / 2;
-                    rounds.Children.Add(new EllipseGeometry(new Point(first + j * step - overPad + rx - left, most - overPad + ry - top), rx, ry));
-                }
-                under.Clip = Without(under.Width, under.Height, rounds);
+                var (over, overPad) = icons[j];
+                double rx = over.Width / 2, ry = over.Height / 2;
+                rounds.Children.Add(new EllipseGeometry(new Point(first + j * step - overPad + rx - left, most - overPad + ry - top), rx, ry));
             }
+            under.Clip = Without(under.Width, under.Height, rounds);
+        }
         return canvas;
     }
 
@@ -245,7 +238,7 @@ internal static class CompactStacks
     {
         double size = Diameter(s), pad = RingPad(s), whole = size + 2 * pad, stroke = Math.Max(1, Math.Round(1.25 * s * 2) / 2);
         var grid = new Grid { Width = whole, Height = whole, IsHitTestVisible = false, UseLayoutRounding = false };
-        // The ring and the icon, under the badge: over a see-through surface they are cut away round the badge, in place of its outline.
+        // The ring and the icon, under the badge: they are cut away round the badge, so that it stands apart by a gap.
         var body = new Grid { Width = whole, Height = whole, UseLayoutRounding = false };
         grid.Children.Add(body);
         bool waits = state is AgentState.Approval or AgentState.Question;
@@ -273,14 +266,11 @@ internal static class CompactStacks
         body.Children.Add(icon);
         if (state != AgentState.Working)
         {
-            var badge = Badge(state, s, look, color);
+            var badge = Badge(state, s, color);
             grid.Children.Add(badge);
-            if (look.Translucent)
-            {
-                // Where the badge lies: at the upper right, standing out by its margin (Badge).
-                double r = badge.Width / 2;
-                body.Clip = Without(whole, whole, new EllipseGeometry(new Point(whole - badge.Margin.Right - r, badge.Margin.Top + r), r, r));
-            }
+            // Where the badge lies: at the upper right, standing out by its margin (Badge).
+            double r = badge.Width / 2;
+            body.Clip = Without(whole, whole, new EllipseGeometry(new Point(whole - badge.Margin.Right - r, badge.Margin.Top + r), r, r));
             if (waits && animate)
             {
                 // The ring brightens and dims; every 2.4 s the icon gives a short shake and the badge a small pop.
@@ -326,12 +316,11 @@ internal static class CompactStacks
     }
 
     // The badge at the icon's upper right: "!" for an approval, "?" for a question, a tick once done; dark on the state's color,
-    // in an outline of the surface's color (none over a see-through surface, where State cuts the icon away instead).
-    private static FrameworkElement Badge(AgentState state, double s, PanelLook look, Color color)
+    // inside a gap that State cuts out of the icon.
+    private static FrameworkElement Badge(AgentState state, double s, Color color)
     {
         double size = CompactMusicLayout.Whole(9.5 * s), edge = Math.Max(1, Math.Round(s * 2) / 2), inner = size - 2 * edge;
         var badge = new Grid { Width = size, Height = size, UseLayoutRounding = false, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -edge, -edge, 0) };
-        if (!look.Translucent) badge.Children.Add(Disc(size, UI.Brush(look.Hex("surface"))));
         var disc = Disc(inner, UI.Brush(color));
         disc.HorizontalAlignment = HorizontalAlignment.Center; disc.VerticalAlignment = VerticalAlignment.Center;
         badge.Children.Add(disc);

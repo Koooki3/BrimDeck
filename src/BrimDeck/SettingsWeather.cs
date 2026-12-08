@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -133,18 +134,7 @@ public sealed partial class SettingsWindow
 
         // ---- 显示 ----
         SectionTitle(Loc.T("显示", "Display"));
-        Group(Row(Loc.T("外观样式", "View style"), ProfileCombo(Loc.T("外观样式", "View style"), [Loc.T("标准", "Standard"), Loc.T("点阵天空", "Dot matrix")],
-                (int)S.Weather.Style, index =>
-                {
-                    Change(s => s.Weather.Style = (WeatherViewStyle)index);
-                    Notify();
-                    ShowPage(WeatherSettingsPage);
-                }, 160),
-                Note(Loc.T("标准：两栏完整预报与图表；点阵天空：像素点阵天气动画配横向卡片（拥有独立的展开窗口默认尺寸）。",
-                    "Standard: two-column forecast and charts; Dot matrix: animated dot-matrix sky with its own compact horizontal card size."))),
-            Toggle(Loc.T("点阵天空动效", "Dot-matrix sky animation"), S.Weather.DotSkyAnimate,
-                value => { Change(s => s.Weather.DotSkyAnimate = value); Notify(); }, enabled: S.Weather.Style == WeatherViewStyle.DotMatrix,
-                help: Loc.T("关闭或系统减少动态效果时，点阵天空保持静止帧。", "Keeps the dot-matrix sky static when turned off or when Reduced Motion is active.")),
+        Group(WeatherStyleRow(() => { Notify(); FillPreview(); }),
             Row(Loc.T("温度单位", "Temperature unit"), ProfileCombo(Loc.T("温度单位", "Temperature unit"), [Loc.T("摄氏度 °C", "Celsius °C"), Loc.T("华氏度 °F", "Fahrenheit °F")],
                 (int)S.Weather.Temperature, index => { Change(s => s.Weather.Temperature = (TemperatureUnit)index); FillPreview(); }, 160)),
             Row(Loc.T("风速单位", "Wind speed unit"), ProfileCombo(Loc.T("风速单位", "Wind speed unit"), [Loc.T("风力等级", "Beaufort scale"), "km/h", "m/s", "mph"],
@@ -172,7 +162,6 @@ public sealed partial class SettingsWindow
         FillPreview();
         Target.Children.Add(preview);
         Group(Toggle(Loc.T("位置名称", "Place name"), S.Weather.CompactCity, value => { Change(s => s.Weather.CompactCity = value); FillPreview(); }),
-            Toggle(Loc.T("点阵天气图标", "Dot-matrix weather icon"), S.Weather.CompactDotGlyph, value => { Change(s => s.Weather.CompactDotGlyph = value); FillPreview(); }),
             Toggle(Loc.T("天气名称", "Condition"), S.Weather.CompactCondition, value => { Change(s => s.Weather.CompactCondition = value); FillPreview(); }),
             Row(Loc.T("温度", "Temperature"), ProfileCombo(Loc.T("温度", "Temperature"), [Loc.T("实际温度", "Actual"), Loc.T("体感温度", "Feels like")],
                 S.Weather.CompactFeelsLike ? 1 : 0, index => { Change(s => s.Weather.CompactFeelsLike = index == 1); FillPreview(); }, 160)));
@@ -338,6 +327,21 @@ public sealed partial class SettingsWindow
         DockPanel.SetDock(test, Dock.Left); testRow.Children.Add(test); testRow.Children.Add(result);
         shell.Body.Children.Add(testRow);
         shell.Window.ShowModal();
+    }
+
+    // The weather page's look: the classic two columns with charts, or the dot-matrix sky (whose dot icon the collapsed part takes).
+    private FrameworkElement WeatherStyleRow(Action notify)
+    {
+        var title = Loc.T("外观样式", "View style");
+        var options = new UniformGrid { Columns = 2, Width = 216 };
+        foreach (var (style, label) in new[] { (WeatherViewStyle.Standard, Loc.T("经典", "Classic")), (WeatherViewStyle.DotMatrix, Loc.T("点阵天空", "Dot matrix")) })
+        {
+            var option = new RadioButton { Content = label, Style = (Style)FindResource("SettingsSegment"), GroupName = "WeatherStyle", IsChecked = S.Weather.Style == style };
+            AutomationProperties.SetName(option, title + " · " + label);
+            option.Checked += (_, _) => { Change(s => s.Weather.Style = style); notify(); };
+            options.Children.Add(option);
+        }
+        return Row(title, SegmentBorder(options));
     }
 
     private void WeatherSizeControls()

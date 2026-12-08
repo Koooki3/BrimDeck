@@ -176,7 +176,7 @@ public partial class MainWindow
         if (count == 0) return null;
         var badge = CompactStacks.Tray(count, scale, VisualTreeHelper.GetDpi(this).DpiScaleX, Look);
         string tip = Loc.T($"文件中转：{count} 个文件", count == 1 ? "File transfer: 1 file" : $"File transfer: {count} files");
-        badge.ToolTip = tip; AutomationProperties.SetName(badge, tip);
+        AutomationProperties.SetName(badge, tip);
         _compactTransfer = badge;
         return badge;
     }

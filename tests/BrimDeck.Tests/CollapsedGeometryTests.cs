@@ -97,16 +97,26 @@ internal static class CollapsedGeometryTests
             && PanelHeader.For(double.NaN, double.PositiveInfinity).Height == 0);
 
         // Page switcher narrowing and overflow (merged from PageSwitchFitTests, regression ac0df373).
-        const int pages = 8, normal = 28, minimum = 24, more = 40, padding = 4;
-        double room = PageSwitchFit.Width(pages, false, minimum, more, padding);
+        const int pages = 8, normal = 28, minimum = 24, padding = 4;
+        double room = PageSwitchFit.Width(pages, minimum, padding);
         double fitted = PageSwitchFit.ButtonWidth(pages, room, normal, minimum, padding);
         double tighter = room - 1;
         double width = PageSwitchFit.ButtonWidth(pages, tighter, normal, minimum, padding);
-        int visible = PageSwitchFit.Direct(pages, tighter, width, more, padding);
-        check("Page buttons narrow to fit before overflowing into More, and empty switch has zero pages",
-            fitted < normal && PageSwitchFit.Direct(pages, room, fitted, more, padding) == pages
-            && visible is > 0 and < pages && PageSwitchFit.Width(visible, true, width, more, padding) <= tighter
-            && PageSwitchFit.Direct(0, 300, normal, more, padding) == 0);
+        int slots = PageSwitchFit.Slots(pages, tighter, width, padding);
+        check("Page buttons narrow to fit before showing fewer slots, which take the usual width, and empty switch has zero slots",
+            fitted < normal && PageSwitchFit.Slots(pages, room, fitted, padding) == pages
+            && width == normal && slots is > 0 and < pages && PageSwitchFit.Width(slots, width, padding) <= tighter
+            && PageSwitchFit.Width(slots + 1, width, padding) > tighter
+            && PageSwitchFit.Slots(0, 300, normal, padding) == 0 && PageSwitchFit.Slots(pages, 1, normal, padding) == 1);
+
+        // The window of slots keeps the chosen page in the middle (left of the middle for an even count), stands against an end
+        // rather than leave a slot empty, and moves no further than needed to show a page the keyboard moves to.
+        int[] sixOfEight = Enumerable.Range(0, 8).Select(chosen => PageSwitchFit.Start(8, 6, chosen)).ToArray();
+        int[] fiveOfEight = Enumerable.Range(0, 8).Select(chosen => PageSwitchFit.Start(8, 5, chosen)).ToArray();
+        check("Page window centres the chosen page and stands against the ends",
+            sixOfEight.SequenceEqual([0, 0, 0, 1, 2, 2, 2, 2]) && fiveOfEight.SequenceEqual([0, 0, 0, 1, 2, 3, 3, 3])
+            && PageSwitchFit.Start(8, 8, 5) == 0 && PageSwitchFit.Start(3, 6, 2) == 0
+            && PageSwitchFit.Reveal(2, 5, 0) == 0 && PageSwitchFit.Reveal(0, 5, 7) == 3 && PageSwitchFit.Reveal(1, 5, 3) == 1);
 
         var store = new SettingsStore(Path.Combine(root, "collapsed-legacy"), "1.0.4");
         Directory.CreateDirectory(store.DirectoryPath);

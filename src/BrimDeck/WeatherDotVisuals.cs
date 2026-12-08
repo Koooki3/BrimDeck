@@ -346,19 +346,28 @@ internal sealed class WeatherDotRangeBar : FrameworkElement
 }
 
 // Animated dot-matrix sky canvas following Soft.At (BrimDeck animations, Windows animation effects, and High Contrast).
+// Each tick works out the next frame and compares it with the one shown: an unchanged frame is not drawn again, and of a changed
+// one only the layers whose dots moved get a new shape. A layer is one frozen geometry with all its dots, so a frame is at most
+// one fill per layer rather than one rectangle per dot.
 internal sealed class WeatherDotSkyCanvas : FrameworkElement
 {
+    private static readonly int LayerCount = Enum.GetValues<WeatherDotLayer>().Length;
+
     private WeatherDotPalette _palette;
     private WeatherDotKind _kind = WeatherDotKind.Partly;
     private double _localHour = 12;
     private double _moonPhase = 0.5;
-    private bool? _forceDay;
-    private bool _animate = true;
+    private double _sunrise = 6, _sunset = 18;
+    private bool? _day;
     private bool _paused;
     private bool _watchingSystem;
     private int _tick;
     private DispatcherTimer? _timer;
-    private WeatherDotLayer[]? _buffer;
+    // The frame shown and a spare one the next frame is worked out in; the grid they are laid on; each layer's dots as one shape.
+    private WeatherDotLayer[]? _cells, _spare;
+    private int _cols, _rows, _horizon;
+    private double _pitch, _top;
+    private readonly StreamGeometry?[] _shapes = new StreamGeometry?[LayerCount];
 
     internal WeatherDotSkyCanvas(WeatherDotPalette palette)
     {
@@ -370,17 +379,20 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         Unloaded += (_, _) => { WatchSystem(false); StopMotion(); };
     }
 
-    internal void SetState(WeatherDotKind kind, double localHour, double moonPhase, bool? forceDay, bool animate, WeatherDotPalette palette)
+    // The scene: the weather, the city's hour with its sunrise and sunset (hours of its day), whether the sun is up, the moon's age.
+    internal void SetState(WeatherDotKind kind, double localHour, double sunrise, double sunset, bool day, double moonPhase, WeatherDotPalette palette)
     {
+        bool newPalette = !ReferenceEquals(_palette, palette);
         _kind = kind;
         _localHour = localHour;
+        _sunrise = sunrise;
+        _sunset = sunset;
+        _day = day;
         _moonPhase = moonPhase;
-        _forceDay = forceDay;
-        _animate = animate;
         _palette = palette;
         if (_timer is not null) _timer.Interval = TimeSpan.FromMilliseconds(_palette.FrameMs);
         SyncMotion();
-        InvalidateVisual();
+        if (Advance() || newPalette) InvalidateVisual();
     }
 
     internal void SetPaused(bool paused)
@@ -390,13 +402,12 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         SyncMotion();
     }
 
-    internal void RefreshMotion() => SyncMotion();
-
     internal void Stop()
     {
         WatchSystem(false);
         StopMotion();
-        _buffer = null;
+        _cells = _spare = null;
+        Array.Clear(_shapes);
     }
 
     private void WatchSystem(bool on)
@@ -414,7 +425,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
     }
 
     private bool ShouldAnimate()
-        => IsLoaded && IsVisible && !_paused && _animate && Soft.At(this);
+        => IsLoaded && IsVisible && !_paused && Soft.At(this);
 
     private void SyncMotion()
     {
@@ -446,39 +457,85 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
             return;
         }
         _tick++;
-        InvalidateVisual();
+        if (Advance()) InvalidateVisual();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    // Lays the grid on the canvas's size: square cells across all panel aspect ratios, with ground rows below the horizon for the
+    // labels at the bottom. Whether the grid changed.
+    private bool Fit(double w, double h)
     {
-        double w = ActualWidth, h = ActualHeight;
-        if (w <= 4 || h <= 4) return;
-
-        // Keep cells square across all panel aspect ratios; leave comfortable ground rows below horizon for bottom labels.
         double targetPitch = w >= 280 ? 8.5 : 7.5;
         int cols = Math.Clamp((int)Math.Round(w / targetPitch), 20, 46);
         double pitch = w / cols;
         int rows = Math.Clamp((int)Math.Floor(h / pitch), 12, 32);
         int groundRows = Math.Clamp((int)Math.Ceiling(44.0 / pitch), 5, Math.Max(5, rows / 3));
         int horizon = Math.Clamp(rows - groundRows, 7, rows - 3);
+        double top = Math.Max(0, (h - rows * pitch) / 2.0);
+        if (cols == _cols && rows == _rows && horizon == _horizon && pitch == _pitch && top == _top) return false;
+        (_cols, _rows, _horizon, _pitch, _top) = (cols, rows, horizon, pitch, top);
+        _cells = null;
+        return true;
+    }
 
-        int total = cols * rows;
-        if (_buffer is null || _buffer.Length != total) _buffer = new WeatherDotLayer[total];
-        WeatherDotSky.RenderScene(cols, rows, horizon, _localHour, _kind, _tick, _moonPhase, _forceDay, _buffer);
-
-        double dot = Math.Max(2.0, pitch * 0.74);
-        double pad = (pitch - dot) / 2.0;
-        double oy = Math.Max(0, (h - rows * pitch) / 2.0);
-
-        for (int y = 0; y < rows; y++)
-        {
-            double py = oy + y * pitch + pad;
-            int rowOffset = y * cols;
-            for (int x = 0; x < cols; x++)
+    // Works out the frame for the current tick and scene. Whether it differs from the one shown (then it is shown from now on,
+    // with new shapes for the layers that changed).
+    private bool Advance()
+    {
+        if (_cols == 0) return true;
+        int total = _cols * _rows;
+        if (_spare is null || _spare.Length != total) _spare = new WeatherDotLayer[total];
+        WeatherDotSky.RenderScene(_cols, _rows, _horizon, _localHour, _kind, _tick, _moonPhase, _sunrise, _sunset, _day, _spare);
+        Span<bool> changed = stackalloc bool[LayerCount];
+        bool any = false;
+        if (_cells is null || _cells.Length != total) { changed.Fill(true); any = true; }
+        else
+            for (int i = 0; i < total; i++)
             {
-                var layer = _buffer[rowOffset + x];
-                dc.DrawRectangle(_palette.Layer(layer), null, new Rect(x * pitch + pad, py, dot, dot));
+                var was = _cells[i]; var now = _spare[i];
+                if (was == now) continue;
+                changed[(int)was] = changed[(int)now] = true; any = true;
             }
-        }
+        if (!any) return false;
+        (_cells, _spare) = (_spare, _cells);
+        for (int layer = 0; layer < LayerCount; layer++)
+            if (changed[layer]) _shapes[layer] = Shape((WeatherDotLayer)layer);
+        return true;
+    }
+
+    private StreamGeometry? Shape(WeatherDotLayer layer)
+    {
+        var cells = _cells!;
+        double dot = Math.Max(2.0, _pitch * 0.74);
+        double pad = (_pitch - dot) / 2.0;
+        var shape = new StreamGeometry();
+        bool any = false;
+        using (var context = shape.Open())
+            for (int y = 0; y < _rows; y++)
+            {
+                double top = _top + y * _pitch + pad;
+                int row = y * _cols;
+                for (int x = 0; x < _cols; x++)
+                {
+                    if (cells[row + x] != layer) continue;
+                    double left = x * _pitch + pad;
+                    context.BeginFigure(new Point(left, top), true, true);
+                    context.LineTo(new Point(left + dot, top), false, false);
+                    context.LineTo(new Point(left + dot, top + dot), false, false);
+                    context.LineTo(new Point(left, top + dot), false, false);
+                    any = true;
+                }
+            }
+        if (!any) return null;
+        shape.Freeze();
+        return shape;
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w = ActualWidth, h = ActualHeight;
+        if (w <= 4 || h <= 4) return;
+        if (Fit(w, h) || _cells is null) Advance();
+        for (int layer = 0; layer < LayerCount; layer++)
+            if (_shapes[layer] is { } shape) dc.DrawGeometry(_palette.Layer((WeatherDotLayer)layer), null, shape);
     }
 }

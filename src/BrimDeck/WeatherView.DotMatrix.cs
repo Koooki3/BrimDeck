@@ -59,19 +59,35 @@ internal sealed partial class WeatherView
         _dotClockText.Visibility = showClock ? Visibility.Visible : Visibility.Collapsed;
         if (_dotLiveLabel is not null) _dotLiveLabel.Margin = new Thickness(0, 0, showClock ? 5 : 0, 0);
         if (showClock) _dotClockText.Text = now.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (_dotSkyCanvas is not null && !Prefs.DotSkyAnimate)
-        {
-            var kind = WeatherDotSky.FromWmo(snap.WeatherCode, snap.WindKmh, snap.Temperature);
-            _dotSkyCanvas.SetState(kind, now.Hour + now.Minute / 60.0, WeatherDotSky.MoonAge(DateTimeOffset.UtcNow), snap.Current.IsDay, false, _dotPalette ??= new WeatherDotPalette(Look));
-        }
+        if (_dotSkyCanvas is not null) SetDotSky(snap, now, _dotPalette ??= new WeatherDotPalette(Look));
     }
+
+    // The sky for the city's hour now: the sun along the arc from today's sunrise to its sunset, the moon after.
+    private void SetDotSky(WeatherSnapshot s, DateTimeOffset now, WeatherDotPalette palette)
+    {
+        var (rise, set, day) = DotSun(s, now);
+        _dotSkyCanvas!.SetState(WeatherDotSky.FromWmo(s.WeatherCode, s.WindKmh, s.Temperature), now.Hour + now.Minute / 60.0, rise, set, day,
+            WeatherDotSky.MoonAge(DateTimeOffset.UtcNow), palette);
+    }
+
+    // Today's sunrise and sunset in hours of the city's day, and whether the sun is up now: between the two when the source gave
+    // them, else as the source says (the arc then runs from 6:00 to 18:00).
+    private static (double Rise, double Set, bool Day) DotSun(WeatherSnapshot s, DateTimeOffset now)
+    {
+        var (rise, set) = Sun(s, now.Date);
+        if (rise is { } r && set is { } t && r.Date == now.Date && t.Date == now.Date && r < t)
+            return (r.TimeOfDay.TotalHours, t.TimeOfDay.TotalHours, now.DateTime >= r && now.DateTime < t);
+        return (6, 18, s.IsDay);
+    }
+
+    // Whether an hour slot is in the daytime: the hour's own sunrise and sunset, as the classic hours chart decides; "now" as the sky.
+    private static bool DotSlotDay(WeatherSnapshot s, DateTimeOffset now, WeatherDotHourSlot slot)
+        => slot.Time is { } time ? Daytime(s, time) : DotSun(s, now).Day;
 
     private void BuildDotMatrix(WeatherSnapshot s)
     {
         var palette = _dotPalette = new WeatherDotPalette(Look);
         var now = Now(s);
-        double localHour = now.Hour + now.Minute / 60.0;
-        var kind = WeatherDotSky.FromWmo(s.WeatherCode, s.WindKmh, s.Temperature);
 
         var dotRoot = new Grid { Margin = new Thickness(0, 2, 0, 2) };
         dotRoot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46, GridUnitType.Star) });
@@ -90,7 +106,7 @@ internal sealed partial class WeatherView
 
         _dotSkyCanvas ??= new WeatherDotSkyCanvas(palette);
         if (_dotSkyCanvas.Parent is Panel oldParent) oldParent.Children.Remove(_dotSkyCanvas);
-        _dotSkyCanvas.SetState(kind, localHour, WeatherDotSky.MoonAge(DateTimeOffset.UtcNow), s.Current.IsDay, Prefs.DotSkyAnimate, palette);
+        SetDotSky(s, now, palette);
         _dotSkyCanvas.SetPaused(!IsVisible || Frozen);
         skyLayer.Children.Add(_dotSkyCanvas);
 
@@ -142,9 +158,7 @@ internal sealed partial class WeatherView
         DockPanel.SetDock(tempElement, Dock.Left);
         bottomOverlay.Children.Add(tempElement);
 
-        string cond = s.WeatherCode is { } code
-            ? (code == 0 && !s.IsDay ? Loc.T("晴", "Clear") : code is 1 or 2 ? Loc.T("晴间多云", "Partly cloudy") : WeatherText.Condition(code, s.IsDay))
-            : "--";
+        string cond = s.WeatherCode is { } code ? WeatherText.Condition(code, s.IsDay) : "--";
         var condText = new TextBlock
         {
             Text = cond,
@@ -236,7 +250,8 @@ internal sealed partial class WeatherView
                         HorizontalAlignment = HorizontalAlignment.Center,
                         Margin = new Thickness(0, 0, 0, 5)
                     });
-                    col.Children.Add(new WeatherDotGlyph(slot.Kind, WeatherDotSky.IsDayHour(slot.Hour), palette)
+                    bool slotDay = DotSlotDay(s, now, slot);
+                    col.Children.Add(new WeatherDotGlyph(slot.Kind, slotDay, palette)
                     {
                         Width = 16,
                         Height = 16,
@@ -250,7 +265,7 @@ internal sealed partial class WeatherView
                     });
 
                     var tipParts = new List<string>(4) { $"{slot.Label}: {slotDeg}" };
-                    if (slot.Code is { } hc) tipParts.Add(WeatherText.Condition(hc, WeatherDotSky.IsDayHour(slot.Hour)));
+                    if (slot.Code is { } hc) tipParts.Add(WeatherText.Condition(hc, slotDay));
                     if (slot.RainProb is { } hrp) tipParts.Add(Loc.T($"降水 {hrp}%", $"Rain {hrp}%"));
                     if (slot.WindKmh is { } hw && double.IsFinite(hw) && WeatherText.WindStrength(hw, null, Prefs.Wind) is { } hwText) tipParts.Add(hwText);
                     col.ToolTip = string.Join(" · ", tipParts);

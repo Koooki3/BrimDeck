@@ -21,10 +21,6 @@ namespace BrimDeck;
 // every 15 minutes; WeatherLive keeps the collapsed part and the alerts up to date while it does not. Colors are the theme's keys.
 internal sealed partial class WeatherView : Grid
 {
-    // The page's margins in the panel: at the sides the header's content inset (the switch's left edge, as the other pages),
-    // 14 at the bottom; at the top 8 under the header's row, 4 in a panel under 220 high.
-    public const double Bottom = 14;
-    public static double Top(double panelHeight) => panelHeight < 220 ? 4 : 8;
     // The left column, its gap to the line included, and the right column's gap after the line.
     // The left column 272 wide: its content 258 and 14 to the line; 14 from the line to the right column.
     private const double NowWidth = 272, NowGap = 14, PaneGap = 14;
@@ -344,7 +340,7 @@ internal sealed partial class WeatherView : Grid
                 rain is not null ? string.Join(",", rain.Bars.Select(bar => bar.ToString("0.##", CultureInfo.InvariantCulture))) : "");
         }
         return string.Join('|', _width, _height, _panelHeight, Look.Generation, Loc.Language, s?.GetHashCode() ?? 0, s?.FetchedAt.Ticks ?? 0, timed,
-            s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.Style, Prefs.DotSkyAnimate, _dotDetails, Soft.At(this), Prefs.LocationChosen, HasPlace, state.Selected,
+            s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.Style, _dotDetails, Soft.At(this), Prefs.LocationChosen, HasPlace, state.Selected,
             WeatherData.Located, WeatherData.LocatedByWindows, SystemParameters.HighContrast);
     }
 

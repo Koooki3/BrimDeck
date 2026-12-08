@@ -150,6 +150,7 @@ public partial class MainWindow : Window
             if (_expanded && !_preview) PointerChanged(_pointerInside);
         }) { Interval = TimeSpan.FromSeconds(1) };
         InitializeComponent();
+        Compact.SetValue(SuppressToolTipsProperty, true);
         CompactRings.IsVisibleChanged += (_, _) => UpdateWeatherDemand();
         Closed += (_, _) => { _liveWeather?.Release(CompactWeatherChanged); _liveWeather = null; ReleaseWeatherView(); };
         MenuDismissal.Attach(this);
@@ -311,9 +312,10 @@ public partial class MainWindow : Window
     private bool MirrorHit(IntPtr window, Point screen) => MirrorRoot(window) is { } root && root.InputHitTest(root.PointFromScreen(screen)) is not null;
 
     // The vertical wheel is only noted: a swipe that also scrolls is a scroll (HorizontalSwipe). The horizontal wheel (a touchpad's
-    // two-finger sideways swipe) runs the music page's or the file shelf's swipe; true when one took it.
+    // two-finger sideways swipe) scrolls the page switch under the pointer, or runs the music page's or the file shelf's swipe;
+    // true when one took it.
     private void VerticalWheel() { _swipe.Vertical(DateTimeOffset.UtcNow); _shelfSwipe.Vertical(DateTimeOffset.UtcNow); }
-    private bool HorizontalWheel(int delta) => MusicWheelSwipe(delta) || ShelfSideWheel(delta);
+    private bool HorizontalWheel(int delta) => PageRowSideWheel(delta) || MusicWheelSwipe(delta) || ShelfSideWheel(delta);
 
     // A press, a release or a wheel turn over the taskbar mirror, at a place on screen in physical pixels. It is raised as WPF's
     // own mouse events on the element at that place (or on the element that holds the mouse, as during a drag), so the island
@@ -758,6 +760,7 @@ public partial class MainWindow : Window
         if (IslandShadow.Children.OfType<IslandBorder>().FirstOrDefault() is { } caster) caster.Pixel = Look.Current.Effects.Pixel;
         FitShadowCache(dpi);
         MusicIndicator.Background = UI.Brush(Look.Hex("indicatorProgress"));
+        PaintLineDot();
         SetImmediate(_surface, SolidColorBrush.ColorProperty, Look.ColorOf(!_expanded && Collapsed.Style == CompactStyle.Line ? "indicator" : "surface"));
         _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, out _coverGlow, Look);
         // Only restages the glow for the new theme; ApplySettings shows or hides the backdrop afterwards (ApplyMusicSettings).
@@ -935,6 +938,7 @@ public partial class MainWindow : Window
             || Settings.ShowsAgents(style) && AgentStripKey(AgentStripContent()) != _agentStripShown
             || Settings.ShowsAgenda(style) && AgendaStripKey(AgendaStripContent()) != _agendaStripShown
             || Settings.ShowsTransfer(style) && ShelfData.Files.Count != _transferShown;
+        UpdateLineDot();
         if (stale) RenderCompact();
         else ResumeAgentClock();
     }
@@ -1224,6 +1228,8 @@ public partial class MainWindow : Window
         }
         // The line's playback progress, hidden while the surface was the boot's dot, comes back with the compact content.
         Animate(MusicIndicator, OpacityProperty, 1, duration, compact, easeOut);
+        // The unread dot past the indicator's end comes and goes with the compact content too (MainWindow.LineDot.cs).
+        PlaceLineDot(indicator, width, height, gap, duration, compact, easeOut);
         Animate(ShadowHost, OpacityProperty, !expanded && !line ? 1 : 0, duration, shadow, easeOut);
         // The surface stays opaque throughout; it loses its rim and turns grey only once it has the indicator's shape.
         Animate(Island, IslandBorder.MaterialOpacityProperty, indicator ? 0 : 1, duration, rim, easeOut);
@@ -1317,7 +1323,7 @@ public partial class MainWindow : Window
     internal void TrackPointer()
     {
         CheckMoveOvertaken();
-        if (_preview && _previewExpanded || IsSuppressed || !IsVisible || PresentationSource.FromVisual(Stage) is null || Resizing || BootHoldsPointer) { HideHoverFrame(); TrackDropHelper(default, tracking: false); return; }
+        if (_preview && _previewExpanded || IsSuppressed || !IsVisible || PresentationSource.FromVisual(Stage) is null || Resizing || Lifting || BootHoldsPointer) { HideHoverFrame(); TrackDropHelper(default, tracking: false); return; }
         var cursor = WindowsHost.Cursor();
         // While BrimDeck runs as administrator, files dragged in arrive through the drop helper (MainWindow.DropHelper.cs).
         TrackDropHelper(cursor);

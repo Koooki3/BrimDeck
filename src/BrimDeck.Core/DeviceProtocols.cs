@@ -1296,8 +1296,11 @@ public static class Dongles
     // The Gmouse query (MCHOSE G3 V2 on 3837:4245 and G7 on A8A5:2255, collection 0xFF01 usage 0x10): a 65-byte output
     // report 00 55 30 A5 0B 2E 01 01 01, answered by an input report starting AA 30 with the level at 8 and charging at 9. As
     // vigil-watt (G3 V2, measured) and HaloBattery (G7, measured) read it. On 0x3837 it is one of MCHOSE's reads (MchoseReads);
-    // 0xA8A5 is a chip maker's id, so there it goes to the G7 alone.
-    public static readonly (int Vendor, int Product)[] Gmouse = [(0xA8A5, 0x2255)];
+    // ajazz.yjx2012.com's protocol A uses the same query and reply on the cable and receiver (AJ139P V3 MC and other mice).
+    public static readonly (int Vendor, int Product) AjazzGmouseReceiver = (0xA8A5, 0x2266);
+    private static readonly (int Vendor, int Product) AjazzGmouseCable = (0xA8A4, 0x2266);
+    public static readonly (int Vendor, int Product)[] Gmouse = [(0xA8A5, 0x2255), AjazzGmouseReceiver, AjazzGmouseCable];
+    public static bool IsAjazzGmouse(int vendor, int product) => (vendor, product) == AjazzGmouseReceiver || (vendor, product) == AjazzGmouseCable;
     // The G7 on its cable, A8A4:2255: the same chip's wired id, which EWEADN's mice share, so only a collection named exactly
     // "MCHOSE G7" or "MCHOSE G7 Pro" (MouseDock's rule for it, MIT; not measured there).
     public static bool GmouseNamed(int vendor, int product, string name)

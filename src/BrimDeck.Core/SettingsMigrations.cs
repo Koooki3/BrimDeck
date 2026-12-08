@@ -38,6 +38,7 @@ public static class SettingsMigrations
         WeatherWithoutPerCity(root);
         WeatherDefaultSize(root);
         DriveBoxes(root);
+        DriveFigures(root);
         var settings = root.Deserialize<DeckSettings>() ?? new();
         settings.Normalize();
         return settings;
@@ -226,8 +227,9 @@ public static class SettingsMigrations
 
     // The collapsed row's drives became a box per letter whose outline traces the space in use or the drive's busy share (DriveGauge),
     // followed by the drive's rates and, if chosen, that share as a figure. Their figures were the rates (Speed), the busy share
-    // (Activity), the space in use (Usage) and the temperature; they start again from the defaults: boxes tracing the space, the rates
-    // alone. The drives always showed their figures, whatever their figure switch said, so it is switched on. Not a step, for the
+    // (Activity), the space in use (Usage) and the temperature; they start again from the defaults, boxes tracing the space and the
+    // rates, with the temperature kept when it was chosen. The drives always showed their figures, whatever their figure switch said,
+    // so it is switched on. Not a step, for the
     // reason WeatherWithoutPerCity gives: it runs on any drives' entry without a Gauge, which every later version writes.
     private static void DriveBoxes(JsonObject root)
     {
@@ -239,9 +241,33 @@ public static class SettingsMigrations
             {
                 if (drives[nameof(CompactReading.Item)] is not NodeValue item || !item.TryGetValue(out int number) || number != (int)CompactMonitorItems.Storage
                     || drives.ContainsKey(nameof(CompactReading.Gauge))) continue;
+                bool heat = drives[nameof(CompactReading.Figures)] is JsonArray figures
+                    && figures.Any(figure => figure is NodeValue value && value.TryGetValue(out string? name) && string.Equals(name, CompactFigures.Temperature, StringComparison.OrdinalIgnoreCase));
                 drives.Remove(nameof(CompactReading.Figures));
+                if (heat) drives[nameof(CompactReading.Figures)] = new JsonArray(CompactFigures.Speed, CompactFigures.Temperature);
                 drives[nameof(CompactReading.Gauge)] = (int)DriveGauge.Space;
                 drives[nameof(CompactReading.ShowValue)] = true;
+            }
+        }
+    }
+
+    // The drives' figure "Usage" was the share their boxes traced: the space in use, or with the boxes tracing the busy share (Gauge 1),
+    // that share. The space and the busy share became figures of their own (CompactFigures.Space, Activity), chosen whatever the boxes
+    // trace, so "Usage" becomes the one it meant. Not a step, for the reason DriveBoxes gives; the drives never write "Usage" again.
+    private static void DriveFigures(JsonObject root)
+    {
+        var profiles = (root[nameof(DeckSettings.Profiles)] as JsonArray ?? []).OfType<JsonObject>().Select(profile => profile[nameof(DeckProfile.Values)]).OfType<JsonObject>();
+        foreach (var values in profiles.Prepend(root))
+        {
+            if (values[nameof(DeckSettings.CompactReadings)] is not JsonArray readings) continue;
+            foreach (var drives in readings.OfType<JsonObject>())
+            {
+                if (drives[nameof(CompactReading.Item)] is not NodeValue item || !item.TryGetValue(out int number) || number != (int)CompactMonitorItems.Storage
+                    || drives[nameof(CompactReading.Figures)] is not JsonArray figures) continue;
+                bool busy = drives[nameof(CompactReading.Gauge)] is NodeValue gauge && gauge.TryGetValue(out int traced) && traced == (int)DriveGauge.Activity;
+                for (int i = 0; i < figures.Count; i++)
+                    if (figures[i] is NodeValue value && value.TryGetValue(out string? name) && string.Equals(name, CompactFigures.Usage, StringComparison.OrdinalIgnoreCase))
+                        figures[i] = busy ? CompactFigures.Activity : CompactFigures.Space;
             }
         }
     }

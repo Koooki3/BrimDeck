@@ -99,6 +99,7 @@ try
     OwnerModalTests.Run(Check);
     DeviceReadTests.Run(Check);
     BrandFamilyTests.Run(Check);
+    AjazzDeviceTests.Run(Check);
     BrandsControllerTests.Run(Check);
     BrandsKeyboardTests.Run(Check);
     BrandsHeadsetTests.Run(Check);

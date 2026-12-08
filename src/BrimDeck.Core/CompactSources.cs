@@ -19,11 +19,12 @@ public readonly record struct SensorStates(SensorState Cpu, SensorState Gpu, Sen
 // side by side in the row's type. The graphics adapter also offers the share of its dedicated memory in use (Vram), between the
 // two; three figures always sit side by side, as three lines would not fit the row. A temperature or a memory share the machine
 // cannot read is left out, so a reading set to show only that shows its glyph alone. The drives offer their physical drive's read
-// and write rates (Speed, two figures, read above write) and, as Usage, the share their boxes trace as a figure (the space in use or
-// the busy share, CompactReading.Gauge).
+// and write rates (Speed, two figures, read above write), each letter's share of space in use (Space), their physical drive's busy
+// share (Activity) and its temperature (a solid-state drive's only), whatever their boxes trace (CompactReading.Gauge). Their
+// "Usage" was the share the boxes traced, read as Space or Activity (SettingsMigrations.DriveFigures).
 public static class CompactFigures
 {
-    public const string Usage = "Usage", Temperature = "Temperature", Vram = "VRAM", Speed = "Speed";
+    public const string Usage = "Usage", Temperature = "Temperature", Vram = "VRAM", Speed = "Speed", Space = "Space", Activity = "Activity";
     public static bool Has(CompactMonitorItems item) => item is CompactMonitorItems.Cpu or CompactMonitorItems.Gpu or CompactMonitorItems.Storage;
 
     // Without a choice: the drives' rates, the others' share in use.
@@ -32,11 +33,11 @@ public static class CompactFigures
     public static bool Shows(CompactReading reading, string figure) => Of(reading).Contains(figure);
 
     // The figures a reading offers, in their order: the graphics adapter's memory sits between the share and the temperature; the
-    // drives' rates come before their share.
+    // drives' rates come first, then the space, the busy share and the temperature.
     public static IReadOnlyList<string> Offered(CompactMonitorItems item) => item switch
     {
         CompactMonitorItems.Gpu => [Usage, Vram, Temperature],
-        CompactMonitorItems.Storage => [Speed, Usage],
+        CompactMonitorItems.Storage => [Speed, Space, Activity, Temperature],
         _ => [Usage, Temperature]
     };
 
@@ -100,7 +101,8 @@ public static class CompactFrames
 
 // The drive letters the collapsed row's drive reading shows (CompactReading.Sources): a box each with the letter inside, its
 // outline tracing the volume's space in use or its physical drive's busy share (DriveGauge); the letters of one physical drive
-// side by side, then, as chosen (CompactFigures), that drive's read and write rates once and the boxes' shares as figures.
+// side by side, then, as chosen (CompactFigures), that drive's read and write rates once, the boxes' shares as figures and the
+// drive's temperature once.
 public static class CompactSources
 {
     // Without a choice, the volume holding Windows.
@@ -163,6 +165,27 @@ public static class CompactSources
         if (Missing(letter, snapshot, states) || states.DiskActivity == SensorState.None) return true;
         if (snapshot is not { Storage.Count: > 0 } || Storage.Find(snapshot.Storage, letter) is not { } found) return false;
         if (found.Drive.Number < 0) return true;
+        foreach (var earlier in letters)
+        {
+            if (string.Equals(earlier, letter, StringComparison.OrdinalIgnoreCase)) break;
+            if (Storage.Find(snapshot.Storage, earlier)?.Drive.Number == found.Drive.Number) return true;
+        }
+        return false;
+    }
+
+    // The temperature of the physical drive holding a letter's volume and its level (with the drive's own warning and critical
+    // temperatures, Temperatures.OfDisk); null while there is none.
+    public static (double Celsius, MemoryLevel Level)? Heat(string letter, MonitorSnapshot? snapshot) =>
+        snapshot is not null && Storage.Find(snapshot.Storage, letter)?.Drive.Temperature is { } disk ? (disk.Celsius, Temperatures.OfDisk(disk)) : null;
+
+    // Whether a letter is known to have no temperature of its own to show: no drive gives one, its drive is not solid-state (only those
+    // are asked) or spans drives, or a letter before it among those chosen (letters) lies on the same drive, which shows the drive's
+    // temperature once, for all its letters.
+    public static bool HeatMissing(string letter, IReadOnlyList<string> letters, MonitorSnapshot? snapshot, SensorStates states)
+    {
+        if (Missing(letter, snapshot, states) || states.DiskTemperatures == SensorState.None) return true;
+        if (snapshot is not { Storage.Count: > 0 } || Storage.Find(snapshot.Storage, letter) is not { } found) return false;
+        if (found.Drive.Number < 0 || !found.Drive.SolidState) return true;
         foreach (var earlier in letters)
         {
             if (string.Equals(earlier, letter, StringComparison.OrdinalIgnoreCase)) break;

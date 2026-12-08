@@ -54,6 +54,7 @@ public static class ClipboardNotice
         InstanceKey = $"clipboard:copy:{entry.Id:N}:{now.ToUnixTimeMilliseconds()}",
         ReplaceKey = CopyReplaceKey,
         IconRef = IconRef,
+        HideIcon = true,
         Title = Loc.T("已复制", "Copied"),
         Body = Body(entry),
         Category = NoticeCategory.Info,
