@@ -595,6 +595,8 @@ public sealed class DeckSettings
     public string NextProfileHotkey { get; set; } = "";
     // Held: clicks pass through only while it is down (App.HoldPassThrough). It may be a single key such as Esc or CapsLock.
     public string HoldClickThroughHotkey { get; set; } = "";
+    // Frees memory now, as the tray menu's entry does (App.ReleaseMemoryNow).
+    public string ReleaseMemoryHotkey { get; set; } = "";
     public string Hotkey(HotkeyKind kind) => (kind switch
     {
         HotkeyKind.Hide => HideHotkey, HotkeyKind.Expand => ExpandHotkey, HotkeyKind.Resize => ResizeHotkey, HotkeyKind.Move => MoveHotkey,
@@ -604,7 +606,7 @@ public sealed class DeckSettings
         HotkeyKind.Page9 => Page9Hotkey, HotkeyKind.Page10 => Page10Hotkey, HotkeyKind.Refresh => RefreshHotkey,
         HotkeyKind.CycleStyle => CycleStyleHotkey, HotkeyKind.LineStyle => LineStyleHotkey, HotkeyKind.NextProfile => NextProfileHotkey,
         HotkeyKind.HoldClickThrough => HoldClickThroughHotkey,
-        HotkeyKind.Notices => NoticeHotkey, _ => ""
+        HotkeyKind.Notices => NoticeHotkey, HotkeyKind.ReleaseMemory => ReleaseMemoryHotkey, _ => ""
     }) ?? "";
     public void SetHotkey(HotkeyKind kind, string value)
     {
@@ -632,6 +634,7 @@ public sealed class DeckSettings
             case HotkeyKind.NextProfile: NextProfileHotkey = value; break;
             case HotkeyKind.HoldClickThrough: HoldClickThroughHotkey = value; break;
             case HotkeyKind.Notices: NoticeHotkey = value; break;
+            case HotkeyKind.ReleaseMemory: ReleaseMemoryHotkey = value; break;
         }
     }
     // Mouse pass-through: hovering does not open the panel and every click goes to the window beneath; only the shortcuts open

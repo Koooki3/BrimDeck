@@ -64,6 +64,7 @@ try
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
     ClipboardNoticeTests.Run(Check);
+    MemoryNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
     QuotaRingTests.Run(root, Check);
     PanelThemeTests.Run(root, Check);
