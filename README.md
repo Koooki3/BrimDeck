@@ -83,7 +83,7 @@ BrimDeck sits at the top center of the screen and comes in three styles: Notch (
 
   <img src="docs/en-US/images/compact-weather.png" width="227" alt="Weather in the notch: a cloud icon and 12°C beside the quota rings">
 
-- Size and position are both adjustable: double-click a handle at either end to drag it; it can hang from any of the four edges of the screen, or sit inside the taskbar.
+- Size and position are both adjustable: drag a handle at either end to change the width, or double-click it to turn auto width on or off; drag the handle above the clock on the open panel to move it; it can hang from any of the four edges of the screen, or sit inside the taskbar.
 
   <img src="docs/en-US/images/compact-taskbar.png" width="100%" alt="The capsule at the left end of the taskbar in the light theme with a translucent background, showing CPU, memory, GPU, network speed and device battery rings; the Start button and app icons are in the middle of the taskbar">
 

@@ -44,6 +44,7 @@ internal static class ClipboardNoticeTests
             && input.Unlisted
             && input.ReplaceKey == ClipboardNotice.CopyReplaceKey
             && input.IconRef == ClipboardNotice.IconRef
+            && input.HideIcon
             && input.Title == Loc.T("已复制", "Copied")
             && input.Body == "hello world");
 
@@ -52,6 +53,7 @@ internal static class ClipboardNoticeTests
         check("copy notice image input shows pixel dimensions",
             imageInput.Body == Loc.T("图片 1920 × 1080", "Image 1920 × 1080")
             && imageInput.Level == NoticeLevel.Plain
+            && imageInput.HideIcon
             && imageInput.Unlisted);
 
         var blankEntry = new ClipEntry { Kind = ClipKind.Text, Text = "   \t\r\n  " };

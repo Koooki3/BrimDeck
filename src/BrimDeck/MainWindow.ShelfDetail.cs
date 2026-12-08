@@ -214,7 +214,7 @@ public partial class MainWindow
         // button, or to the page's button, instead of the keyboard going back to the window it came from.
         if (PanelKeys.Holding)
         {
-            Dispatcher.BeginInvoke(() => { if (PanelKeys.Holding && _expanded) Keyboard.Focus(ShelfSearchButton.IsVisible ? ShelfSearchButton : SwitchButton(CurrentPage)); },
+            Dispatcher.BeginInvoke(() => { if (PanelKeys.Holding && _expanded) Keyboard.Focus(ShelfSearchButton.IsVisible ? ShelfSearchButton : PageButton(CurrentPage)); },
                 System.Windows.Threading.DispatcherPriority.Input);
             return;
         }

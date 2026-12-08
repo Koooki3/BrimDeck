@@ -25,8 +25,8 @@ static class StripAdmissionTests
         foreach (var reading in readings)
         {
             reading.Visible = (shown & reading.Item) != 0;
-            if (heat && CompactFigures.Has(reading.Item)) reading.Figures = [CompactFigures.Usage, CompactFigures.Temperature];
-            else if (reading.Item == Storage_) reading.Figures = [CompactFigures.Usage];
+            if (heat && CompactFigures.Has(reading.Item) && reading.Item != Storage_) reading.Figures = [CompactFigures.Usage, CompactFigures.Temperature];
+            else if (reading.Item == Storage_) reading.Figures = [CompactFigures.Space];
         }
         return readings;
     }

@@ -77,7 +77,7 @@ public partial class MainWindow
         double s = CompactMusicLayout.SafeScale(scale), dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // Every session's icon shows its own state: three working sessions turn three rings.
         IReadOnlyList<AgentSession> shown = single ? [stack.Front] : stack.Shown;
-        var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates), CompactStacks.RingPad(s)))], s, Look.Translucent);
+        var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates), CompactStacks.RingPad(s)))], s);
         CompactWords? text = null;
         string? reserve = null;
         bool waits = stack.Label is AgentLabel.Approval or AgentLabel.Question or AgentLabel.Waiting;
@@ -102,7 +102,7 @@ public partial class MainWindow
         if (_agentElapsed is null) StopAgentClock(); else StartAgentClock();
         var badge = CompactStacks.Row(stacked, text, s, dpi, reserve);
         string tip = string.Join("\n", sessions.Select(session => session.Name + (session.Project.Length > 0 ? " · " + session.Project : "") + " · " + AgentStateName(session.State)));
-        badge.ToolTip = tip; AutomationProperties.SetName(badge, tip.Replace("\n", Loc.T("；", "; ")));
+        AutomationProperties.SetName(badge, tip.Replace("\n", Loc.T("；", "; ")));
         _compactAgents = badge;
         return badge;
     }

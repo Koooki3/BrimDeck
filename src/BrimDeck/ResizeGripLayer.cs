@@ -9,7 +9,8 @@ namespace BrimDeck;
 // (ResizeGrips): the open panel's sides and bottom, or the end of the collapsed surface the pointer is at, so everywhere else
 // clicks reach the panel or pass through the window. Where it takes the pointer it paints an almost transparent fill, without
 // which Windows would send those clicks to the window beneath.
-// It also shows where the grips are: as the pointer nears an edge of the open panel, handles appear on its sides and bottom;
+// It also shows where the grips are: as the pointer nears an edge of the open panel, handles appear on its sides and bottom, and
+// near the clock, the handle above it that lifts the panel to move it (MainWindow.Move.cs);
 // the edge under the pointer lights in the accent color with a soft glow, its handle grows, and a corner lights its arc. At an end
 // of the collapsed surface a glowing bar shows beside it. While dragging, a small label gives the size. All of it eases in and
 // out (Motion), and nothing is drawn while the pointer is away.
@@ -28,7 +29,7 @@ internal sealed class ResizeGripLayer : RasterTextElement
     private bool _line, _dragging;
     private ResizeEdges _armed, _lit;
     private string _label = "";
-    private Eased _near = new(0, Eased.Hover), _left = new(0, Eased.Hover), _right = new(0, Eased.Hover), _bottom = new(0, Eased.Hover), _badge = new(0, Eased.Hover);
+    private Eased _near = new(0, Eased.Hover), _nearTop = new(0, Eased.Hover), _top = new(0, Eased.Hover), _left = new(0, Eased.Hover), _right = new(0, Eased.Hover), _bottom = new(0, Eased.Hover), _badge = new(0, Eased.Hover);
 
     public ResizeGripLayer() { Focusable = false; SnapsToDevicePixels = false; }
 
@@ -44,7 +45,7 @@ internal sealed class ResizeGripLayer : RasterTextElement
         if (form == _form && rect == _rect && header == _header && radius == _radius && line == _line) return;
         bool formChanged = form != _form;
         _form = form; _rect = rect; _header = header; _radius = radius; _line = line;
-        if (formChanged) { _armed = ResizeEdges.None; Light(ResizeEdges.None, false, ""); Near(0); }
+        if (formChanged) { _armed = ResizeEdges.None; Light(ResizeEdges.None, false, ""); Near(0, 0); }
         InvalidateVisual();
     }
 
@@ -87,13 +88,15 @@ internal sealed class ResizeGripLayer : RasterTextElement
         InvalidateVisual();
     }
 
-    // How close the pointer is to the open panel's grips, 0 to 1: the handles show as it nears.
-    public void Near(double value)
+    // How close the pointer is to the open panel's resize grips and to the handle above the clock, 0 to 1: the handles show as it nears.
+    public void Near(double value, double top)
     {
-        value = Math.Clamp(value, 0, 1);
+        value = Math.Clamp(value, 0, 1); top = Math.Clamp(top, 0, 1);
         // Polled 25 times a second: an unchanged value draws nothing, as every redraw presents the whole window again.
-        if (Math.Abs(value - _near.Target) < .02) return;
-        if (_near.Set(value, Motion.Enabled)) Motion.Start(this, Step); else InvalidateVisual();
+        if (Math.Abs(value - _near.Target) < .02 && Math.Abs(top - _nearTop.Target) < .02) return;
+        bool moving = _near.Set(value, Motion.Enabled);
+        moving |= _nearTop.Set(top, Motion.Enabled);
+        if (moving) Motion.Start(this, Step); else InvalidateVisual();
     }
 
     // The edge or edges under the pointer, or being dragged, and the size to show while dragging.
@@ -102,6 +105,7 @@ internal sealed class ResizeGripLayer : RasterTextElement
         bool moving = _left.Set(edges.HasFlag(ResizeEdges.Left) ? 1 : 0, Motion.Enabled);
         moving |= _right.Set(edges.HasFlag(ResizeEdges.Right) ? 1 : 0, Motion.Enabled);
         moving |= _bottom.Set(edges.HasFlag(ResizeEdges.Bottom) ? 1 : 0, Motion.Enabled);
+        moving |= _top.Set(edges.HasFlag(ResizeEdges.Top) ? 1 : 0, Motion.Enabled);
         moving |= _badge.Set(dragging && label.Length > 0 ? 1 : 0, Motion.Enabled);
         bool changed = edges != _lit || dragging != _dragging || label != _label;
         _lit = edges; _dragging = dragging; if (label.Length > 0) _label = label;
@@ -111,7 +115,7 @@ internal sealed class ResizeGripLayer : RasterTextElement
     private bool Step(double now)
     {
         InvalidateVisual();
-        return _near.Moving(now) || _left.Moving(now) || _right.Moving(now) || _bottom.Moving(now) || _badge.Moving(now) || _moveShown.Moving(now);
+        return _near.Moving(now) || _nearTop.Moving(now) || _top.Moving(now) || _left.Moving(now) || _right.Moving(now) || _bottom.Moving(now) || _badge.Moving(now) || _moveShown.Moving(now);
     }
 
     protected override Size MeasureOverride(Size availableSize) => new(0, 0);
@@ -162,12 +166,15 @@ internal sealed class ResizeGripLayer : RasterTextElement
     private void PanelHints(DrawingContext drawing, double now)
     {
         double near = Math.Clamp(_near.At(now), 0, 1), left = Lit(_left, now), right = Lit(_right, now), bottom = Lit(_bottom, now);
-        if (near + left + right + bottom < .01) return;
+        double nearTop = Math.Clamp(_nearTop.At(now), 0, 1), top = Lit(_top, now);
         var r = _rect;
-        double top = r.Y + _header, middle = top + (r.Bottom - _radius - top) / 2;
+        // The handle above the clock: the bottom's, just inside the top edge. It moves the panel, so its edge does not glow.
+        Handle(drawing, new Point(r.X + r.Width / 2, r.Y + HandleInset), false, nearTop, top);
+        if (near + left + right + bottom < .01) return;
+        double below = r.Y + _header, middle = below + (r.Bottom - _radius - below) / 2;
         // The glow along each lit edge, between the header and the corner, or between the corners.
-        if (left > .01) Glow(drawing, new Point(r.X, top + 6), new Point(r.X, r.Bottom - _radius), -1, left);
-        if (right > .01) Glow(drawing, new Point(r.Right, top + 6), new Point(r.Right, r.Bottom - _radius), 1, right);
+        if (left > .01) Glow(drawing, new Point(r.X, below + 6), new Point(r.X, r.Bottom - _radius), -1, left);
+        if (right > .01) Glow(drawing, new Point(r.Right, below + 6), new Point(r.Right, r.Bottom - _radius), 1, right);
         if (bottom > .01) Glow(drawing, new Point(r.X + _radius, r.Bottom), new Point(r.Right - _radius, r.Bottom), 1, bottom);
         if (Math.Min(bottom, left) > .01) Corner(drawing, true, Math.Min(bottom, left));
         if (Math.Min(bottom, right) > .01) Corner(drawing, false, Math.Min(bottom, right));

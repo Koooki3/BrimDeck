@@ -58,9 +58,10 @@ public sealed record WeatherDotSkySpec(
     double Heat = 0,
     int Birds = 0);
 
+// Time is the hour's start in the city's time; null for the "now" slot.
 public readonly record struct WeatherDotHourSlot(
     string Label,
-    double Hour,
+    DateTime? Time,
     WeatherDotKind Kind,
     double? Temp,
     int? RainProb,
@@ -93,16 +94,8 @@ public readonly record struct WeatherDotRangeCells(
 public static class WeatherDotSky
 {
     public const int FrameMs = 166;
-    public const double SunriseHour = 7.5;
-    public const double SunsetHour = 19.5;
     private static readonly DateTimeOffset FullMoonEpoch = new(2026, 9, 26, 16, 49, 0, TimeSpan.Zero);
     private const double SynodicDays = 29.530589;
-
-    public static bool IsDayHour(double hour)
-    {
-        double h = WrapDouble(hour, 24);
-        return h >= SunriseHour && h <= SunsetHour;
-    }
 
     // Avoid duplicating the island's own clock: show city local time only when the city is in another time zone.
     public static bool ShouldShowCityClock(DateTimeOffset cityNow, TimeSpan systemOffset)
@@ -164,7 +157,8 @@ public static class WeatherDotSky
         return age < 0.5 ? nx >= 1.0 - 2.0 * lit : nx <= -(1.0 - 2.0 * lit);
     }
 
-    // Renders one frame of the dot-matrix sky into a cols * rows buffer (row-major).
+    // Renders one frame of the dot-matrix sky into a cols * rows buffer (row-major). The sun rises at `sunrise` and sets at
+    // `sunset` (hours of the city's day); `day` overrides whether the sun or the moon shows, else it follows those hours.
     public static WeatherDotLayer[] RenderScene(
         int cols,
         int rows,
@@ -173,7 +167,9 @@ public static class WeatherDotSky
         WeatherDotKind kind,
         int tick,
         double moonPhase = 0.5,
-        bool? forceDay = null,
+        double sunrise = 6,
+        double sunset = 18,
+        bool? day = null,
         WeatherDotLayer[]? buffer = null)
     {
         cols = Math.Max(10, cols);
@@ -194,9 +190,10 @@ public static class WeatherDotSky
         }
 
         double h = WrapDouble(localHour, 24);
-        bool day = forceDay ?? (h >= SunriseHour && h <= SunsetHour);
-        double td = Math.Clamp((h - SunriseHour) / (SunsetHour - SunriseHour), 0, 1);
-        double tn = Math.Clamp(WrapDouble(h - SunsetHour, 24) / (24.0 - (SunsetHour - SunriseHour)), 0, 1);
+        if (!(sunrise >= 0 && sunset <= 24 && sunrise < sunset)) (sunrise, sunset) = (6, 18);
+        bool isDay = day ?? (h >= sunrise && h < sunset);
+        double td = Math.Clamp((h - sunrise) / (sunset - sunrise), 0, 1);
+        double tn = Math.Clamp(WrapDouble(h - sunset, 24) / (24.0 - (sunset - sunrise)), 0, 1);
 
         (double X, double Y) Arc(double t) => (
             3.0 + t * (cols - 7),
@@ -211,7 +208,7 @@ public static class WeatherDotSky
         bool covered = sky.Overcast;
 
         // Dawn and dusk warm the dots along the horizon.
-        if (day && (td < 0.1 || td > 0.9) && !covered)
+        if (isDay && (td < 0.1 || td > 0.9) && !covered)
         {
             for (int y = hz - 4; y < hz; y++)
                 for (int x = 0; x < cols; x++)
@@ -220,7 +217,7 @@ public static class WeatherDotSky
         }
 
         // Twinkling stars at night.
-        if (!day && !covered)
+        if (!isDay && !covered)
         {
             int starCount = big ? 14 : 6;
             for (int s = 0; s < starCount; s++)
@@ -233,7 +230,7 @@ public static class WeatherDotSky
         // Sun + rotating rays + birds, or phased moon.
         if (!covered)
         {
-            if (day)
+            if (isDay)
             {
                 double r = big ? 3.5 : 2.6;
                 var (px, py) = Arc(td);
@@ -614,7 +611,6 @@ public static class WeatherDotSky
         stepHours = Math.Max(1, stepHours);
         var list = new List<WeatherDotHourSlot>(count);
 
-        double currentHour = localNow.Hour + localNow.Minute / 60.0;
         var currentKind = FromWmo(snapshot.WeatherCode, snapshot.WindKmh, snapshot.Temperature);
         int? nowRainProb = null;
         if (snapshot.Hours.Length > 0)
@@ -623,7 +619,7 @@ public static class WeatherDotSky
             int nowIndex = FindNearestHourIndex(parsed, localNow.DateTime);
             if (nowIndex >= 0) nowRainProb = parsed[nowIndex].Point.RainProb;
 
-            list.Add(new WeatherDotHourSlot(nowLabel, currentHour, currentKind, snapshot.Temperature, nowRainProb, snapshot.WindKmh, snapshot.WeatherCode));
+            list.Add(new WeatherDotHourSlot(nowLabel, null, currentKind, snapshot.Temperature, nowRainProb, snapshot.WindKmh, snapshot.WeatherCode));
 
             if (parsed.Count > 0)
             {
@@ -652,7 +648,7 @@ public static class WeatherDotSky
                     var kind = FromWmo(hp.Point.Code, hp.Point.WindKmh, hp.Point.Temperature);
                     list.Add(new WeatherDotHourSlot(
                         hp.Time.ToString("HH", CultureInfo.InvariantCulture),
-                        hp.Time.Hour,
+                        hp.Time,
                         kind,
                         hp.Point.Temperature,
                         hp.Point.RainProb,
@@ -663,7 +659,7 @@ public static class WeatherDotSky
         }
         else if (snapshot.Temperature.HasValue || snapshot.WeatherCode.HasValue)
         {
-            list.Add(new WeatherDotHourSlot(nowLabel, currentHour, currentKind, snapshot.Temperature, null, snapshot.WindKmh, snapshot.WeatherCode));
+            list.Add(new WeatherDotHourSlot(nowLabel, null, currentKind, snapshot.Temperature, null, snapshot.WindKmh, snapshot.WeatherCode));
         }
 
         return list.ToArray();

@@ -11,9 +11,9 @@ internal static class WeatherNotices
     private static readonly string AppKey = NoticeKeys.Internal("weather");
 
     // What was alerted, kept in weather/alerted.json so that neither a restart nor a deleted notice brings an alert back: the
-    // warnings given (each until it expires, a day after its issue when it gives no expiry), the places whose warnings were
-    // looked at once (warnings in force when a place is first looked at, after choosing another city, are not new), and the
-    // places whose current spell of precipitation was alerted (until two dry hours lie ahead again).
+    // warnings given (each until it expires; one without an expiry while the source lists it and a day after), the places whose
+    // warnings were looked at once (warnings in force when a place is first looked at, after choosing another city, are not new),
+    // and the places whose current spell of precipitation was alerted (until two dry hours lie ahead again).
     private sealed class Record
     {
         public Dictionary<string, DateTimeOffset> Warnings { get; set; } = new(StringComparer.Ordinal);
@@ -113,7 +113,7 @@ internal static class WeatherNotices
         {
             // Which warnings are one, and whether this one is new (WeatherAlerted): a record that ran out is no longer known.
             string identity = WeatherAlerted.Key(site, warning);
-            var until = warning.ExpireTime ?? (warning.IssuedAt ?? now).AddDays(1);
+            var until = WeatherAlerted.Until(warning, Alerted.Warnings.TryGetValue(identity, out var known) ? known : null, now);
             var seen = WeatherAlerted.See(Alerted.Warnings, identity, until, now);
             if (seen == WarningSeen.Known) continue;
             changed = true;

@@ -40,7 +40,8 @@ public sealed class StripPresence
 }
 
 // Which parts of the collapsed row wait for their first figures, and when they join: the temperatures of CPU and GPU, each
-// chosen drive letter's box (its space or its drive's busy share, DriveGauge) and its drive's rates (CompactFigures, CompactSources),
+// chosen drive letter's box (its space or its drive's busy share, DriveGauge) and its drive's rates and temperature (CompactFigures,
+// CompactSources),
 // and the lowest device battery. No part shows before its first figure arrives,
 // so the row never shows a dash for a sensor still being read, nor builds itself again when the sensor turns out to be missing:
 // a machine without one never shows it, and the drives with none of their letters showing are left out. Once a part has shown it
@@ -49,7 +50,7 @@ public sealed class StripAdmission
 {
     public const CompactMonitorItems Later = CompactMonitorItems.Storage | CompactMonitorItems.Power | CompactMonitorItems.Charge | CompactMonitorItems.Frames;
     // A part: a ring's temperature (Heat), the GPU's memory share (VideoMemory), a letter's box tracing its space ("C:") or its drive's
-    // busy share ("C:" + Busy), its drive's rates ("C:" + Rates), or the devices' battery ("").
+    // busy share ("C:" + Busy), its drive's rates ("C:" + Rates) or temperature ("C:" + Heat), or the devices' battery ("").
     public const string Heat = "°", Rates = "↕", Busy = "%";
     // The graphics adapter's dedicated memory share, a part of the GPU reading like its temperature.
     public const string VideoMemory = "vram";
@@ -74,14 +75,16 @@ public sealed class StripAdmission
             bool heat = CompactFigures.Shows(reading, CompactFigures.Temperature);
             if (reading.Item == CompactMonitorItems.Storage)
             {
-                // Every letter has its box; its drive's rates come once, with the first letter chosen on it.
-                bool rates = CompactFigures.Shows(reading, CompactFigures.Speed);
+                // Every letter has its box; its drive's activity (its rates and busy share) and temperature come once, with the first letter
+                // chosen on it.
+                bool rates = CompactFigures.Shows(reading, CompactFigures.Speed) || CompactFigures.Shows(reading, CompactFigures.Activity);
                 var gauge = reading.Gauge ?? DriveGauge.Space;
                 var letters = CompactSources.Of(reading);
                 foreach (var letter in letters)
                 {
                     yield return (reading.Item, Box(letter, gauge), CompactSources.GaugeMissing(letter, latest, states, gauge));
                     if (rates) yield return (reading.Item, letter + Rates, CompactSources.ActivityMissing(letter, letters, latest, states));
+                    if (heat) yield return (reading.Item, letter + Heat, CompactSources.HeatMissing(letter, letters, latest, states));
                 }
             }
             else
@@ -96,13 +99,14 @@ public sealed class StripAdmission
     // A letter's box part: its space, or its drive's busy share.
     public static string Box(string letter, DriveGauge gauge) => gauge == DriveGauge.Activity ? letter + Busy : letter;
     private static bool Seen(CompactMonitorItems item, string part, MonitorSnapshot? latest, SensorStates states) => item == CompactMonitorItems.Storage
-        ? part.EndsWith(Rates, StringComparison.Ordinal) ? CompactSources.Activity(part[..^Rates.Length], latest) is not null
+        ? part.EndsWith(Heat, StringComparison.Ordinal) ? CompactSources.Heat(part[..^Heat.Length], latest) is not null
+            : part.EndsWith(Rates, StringComparison.Ordinal) ? CompactSources.Activity(part[..^Rates.Length], latest) is not null
             : part.EndsWith(Busy, StringComparison.Ordinal) ? CompactSources.Activity(part[..^Busy.Length], latest) is not null
             : CompactSources.Share(part, latest) is not null
         : part == VideoMemory ? CompactFigures.Memory(item, latest) is not null : CompactFigures.Heat(item, latest) is not null;
 
     // Whether a part of a reading shows: a ring's temperature (Heat) or the GPU's memory (VideoMemory), a letter's box or its drive's
-    // rates.
+    // rates or temperature.
     public bool Shows(CompactMonitorItems item, string part) => _showing.Contains((item, part));
     // The drive letters that show, of those chosen: a letter whose box shows, the letters of one physical drive together, in the
     // order of each drive's first letter.

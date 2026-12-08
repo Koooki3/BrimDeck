@@ -1163,7 +1163,7 @@ internal sealed class QuotaCarousel : GlideCarousel
 {
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
-    // For screen readers: its name, every ring's tooltip line, rotating or not.
+    // Screen readers can read every quota, rotating or not.
     protected override AutomationPeer OnCreateAutomationPeer() => new DrawnPeer(this, AutomationControlType.Text, () => AutomationProperties.GetName(this).Replace("\n", Loc.T("；", "; ")));
     // One ring with its application's letter inside, at the size the system readings' dials carry theirs for this height, in the secondary text color.
     // With more shares (QuotaRing.Shares) the rings stand one inside the other about one centre, and the letter goes inside the
@@ -1212,8 +1212,7 @@ internal sealed class QuotaCarousel : GlideCarousel
             Canvas.SetTop(ring, CompactLine.Middle(Height, dpi) - size / 2);
             Canvas.SetLeft(ring, i * step); strip.Children.Add(ring);
         }
-        ToolTip = string.Join("\n", items.Select(i => i.Tip));
-        AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + ToolTip);
+        AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + string.Join("\n", items.Select(i => i.Tip)));
         // The glide moves by whole ring steps, so at the end the last rings stand whole in the window, as the first did. The fades
         // are no wider than a gap, so they lie over the gaps beside the window.
         Glide(strip, window, flowing is null && shown >= 1 && shown < items.Count ? (items.Count - shown) * step : 0, Math.Min(Snap(edge), Snap(gap)), elapsed, animate, flowing is null ? 0 : Math.Min(Snap(cut), Snap(gap)));

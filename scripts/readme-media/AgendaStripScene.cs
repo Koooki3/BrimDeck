@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows.Threading;
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
@@ -78,11 +78,18 @@ internal sealed partial class Renderer
         var demo = book.AddTodo(Loc.T("准备周一的演示", "Prepare Monday's demo"), today, now)!;
         await Shot("todos-count");
         _settings.AgendaStripTodoForm = AgendaStripTodoForm.Text; await Shot("todos-text");
+        // The marks alone (level 5): the dot in the accent, in the caution color while to-dos are overdue.
+        _settings.CapsuleAutoWidth = false; _settings.CapsuleWidth = 90; await Shot("todos-marks");
+        _settings.CapsuleAutoWidth = true; _settings.CapsuleWidth = CollapsedLimits.CapsuleWidthDefault;
         var report = book.AddTodo(Loc.T("交报告", "Hand in the report"), today.AddDays(-1), now)!;
         await Shot("todos-text-overdue");
         _settings.AgendaStripTodoForm = AgendaStripTodoForm.Count; await Shot("todos-count-overdue");
+        _settings.CapsuleAutoWidth = false; _settings.CapsuleWidth = 90; await Shot("todos-marks-overdue");
+        _settings.CapsuleAutoWidth = true; _settings.CapsuleWidth = CollapsedLimits.CapsuleWidthDefault;
         foreach (var todo in new[] { rent, mail, demo }) book.SetDone(todo.Id, true, now);
         _settings.AgendaStripTodoForm = AgendaStripTodoForm.Text; await Shot("todos-only-overdue");
+        _settings.CapsuleAutoWidth = false; _settings.CapsuleWidth = 90; await Shot("todos-marks-only-overdue");
+        _settings.CapsuleAutoWidth = true; _settings.CapsuleWidth = CollapsedLimits.CapsuleWidthDefault;
         foreach (var todo in new[] { rent, mail, demo }) book.SetDone(todo.Id, false, now);
         book.RemoveTodo(report.Id);
         _settings.AgendaStripTodoForm = AgendaStripTodoForm.Count;

@@ -69,7 +69,7 @@ public partial class MainWindow
     {
         // On the recent notices page the first notice, else the selected page's button.
         if (CurrentPage == DeckPage.Notices && _pageRows.Count > 0) { _pageRows[0].Row.Focus(); return; }
-        Keyboard.Focus(SwitchButton(CurrentPage));
+        Keyboard.Focus(PageButton(CurrentPage));
     }
 
     // The panel closed or was hidden: it cannot be active again until the next hotkey, and the window that had the keyboard gets

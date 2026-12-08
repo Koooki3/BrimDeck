@@ -1,32 +1,39 @@
 namespace BrimDeck.Core;
 
-// How many page buttons the open panel's page switch shows itself. The switch keeps to the room left of the clock, which always
-// stands in the middle of the panel; the pages that do not fit are listed by a more button at the switch's end.
-// Buttons stand 1 DIP apart inside the switch's padding (both sides together).
+// The open panel's page switch fitted to the room left of the clock. All the pages show while they fit; otherwise the switch is a
+// window of whole slots onto the row of pages, with the chosen page in the middle slot.
 public static class PageSwitchFit
 {
-    // The switch's width with direct page buttons, and the more button after them when more is true.
-    public static double Width(int direct, bool more, double button, double moreWidth, double padding)
-        => padding + direct * button + Math.Max(0, direct - 1) + (more ? (direct > 0 ? 1 : 0) + moreWidth : 0);
+    // The switch's width with this many buttons: the padding on both sides and 1 DIP between buttons.
+    public static double Width(int buttons, double button, double padding)
+        => padding + buttons * button + Math.Max(0, buttons - 1);
 
     // The width of each page button: the usual one while every page fits with it. A room a little too small for that narrows all
     // the buttons alike, by whole DIPs and no further than narrowest, so that every page still stands in the switch: one page more
-    // (the weather page was the eighth) does not send pages to the more button on a panel that had room for the others. Only
-    // when the narrowest buttons do not fit either do the buttons keep the usual width and the more button takes the rest.
+    // (the weather page was the eighth) does not hide pages on a panel that had room for the others. Only when the narrowest
+    // buttons do not fit either do the buttons keep the usual width and the switch show as many of them as fit (Slots).
     public static double ButtonWidth(int pages, double room, double button, double narrowest, double padding)
     {
-        if (pages <= 0 || Width(pages, false, button, 0, padding) <= room) return button;
+        if (pages <= 0 || Width(pages, button, padding) <= room) return button;
         double fitting = Math.Floor((room - padding - (pages - 1)) / pages);
         return fitting >= narrowest ? Math.Min(button, fitting) : button;
     }
 
-    // The number of pages shown as buttons: all of them while they fit in room, otherwise as many as fit beside the more button.
-    public static int Direct(int pages, double room, double button, double moreWidth, double padding)
+    // The number of slots the switch shows: every page while they fit in room, otherwise the whole buttons that fit, at least one.
+    public static int Slots(int pages, double room, double button, double padding)
     {
         if (pages <= 0) return 0;
-        if (Width(pages, false, button, moreWidth, padding) <= room) return pages;
-        for (int direct = pages - 1; direct > 0; direct--)
-            if (Width(direct, true, button, moreWidth, padding) <= room) return direct;
-        return 0;
+        if (Width(pages, button, padding) <= room) return pages;
+        return Math.Clamp((int)Math.Floor((room - padding + 1) / (button + 1)), 1, pages);
     }
+
+    // The first page in the window: the chosen page in the middle slot (left of the middle for an even count), unless that would
+    // leave a slot empty at either end; then the row stands against that end.
+    public static int Start(int pages, int slots, int chosen)
+        => slots <= 0 || slots >= pages ? 0 : Math.Clamp(chosen - (slots - 1) / 2, 0, pages - slots);
+
+    // The first page in the window once the page at index must be seen (a button the keyboard moved to): the window moves no
+    // further than it has to.
+    public static int Reveal(int start, int slots, int index)
+        => index < start ? index : index >= start + slots ? index - slots + 1 : start;
 }

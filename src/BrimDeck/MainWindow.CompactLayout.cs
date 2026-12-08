@@ -28,9 +28,35 @@ public partial class MainWindow
         return Math.Min(width, Math.Max(0, surface - 2 * curves));
     }
 
+    // While an end of the surface is dragged (ApplyResize), the row is built again at most once in RowWait: building it, laying it
+    // out and drawing it took about 6.5 ms a frame with a full row (2026-12-07), more than a 165 Hz frame. The surface follows the
+    // pointer every frame; between builds the row keeps the box it was built for, centred, so the moving ends uncover or cover a
+    // few DIPs of the margin beside it and nothing is cut. The wait is four times what the last build took, between 16 and 40 ms,
+    // so a row that builds quickly still follows at about 60 builds a second. The size the drag stops at is built at once
+    // (CatchUpRow). Not for the line or a notch on a side edge, which are laid out in other ways.
+    private bool _rowWaits;
+    private long _rowBuiltAt;
+    private double _rowWait;
+    private const double RowWaitLeast = 16, RowWaitMost = 40;
+
+    private bool RowWaitsFor(CollapsedShape shape)
+        => _rowWaits && !_compactRendering && _compactRendered is { } built && built.Style == shape.Style && built.Style != CompactStyle.Line && !ColumnFor(shape.Style)
+            && built.Scale == shape.Scale && built.Surface.Height == shape.Surface.Height
+            && System.Diagnostics.Stopwatch.GetElapsedTime(_rowBuiltAt).TotalMilliseconds < _rowWait;
+
+    // The drag came to rest (or the pointer held still) on a size the row was not built for.
+    private void CatchUpRow()
+    {
+        if (_expanded || Equals(Collapsed, _compactRendered)) return;
+        ApplyCollapsedLayout();
+    }
+
     // Runs several times for one change; every value is computed from the shape alone, so repeating it changes nothing.
     partial void ApplyCompactGeometry(CollapsedShape shape)
     {
+        // A row waiting for its next build during a drag keeps the box of the shape it was built for (RowWaitsFor).
+        bool waits = RowWaitsFor(shape);
+        if (waits) shape = _compactRendered!;
         double scale = CompactMusicLayout.SafeScale(shape.Scale), dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         if (ColumnFor(shape.Style))
         {
@@ -55,10 +81,13 @@ public partial class MainWindow
             MusicIndicator.CornerRadius = new CornerRadius(thickness / 2);
         }
         // RenderCompact runs this hook again; by then the shape matches, so this does not repeat.
-        if (!Equals(shape, _compactRendered) && !_compactRendering)
+        if (!waits && !Equals(shape, _compactRendered) && !_compactRendering)
         {
             _compactRendered = shape; _compactRendering = true;
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             try { RenderCompact(); } finally { _compactRendering = false; }
+            _rowBuiltAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            _rowWait = Math.Clamp(4 * System.Diagnostics.Stopwatch.GetElapsedTime(started, _rowBuiltAt).TotalMilliseconds, RowWaitLeast, RowWaitMost);
         }
     }
 

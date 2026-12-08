@@ -79,7 +79,8 @@ public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, H
 // What the mouse wheel does over the expanded panel. Saved as numbers, so new members go at the end.
 public enum MouseWheelAction { None, Pages, Volume }
 // What a double click on an end of the collapsed notch or capsule does: turn its auto width on or off, or start moving it
-// (MainWindow.Move.cs); moving is the default. Off shows no handle at its ends at all. Saved as numbers, so new members go at the end.
+// (MainWindow.Move.cs); the auto width is the default. Moving was the default before 1.4.0; settings files write every member, so
+// one saved then keeps moving. Off shows no handle at its ends at all. Saved as numbers, so new members go at the end.
 public enum GripDoubleClick { AutoWidth, Move, Off }
 public enum CompactMusicText { None, Title, Lyrics }
 // What the collapsed music hides while the song is paused: the title or lyric, the cover, or both. Saved as numbers, so new
@@ -168,6 +169,7 @@ public sealed class WeatherSettings
     public TemperatureUnit Temperature { get; set; }
     public WindUnit Wind { get; set; }
     public WeatherPane Pane { get; set; }
+    public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
     public bool Warnings { get; set; } = true;
     public bool RainAlerts { get; set; } = true;
     // The collapsed part: the icon and the temperature always; the place (its last level) and the condition when switched on;
@@ -179,11 +181,6 @@ public sealed class WeatherSettings
     [JsonIgnore]
     public bool HeFengKeyConfigured => WeatherSecrets.HasKey;
     public string HeFengHost { get; set; } = "";
-    public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
-    public bool DotSkyAnimate { get; set; } = true;
-    public bool CompactGlyph { get; set; } = true;
-    public bool CompactDotGlyph { get; set; }
-    public bool CompactTemperature { get; set; } = true;
     [JsonIgnore]
     public bool HeFengReady => HeFengKeyConfigured && HeFengHost.Trim().Length > 0;
     // The source asked for: the chosen one, or "auto", which the weather data turns per place into Xiaomi Weather (a place in
@@ -1105,7 +1102,7 @@ public sealed class DeckSettings
     // The on/off switch MemoryMode replaced (SettingsMigrations.MemoryModeFromSwitch). Written to match the mode, for older versions.
     public bool TrimMemoryWhenIdle => MemoryMode == MemoryMode.Saver;
     public bool CapsuleAutoWidth { get; set; } = true;
-    public GripDoubleClick GripDoubleClick { get; set; } = GripDoubleClick.Move;
+    public GripDoubleClick GripDoubleClick { get; set; } = GripDoubleClick.AutoWidth;
     // What the collapsed readings showed before their table (CompactReadings). Kept to read older files and, written to match the
     // table (the preset it matches and the readings shown), for older versions.
     public CompactMonitorMode CompactMonitor { get; set; }
@@ -1152,6 +1149,9 @@ public sealed class DeckSettings
     // The collapsed count of unread notices (CompactPart.Notices) shows the icons of the applications they came from before the
     // number; off, a bell.
     public bool NoticeStripIcons { get; set; } = true;
+    // The collapsed count of unread notices shows the newest unread notice after its icons, its sender and its words on one line
+    // (MainWindow.NoticeStrip.cs); off, only the icons and the number.
+    public bool NoticeStripSummary { get; set; }
     // The notices' part shows the coding agents' sessions too, before the unread notices. On by default.
     public bool NoticeStripAgents { get; set; } = true;
     // The sessions' icons and the applications' icons stack in one group, the one that most needs the user in front, with one
@@ -1535,7 +1535,7 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(LineOpens)) LineOpens = IndicatorOpens.Panel;
         if (NotchAnchor is { } notchAnchor && !Enum.IsDefined(notchAnchor)) NotchAnchor = null;
         if (LineAnchor is { } lineAnchor && !Enum.IsDefined(lineAnchor)) LineAnchor = null;
-        if (!Enum.IsDefined(GripDoubleClick)) GripDoubleClick = GripDoubleClick.Move;
+        if (!Enum.IsDefined(GripDoubleClick)) GripDoubleClick = GripDoubleClick.AutoWidth;
         CapsuleWidth = Fit(CapsuleWidth, CollapsedLimits.CapsuleWidthMin, CollapsedLimits.CapsuleWidthMax, CollapsedLimits.CapsuleWidthDefault);
         CapsuleHeight = Fit(CapsuleHeight, CollapsedLimits.CapsuleHeightMin, CollapsedLimits.CapsuleHeightMax, CollapsedLimits.CapsuleHeightDefault);
         CapsuleOffsetX = Offset(CapsuleOffsetX);

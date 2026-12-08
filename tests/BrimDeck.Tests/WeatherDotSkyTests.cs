@@ -67,6 +67,14 @@ internal static class WeatherDotSkyTests
             && mistGrid.Contains(WeatherDotLayer.Fog)
             && heatGrid.Contains(WeatherDotLayer.Heat));
 
+        // The sun follows the day's sunrise and sunset, not fixed hours.
+        var beforeRise = WeatherDotSky.RenderScene(30, 26, 19, 6.5, WeatherDotKind.Clear, tick: 0, sunrise: 7.2, sunset: 17.5);
+        var afterRise = WeatherDotSky.RenderScene(30, 26, 19, 6.5, WeatherDotKind.Clear, tick: 0, sunrise: 5.4, sunset: 19.8);
+        var summerEvening = WeatherDotSky.RenderScene(30, 26, 19, 19.6, WeatherDotKind.Clear, tick: 0, sunrise: 5.4, sunset: 19.8);
+        check("DotSky: day and night follow the given sunrise and sunset",
+            !beforeRise.Contains(WeatherDotLayer.Sun) && beforeRise.Contains(WeatherDotLayer.Moon)
+            && afterRise.Contains(WeatherDotLayer.Sun) && summerEvening.Contains(WeatherDotLayer.Sun));
+
         // Deterministic animation progression + reusable buffer
         var buf = new WeatherDotLayer[30 * 26];
         var f0 = WeatherDotSky.RenderScene(30, 26, 19, 12.0, WeatherDotKind.Rain, tick: 0, buffer: buf).ToArray();
@@ -112,8 +120,8 @@ internal static class WeatherDotSkyTests
         var slots = WeatherDotSky.SelectHourlySlots(snap, localNow, count: 6, stepHours: 3, nowLabel: "现在");
         check("DotSky: hourly selector returns 6 slots at 3h intervals starting with now",
             slots.Length == 6
-            && slots[0].Label == "现在"
-            && slots[1].Label == "01"
+            && slots[0].Label == "现在" && slots[0].Time is null
+            && slots[1].Label == "01" && slots[1].Time == new DateTime(2026, 12, 1, 1, 0, 0)
             && slots[2].Label == "04"
             && slots[3].Label == "07"
             && slots[4].Label == "10"
@@ -160,14 +168,14 @@ internal static class WeatherDotSkyTests
             && narrowCells.Count == 6 && narrowCells.LowIndex == 0 && narrowCells.HighIndex == 5 && narrowCells.NowIndex == 1);
 
         // 6. WeatherSettings persistence, Copy, and Normalize clamping
-        var ws = new WeatherSettings { Style = WeatherViewStyle.DotMatrix, DotSkyAnimate = false, CompactDotGlyph = true };
+        var ws = new WeatherSettings { Style = WeatherViewStyle.DotMatrix };
         var copied = ws.Copy();
         var roundTrip = JsonSerializer.Deserialize<WeatherSettings>(JsonSerializer.Serialize(ws))!;
         var bad = new WeatherSettings { Style = (WeatherViewStyle)99 };
         bad.Normalize();
         check("DotSky: WeatherSettings Copy, JSON round-trip, and Normalize handle style fields cleanly",
-            copied.Style == WeatherViewStyle.DotMatrix && !copied.DotSkyAnimate && copied.CompactDotGlyph
-            && roundTrip.Style == WeatherViewStyle.DotMatrix && !roundTrip.DotSkyAnimate && roundTrip.CompactDotGlyph
+            copied.Style == WeatherViewStyle.DotMatrix
+            && roundTrip.Style == WeatherViewStyle.DotMatrix
             && bad.Style == WeatherViewStyle.Standard);
 
         // 7. City clock only shown for different time zones (avoid duplicating island toolbar clock)

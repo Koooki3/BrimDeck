@@ -39,9 +39,10 @@ public partial class MainWindow
         var transfer = TransferBadge(scale);
         var devices = CompactDevices(scale);
         var weather = CompactWeather(scale);
-        // The notices give up what is wider than the column, a step at a time (CompactAttention).
-        var notices = CompactAttention(scale, 0);
-        for (int level = 1; level < AttentionLevels && (notices?.Width ?? 0) > column + .5; level++) notices = CompactAttention(scale, level);
+        // The notices give up what is wider than the column, a step at a time (CompactAttention). A column has no room for a line of
+        // words: the newest notice's words are left out from the start.
+        var notices = CompactAttention(scale, 1);
+        for (int level = 2; level < AttentionLevels && (notices?.Width ?? 0) > column + .5; level++) notices = CompactAttention(scale, level);
         // The planner's part stands its kinds one below the other (AgendaStripView.Column).
         var agenda = CompactAgendaColumn(scale, column);
         var layout = CompactMusicLayout.Calculate(10000, scale, media, apps.Count, text.Length > 0, FixedFace(scale, clock?.ReservedWidth ?? 0, transfer?.Width ?? 0, devices?.PreferredWidth ?? 0, weather?.Width ?? 0, notices?.Width ?? 0, agenda?.Width ?? 0), 0, equalizer, Settings.EqualizerBars, ring: QuotaRing.Diameter(Settings.QuotaRingStyle));
@@ -168,13 +169,13 @@ public partial class MainWindow
         _stripShowing = false; UpdateMonitorDemand();
     }
 
-    // The quota rings in lines across the column, each line centred; the tooltip lists every quota.
+    // The quota rings in lines across the column, each line centred.
     private FrameworkElement ColumnRings(IReadOnlyList<AppEntry> apps, CompactMusicLayout layout, double gap, double column, out double height)
     {
         var rings = QuotaRings(apps);
         var (perLine, count) = CompactColumn.Rings(rings.Length, layout.RingSize, gap, column);
         height = count * layout.RingSize + Math.Max(0, count - 1) * gap;
-        var canvas = new Canvas { Width = column, Height = height, ToolTip = string.Join("\n", rings.Select(ring => ring.Tip)) };
+        var canvas = new Canvas { Width = column, Height = height };
         for (int i = 0; i < rings.Length; i++)
         {
             int line = i / perLine, inLine = Math.Min(perLine, rings.Length - line * perLine);
@@ -184,7 +185,7 @@ public partial class MainWindow
             Canvas.SetTop(ring, line * (layout.RingSize + gap));
             canvas.Children.Add(ring);
         }
-        System.Windows.Automation.AutomationProperties.SetName(canvas, Loc.T("配额环 ", "Quota rings ") + canvas.ToolTip);
+        System.Windows.Automation.AutomationProperties.SetName(canvas, Loc.T("配额环 ", "Quota rings ") + string.Join("\n", rings.Select(ring => ring.Tip)));
         return canvas;
     }
 
