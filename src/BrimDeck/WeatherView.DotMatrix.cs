@@ -46,11 +46,13 @@ internal sealed partial class WeatherView
         if (_snapshot is { } snap && IsDotMatrixStyle) SyncDotClockTimer(snap);
     }
 
+    private WeatherDotPalette CurrentDotPalette() => WeatherDotPalette.For(Look, _deck.ExpandedSurfaceOpacity);
+
     // Called from WeatherView's existing 60s _minute.Tick so same-city sun arc advances cleanly even in Reduced Motion / High Contrast.
     private void RefreshDotSky()
     {
         if (!IsDotMatrixStyle || _dotSkyCanvas is null || _snapshot is not { } snap) return;
-        SetDotSky(snap, Now(snap), _dotPalette ??= WeatherDotPalette.For(Look));
+        SetDotSky(snap, Now(snap), _dotPalette ??= CurrentDotPalette());
     }
 
     private void SyncDotClockTimer(WeatherSnapshot snap)
@@ -97,7 +99,7 @@ internal sealed partial class WeatherView
         _dotClockText.Visibility = showClock ? Visibility.Visible : Visibility.Collapsed;
         if (_dotLiveLabel is not null) _dotLiveLabel.Margin = new Thickness(0, 0, showClock ? 5 : 0, 0);
         if (showClock) _dotClockText.Text = now.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (_dotSkyCanvas is not null) SetDotSky(snap, now, _dotPalette ??= WeatherDotPalette.For(Look));
+        if (_dotSkyCanvas is not null) SetDotSky(snap, now, _dotPalette ??= CurrentDotPalette());
     }
 
     // The parametric sky scene for the city's hour now: real meteorological phenomenon, sunrise/sunset arc, and moon age.
@@ -130,7 +132,7 @@ internal sealed partial class WeatherView
 
     private void BuildDotMatrix(WeatherSnapshot s)
     {
-        var palette = _dotPalette = WeatherDotPalette.For(Look);
+        var palette = _dotPalette = CurrentDotPalette();
         var now = Now(s);
 
         var dotRoot = new Grid { Margin = new Thickness(0, 2, 0, 2) };
@@ -321,20 +323,23 @@ internal sealed partial class WeatherView
         }
         else
         {
+            // Hourly strip (5-8 slots) fits down to compact panel heights (~170+ DIP, inner _height >= 112) via compact metrics;
+            // below 112 DIP Row 1 collapses cleanly so no empty middle gap ever appears.
+            int hourCount = _width < 480 ? 5 : _width >= 820 ? 8 : 6;
+            var slots = WeatherDotSky.SelectHourlySlots(s, now, hourCount, stepHours: 3, nowLabel: Loc.T("现在", "Now"));
+            bool showHours = _height >= 112 && slots.Length > 0;
+            bool compactHeight = _height < 155;
+
             var forecastPanel = new Grid();
             forecastPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            forecastPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            forecastPanel.RowDefinitions.Add(new RowDefinition { Height = showHours ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
             forecastPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            forecastPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            forecastPanel.RowDefinitions.Add(new RowDefinition { Height = showHours ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
 
             var header = BuildDotHeader(s, now, palette, rightWidth);
             Grid.SetRow(header, 0);
             forecastPanel.Children.Add(header);
 
-            // Hourly strip (5-8 slots).
-            int hourCount = _width < 480 ? 5 : _width >= 820 ? 8 : 6;
-            var slots = WeatherDotSky.SelectHourlySlots(s, now, hourCount, stepHours: 3, nowLabel: Loc.T("现在", "Now"));
-            bool showHours = _height >= 150 && slots.Length > 0;
             if (showHours)
             {
                 var hoursGrid = new UniformGrid
@@ -342,9 +347,13 @@ internal sealed partial class WeatherView
                     Rows = 1,
                     Columns = Math.Max(1, slots.Length),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 4, 0, 4)
+                    Margin = compactHeight ? new Thickness(0, 2, 0, 2) : new Thickness(0, 4, 0, 4)
                 };
-                double hourTempBlock = _width < 500 ? 1.6 : 1.85;
+                double hourLabelSize = compactHeight ? 9.5 : 10.5;
+                double hourLabelBottom = compactHeight ? 2 : 5;
+                double hourGlyphSize = compactHeight ? 13 : 16;
+                double hourGlyphBottom = compactHeight ? 3 : 6;
+                double hourTempBlock = compactHeight ? 1.45 : (_width < 500 ? 1.6 : 1.85);
                 foreach (var slot in slots)
                 {
                     var col = new StackPanel
@@ -356,19 +365,19 @@ internal sealed partial class WeatherView
                     {
                         Text = slot.Label,
                         FontFamily = MonoFont,
-                        FontSize = 10.5,
-                        Foreground = palette.Tertiary,
+                        FontSize = hourLabelSize,
+                        Foreground = palette.TimeInk,
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 0, 0, 5)
+                        Margin = new Thickness(0, 0, 0, hourLabelBottom)
                     });
                     bool slotDay = DotSlotDay(s, now, slot);
                     var slotPhen = slot.Phenomenon ?? WeatherPhenomenon.Resolve(slot.Code, windKmh: slot.WindKmh, tempC: slot.Temp);
                     col.Children.Add(new WeatherDotGlyph(slotPhen, slotDay, palette)
                     {
-                        Width = 16,
-                        Height = 16,
+                        Width = hourGlyphSize,
+                        Height = hourGlyphSize,
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 0, 0, 6)
+                        Margin = new Thickness(0, 0, 0, hourGlyphBottom)
                     });
                     string slotDeg = WeatherText.Degree(slot.Temp, Unit) ?? "--";
                     col.Children.Add(new PixelTempElement(slotDeg, hourTempBlock, palette.Primary)
@@ -402,7 +411,7 @@ internal sealed partial class WeatherView
                 {
                     Height = 1,
                     Background = palette.Divider,
-                    Margin = new Thickness(0, 2, 0, 5)
+                    Margin = compactHeight ? new Thickness(0, 1, 0, 3) : new Thickness(0, 2, 0, 5)
                 };
                 Grid.SetRow(divider, 2);
                 forecastPanel.Children.Add(divider);
@@ -410,10 +419,12 @@ internal sealed partial class WeatherView
 
             if (dailyPlan.Rows.Length > 0)
             {
-                var daysStack = new StackPanel();
+                var daysStack = new StackPanel { VerticalAlignment = showHours ? VerticalAlignment.Bottom : VerticalAlignment.Center };
+                double dayMarginY = compactHeight ? 1 : (_height < 195 ? 1.5 : 2.5);
+                double barHeight = compactHeight ? 10 : 12;
                 foreach (var day in dailyPlan.Rows)
                 {
-                    var row = new Grid { Margin = new Thickness(0, _height < 195 ? 1.5 : 2.5, 0, _height < 195 ? 1.5 : 2.5) };
+                    var row = new Grid { Margin = new Thickness(0, dayMarginY, 0, dayMarginY) };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Loc.IsEnglish ? 42 : 34) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
@@ -463,7 +474,7 @@ internal sealed partial class WeatherView
                         dayPhen,
                         palette)
                     {
-                        Height = 12,
+                        Height = barHeight,
                         Margin = new Thickness(10, 0, 10, 0),
                         VerticalAlignment = VerticalAlignment.Center
                     };

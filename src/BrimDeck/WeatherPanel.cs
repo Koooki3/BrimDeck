@@ -115,7 +115,7 @@ public partial class MainWindow
         if (reading is null) return null;
         var phen = WeatherPhenomenon.Resolve(reading.Code, windKmh: reading.WindKmh, tempC: reading.Temperature, feelsLikeC: reading.Feels);
         var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, WeatherInks.For(Look),
-            System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX, Look, reading.Warning, phen);
+            System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX, Look, reading.Warning, phen, CollapsedSurfaceOpacity);
         string help = reading.Warning is { } warn
             ? $"{reading.Name} · {warn.Summary} · {reading.At.ToLocalTime():g}"
             : $"{reading.Name} · {reading.At.ToLocalTime():g}";
@@ -210,7 +210,8 @@ internal static class CompactWeatherBadge
         double dpi = 1,
         PanelLook? look = null,
         WeatherLive.WarningDigest? warning = null,
-        WeatherPhenomenon? phenomenon = null)
+        WeatherPhenomenon? phenomenon = null,
+        double? surfaceOpacity = null)
     {
         double height = 16 * scale, gap = 5 * scale;
         var badge = new StackPanel { Orientation = Orientation.Horizontal, Height = height };
@@ -225,8 +226,9 @@ internal static class CompactWeatherBadge
         // The dot-matrix page style shows its 7 x 7 dot icon here too.
         double iconSide = 15 * scale;
         var activeLook = look ?? inks.Look;
+        var dotPalette = WeatherDotPalette.For(activeLook, surfaceOpacity ?? activeLook.SurfaceOpacity);
         FrameworkElement glyph = weather.Style == WeatherViewStyle.DotMatrix
-            ? new WeatherDotGlyph(phenomenon ?? WeatherPhenomenon.Resolve(code, tempC: temperature, feelsLikeC: feels), day, activeLook) { Width = iconSide, Height = iconSide }
+            ? new WeatherDotGlyph(phenomenon ?? WeatherPhenomenon.Resolve(code, tempC: temperature, feelsLikeC: feels), day, dotPalette) { Width = iconSide, Height = iconSide }
             : new WeatherIcon(WeatherIcons.For(code, day), inks, iconSide);
         if (warning is not null)
         {

@@ -825,6 +825,9 @@ public partial class MainWindow : Window
     private double SurfaceOpacityFor(bool expanded, bool glass)
         => Look.HighContrast ? 1 : 1 - Settings.PanelBackgroundTransparency(expanded, glass) / 100d;
 
+    internal double ExpandedSurfaceOpacity => SurfaceOpacityFor(true, _glassActive);
+    internal double CollapsedSurfaceOpacity => SurfaceOpacityFor(false, _glassActive);
+
     private double RimOpacityFor(bool expanded)
         => Look.HighContrast ? 1 : 1 - Settings.PanelRimTransparency(expanded) / 100d;
 
@@ -845,6 +848,7 @@ public partial class MainWindow : Window
         }
         UpdateSurfaceInk();
         if (_musicWash is not null || MusicWashWanted) SyncMusicWash();
+        if (_weatherView is { IsVisible: true }) _weatherView.Show();
     }
 
     private void UpdateSurfaceInk()

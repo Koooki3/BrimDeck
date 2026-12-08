@@ -254,16 +254,44 @@ internal static class WeatherDotSkyTests
                     && WarnContrast(c.WarnYellowBg, c.WarnYellowBorder, c.WarnYellowInk)
                     && WarnContrast(c.WarnOrangeBg, c.WarnOrangeBorder, c.WarnOrangeInk)
                     && WarnContrast(c.WarnRedBg, c.WarnRedBorder, c.WarnRedInk);
+                var barOffRef = c.BarOff.Over(pal.SurfaceStops[0]);
                 bool distinctOk =
                     ThemeColor.Difference(c.Cloud, c.CloudDark) >= 0.04
                     && ThemeColor.Difference(c.Cloud, c.Off.Over(c.WellRef)) >= 0.12
                     && ThemeColor.Difference(c.Hill, c.Off.Over(c.WellRef)) >= 0.06
-                    && ThemeColor.Difference(c.BarRain, c.BarOff) >= 0.10
-                    && ThemeColor.Difference(c.BarCloud, c.BarOff) >= 0.10;
+                    && ThemeColor.Difference(c.BarRain, barOffRef) >= 0.10
+                    && ThemeColor.Difference(c.BarCloud, barOffRef) >= 0.10;
                 if (!skyOk || !surfaceOk || !warnOk || !distinctOk) allDotPalettesValid = false;
             }
         }
         check("DotSky: WeatherDotThemeColors meets contrast and layer separation across all built-in themes", allDotPalettesValid);
+
+        // High-transparency (50% and 90% transparency) visual resilience across ALL 13 built-in themes (day & night).
+        bool highTransparencyOk = true;
+        foreach (var theme in PanelThemes.BuiltIns)
+        {
+            foreach (var look in theme.File.Night is not null ? new[] { DaylightLook.Day, DaylightLook.Night } : new[] { DaylightLook.Day })
+            {
+                var pal = PanelThemes.Resolve(theme, look);
+                var c90 = WeatherDotThemeColors.From(pal, surfaceOpacity: 0.10);
+                var c50 = WeatherDotThemeColors.From(pal, surfaceOpacity: 0.50);
+                var wellStops90 = pal.SurfaceStops.Select(s => c90.WellBg.Over(s)).Distinct().ToArray();
+                bool ok90 = c90.BarOff.A >= 0x38
+                    && c90.Divider.A >= 0x3C
+                    && c90.Glyphs.Fog.A >= 0xC0
+                    && c90.TimeInk.MinimumContrast(pal.SurfaceStops) >= 4.2
+                    && c90.Glyphs.Cloud.MinimumContrast(pal.SurfaceStops) >= 4.5
+                    && c90.Glyphs.CloudDark.MinimumContrast(pal.SurfaceStops) >= 3.2
+                    && c90.BarCloud.MinimumContrast(pal.SurfaceStops) >= 4.2
+                    && c90.BarSun.MinimumContrast(pal.SurfaceStops) >= 3.8
+                    && c90.Sun.MinimumContrast(wellStops90) >= 3.0
+                    && c90.Cloud.MinimumContrast(wellStops90) >= 3.0
+                    && ThemeColor.Difference(c90.BarCloud, c90.BarOff.Over(pal.SurfaceStops[0])) >= 0.10;
+                bool ok50 = c50.BarOff.A >= 0x30 && c50.Divider.A >= 0x30 && c50.Glyphs.Fog.A >= 0xA8;
+                if (!ok90 || !ok50) highTransparencyOk = false;
+            }
+        }
+        check("DotSky: WeatherDotThemeColors preserves glyphs, range bars, divider, and time ink at 50%-90% transparency across all themes", highTransparencyOk);
 
         // Adversarial custom theme: bright input well (#FFFFFF) over a mid-gray surfaceGradient (#6D6D6D) with dark surface (#000000).
         // Sky canvas layers calibrate against composited well stops, while 7x7 glyphs & range bars calibrate independently against SurfaceStops.

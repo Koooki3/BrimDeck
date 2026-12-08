@@ -373,7 +373,7 @@ internal sealed partial class WeatherView : Grid
                 warnSig, minuteBucket, string.Concat(sentences),
                 rain is not null ? string.Join(",", rain.Bars.Select(bar => bar.ToString("0.##", CultureInfo.InvariantCulture))) : "");
         }
-        return string.Join('|', _width, _height, _panelHeight, Look.Generation, Loc.Language, s?.GetHashCode() ?? 0, s?.FetchedAt.Ticks ?? 0, timed,
+        return string.Join('|', _width, _height, _panelHeight, Look.Generation, (int)Math.Round(_deck.ExpandedSurfaceOpacity * 100), Loc.Language, s?.GetHashCode() ?? 0, s?.FetchedAt.Ticks ?? 0, timed,
             s is null && _fetching, _failed, _reason, _warning, _hourShift, Prefs.Pane, Prefs.Temperature, Prefs.Wind, Prefs.Style, _dotMode, Soft.At(this), Prefs.LocationChosen, HasPlace, state.Selected,
             WeatherData.Located, WeatherData.LocatedByWindows, SystemParameters.HighContrast);
     }

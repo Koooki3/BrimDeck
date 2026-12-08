@@ -14,27 +14,34 @@ internal sealed class WeatherDotPalette
 {
     private static readonly int LayerCount = Enum.GetValues<WeatherDotLayer>().Length;
     private static readonly ConditionalWeakTable<PanelLook, Cached> Cache = new();
-    private sealed class Cached { public int Generation; public bool HighContrast; public WeatherDotPalette? Value; }
+    private sealed class Cached { public int Generation; public bool HighContrast; public int OpacityBucket; public WeatherDotPalette? Value; }
 
-    internal static WeatherDotPalette For(PanelLook look)
+    internal static WeatherDotPalette For(PanelLook look) => For(look, look.SurfaceOpacity);
+
+    internal static WeatherDotPalette For(PanelLook look, double surfaceOpacity)
     {
+        double clamped = look.HighContrast ? 1.0 : (double.IsFinite(surfaceOpacity) ? Math.Clamp(surfaceOpacity, 0.0, 1.0) : 1.0);
+        int bucket = (int)Math.Round(clamped * 100);
         var entry = Cache.GetOrCreateValue(look);
-        if (entry.Value is not null && entry.Generation == look.Generation && entry.HighContrast == look.HighContrast)
+        if (entry.Value is not null && entry.Generation == look.Generation && entry.HighContrast == look.HighContrast && entry.OpacityBucket == bucket)
             return entry.Value;
         entry.Generation = look.Generation;
         entry.HighContrast = look.HighContrast;
-        return entry.Value = new WeatherDotPalette(look);
+        entry.OpacityBucket = bucket;
+        return entry.Value = new WeatherDotPalette(look, clamped);
     }
+    private readonly double _surfaceOpacity;
     internal bool IsLight { get; }
     internal bool IsPixel { get; }
     internal bool IsCut { get; }
     internal bool IsGlass { get; }
     internal bool HighContrast { get; }
-    internal bool OpaqueWell => !IsGlass && !HighContrast;
+    internal bool OpaqueWell => !IsGlass && !HighContrast && _surfaceOpacity >= 0.99;
     internal int FrameMs { get; }
     internal Brush WellBg { get; }
     internal Brush WellBorder { get; }
     internal Brush Divider { get; }
+    internal Brush TimeInk { get; }
     internal Brush Primary { get; }
     internal Brush Secondary { get; }
     internal Brush Tertiary { get; }
@@ -57,8 +64,11 @@ internal sealed class WeatherDotPalette
     private readonly Brush[] _warnBorder;
     private readonly Brush[] _warnInk;
 
-    internal WeatherDotPalette(PanelLook look)
+    internal WeatherDotPalette(PanelLook look) : this(look, look.SurfaceOpacity) { }
+
+    internal WeatherDotPalette(PanelLook look, double surfaceOpacity)
     {
+        _surfaceOpacity = look.HighContrast ? 1.0 : (double.IsFinite(surfaceOpacity) ? Math.Clamp(surfaceOpacity, 0.0, 1.0) : 1.0);
         var palette = look.Current;
         var effects = palette.Effects;
         IsPixel = effects.Pixel > 0;
@@ -70,12 +80,13 @@ internal sealed class WeatherDotPalette
         FrameMs = Math.Clamp((int)Math.Round(WeatherDotSky.FrameMs * pace), 110, 320);
 
         Primary = UI.Brush(look.Primary);
-        Secondary = UI.Brush(look.Secondary);
         Tertiary = UI.Brush(look.Tertiary);
-        Divider = UI.Brush(look.Hairline);
 
-        var c = WeatherDotThemeColors.From(palette);
+        var c = WeatherDotThemeColors.From(palette, _surfaceOpacity);
         IsLight = c.IsLight;
+        Secondary = HighContrast ? UI.Brush(look.Secondary) : Freeze(c.SecondaryInk);
+        Divider = HighContrast ? UI.Brush(look.Hairline) : Freeze(c.Divider);
+        TimeInk = HighContrast ? Secondary : Freeze(c.TimeInk);
 
         _layers = new Brush[LayerCount];
         _warnBg = new Brush[4];
