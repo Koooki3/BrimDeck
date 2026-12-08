@@ -449,7 +449,7 @@ public sealed partial class LyricsService : IDisposable
         try
         {
             _answered = _unanswered = 0;
-            string cacheKey = string.Join("\n", track.Source, track.SongId, track.SongKey);
+            string cacheKey = $"{track.Source}\n{track.SongCacheKey}";
             // A third-party result for Apple Music is kept only until Apple Music caches its own lyrics, and one for KuGou until
             // KuGou keeps its own; those are looked for first.
             bool hit;
@@ -499,21 +499,11 @@ public sealed partial class LyricsService : IDisposable
     internal static readonly TimeSpan LookupLimit = TimeSpan.FromSeconds(10);
     // The player's own lyrics first, then the same providers in the same order for every player, leaving out one it has already
     // asked by the song's ID: KuGou, QQ Music and NetEase, whose catalogs hold most Chinese songs and many others, then LRCLIB.
-    // All are asked at once, so a slow or failing provider does not hold up the others. The first in the order with timed lyrics
-    // (or the player's QQ preview) is taken once every provider before it has answered, or once it has waited PreferredWait for
+    // Cloudy's NetEase title search waits for its exact ID to miss. Other providers start in parallel. The first in the order
+    // with timed lyrics (or the player's QQ preview) is taken once every provider before it has answered, or once it has waited PreferredWait for
     // them; untimed lyrics (the player's own first) only when no provider has timed ones. Expired: LookupLimit passed first.
     private async Task<(Lyrics Lyrics, bool Expired)> FindAll(MediaTrack track, Func<CancellationToken, Task<Lyrics>>? own, bool shared, bool kugou, bool qq, bool netease, CancellationToken token)
     {
-        var lookups = new List<(Func<CancellationToken, Task<Lyrics>> Find, bool Own)>();
-        if (own is not null) lookups.Add((own, true));
-        if (shared)
-        {
-            if (!kugou) lookups.Add((stop => FindKugouSearch(track, stop), false));
-            if (!qq) lookups.Add((stop => FindQq(track, stop), false));
-            if (!netease) lookups.Add((stop => FindNetease(track, stop), false));
-            lookups.Add((stop => FindLrclib(track, stop), false));
-        }
-        if (lookups.Count == 0) return (Lyrics.Empty, false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         // A provider that fails in a way of its own gives no lyrics, the others still do.
         async Task<Lyrics> Ask(Func<CancellationToken, Task<Lyrics>> find)
@@ -521,7 +511,25 @@ public sealed partial class LyricsService : IDisposable
             try { return await find(stop.Token); }
             catch (Exception) { return Lyrics.Empty; }
         }
-        var asked = lookups.Select(lookup => Ask(lookup.Find)).ToArray();
+        var asked = new List<Task<Lyrics>>();
+        var preferred = own is null ? null : Ask(own);
+        if (preferred is not null) asked.Add(preferred);
+        if (shared)
+        {
+            if (!kugou) asked.Add(Ask(ct => FindKugouSearch(track, ct)));
+            if (!qq) asked.Add(Ask(ct => FindQq(track, ct)));
+            if (!netease) asked.Add(Ask(ct => FindNetease(track, ct)));
+            else if (preferred is not null && track.SongId.StartsWith("cloudy:", StringComparison.Ordinal))
+                asked.Add(Ask(async ct =>
+                {
+                    var exact = await preferred;
+                    if (exact.Instrumental || exact.Lines.Count > 0) return Lyrics.Empty;
+                    ct.ThrowIfCancellationRequested();
+                    return await FindNetease(track, ct, NeteaseSongId(track.SongId));
+                }));
+            asked.Add(Ask(ct => FindLrclib(track, ct)));
+        }
+        if (asked.Count == 0) return (Lyrics.Empty, false);
         static bool Taken(Lyrics lyrics, bool own) => Timed(lyrics) || own && lyrics.QqPreview;
         // The untimed lyrics of those that have answered, the player's own first.
         Lyrics Untimed() => asked.Where(task => task.IsCompleted).Select(task => task.Result).FirstOrDefault(lyrics => lyrics.Lines.Count > 0) ?? Lyrics.Empty;
@@ -534,10 +542,10 @@ public sealed partial class LyricsService : IDisposable
                 token.ThrowIfCancellationRequested();
                 int found = -1;
                 bool earlierPending = false;
-                for (int i = 0; i < asked.Length && found < 0; i++)
+                for (int i = 0; i < asked.Count && found < 0; i++)
                 {
                     if (!asked[i].IsCompleted) earlierPending = true;
-                    else if (Taken(asked[i].Result, lookups[i].Own)) found = i;
+                    else if (Taken(asked[i].Result, asked[i] == preferred)) found = i;
                 }
                 if (found >= 0 && (!earlierPending || patience?.IsCompleted == true || limit.IsCompleted)) return (asked[found].Result, false);
                 var pending = asked.Where(task => !task.IsCompleted).ToList<Task>();
@@ -780,7 +788,7 @@ public sealed partial class LyricsService : IDisposable
             { var lyrics = Parse(item); if (lyrics.Lines.Count > 0 || lyrics.Instrumental) return lyrics; }
         return Lyrics.Empty;
     }
-    private async Task<Lyrics> FindNetease(MediaTrack track, CancellationToken token)
+    private async Task<Lyrics> FindNetease(MediaTrack track, CancellationToken token, long skipId = 0)
     {
         var search = await Get("https://music.163.com/api/search/get/web?type=1&limit=8&s=" + Uri.EscapeDataString(SearchWords(track)), token);
         // Abroad replies put an opaque string in "result" instead of the song list; probing that string throws.
@@ -789,7 +797,7 @@ public sealed partial class LyricsService : IDisposable
         static string Artists(JsonElement song) => song.TryGetProperty("artists", out var artists) && artists.ValueKind == JsonValueKind.Array ? string.Join(" / ", artists.EnumerateArray().Select(a => Str(a, "name"))) : "";
         foreach (var song in Fitting(track, songs.EnumerateArray().Where(song => song.TryGetProperty("id", out _)), song => (Str(song, "name"), Artists(song), Num(song, "duration") / 1000)))
         {
-            if (!long.TryParse(song.GetProperty("id").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0) continue;
+            if (!long.TryParse(song.GetProperty("id").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0 || id == skipId) continue;
             var lyrics = await FindNeteaseId(id, track.Duration.TotalSeconds, token);
             if (lyrics.Lines.Count > 0 || lyrics.Instrumental) return lyrics;
         }

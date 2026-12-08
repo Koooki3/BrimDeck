@@ -564,18 +564,16 @@ internal sealed class MediaSessions : IDisposable
             var systems = _sessions.Values.Where(s => MediaAppTarget.SessionOf(s.App, name) ||
                 connection == Cloudy && s.App.Length > 0 && s.App.Equals(_cloudyOwner.AppId, StringComparison.OrdinalIgnoreCase)).ToArray();
             SystemSource? system;
-            if (connection == Cloudy && systems.Length > 1)
+            if (connection == Cloudy)
+                system = CloudyMediaConnection.ClaimSystemSession(FromDesktop(snapshot), systems, s => s.Track, consumed);
+            else
             {
-                // Separate Cloudy instances can publish under the same Windows application id.
-                var song = FromDesktop(snapshot);
-                var matching = systems.Where(s => s.Track is { } track && MediaRouting.SameSong(song, track)).Take(2).ToArray();
-                system = matching is [var only] ? only : null;
+                system = systems.FirstOrDefault(s => s.Session == current) ?? systems.FirstOrDefault();
+                // A disconnected QQ pipe falls back as a whole to GSMTC. Retain its last
+                // song without capabilities only when there is no system replacement.
+                if (connection is QqMediaConnection { Ready: false } && system is not null) continue;
+                consumed.UnionWith(systems);
             }
-            else system = systems.FirstOrDefault(s => s.Session == current) ?? systems.FirstOrDefault();
-            // A disconnected QQ pipe falls back as a whole to GSMTC. Retain its last
-            // song without capabilities only when there is no system replacement.
-            if (connection is QqMediaConnection { Ready: false } && system is not null) continue;
-            foreach (var entry in systems) consumed.Add(entry);
             string identity = connection switch { NeteaseSource ns => ns.Identity, KugouCdpConnection kugou => kugou.Identity, CloudyMediaConnection => $"cloudy:{pid}", _ => ((QqMediaConnection)connection).Identity };
             routes.Add(new(identity, name, system, connection, netease && snapshot.IsNeteaseLog));
         }

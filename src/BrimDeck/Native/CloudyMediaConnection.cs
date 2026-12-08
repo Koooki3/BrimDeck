@@ -30,6 +30,22 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     public string? Error => null;
     public Task StartAsync() => Task.CompletedTask;
 
+    // Windows can publish several Cloudy sessions under the same app id. Leave every
+    // independent SMTC route available unless exactly one session matches the current song.
+    internal static T? ClaimSystemSession<T>(MediaTrack song, IEnumerable<T> candidates,
+        Func<T, MediaTrack?> trackOf, HashSet<T> consumed) where T : class
+    {
+        T? match = null;
+        foreach (var candidate in candidates)
+        {
+            if (trackOf(candidate) is not { } track || !MediaRouting.SameSong(song, track)) continue;
+            if (match is not null) return null;
+            match = candidate;
+        }
+        if (match is not null) consumed.Add(match);
+        return match;
+    }
+
     // Playback events arrive before the next heart/mode poll. Keep the position and its
     // timestamp together so pausing freezes the timeline where Cloudy actually paused.
     internal static MediaTrack WithSystemPlayback(MediaTrack track, MediaTrack session)
@@ -158,7 +174,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private static bool TransportFailure(Exception ex) => ex is IOException or SocketException or JsonException
+    private static bool TransportFailure(Exception ex) => ex is IOException or InvalidDataException or SocketException or JsonException
         or OperationCanceledException or ArgumentException or OverflowException;
 
     public Task<DesktopCommandResult> SeekAsync(TimeSpan position) => Task.FromResult(DesktopCommandResult.Unavailable);

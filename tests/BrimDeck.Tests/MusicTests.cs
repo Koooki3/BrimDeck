@@ -179,6 +179,10 @@ internal static class MusicTests
         using var cloudyHttp = new HttpClient(cloudyHandler);
         using var cloudyService = new LyricsService(cloudyHttp);
         var cloudy = track with { Source = "Cloudy", SongId = "cloudy:2692035029" };
+        var otherRecording = cloudy with { SongId = "cloudy:42" };
+        check("The music page refreshes its bound controls when only Cloudy's recording ID changes",
+            cloudy.SongKey == otherRecording.SongKey && cloudy.SongCacheKey != otherRecording.SongCacheKey &&
+            cloudy.SongCacheKey == (cloudy with { ReportedPosition = TimeSpan.FromSeconds(45) }).SongCacheKey);
         await cloudyService.FindAsync(cloudy, false, default);
         check("Cloudy sends no lyric requests when lyrics are disabled", cloudyHandler.Requested.Count == 0);
         var exact = await cloudyService.FindAsync(cloudy, true, default);
@@ -186,7 +190,7 @@ internal static class MusicTests
             && !cloudyHandler.Requested.Any(uri => uri.Host == "music.163.com" && uri.AbsolutePath.Contains("search")));
         var incomplete = await cloudyService.FindAsync(cloudy with { Artist = "", End = TimeSpan.Zero }, true, default);
         check("Cloudy's NetEase ID works before artist and duration arrive", incomplete.At(1.5).Current == "指定版本");
-        var fallback = await cloudyService.FindAsync(cloudy with { SongId = "cloudy:42" }, true, default);
+        var fallback = await cloudyService.FindAsync(otherRecording, true, default);
         check("A different Cloudy ID with the same title falls back when NetEase has no lyrics", fallback.At(1.5).Current == "歌词"
             && cloudyHandler.Requested.Any(uri => uri.Query.StartsWith("?id=42&", StringComparison.Ordinal)));
         int exactRequests = cloudyHandler.Requested.Count(uri => uri.AbsolutePath == "/api/song/lyric");
@@ -196,6 +200,26 @@ internal static class MusicTests
             check($"Cloudy uses metadata for '{songId}' without an exact lyric request", searched.At(1.5).Current == "歌词"
                 && cloudyHandler.Requested.Count(uri => uri.AbsolutePath == "/api/song/lyric") == exactRequests);
         }
+
+        using var neteaseOnly = new ReplyHandler(uri =>
+        {
+            if (uri.Host != "music.163.com") return new(HttpStatusCode.NotFound);
+            string json = uri.AbsolutePath == "/api/search/get/web"
+                ? """{"result":{"songs":[{"id":42,"name":"测试曲目","artists":[{"name":"测试歌手"}],"duration":200000},{"id":43,"name":"测试曲目","artists":[{"name":"测试歌手"}],"duration":200000}]}}"""
+                : uri.Query.StartsWith("?id=43&", StringComparison.Ordinal) ? """{"lrc":{"lyric":"[00:01]另一个匹配版本"}}"""
+                : uri.Query.StartsWith("?id=44&", StringComparison.Ordinal) ? """{"pureMusic":true}""" : "{}";
+            return new(HttpStatusCode.OK) { Content = new StringContent(json) };
+        });
+        using var neteaseHttp = new HttpClient(neteaseOnly);
+        using var neteaseService = new LyricsService(neteaseHttp);
+        var fromSearch = await neteaseService.FindAsync(otherRecording, true, default);
+        check("After an exact Cloudy miss, NetEase alone can supply a matching recording without retrying the original ID",
+            fromSearch.At(1.5).Current == "另一个匹配版本" && neteaseOnly.Requested.Where(uri => uri.Host == "music.163.com")
+                .Select(uri => uri.AbsolutePath.Contains("search") ? "search" : uri.Query.Split('&')[0]).SequenceEqual(["?id=42", "search", "?id=43"]));
+        var instrumental = await neteaseService.FindAsync(cloudy with { SongId = "cloudy:44" }, true, default);
+        var unsearchable = await neteaseService.FindAsync(otherRecording with { Artist = "", End = TimeSpan.Zero }, true, default);
+        check("An exact instrumental or insufficient search metadata both suppress the NetEase fallback",
+            instrumental.Instrumental && unsearchable.Lines.Count == 0 && neteaseOnly.Requested.Count(uri => uri.AbsolutePath == "/api/search/get/web") == 1);
 
         HttpResponseMessage Moved(string location) { var moved = new HttpResponseMessage(HttpStatusCode.Found); moved.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute); return moved; }
         var sameHost = await Served(uri => uri.AbsolutePath == "/moved" ? new(HttpStatusCode.OK) { Content = new StringContent(LrclibReply) } : Moved("/moved"));

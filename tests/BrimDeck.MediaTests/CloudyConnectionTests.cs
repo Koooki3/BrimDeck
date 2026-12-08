@@ -25,12 +25,50 @@ internal static class CloudyConnectionTests
         check("An incomplete Cloudy session keeps the player's known state and timeline",
             CloudyMediaConnection.WithSystemPlayback(poll, new MediaTrack { State = MediaState.Unknown, PositionKnown = false }) == poll);
 
-        var path = Path.GetFullPath($"bd-cloudy-{Guid.NewGuid():N}.sock");
+        var song = poll with { Title = "Song A" };
+        var first = session with { Id = "system:1", Title = song.Title };
+        var second = session with { Id = "system:2", Title = "Song B" };
+        var consumed = new HashSet<MediaTrack>();
+        check("Only the matched Cloudy session is claimed; the other retains its SMTC route",
+            CloudyMediaConnection.ClaimSystemSession(song, new[] { second, first }, s => s, consumed) == first && consumed.SetEquals([first]));
+        consumed.Clear();
+        check("Ambiguous Cloudy sessions both retain their own SMTC routes",
+            CloudyMediaConnection.ClaimSystemSession(song, new[] { first, second with { Title = song.Title } }, s => s, consumed) == null && consumed.Count == 0);
+        check("An unmatched or unread Cloudy session keeps its SMTC route until its metadata matches",
+            CloudyMediaConnection.ClaimSystemSession(song, new[] { second }, s => s, consumed) == null &&
+            CloudyMediaConnection.ClaimSystemSession(song, new[] { first }, _ => null, consumed) == null && consumed.Count == 0 &&
+            CloudyMediaConnection.ClaimSystemSession(song, new[] { first }, s => s, consumed) == first && consumed.SetEquals([first]));
+
+        // This suite runs sequentially. Use a relative AF_UNIX address inside a private temp
+        // directory so even a long checkout or temp path fits in Windows' sockaddr_un.
+        var directory = Directory.CreateTempSubdirectory();
+        var deep = directory.CreateSubdirectory(new string('曲', 36));
+        string previous = Environment.CurrentDirectory;
+        const string socketName = "s";
+        try
+        {
+            Environment.CurrentDirectory = deep.FullName;
+            check("Cloudy's socket fixture exercises a path longer than Windows AF_UNIX accepts",
+                Encoding.UTF8.GetByteCount(Path.Combine(deep.FullName, socketName)) >= 108);
+            await CheckControlsAsync(socketName, check);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previous;
+            File.Delete(Path.Combine(deep.FullName, socketName));
+            deep.Delete();
+            directory.Delete();
+        }
+        check("Cloudy socket checks restore the working directory and remove the private fixture", Environment.CurrentDirectory == previous && !directory.Exists);
+    }
+
+    private static async Task CheckControlsAsync(string path, Action<string, bool> check)
+    {
         using var stop = new CancellationTokenSource();
         using var server = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         server.Bind(new UnixDomainSocketEndPoint(path));
         server.Listen();
-        bool liked = false, signedIn = true, dropReply = false;
+        bool liked = false, signedIn = true, dropReply = false, nullReply = false;
         int song = 42, heartPresses = 0, mode = 0, modePresses = 0, stateReads = 0;
         string[] modes = ["顺序播放", "列表循环", "单曲循环", "随机播放"];
         var task = Serve();
@@ -39,6 +77,12 @@ internal static class CloudyConnectionTests
         {
             connection.Enabled = true;
             await Until(() => connection.Snapshot is { CanLike: true, Liked: false });
+            Volatile.Write(ref nullReply, true);
+            await Until(() => connection.Snapshot is null);
+            check("A JSON null reply clears stale Cloudy state while full control remains enabled", connection.Enabled && connection.ProcessId is null);
+            Volatile.Write(ref nullReply, false);
+            await Until(() => connection.Snapshot?.SongId == "cloudy:42");
+            check("Cloudy reconnects after a valid reply without toggling full control", connection.ProcessId == 101);
             int initialReads = Volatile.Read(ref stateReads);
             await Until(() => Volatile.Read(ref stateReads) >= initialReads + 2);
             check("Cloudy keeps polling a tray-hidden window using only passive socket requests",
@@ -73,10 +117,13 @@ internal static class CloudyConnectionTests
             check("A lost acknowledgement never retries a Cloudy toggle",
                 await connection.SetLikedAsync("cloudy:43", false) == DesktopCommandResult.Uncertain && heartPresses == 3);
             await Until(() => connection.Snapshot?.Liked == false);
+            check("The refreshed heart can like the new recording with identical metadata",
+                await connection.SetLikedAsync(connection.Snapshot!.SongId!, true) == DesktopCommandResult.Sent &&
+                connection.Snapshot?.Liked == true && heartPresses == 4);
             Volatile.Write(ref signedIn, false);
             await Until(() => connection.Snapshot is { CanLike: false });
             check("Signing out prevents a heart press from opening Cloudy's login window",
-                await connection.SetLikedAsync("cloudy:43", true) == DesktopCommandResult.Unavailable && heartPresses == 3);
+                await connection.SetLikedAsync("cloudy:43", true) == DesktopCommandResult.Unavailable && heartPresses == 4);
             connection.Enabled = false;
             check("Disabling Cloudy releases its route", connection.Snapshot == null && connection.ProcessId == null);
         }
@@ -86,8 +133,6 @@ internal static class CloudyConnectionTests
             stop.Cancel();
             try { await task; }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-            server.Close();
-            File.Delete(path);
         }
 
         object State() => new { track = new { id = Volatile.Read(ref song).ToString(), name = "Fixture", duration_ms = 12000 },
@@ -126,11 +171,11 @@ internal static class CloudyConnectionTests
                 {
                     using var json = JsonDocument.Parse(line);
                     var request = json.RootElement;
-                    object reply;
+                    object? reply;
                     switch (request.GetProperty("action").GetString())
                     {
                         case "hello":
-                            reply = new { protocol = 4, app = new { pid = 101, actions = new[] { "resume", "pause", "previous", "next", "seek" }.Select(name => new { name }) }, state = State() };
+                            reply = Volatile.Read(ref nullReply) ? null : new { protocol = 4, app = new { pid = 101, actions = new[] { "resume", "pause", "previous", "next", "seek" }.Select(name => new { name }) }, state = State() };
                             break;
                         case "state":
                             Interlocked.Increment(ref stateReads);
