@@ -261,7 +261,7 @@ public partial class MainWindow
         if (_hoverFrames is null)
         {
             _hoverFrames = new Grid { IsHitTestVisible = false, Opacity = 0, Visibility = Visibility.Hidden };
-            IslandContent.Children.Insert(IslandContent.Children.IndexOf(Compact) + 1, _hoverFrames);
+            ContentLayer.Children.Insert(ContentLayer.Children.IndexOf(Compact) + 1, _hoverFrames);
         }
         var ink = Look.ColorOf("textPrimary");
         bool recolor = ink != _hoverFrameInk || _hoverFill is null;

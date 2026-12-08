@@ -769,21 +769,44 @@ public partial class MainWindow : Window
         if (_detailPopup is { } popup) Dispatcher.BeginInvoke(() => { if (ReferenceEquals(_detailPopup, popup)) popup.Close(); });
         if (ToolbarMenuOpen) Dispatcher.BeginInvoke(CloseSourceMenu);
     }
-    // The surface's transparency (DeckSettings.SurfaceTransparency). ClearType needs an opaque color under the text, so over a
-    // see-through surface the island's text is smoothed in grayscale (a pixel theme's stays unsmoothed, PanelTheme.Text). The
-    // shadow is cast by an opaque copy of the surface that would show through it, so a see-through surface casts none.
+    // The transparencies of the form the panel is in: the surface's, the rim's and the content's (DeckSettings.CompactSurfaceTransparency
+    // and the others). Opening and closing moves them to the other form's with the surface, the rim and the content (AnimateSeeThrough).
+    // ClearType needs an opaque color under the text, so while either form lets anything show through, the island's text is smoothed
+    // in grayscale in both (a pixel theme's stays unsmoothed, PanelTheme.Text). The shadow, cast only collapsed, is cast by an opaque
+    // copy of the surface that would show through it, so a see-through collapsed surface casts none.
     private void ApplySurface()
     {
-        double opacity = 1 - Settings.SurfaceTransparency / 100d;
-        bool clear = opacity < 1;
-        Island.SurfaceOpacity = opacity;
+        bool clear = Settings.SeeThrough;
         if (Look.Current.Effects.Pixel <= 0)
         {
             if (clear) TextOptions.SetTextRenderingMode(Island, TextRenderingMode.Grayscale);
             else Island.ClearValue(TextOptions.TextRenderingModeProperty);
         }
-        IslandShadow.Visibility = clear ? Visibility.Hidden : Visibility.Visible;
+        IslandShadow.Visibility = Settings.CompactSurfaceTransparency > 0 ? Visibility.Hidden : Visibility.Visible;
         UpdateShadowCacheForSurface();
+        // Set at once only when the settings changed them: an opening or a closing under way keeps moving to what it was given.
+        var wanted = SeeThroughOf(_expanded);
+        if (_seeThrough == wanted) return;
+        _seeThrough = wanted;
+        SetImmediate(Island, IslandBorder.SurfaceOpacityProperty, wanted.Surface);
+        SetImmediate(Island, IslandBorder.RimOpacityProperty, wanted.Rim);
+        SetImmediate(ContentLayer, OpacityProperty, wanted.Content);
+    }
+    // The opacities last set or moved to.
+    private (double Surface, double Rim, double Content)? _seeThrough;
+    // How opaque the collapsed panel's content is, for a notice drawn over it (IslandNotice).
+    internal double CompactContentOpacity => SeeThroughOf(false).Content;
+    private (double Surface, double Rim, double Content) SeeThroughOf(bool expanded) => (1 - Settings.SurfaceTransparencyOf(expanded) / 100d,
+        1 - Settings.RimTransparencyOf(expanded) / 100d, 1 - Settings.ContentTransparencyOf(expanded) / 100d);
+    // Opening or closing: the surface takes the other form's opacity with its size, the rim with its own fade, the content as it
+    // fades in or out.
+    private void AnimateSeeThrough(bool expanded, int duration, Track surface, Track rim, Track content, IEasingFunction easing)
+    {
+        var wanted = SeeThroughOf(expanded);
+        _seeThrough = wanted;
+        Animate(Island, IslandBorder.SurfaceOpacityProperty, wanted.Surface, duration, surface, easing);
+        Animate(Island, IslandBorder.RimOpacityProperty, wanted.Rim, duration, rim, easing);
+        Animate(ContentLayer, OpacityProperty, wanted.Content, duration, content, easing);
     }
     // The toolbar's fixed buttons are declared in XAML; their names follow the interface language.
     private void ApplyLanguage()
@@ -1233,6 +1256,7 @@ public partial class MainWindow : Window
         Animate(ShadowHost, OpacityProperty, !expanded && !line ? 1 : 0, duration, shadow, easeOut);
         // The surface stays opaque throughout; it loses its rim and turns grey only once it has the indicator's shape.
         Animate(Island, IslandBorder.MaterialOpacityProperty, indicator ? 0 : 1, duration, rim, easeOut);
+        AnimateSeeThrough(expanded, duration, surface, rim, content, easeInOut);
         // Only floating shapes (a capsule, or a panel below a lowered capsule) draw the rim along y = 0; docked shapes and the
         // indicator keep it at 0 so expanding from the line never flashes a top line, and a capsule fades it out before docking.
         double topRim = expanded ? (panelTop > 0 ? 1 : 0) : (style == CompactStyle.Capsule ? 1 : 0);

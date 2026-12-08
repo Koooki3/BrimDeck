@@ -773,10 +773,27 @@ public sealed class DeckSettings
     // BrimDeck drawn larger, in percent (PanelScales): the collapsed surface and the expanded panel, its pages, header and menus
     // grow together, as Windows' display scaling would for BrimDeck alone. Sizes stay saved before the scale.
     public int PanelScale { get; set; } = PanelScales.Default;
-    // How much of what lies behind shows through the panel's surface, collapsed and expanded, in percent: 0 is opaque. Only the
-    // surface and its theme layers are see-through; text, icons and the rim are drawn as before.
-    public int SurfaceTransparency { get; set; }
-    public const int MaxSurfaceTransparency = 90;
+    // How see-through the panel is, in percent (0 is opaque), the collapsed panel (notch, capsule, indicator) and the expanded one
+    // each on its own: the surface (the base color and the theme's layers), the rim (the outline) and the content (the text, icons
+    // and pictures on the panel). A file saved before they were apart had one SurfaceTransparency for both surfaces
+    // (SettingsMigrations.SurfaceTransparencyApart); its rims and content were drawn opaque.
+    public int CompactSurfaceTransparency { get; set; }
+    public int ExpandedSurfaceTransparency { get; set; }
+    public int CompactRimTransparency { get; set; }
+    public int ExpandedRimTransparency { get; set; }
+    public int CompactContentTransparency { get; set; }
+    public int ExpandedContentTransparency { get; set; }
+    public const int MaxSurfaceTransparency = 100;
+    // Fainter content cannot be read.
+    public const int MaxContentTransparency = 70;
+    // Menus, tooltips and pop-ups take the expanded surface's transparency up to this much, so they stay seen and can be clicked.
+    public const int MaxGlassTransparency = 90;
+    public int SurfaceTransparencyOf(bool expanded) => expanded ? ExpandedSurfaceTransparency : CompactSurfaceTransparency;
+    public int RimTransparencyOf(bool expanded) => expanded ? ExpandedRimTransparency : CompactRimTransparency;
+    public int ContentTransparencyOf(bool expanded) => expanded ? ExpandedContentTransparency : CompactContentTransparency;
+    // Whether text is drawn over or through anything see-through in either form, which changes how it is smoothed (PanelTheme.Use).
+    [JsonIgnore] public bool SeeThrough => CompactSurfaceTransparency > 0 || ExpandedSurfaceTransparency > 0
+        || CompactContentTransparency > 0 || ExpandedContentTransparency > 0;
     public int OpenDelay { get; set; } = 0;
     // The collapsed panel opens on a click instead of on hover; OpenDelay then does not apply.
     public bool ClickToExpand { get; set; }
@@ -1357,7 +1374,12 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(ClipboardKeepFor)) ClipboardKeepFor = HistoryLength.Month;
         ClipboardExcluded = ClipboardExclusions.Normalize(ClipboardExcluded);
         PanelScale = PanelScales.Fit(PanelScale);
-        SurfaceTransparency = Math.Clamp(SurfaceTransparency, 0, MaxSurfaceTransparency);
+        CompactSurfaceTransparency = Math.Clamp(CompactSurfaceTransparency, 0, MaxSurfaceTransparency);
+        ExpandedSurfaceTransparency = Math.Clamp(ExpandedSurfaceTransparency, 0, MaxSurfaceTransparency);
+        CompactRimTransparency = Math.Clamp(CompactRimTransparency, 0, 100);
+        ExpandedRimTransparency = Math.Clamp(ExpandedRimTransparency, 0, 100);
+        CompactContentTransparency = Math.Clamp(CompactContentTransparency, 0, MaxContentTransparency);
+        ExpandedContentTransparency = Math.Clamp(ExpandedContentTransparency, 0, MaxContentTransparency);
         if (!Enum.IsDefined(MonitorPalette)) MonitorPalette = MonitorPalette.Theme;
         MonitorCustomColors ??= new();
         MonitorCustomColors.Normalize();

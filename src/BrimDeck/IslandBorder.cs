@@ -16,11 +16,18 @@ public sealed class IslandBorder : Border
     public static readonly DependencyProperty MaterialOpacityProperty = DependencyProperty.Register(
         nameof(MaterialOpacity), typeof(double), typeof(IslandBorder),
         new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
-    // The surface's own opacity (DeckSettings.SurfaceTransparency): the base color and the theme's layers are drawn this opaque,
-    // the rim and the content as they are.
+    // The surface's own opacity (DeckSettings.CompactSurfaceTransparency, ExpandedSurfaceTransparency): the base color and the
+    // theme's layers are drawn this opaque, the rim (RimOpacity) and the content as they are.
     public static readonly DependencyProperty SurfaceOpacityProperty = DependencyProperty.Register(
         nameof(SurfaceOpacity), typeof(double), typeof(IslandBorder),
         new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+    // The rim's own opacity (DeckSettings.CompactRimTransparency, ExpandedRimTransparency), apart from the surface's.
+    public static readonly DependencyProperty RimOpacityProperty = DependencyProperty.Register(
+        nameof(RimOpacity), typeof(double), typeof(IslandBorder),
+        new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+    // The least a see-through surface is drawn with: Windows lets clicks through the fully transparent pixels of a layered window,
+    // and a surface drawn at all keeps catching them, as at any other amount. Two levels in 255 cannot be seen.
+    internal const double LeastSurface = 2 / 255d;
     // Opacity of the rim along the top edge (y = 0), from 0 (omitted for a surface docked to a screen edge) to 1 (full rim for
     // a floating surface). NaN (the default) derives 0 or 1 from the shape itself (IsTopDocked), so static previews and tests
     // need not set it while animated transitions in MainWindow can hold it at 0 or fade it cleanly before touching the edge.
@@ -81,6 +88,7 @@ public sealed class IslandBorder : Border
         set => SetValue(MaterialOpacityProperty, value);
     }
     public double SurfaceOpacity { get => (double)GetValue(SurfaceOpacityProperty); set => SetValue(SurfaceOpacityProperty, value); }
+    public double RimOpacity { get => (double)GetValue(RimOpacityProperty); set => SetValue(RimOpacityProperty, value); }
     public double TopRimOpacity { get => (double)GetValue(TopRimOpacityProperty); set => SetValue(TopRimOpacityProperty, value); }
     public Brush? Gradient { get => (Brush?)GetValue(GradientProperty); set => SetValue(GradientProperty, value); }
     public Brush? Pattern { get => (Brush?)GetValue(PatternProperty); set => SetValue(PatternProperty, value); }
@@ -94,10 +102,10 @@ public sealed class IslandBorder : Border
     protected override void OnRender(DrawingContext drawingContext)
     {
         var outline = Outline();
-        double material = Math.Clamp(MaterialOpacity, 0, 1), surface = Math.Clamp(SurfaceOpacity, 0, 1);
+        double material = Math.Clamp(MaterialOpacity, 0, 1), surface = Math.Clamp(SurfaceOpacity, LeastSurface, 1), rim = Math.Clamp(RimOpacity, 0, 1);
         // Only a fading material needs the opacity layer; fully shown, the layers draw straight onto the surface.
         bool fading = material < 1;
-        if (surface >= 1)
+        if (surface >= 1 && rim >= 1)
         {
             drawingContext.DrawGeometry(Background, null, outline);
             if (material <= 0) return;
@@ -107,9 +115,9 @@ public sealed class IslandBorder : Border
             if (fading) drawingContext.Pop();
             return;
         }
-        // See-through: the base color and the layers together take the surface's opacity, and the rim keeps its own strength so
-        // the outline stays readable.
-        drawingContext.PushOpacity(surface);
+        // See-through: the base color and the layers together take the surface's opacity, and the rim its own, so the outline can
+        // stay readable over a clear surface or go with it.
+        if (surface < 1) drawingContext.PushOpacity(surface);
         drawingContext.DrawGeometry(Background, null, outline);
         if (material > 0)
         {
@@ -117,11 +125,12 @@ public sealed class IslandBorder : Border
             Layers(drawingContext, outline);
             if (fading) drawingContext.Pop();
         }
-        drawingContext.Pop();
-        if (material <= 0) return;
-        if (fading) drawingContext.PushOpacity(material);
+        if (surface < 1) drawingContext.Pop();
+        double edge = material * rim;
+        if (edge <= 0) return;
+        if (edge < 1) drawingContext.PushOpacity(edge);
         Rim(drawingContext, outline);
-        if (fading) drawingContext.Pop();
+        if (edge < 1) drawingContext.Pop();
     }
 
     private void Layers(DrawingContext drawingContext, Geometry outline)

@@ -39,6 +39,7 @@ public static class SettingsMigrations
         WeatherDefaultSize(root);
         DriveBoxes(root);
         DriveFigures(root);
+        SurfaceTransparencyApart(root);
         var settings = root.Deserialize<DeckSettings>() ?? new();
         settings.Normalize();
         return settings;
@@ -270,6 +271,17 @@ public static class SettingsMigrations
                         figures[i] = busy ? CompactFigures.Activity : CompactFigures.Space;
             }
         }
+    }
+
+    // One transparency for the surface, collapsed and expanded (SurfaceTransparency), became one for each form, beside the rim's and
+    // the content's (DeckSettings.CompactSurfaceTransparency and the others), which start opaque as the rim and the content were.
+    // Not a step: it changed while the builds count as 1.4.1. It runs on any file or profile that still has the old member, which
+    // no later version writes.
+    private static void SurfaceTransparencyApart(JsonObject root)
+    {
+        var profiles = (root[nameof(DeckSettings.Profiles)] as JsonArray ?? []).OfType<JsonObject>().Select(profile => profile[nameof(DeckProfile.Values)]).OfType<JsonObject>();
+        foreach (var values in profiles.Prepend(root))
+            Split(values, "SurfaceTransparency", nameof(DeckSettings.CompactSurfaceTransparency), nameof(DeckSettings.ExpandedSurfaceTransparency));
     }
 
     private static bool Flag(JsonObject root, string name) => root[name] is not NodeValue value || !value.TryGetValue(out bool flag) || flag;
