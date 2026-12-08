@@ -188,8 +188,8 @@ public partial class MainWindow
         deeds.Add(new(BinIcon, Loc.T("从文件中转中移除", "Remove from the file transfer"), () => RemoveFiles([file])));
         return deeds;
     }
-    // A clipboard entry's buttons before "›": into or out of "常用" (the star, filled while the entry is in it), and, for
-    // anything but a picture, "粘贴为纯文本".
+    // A clipboard entry's buttons before "›": into or out of "常用" (the star, filled while the entry is in it), for anything
+    // but a picture "粘贴为纯文本", and "删除", as the entry's menu has it.
     private List<RowDeed> ClipDeeds(ClipEntry clip)
     {
         bool favorite = clip.Categories.Contains(ShelfData.Favorites);
@@ -199,6 +199,7 @@ public partial class MainWindow
                 () => SetCategory(ShelfSide.Clipboard, [clip.Id], ShelfData.Favorites, add: !favorite), favorite)
         };
         if (clip.Kind != ClipKind.Image) deeds.Add(new(MenuIcons.PlainText, Loc.T("粘贴为纯文本", "Paste as plain text"), () => PasteClip(clip, plain: true)));
+        deeds.Add(new(BinIcon, Loc.T("删除", "Delete"), () => DeleteClips([clip])));
         return deeds;
     }
     // The buttons in a line: small faces side by side, "›" (the details) last. Where they stand in a line of text they are only
@@ -700,7 +701,10 @@ public partial class MainWindow
         }
         var when = Fact(clip.Manual ? Loc.T("常用语", "Phrase") : Shelf.WhenExact(clip.Copied, DateTimeOffset.Now));
         // Under the pointer nothing of the three lines stays: the buttons take their place, at the size of the one-line row's.
-        var strip = DeedStrip(ClipDeeds(clip), () => OpenDetail(ShelfSide.Clipboard, clip.Id), 26, 24, 14);
+        // Each button 26 DIP across, or less where the column of facts (and the 4 DIP the strip reaches into the padding) is
+        // too narrow for them all.
+        var deeds = ClipDeeds(clip);
+        var strip = DeedStrip(deeds, () => OpenDetail(ShelfSide.Clipboard, clip.Id), Math.Min(26, Math.Floor((layout.ThreeSide + 4) / (deeds.Count + 1))), 24, 14);
         strip.Margin = new Thickness(0, 0, -4, 0);
         var more = new Border { Child = strip, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden };
         // The second and third lines, which go with the first under the pointer (RowEnd.Others).
@@ -821,7 +825,10 @@ public partial class MainWindow
         if (time.Length > 0) TrackTime(clip, exact: false, when, when);
         var mark = ClipMarkStrip(clip, when, new Thickness(6, 0, 0, 0));
         if (mark is not null) { Grid.SetColumn(mark, 1); bottom.Children.Add(mark); }
-        var strip = DeedStrip(ClipDeeds(clip), () => OpenDetail(ShelfSide.Clipboard, clip.Id), 20, Math.Min(layout.BlockFoot - 2, 18));
+        // Each button 20 DIP across, or less where the block is too narrow for them all: the bottom line's width, less the slot's
+        // 6 DIP at its left, and the 4 DIP the strip reaches into the side.
+        var deeds = ClipDeeds(clip);
+        var strip = DeedStrip(deeds, () => OpenDetail(ShelfSide.Clipboard, clip.Id), Math.Min(20, Math.Floor((width - 2 * side - 2) / (deeds.Count + 1))), Math.Min(layout.BlockFoot - 2, 18));
         strip.Margin = new Thickness(0, 0, -4, 0);
         var slot = DeedLine(when, strip, layout.BlockFoot, HorizontalAlignment.Right);
         slot.Margin = new Thickness(6, 0, 0, 0); slot.MinWidth = 22;
