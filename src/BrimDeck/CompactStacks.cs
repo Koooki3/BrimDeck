@@ -350,12 +350,12 @@ internal static class CompactStacks
     }
 
     // Drives the visible repeating collapsed-row animations (agent spinners, waiting pulses, ringing calls) on the row clock
-    // (RowFrames) at 15 frames a second, on the frames the bars and the scrolling text also take, instead of per-element WPF
-    // RepeatBehavior.Forever AnimationClocks, which woke MediaContext at the display's refresh rate. The spinner turns 24° a
-    // frame at this rate. Nothing runs when nothing is visible or the display is off.
+    // (RowFrames) at its 30 frames a second, on the frames the bars and the scrolling text also take, instead of per-element WPF
+    // RepeatBehavior.Forever AnimationClocks, which woke MediaContext at the display's refresh rate. The spinner turns 12° a
+    // frame. It ran at 15 frames a second for a while; the user chose 30 again (2026-12-08). Nothing runs when nothing is visible
+    // or the display is off.
     private sealed class DrivenMotion(FrameworkElement element, Action<double> step, Action reset)
     {
-        private const int Every = 2;
         private bool _running, _watchingDisplay;
         private double _start;
 
@@ -380,7 +380,7 @@ internal static class CompactStacks
             {
                 _start = Eased.Now;
                 step(0);
-                RowFrames.Start(this, Advance, Every);
+                RowFrames.Start(this, Advance);
             }
             else
             {

@@ -1365,9 +1365,10 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     // MediaTrack.Position keeps extrapolating from the reported anchor, so sampling it per frame gives a continuous target.
     // It stops on its own once the line finishes sweeping (or during interludes); the 250 ms tick restarts it when the next
     // word or line starts.
-    // The sweep moves on every other frame of the row clock (15 a second): each of its frames composes the lyric's whole area
-    // again, under it the island's surface, its cover backdrop and its shadow (2026-12-08).
-    private const int KaraokeEvery = 2;
+    // The sweep moves on every third frame of the row clock (10 a second): each of its frames composes the lyric's whole area
+    // again, under it the island's surface, its cover backdrop and its shadow. 15 a second at first; the user chose 10
+    // (2026-12-08).
+    private const int KaraokeEvery = 3;
     private bool KaraokeFrame(double now)
     {
         if (_mediaTrack is not { } track || track.State != MediaState.Playing || !Animates || !MusicPresentationVisible) return false;
