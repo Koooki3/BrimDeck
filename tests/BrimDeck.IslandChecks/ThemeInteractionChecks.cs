@@ -137,6 +137,16 @@ internal static class ThemeInteractionChecks
             surface.Frame(now + .14);
             Check("cancelling the press clears its drawing", !Paints());
 
+            Check("Space release matches both Key.Space and Alt-modified Key.System+Space",
+                FxSurface.IsSpaceRelease(Key.Space, Key.None)
+                && FxSurface.IsSpaceRelease(Key.System, Key.Space)
+                && !FxSurface.IsSpaceRelease(Key.System, Key.A));
+            surface.BeginPress(target, true, now);
+            target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Space)
+                { RoutedEvent = Keyboard.PreviewKeyUpEvent });
+            surface.Frame(Eased.Now + .5);
+            Check("routed Space key-up releases keyboard press state", !Paints());
+
             surface.FocusOn(target, now);
             animations = false;
             surface.Frame(now + .05);

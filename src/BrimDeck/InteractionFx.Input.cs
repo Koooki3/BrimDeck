@@ -71,9 +71,12 @@ internal sealed partial class FxSurface
         if (e.Key == Key.Enter) EndPress(now);
     }
 
+    internal static bool IsSpaceRelease(Key key, Key systemKey)
+        => key == Key.Space || key == Key.System && systemKey == Key.Space;
+
     private void ActionKeyUp(object sender, KeyEventArgs e)
     {
-        if (_keyPress && e.Key == Key.Space) EndPress(Eased.Now);
+        if (_keyPress && IsSpaceRelease(e.Key, e.SystemKey)) EndPress(Eased.Now);
     }
 
     private void FocusGained(object sender, KeyboardFocusChangedEventArgs e)

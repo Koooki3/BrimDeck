@@ -103,6 +103,15 @@ internal static class PanelThemeEditorTests
             && !crlfGrown.Replace("\r\n", "", StringComparison.Ordinal).Contains('\n')
             && PanelThemes.Parse(nulled).Colors!["surface"] == "#123456" && refused);
 
+        var dupMotionJson = "{\n  \"id\": \"dup\",\n  \"name\": \"Dup\",\n  \"motion\": { \"press\": \"shade\", \"PRESS\": \"sink\" }\n}\n";
+        var dupMotionFile = PanelThemes.Parse(dupMotionJson);
+        var dupDraft = new PanelThemeDraft("dup");
+        dupDraft.SetMotionStyle(dupMotionFile, "press", "jelly");
+        var dupWritten = PanelThemes.WriteDraft(dupMotionJson, dupDraft);
+        var dupParsed = PanelThemes.Parse(dupWritten);
+        check("WriteDraft updates the last-winning duplicate case-insensitive motion key",
+            string.Equals(dupParsed.Motion?.Press, "jelly", StringComparison.OrdinalIgnoreCase));
+
         // Seed color derivation (Background, Foreground, Accent).
         var darkPalette = PanelThemes.Resolve(dark);
         var lightTheme = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Light)!);
