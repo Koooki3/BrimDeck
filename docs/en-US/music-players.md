@@ -10,6 +10,7 @@ The music page and the collapsed view show the song that is playing and offer pl
 | KuGou Music | Track, cover<br>With full control: also the actual progress | Play, pause, previous and next |
 | Soda Music | The track, cover and progress the player shares with Windows media controls; Soda Music's own word-by-word lyrics come first | Play, pause, previous and next, seeking |
 | Other players | The track, cover and progress the player shares with Windows media controls | The play, pause, previous, next and seeking the player supports |
+| Cloudy | Track, progress and artwork supplied by the system media session | Full control adds seeking, four playback modes and liking or unliking the current track |
 
 "Other players" are players that use Windows media controls, that is, players that appear in the media card of the Windows volume flyout while they play.
 
@@ -43,6 +44,12 @@ Full control makes KuGou open a local debugging port. Read [Data and privacy](pr
 ## Soda Music
 
 No setup is needed. Soda Music uses Windows media controls itself, and BrimDeck reads the track from them and controls playback through them. While it plays, BrimDeck reads Soda Music's play queue file on this PC to find the number of the song that is playing, asks Soda Music for that song's word-by-word lyrics, and uses them before the other lyrics sources; see [Data and privacy](privacy.md) for what is read.
+
+## Cloudy
+
+Turn on **Enable full control** under **Settings › Players › Cloudy**, or enable it on the music page while Cloudy is playing. BrimDeck connects to the running player's local automation socket. The controls also work while the window is minimized or hidden in the tray.
+
+Playback mode and the heart follow the controls Cloudy exposes for the current track. Selecting the heart in Cloudy updates the panel too. The heart appears when you are signed in and the track supports likes. Widen Cloudy's main window if its compact layout has folded the playback mode button away.
 
 ## Several players and ignored apps
 
