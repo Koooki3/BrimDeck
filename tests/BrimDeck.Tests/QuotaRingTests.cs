@@ -123,9 +123,9 @@ internal static class QuotaRingTests
         check("Quota ring detail: compact reset countdown formats minutes, hours, days and due",
             QuotaRing.CompactReset(null, now) == ""
             && QuotaRing.CompactReset(now.AddMinutes(-1), now) == Loc.T("待重置", "Reset due")
-            && QuotaRing.CompactReset(now.AddMinutes(45), now) == Loc.T("45分", "45m")
-            && QuotaRing.CompactReset(now.AddHours(2).AddMinutes(30), now) == Loc.T("2时30分", "2h 30m")
-            && QuotaRing.CompactReset(now.AddDays(1).AddHours(3), now) == Loc.T("1天3时", "1d 3h"));
+            && QuotaRing.CompactReset(now.AddMinutes(45), now) == "45m"
+            && QuotaRing.CompactReset(now.AddHours(2).AddMinutes(30), now) == "2h 30m"
+            && QuotaRing.CompactReset(now.AddDays(1).AddHours(3), now) == "1d 3h");
         check("Quota ring detail: compact metric label formats window and group",
             QuotaRing.CompactMetricLabel(new UsageMetric(MetricKind.Percent, "5 小时额度") { Window = 300 }) == "5h"
             && QuotaRing.CompactMetricLabel(new UsageMetric(MetricKind.Percent, "每周额度") { Window = 10080 }) == Loc.T("周", "1w")
@@ -199,6 +199,32 @@ internal static class QuotaRingTests
             QuotaRing.Choices(textOnlySnap).Count == 0
             && QuotaRing.DetailChoices(textOnlySnap).Select(m => m.Id).SequenceEqual(["monthly"])
             && QuotaRing.DetailMetrics(textOnlySnap, null, QuotaRingStyle.Single).Select(m => m.Id).SequenceEqual(["monthly"]));
+
+        // The figure beside a ring: an amount for a balance or a spend (even with a target of its own), a text quota's value, a
+        // share for everything else.
+        var target = new AppEntry { QuotaTargets = new() { ["gift"] = 50m } };
+        check("Quota ring detail figure: balances and spends write their amounts, text quotas their values, the rest their shares",
+            QuotaRing.MetricFigure(accountSnap.Metrics[0], null, false) == "20.00"
+            && QuotaRing.MetricFigure(new UsageMetric(MetricKind.Balance, "赠送余额") { Id = "gift", Amount = 12.5m, Currency = "CNY" }, target, false) == "¥12.50"
+            && QuotaRing.MetricFigure(new UsageMetric(MetricKind.Spend, "今日扣费") { Id = "today", Amount = 3.2m, Currency = "USD", AtLeast = true }, null, true) == "≥$3.20"
+            && QuotaRing.MetricFigure(new UsageMetric(MetricKind.Balance, "账户余额") { Currency = "USD" }, null, false) == ""
+            && QuotaRing.MetricFigure(textOnlySnap.Metrics[0], null, false) == "$12.50"
+            && QuotaRing.MetricFigure(accountSnap.Metrics[1], null, true) == "65%");
+
+        // Without rings the words are always written: with none chosen, the name and the figure. The ring's own quota does not
+        // decide what is written, as it is not offered.
+        var ringless = new DeckSettings { QuotaRingStyle = QuotaRingStyle.None };
+        check("Quota rings off: the words always show, the name and the figure when none is chosen",
+            !ringless.ShowsQuotaRings && ringless.ShowsQuotaDetails && ringless.WritesQuotaName && ringless.WritesQuotaFigure
+            && new DeckSettings { QuotaRingStyle = QuotaRingStyle.None, QuotaRingResets = true } is { WritesQuotaName: false, WritesQuotaFigure: false, ShowsQuotaDetails: true }
+            && new DeckSettings() is { ShowsQuotaRings: true, WritesQuotaName: false, WritesQuotaFigure: false }
+            && QuotaRing.Diameter(QuotaRingStyle.None) == QuotaRing.Single
+            && QuotaRing.DetailMetrics(detailSnap, new AppEntry { SingleRingQuota = "5 小时额度" }, QuotaRingStyle.None).Select(m => m.Id).SequenceEqual(["每周额度"])
+            && QuotaRing.DetailMetrics(detailSnap, new AppEntry { CompactQuotas = ["5 小时额度"] }, QuotaRingStyle.None).Select(m => m.Id).SequenceEqual(["5 小时额度"]));
+        ringless.QuotaRingNames = true;
+        store.Save(ringless);
+        var readRingless = new SettingsStore(store.DirectoryPath, "0.1.0").Load();
+        check("Quota rings off: read back", readRingless.QuotaRingStyle == QuotaRingStyle.None && readRingless.QuotaRingNames);
 
         // Non-generic labels and group prefixes localize in English while keeping the raw GroupName matching key.
         string savedLang = Loc.Language;

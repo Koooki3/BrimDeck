@@ -90,9 +90,10 @@ public enum PausedMusicHide { None, Text, Cover, Both }
 // on the right. Saved as numbers, so new members go at the end; a file without it, or with a number not listed, is Flow.
 public enum EqualizerMode { Flow = 0, Spectrum = 1 }
 // How the collapsed quota rings are drawn (QuotaRing). Nested: up to three rings about one centre, at least 16 DIP across, each quota in
-// a ring of its own. Single: one 12 DIP ring per application with its highest share, as before there were nested rings. Saved
-// as numbers, so new members go at the end; a file without it, or with a number not listed, is Single.
-public enum QuotaRingStyle { Nested = 0, Single = 1 }
+// a ring of its own. Single: one 12 DIP ring per application with its highest share, as before there were nested rings. None: no
+// ring at all, only the words chosen beside where the rings would be (DeckSettings.ShowsQuotaRings). Saved as numbers, so new
+// members go at the end; a file without it, or with a number not listed, is Single.
+public enum QuotaRingStyle { Nested = 0, Single = 1, None = 2 }
 
 // Weather configuration lives with every other setting in settings.json. City is a saved value, so it belongs here rather
 // than in the UI project: the settings store serializes it as part of DeckSettings.
@@ -664,12 +665,19 @@ public sealed class DeckSettings
     // Writes each application's first letter (or digit) of its name inside its collapsed quota ring, in the notch, the capsule and
     // the side column. Off by default; a file without it reads as off.
     public bool QuotaRingLetters { get; set; }
-    // Shows each application's name, quota label, primary quota figure or reset countdown beside its collapsed quota ring. Off by default.
+    // Shows each application's name, quota label, quota figure (a share, or an amount for a balance or a spend) or reset countdown
+    // beside its collapsed quota ring. Off by default.
     public bool QuotaRingNames { get; set; }
     public bool QuotaRingLabels { get; set; }
     public bool QuotaRingFigures { get; set; }
     public bool QuotaRingResets { get; set; }
-    [JsonIgnore] public bool ShowsQuotaDetails => QuotaRingNames || QuotaRingLabels || QuotaRingFigures || QuotaRingResets;
+    // Without rings the words are all that shows: they are always written, and with none chosen (a file edited by hand) the name
+    // and the figure are (WritesQuotaName, WritesQuotaFigure).
+    [JsonIgnore] public bool ShowsQuotaRings => QuotaRingStyle != QuotaRingStyle.None;
+    [JsonIgnore] private bool ChoosesQuotaDetails => QuotaRingNames || QuotaRingLabels || QuotaRingFigures || QuotaRingResets;
+    [JsonIgnore] public bool ShowsQuotaDetails => !ShowsQuotaRings || ChoosesQuotaDetails;
+    [JsonIgnore] public bool WritesQuotaName => QuotaRingNames || !ShowsQuotaRings && !ChoosesQuotaDetails;
+    [JsonIgnore] public bool WritesQuotaFigure => QuotaRingFigures || !ShowsQuotaRings && !ChoosesQuotaDetails;
     // The quota rings' style (QuotaRingStyle), in every style and in the side column; each application's choice of quotas for it is
     // its own (AppEntry.SingleRingQuota, AppEntry.RingQuotas).
     public QuotaRingStyle QuotaRingStyle { get => _quotaRingStyle; set => _quotaRingStyle = Enum.IsDefined(value) ? value : QuotaRingStyle.Single; }

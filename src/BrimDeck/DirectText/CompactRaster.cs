@@ -90,7 +90,7 @@ internal static class CompactRaster
     // depends on the sample, scale, aliasing and the quarter of a device pixel the text starts on across (PixelGrid.Quarter): a
     // slanted stroke, as in 天 or 分, covers its first and last rows by more or less as it moves across, and the ink's middle moves
     // with it by a few hundredths of a pixel. Measured on the quarter the text is drawn on, a piece whose ideal baseline lies about
-    // half a pixel between two rows rounds to the row that keeps its ink within half a pixel of its line.
+    // half a pixel between two rows takes the upper row while that keeps its ink within the tolerance of its line (Higher).
     private readonly record struct Calibration(LayoutRequest Sample, double Sx, double Sy, double Across, bool Aliased);
     private static readonly Dictionary<Calibration, double> Rises = [];
     private static int _fontVersion = -1;
@@ -109,7 +109,7 @@ internal static class CompactRaster
     internal static double Rise(LayoutRequest request, InkKind kind, PixelGrid grid, double x, double middle, bool aliased)
     {
         if (_fontVersion != Fonts.Version) { ClearRises(); _fontVersion = Fonts.Version; }
-        var sample = request with { Text = kind switch { InkKind.Wide => request.Text.Trim(), InkKind.Digits => "0123456789", _ => "HEXZ" } };
+        var sample = request with { Text = CompactText.Sample(kind) };
         double yPhase = PixelGrid.Phase(middle * grid.Y + grid.PhaseY);
         double across = PixelGrid.Phase(PixelGrid.Quarter(x * grid.X + grid.PhaseX));
         var key = new Calibration(sample, grid.X, grid.Y, across, aliased);
@@ -128,9 +128,21 @@ internal static class CompactRaster
             Rises[key] = inkOffsetFromBaseline;
         }
         if (double.IsFinite(inkOffsetFromBaseline))
-            return (Math.Round(yPhase - inkOffsetFromBaseline, MidpointRounding.AwayFromZero) - yPhase) / grid.Y;
+            return (Higher(yPhase - inkOffsetFromBaseline) - yPhase) / grid.Y;
         var fallback = DirectTextRenderer.Current.Layout(sample);
         return (fallback.Overhang.Top - (fallback.Metrics.LayoutHeight + fallback.Overhang.Bottom)) / 2 + fallback.Baseline;
+    }
+
+    // The whole-pixel baseline for an ideal one (in device pixels, down the screen). Ink an odd number of rows tall, as most
+    // Chinese at the row's sizes, has its middle between two rows, so on a line on a pixel's edge it lies half a pixel off
+    // whichever row it takes. Rounded down there, "工具调用" reached two rows below the digits beside it and one above them, and
+    // looked lower than "Claude 5h" next to it. A baseline whose pixel above keeps the ink within the tolerance takes that pixel:
+    // the characters then reach one row past the Latin words above and below. A hundredth of a pixel is kept back from the
+    // tolerance, as the ink is measured on a sample drawn apart from the row.
+    internal static double Higher(double ideal)
+    {
+        double below = Math.Floor(ideal);
+        return ideal - below <= CompactText.Tolerance - .01 ? below : below + 1;
     }
 
     internal static double Draw(DrawingContext dc, Visual owner, LayoutRequest request, InkKind kind, Brush brush,

@@ -195,29 +195,41 @@ public sealed partial class SettingsWindow
     private void QuotaRingSection()
     {
         SectionTitle(Loc.T("配额显示", "Quota display"));
-        Group(MusicChoice(Loc.T("环的样式", "Ring style"), S.QuotaRingStyle, [(QuotaRingStyle.Single, Loc.T("单环", "Single")), (QuotaRingStyle.Nested, Loc.T("多环", "Nested"))],
-                v => { Change(s => s.QuotaRingStyle = v); foreach (var entry in S.Apps) RefreshAppRow(entry.InstanceId); }, help: Loc.T("单环：每个应用一个环，默认显示已用比例最高的一项额度。\n多环：每个应用最多三个环，分别显示不同的额度。\n各环显示哪项额度，在下方展开该应用后设置。",
-                    "Single: one ring per app, showing its most used quota by default.\nNested: up to three rings per app, each showing a different quota.\nWhich quota each ring shows is set by expanding the app below."), width: 200),
+        // A new style builds the page again: without rings the letter inside them is not offered, and the words and each
+        // application's quota lines are named for the row instead of the rings. Leaving the rings with no words chosen writes
+        // the name and the figure, so the row is not left empty.
+        var rows = new List<FrameworkElement>
+        {
+            MusicChoice(Loc.T("环的样式", "Ring style"), S.QuotaRingStyle, [(QuotaRingStyle.Single, Loc.T("单环", "Single")), (QuotaRingStyle.Nested, Loc.T("多环", "Nested")), (QuotaRingStyle.None, Loc.T("不显示环", "None"))],
+                v => { Change(s => { s.QuotaRingStyle = v; if (v == QuotaRingStyle.None && !s.QuotaRingNames && !s.QuotaRingLabels && !s.QuotaRingFigures && !s.QuotaRingResets) s.QuotaRingNames = s.QuotaRingFigures = true; }); ShowPage(_page); },
+                help: Loc.T("单环：每个应用一个环，默认显示已用比例最高的一项额度。\n多环：每个应用最多三个环，分别显示不同的额度。\n不显示环：只写出下方所选的文字。\n各环显示哪项额度，在下方展开该应用后设置。",
+                    "Single: one ring per app, showing its most used quota by default.\nNested: up to three rings per app, each showing a different quota.\nNone: only the words chosen below are written.\nWhich quota each ring shows is set by expanding the app below."), width: 300),
             MusicChoice(Loc.T("显示已用或剩余", "Used or left"), S.QuotaRingRemaining, [(false, Loc.T("已用额度", "Used")), (true, Loc.T("剩余额度", "Left"))],
                 v => Change(s => s.QuotaRingRemaining = v), help: Loc.T("已用额度：显示已用的比例，用得越多，配额环和进度条越长。\n剩余额度：显示剩余的比例，用得越多，配额环和进度条越短。\n配额环、展开面板的进度条和百分比、积分等计数的已用或剩余数量、配额提醒都按这里显示；余额、扣费等金额不受影响。",
-                    "Used: shows the share used; the more is used, the longer the rings and bars.\nLeft: shows the share left; the more is used, the shorter the rings and bars.\nThe quota rings, the panel's bars and percentages, the credit counts, and the quota notices all follow it; amounts such as balances and spending stay as they are."), width: 200),
-            Toggle(Loc.T("环内显示首字母", "Letter in the rings"), S.QuotaRingLetters, v => Change(s => s.QuotaRingLetters = v),
-                help: Loc.T("在配额环中间显示应用名称的首字母，名称以下方“显示名称”一栏为准。", "Shows the first letter of the app's name inside its quota ring, taken from the Display name column below.")),
-            QuotaDetailRow());
+                    "Used: shows the share used; the more is used, the longer the rings and bars.\nLeft: shows the share left; the more is used, the shorter the rings and bars.\nThe quota rings, the panel's bars and percentages, the credit counts, and the quota notices all follow it; amounts such as balances and spending stay as they are."), width: 200)
+        };
+        if (S.ShowsQuotaRings)
+            rows.Add(Toggle(Loc.T("环内显示首字母", "Letter in the rings"), S.QuotaRingLetters, v => Change(s => s.QuotaRingLetters = v),
+                help: Loc.T("在配额环中间显示应用名称的首字母，名称以下方“显示名称”一栏为准。", "Shows the first letter of the app's name inside its quota ring, taken from the Display name column below.")));
+        rows.Add(QuotaDetailRow());
+        Group([.. rows]);
     }
     // What is written beside each collapsed ring, as chips that are on or off; none leaves the rings alone. Which quotas are
     // written is each application's own choice (RingDetails). Turning the first chip on or the last off shows or hides that
-    // choice in the application rows, so they are built again.
+    // choice in the application rows, so they are built again. Without rings the words are all the row shows: the last chip
+    // on stays on.
     private Grid QuotaDetailRow()
     {
         var chips = new StackPanel { Orientation = Orientation.Horizontal };
+        string title = S.ShowsQuotaRings ? Loc.T("环旁文字", "Beside the rings") : Loc.T("显示文字", "Words shown");
         void Add(string name, bool value, Action<DeckSettings, bool> save)
         {
             var chip = new ToggleButton { Style = (Style)FindResource("SettingsPickChip"), Content = new BrowserLabel { Text = name, VerticalAlignment = VerticalAlignment.Center },
                 IsChecked = value, Margin = new Thickness(chips.Children.Count == 0 ? 0 : 8, 0, 0, 0) };
-            AutomationProperties.SetName(chip, Loc.T("环旁显示", "Beside the rings: ") + name);
+            AutomationProperties.SetName(chip, title + Loc.T("：", ": ") + name);
             void Set(bool on)
             {
+                if (!on && !S.ShowsQuotaRings && chips.Children.OfType<ToggleButton>().All(other => other.IsChecked != true)) { chip.IsChecked = true; return; }
                 bool before = S.ShowsQuotaDetails;
                 Change(s => save(s, on));
                 if (before != S.ShowsQuotaDetails) foreach (var entry in S.Apps) RefreshAppRow(entry.InstanceId);
@@ -227,11 +239,9 @@ public sealed partial class SettingsWindow
         }
         Add(Loc.T("名称", "Name"), S.QuotaRingNames, (s, on) => s.QuotaRingNames = on);
         Add(Loc.T("额度说明", "Quota label"), S.QuotaRingLabels, (s, on) => s.QuotaRingLabels = on);
-        Add(Loc.T("百分比", "Percentage"), S.QuotaRingFigures, (s, on) => s.QuotaRingFigures = on);
+        Add(Loc.T("数值", "Figure"), S.QuotaRingFigures, (s, on) => s.QuotaRingFigures = on);
         Add(Loc.T("重置时间", "Reset time"), S.QuotaRingResets, (s, on) => s.QuotaRingResets = on);
-        return Row(Loc.T("环旁文字", "Beside the rings"), chips, help: () => Loc.T(
-            "在收起形态的每个配额环旁写上所选内容：应用名称、额度说明（例如 5h、周）、已用或剩余百分比（按上方“显示已用或剩余”）、距重置的时间。都不选时只显示配额环。\n写哪几项额度，在下方展开各应用后的“环旁额度”中选择。",
-            "Writes the chosen items beside each collapsed quota ring: the app's name, the quota's label (such as 5h or 1w), the share used or left (as set above), and the time to its reset. With none chosen, only the rings show.\nWhich quotas are written is chosen under Quotas beside the ring, in each app's row below."));
+        return Row(title, chips);
     }
     // The clock's swatches but the gradient: the theme's color (theme), the presets, a custom color and the cover's. Used for the
     // equalizer and for the music page's current lyric; save gets the chosen color and the custom one.

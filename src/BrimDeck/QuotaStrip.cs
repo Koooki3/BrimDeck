@@ -11,12 +11,14 @@ internal readonly record struct QuotaDetailEntry(string Label, string Figure, st
     public bool Any => Label.Length > 0 || Figure.Length > 0 || Reset.Length > 0;
 }
 
-internal readonly record struct QuotaStripItem(IReadOnlyList<double?> Shares, string Color, string Tip, string Letter, bool Stale, string Name, IReadOnlyList<QuotaDetailEntry> Details)
+// Ringless: the rings are not shown (QuotaRingStyle.None), so the item is its words alone.
+internal readonly record struct QuotaStripItem(IReadOnlyList<double?> Shares, string Color, string Tip, string Letter, bool Stale, string Name, IReadOnlyList<QuotaDetailEntry> Details, bool Ringless = false)
 {
     public bool HasDetail => Name.Length > 0 || Details.Any(d => d.Any);
 }
 
-// Quota rings paired with optional detail labels (application name and one or more metric label/figure/reset entries) in the collapsed row.
+// Quota rings paired with optional detail labels (application name and one or more metric label/figure/reset entries) in the collapsed
+// row. A ringless item (QuotaStripItem.Ringless) draws no ring, and its words start where the ring would have stood.
 internal sealed class QuotaStrip : Canvas
 {
     private readonly double _scale, _ringGap, _textGap, _ringSize, _dpi;
@@ -80,7 +82,8 @@ internal sealed class QuotaStrip : Canvas
         double rowHeight = layout.RowHeight;
         var theme = look ?? PanelTheme.Main;
         var panel = BuildDetailPanel(item, safeScale, dpi, rowHeight, theme, out double textWidth);
-        double detailWindow = Math.Max(0, window - ringSize - textGap);
+        double lead = item.Ringless ? 0 : ringSize + textGap;
+        double detailWindow = Math.Max(0, window - lead);
         var host = new Canvas
         {
             Width = window,
@@ -88,28 +91,31 @@ internal sealed class QuotaStrip : Canvas
             ToolTip = item.Tip,
             ClipToBounds = true
         };
-        var ring = QuotaCarousel.Ring((item.Shares, item.Color, item.Tip, item.Letter, item.Stale), ringSize, layout.RingThickness, safeScale, theme);
-        SetLeft(ring, 0);
-        SetTop(ring, (rowHeight - ringSize) / 2);
-        host.Children.Add(ring);
+        if (!item.Ringless)
+        {
+            var ring = QuotaCarousel.Ring((item.Shares, item.Color, item.Tip, item.Letter, item.Stale), ringSize, layout.RingThickness, safeScale, theme);
+            SetLeft(ring, 0);
+            SetTop(ring, (rowHeight - ringSize) / 2);
+            host.Children.Add(ring);
+        }
         if (panel is not null && detailWindow > .5)
         {
             if (textWidth > detailWindow + .5 || cut > 0)
             {
                 double travel = cut > 0 ? 0 : Math.Max(0, textWidth - detailWindow);
                 carousel = new ReadingsCarousel(panel, textWidth, detailWindow, travel, Math.Min(edge, textGap), elapsed, animate, cut);
-                SetLeft(carousel, ringSize + textGap);
+                SetLeft(carousel, lead);
                 SetTop(carousel, (rowHeight - carousel.Height) / 2);
                 host.Children.Add(carousel);
             }
             else
             {
-                SetLeft(panel, ringSize + textGap);
+                SetLeft(panel, lead);
                 SetTop(panel, (rowHeight - panel.Height) / 2);
                 host.Children.Add(panel);
             }
         }
-        AutomationProperties.SetName(host, Loc.T("配额环 ", "Quota rings ") + item.Tip);
+        AutomationProperties.SetName(host, (item.Ringless ? Loc.T("配额 ", "Quotas ") : Loc.T("配额环 ", "Quota rings ")) + item.Tip);
         return host;
     }
 
@@ -129,12 +135,13 @@ internal sealed class QuotaStrip : Canvas
         var labels = new FrameworkElement?[items.Count];
         for (int i = 0; i < items.Count; i++)
         {
-            double w = _ringSize;
+            double w = Lead(items[i]);
             if (BuildDetailPanel(items[i], _scale, _dpi, RowHeight, _look, out double textW) is { } panel)
             {
                 labels[i] = panel;
-                w += _textGap + textW;
+                w += textW;
             }
+            else if (!items[i].Ringless) w = _ringSize;
             widths[i] = SnapUp(w);
         }
         ItemWidths = widths;
@@ -145,21 +152,27 @@ internal sealed class QuotaStrip : Canvas
         double x = 0;
         for (int i = 0; i < items.Count; i++)
         {
-            var ring = QuotaCarousel.Ring((items[i].Shares, items[i].Color, items[i].Tip, items[i].Letter, items[i].Stale), _ringSize, layout.RingThickness, layout.RingScale, _look);
-            SetLeft(ring, x);
-            SetTop(ring, (RowHeight - _ringSize) / 2);
-            Children.Add(ring);
+            if (!items[i].Ringless)
+            {
+                var ring = QuotaCarousel.Ring((items[i].Shares, items[i].Color, items[i].Tip, items[i].Letter, items[i].Stale), _ringSize, layout.RingThickness, layout.RingScale, _look);
+                SetLeft(ring, x);
+                SetTop(ring, (RowHeight - _ringSize) / 2);
+                Children.Add(ring);
+            }
             if (labels[i] is { } label)
             {
-                SetLeft(label, x + _ringSize + _textGap);
+                SetLeft(label, x + Lead(items[i]));
                 SetTop(label, (RowHeight - label.DesiredSize.Height) / 2);
                 Children.Add(label);
             }
             x += widths[i] + _ringGap;
         }
         ToolTip = string.Join("\n", items.Select(item => item.Tip));
-        AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + ToolTip);
+        AutomationProperties.SetName(this, (items.Count > 0 && items.All(item => item.Ringless) ? Loc.T("配额 ", "Quotas ") : Loc.T("配额环 ", "Quota rings ")) + ToolTip);
     }
+
+    // Where an item's words start: after its ring and the gap beside it, or at its left edge without a ring.
+    private double Lead(QuotaStripItem item) => item.Ringless ? 0 : _ringSize + _textGap;
 
     // Lays items out vertically (one item per line) for the side-edge column.
     public void Stack(double gap)
@@ -175,13 +188,16 @@ internal sealed class QuotaStrip : Canvas
         {
             double y = i * (RowHeight + _lineGap);
             double startX = Math.Max(0, Math.Round((maxW - ItemWidths[i]) / 2));
-            var ring = Children[childIndex++];
-            SetLeft(ring, startX);
-            SetTop(ring, y + (RowHeight - _ringSize) / 2);
+            if (!_items[i].Ringless)
+            {
+                var ring = Children[childIndex++];
+                SetLeft(ring, startX);
+                SetTop(ring, y + (RowHeight - _ringSize) / 2);
+            }
             if (_items[i].HasDetail && childIndex < Children.Count)
             {
                 var label = (FrameworkElement)Children[childIndex++];
-                SetLeft(label, startX + _ringSize + _textGap);
+                SetLeft(label, startX + Lead(_items[i]));
                 SetTop(label, y + (RowHeight - label.DesiredSize.Height) / 2);
             }
         }

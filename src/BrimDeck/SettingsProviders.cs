@@ -870,8 +870,12 @@ public sealed partial class SettingsWindow
                 chip.Checked += (_, _) => Choose(true); chip.Unchecked += (_, _) => Choose(false);
                 chips.Children.Add(chip);
             }
-            Line(Loc.T("环旁额度", "Beside the ring"), () => Loc.T("选择在收起形态的配额环旁写出哪几项额度。都不选时，写配额环上显示的额度；全部选中即写出全部额度。写哪些内容，在上方“环旁文字”中选择。",
-                "Chooses which quotas are written beside the collapsed ring. With none chosen, those the ring shows are written; choose all to write every quota. What is written is chosen under Beside the rings above."), chips, top: true);
+            if (S.ShowsQuotaRings)
+                Line(Loc.T("环旁额度", "Beside the ring"), () => Loc.T("选择在收起形态的配额环旁写出哪几项额度。都不选时，写配额环上显示的额度；全部选中即写出全部额度。写哪些内容，在上方“环旁文字”中选择。",
+                    "Chooses which quotas are written beside the collapsed ring. With none chosen, those the ring shows are written; choose all to write every quota. What is written is chosen under Beside the rings above."), chips, top: true);
+            else
+                Line(Loc.T("显示的额度", "Quotas shown"), () => Loc.T("选择在收起形态中写出哪几项额度。都不选时，写账户余额，没有余额时写已用比例最高的一项；全部选中即写出全部额度。写哪些内容，在上方“显示文字”中选择。",
+                    "Chooses which quotas are written in the collapsed row. With none chosen, the account balance is written, else the most used quota; choose all to write every quota. What is written is chosen under Words shown above."), chips, top: true);
         }
 
         // The order of the quota groups in the expanded panel (Claude's organizations, Antigravity's models), as chips dragged
@@ -963,6 +967,13 @@ public sealed partial class SettingsWindow
             Line(Loc.T("展开顺序", "Group order"), () => Loc.T("拖动分组，调整展开面板中各分组的先后顺序。", "Drag the groups to set their order in the expanded panel."), row);
         }
 
+        // Without rings there is no ring quota to choose, only the quotas written in the row.
+        if (!S.ShowsQuotaRings)
+        {
+            BesideRing();
+            GroupOrder();
+            return grid;
+        }
         if (S.QuotaRingStyle == QuotaRingStyle.Single)
         {
             // By default the single ring shows the account balance where the source has one, else the most used quota (QuotaRing.For).

@@ -390,7 +390,7 @@ internal sealed class MusicMarquee : FrameworkElement
     public bool Laps { get; init; }
     public bool Rested { get => _rested; init => _rested = value; }
     // Where the middle of the text lies below the element's top: the collapsed row's title is centred on the row's midline
-    // (CompactLine), each piece by its own ink (CompactText), as the figures beside it are. Without one the line box is centred in
+    // (CompactLine), each piece by the ink of its kind (CompactText), as the figures beside it are. Without one the line box is centred in
     // the height.
     public double? Middle { get; init; }
     // Raised once the laps are done, so the window can keep the text resting when the row is built again.

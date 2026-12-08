@@ -12,7 +12,7 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
     // One, two or three shares keep the same size so data never changes the row width. Single keeps its 12 DIP base diameter.
     public const double Nested = 20, Single = 12;
     public const double NestedMinimum = 16;
-    public static double Diameter(QuotaRingStyle style) => style == QuotaRingStyle.Single ? Single : Nested;
+    public static double Diameter(QuotaRingStyle style) => style == QuotaRingStyle.Nested ? Nested : Single;
 
     // The default nested rings, drawn as used shares.
     public static QuotaRing For(ProviderSnapshot snapshot) => For(snapshot, null, QuotaRingStyle.Nested, false);
@@ -80,7 +80,7 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
             return null;
         }
 
-        if (style == QuotaRingStyle.Single)
+        if (style != QuotaRingStyle.Nested)
             return Rings([PrimaryMetric(choices, entry)]);
 
         if (entry?.RingQuotas is { Count: > 0 } picked && picked.Any(id => Find(id) is not null))
@@ -127,14 +127,14 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
     // Picks the primary metric for an application's single ring and compact detail line.
     public static UsageMetric? PrimaryMetric(ProviderSnapshot snapshot, AppEntry? entry) => PrimaryMetric(Choices(snapshot), entry);
 
-    private static UsageMetric? PrimaryMetric(IReadOnlyList<UsageMetric> choices, AppEntry? entry)
+    private static UsageMetric? PrimaryMetric(IReadOnlyList<UsageMetric> choices, AppEntry? entry, bool chosen = true)
     {
         UsageMetric? Find(string id)
         {
             for (int i = 0; i < choices.Count; i++) if (choices[i].Id == id) return choices[i];
             return null;
         }
-        if (entry?.SingleRingQuota is { Length: > 0 } single && Find(single) is { } chosen) return chosen;
+        if (chosen && entry?.SingleRingQuota is { Length: > 0 } single && Find(single) is { } picked) return picked;
         for (int i = 0; i < choices.Count; i++) if (IsAccountBalance(choices[i])) return choices[i];
         UsageMetric? maxMetric = null; double maxUsed = double.NegativeInfinity;
         for (int i = 0; i < choices.Count; i++)
@@ -146,9 +146,12 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
     public static string PrimaryFigure(ProviderSnapshot snapshot, AppEntry? entry, bool remaining)
         => MetricFigure(PrimaryMetric(snapshot, entry), entry, remaining);
 
-    // Formats a specific metric's percentage for the collapsed row (used or remaining, matching QuotaRingRemaining).
+    // Formats a specific metric's figure for the collapsed row: a balance or an amount spent as its amount (a target of its own
+    // only sets its ring), a text quota as its value, anything else as its share (used or remaining, matching QuotaRingRemaining).
     public static string MetricFigure(UsageMetric? metric, AppEntry? entry, bool remaining)
     {
+        if (metric is { Kind: MetricKind.Balance or MetricKind.Spend or MetricKind.Text })
+            return metric.ValueText is var value && value != "—" ? value : "";
         if (metric is null || Used(metric, entry) is not { } used) return "";
         double shown = remaining ? 100 - used : used;
         return $"{shown:0}%";
@@ -175,7 +178,8 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
             }
             return [.. ringChoices.Take(MaximumRings)];
         }
-        return PrimaryMetric(ringChoices, entry) is { } primary ? [primary] : [choices[0]];
+        // Without rings the ring's own quota (SingleRingQuota) is not offered, so it does not decide what is written.
+        return PrimaryMetric(ringChoices, entry, chosen: style != QuotaRingStyle.None) is { } primary ? [primary] : [choices[0]];
     }
 
     // Moves one visible group from one place to another in the persisted group order, one neighbour at a time
@@ -194,16 +198,17 @@ public sealed record QuotaRing(IReadOnlyList<double?> Shares, string Detail)
         return order;
     }
 
-    // Formats a compact reset countdown for the collapsed row; returns empty when there is no reset time.
+    // Formats a compact reset countdown for the collapsed row; returns empty when there is no reset time. The units are d, h and m in
+    // every language, as the quotas' labels (5h): "2时15分" set its characters a size above the digits between them.
     public static string CompactReset(DateTimeOffset? date, DateTimeOffset now)
     {
         if (date is null) return "";
         var remaining = date.Value - now;
         if (remaining <= TimeSpan.Zero) return Loc.T("待重置", "Reset due");
-        if (remaining.TotalDays >= 1) return Loc.T($"{(int)remaining.TotalDays}天{remaining.Hours}时", $"{(int)remaining.TotalDays}d {remaining.Hours}h");
-        if (remaining.TotalHours >= 1) return Loc.T($"{remaining.Hours}时{remaining.Minutes}分", $"{remaining.Hours}h {remaining.Minutes}m");
+        if (remaining.TotalDays >= 1) return $"{(int)remaining.TotalDays}d {remaining.Hours}h";
+        if (remaining.TotalHours >= 1) return $"{remaining.Hours}h {remaining.Minutes}m";
         int minutes = Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes));
-        return Loc.T($"{minutes}分", $"{minutes}m");
+        return $"{minutes}m";
     }
 
     // Formats a compact label for a metric (e.g. 5h, 周/1w, Gemini 5h) for the collapsed row.

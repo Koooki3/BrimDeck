@@ -1816,7 +1816,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     private IReadOnlyList<QuotaStripItem> QuotaDetailItems(IReadOnlyList<AppEntry> apps)
     {
         var now = DateTimeOffset.Now;
-        bool showLabel = Settings.QuotaRingLabels, showFigure = Settings.QuotaRingFigures, showReset = Settings.QuotaRingResets;
+        bool showLabel = Settings.QuotaRingLabels, showFigure = Settings.WritesQuotaFigure, showReset = Settings.QuotaRingResets, ringless = !Settings.ShowsQuotaRings;
         if (showReset) _compactResetState = CompactResetSignature(apps, now);
         return apps.Select(entry =>
         {
@@ -1824,7 +1824,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             var ring = QuotaRing.For(snapshot, entry, Settings.QuotaRingStyle, Settings.QuotaRingRemaining);
             bool stale = snapshot.LastSeenAt is not null;
             string tip = entry.Name + " · " + ring.Detail + (snapshot.LastSeenAt is { } seen ? " · " + UsageLastSeen.Label(seen, now) : "");
-            string name = Settings.QuotaRingNames ? entry.Name : "";
+            string name = Settings.WritesQuotaName ? entry.Name : "";
             string? lastGroup = null;
             var details = new List<QuotaDetailEntry>();
             foreach (var metric in QuotaRing.DetailMetrics(snapshot, entry, Settings.QuotaRingStyle))
@@ -1838,7 +1838,10 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
                     showReset ? QuotaRing.CompactReset(metric.ResetAt, now) : "");
                 if (detail.Any) details.Add(detail);
             }
-            return new QuotaStripItem(ring.Shares, Look.QuotaTheme(entry), tip, CompactMusicLayout.RingLetterFor(Settings.QuotaRingLetters, entry.Name), stale, name, details);
+            // Without a ring, an application with nothing of what is chosen to write (no reset time, say) is written by its name,
+            // so it does not drop out of the row.
+            if (ringless && name.Length == 0 && details.Count == 0) name = entry.Name;
+            return new QuotaStripItem(ring.Shares, Look.QuotaTheme(entry), tip, CompactMusicLayout.RingLetterFor(Settings.QuotaRingLetters, entry.Name), stale, name, details, ringless);
         }).ToArray();
     }
     // The collapsed equalizer and the music page's share one color.
