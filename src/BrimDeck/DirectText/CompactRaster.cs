@@ -86,9 +86,12 @@ internal static class CompactRaster
 
     internal static PixelGrid Grid(Visual owner, double dpi) => For(owner).Placement?.At(dpi) ?? PixelGrid.Of(owner, dpi);
 
-    // Vertical baseline snaps to whole device pixels in BrowserRaster, so the ink middle offset relative
-    // to the snapped baseline depends only on the sample, scale and aliasing — never on subpixel x/y phase.
-    private readonly record struct Calibration(LayoutRequest Sample, double Sx, double Sy, bool Aliased);
+    // Vertical baseline snaps to whole device pixels in BrowserRaster, so the ink middle offset relative to the snapped baseline
+    // depends on the sample, scale, aliasing and the quarter of a device pixel the text starts on across (PixelGrid.Quarter): a
+    // slanted stroke, as in 天 or 分, covers its first and last rows by more or less as it moves across, and the ink's middle moves
+    // with it by a few hundredths of a pixel. Measured on the quarter the text is drawn on, a piece whose ideal baseline lies about
+    // half a pixel between two rows rounds to the row that keeps its ink within half a pixel of its line.
+    private readonly record struct Calibration(LayoutRequest Sample, double Sx, double Sy, double Across, bool Aliased);
     private static readonly Dictionary<Calibration, double> Rises = [];
     private static int _fontVersion = -1;
 #if MEM_BENCH
@@ -108,14 +111,15 @@ internal static class CompactRaster
         if (_fontVersion != Fonts.Version) { ClearRises(); _fontVersion = Fonts.Version; }
         var sample = request with { Text = kind switch { InkKind.Wide => request.Text.Trim(), InkKind.Digits => "0123456789", _ => "HEXZ" } };
         double yPhase = PixelGrid.Phase(middle * grid.Y + grid.PhaseY);
-        var key = new Calibration(sample, grid.X, grid.Y, aliased);
+        double across = PixelGrid.Phase(PixelGrid.Quarter(x * grid.X + grid.PhaseX));
+        var key = new Calibration(sample, grid.X, grid.Y, across, aliased);
         if (!Rises.TryGetValue(key, out double inkOffsetFromBaseline))
         {
             var renderer = DirectTextRenderer.Current;
             var layout = renderer.Layout(sample);
             var phase = new PixelGrid(grid.X, grid.Y, 0, 0);
             double top = (layout.Overhang.Top - (layout.Metrics.LayoutHeight + layout.Overhang.Bottom)) / 2;
-            var image = TextImage.At(layout, sample, phase, 0, top, Colors.White, aliased, compact: true);
+            var image = TextImage.At(layout, sample, phase, across / grid.X, top, Colors.White, aliased, compact: true);
             double inkMidPx = BrowserRaster.MeasureInkMiddle(image.Key, layout);
             double baseline0 = Math.Round((top + layout.Baseline) * grid.Y);
             double topPx0 = image.Destination.Y * grid.Y;
