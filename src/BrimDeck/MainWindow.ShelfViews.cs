@@ -579,6 +579,31 @@ public partial class MainWindow
         ShowThumb(thumb, clip.Id, width);
         return thumb;
     }
+    // A note's glyph: a pencil over a line.
+    private const string NoteData = "M 9.5,2.5 L 12,5 L 5.5,11.5 H 3 V 9 Z M 8.5,13.5 H 13.5";
+    // An entry's note as its rows and blocks show it: the note's glyph and the note, at most `most` DIP wide and cut with "…" past
+    // it (the tip then shows it whole), the search's matches marked in it; null when the entry has none. On a picture the note
+    // is drawn in white (`color`).
+    private FrameworkElement? NoteTag(ClipEntry clip, double size, double most, string? color = null)
+    {
+        if (clip.Note.Length == 0 || !(most > 0)) return null;
+        var glyph = MenuGlyph(NoteData, color ?? Look.Tertiary);
+        double icon = Math.Round(size);
+        glyph.LayoutTransform = new ScaleTransform(icon / 16, icon / 16); glyph.Margin = new Thickness(0, 0, 3, 0);
+        var text = Highlighted(Shelf.Shown(clip.Note, most, size), size, color ?? Look.Secondary);
+        var tag = new DockPanel { MaxWidth = most, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent, ToolTip = clip.Note };
+        DockPanel.SetDock(glyph, System.Windows.Controls.Dock.Left);
+        tag.Children.Add(glyph); tag.Children.Add(text);
+        tag.ToolTipOpening += (_, e) => { if (!UI.IsCut(text)) e.Handled = true; };
+        AutomationProperties.SetName(tag, Loc.T("备注：", "Note: ") + clip.Note);
+        return tag;
+    }
+    // What a screen reader calls an entry: its first line (or "图片"), and its note after it.
+    private static string ClipName(ClipEntry clip, string first)
+    {
+        string name = clip.Kind == ClipKind.Image ? Loc.T("图片", "Picture") : first;
+        return clip.Note.Length > 0 ? name + Loc.T("，备注：", ", note: ") + clip.Note : name;
+    }
     // In "全部", the categories the entry is in, in their order (in a category of its own the list already says it).
     private List<ShelfCategory> ClipMarks(ClipEntry clip) => _clipTab is null ? ShelfData.ClipCategories.Where(category => clip.Categories.Contains(category.Id)).ToList() : [];
     // The marks before the time (`when`): a star for "常用", a dot in each category's color, three at most (the note names them
@@ -644,7 +669,9 @@ public partial class MainWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ThreeSide) });
         double room = Math.Max(40, layout.ClipColumn - layout.ThreeSide - 10 - 8);
         FrameworkElement content;
-        if (clip.Kind == ClipKind.Image) content = ClipThumb(clip, layout.ThreeThumb, room);
+        // An entry with a note has it on its third line, and its text or picture keeps the two above.
+        bool noted = clip.Note.Length > 0;
+        if (clip.Kind == ClipKind.Image) content = ClipThumb(clip, noted ? Math.Min(layout.ThreeThumb, 2 * line - 2) : layout.ThreeThumb, room);
         else if (clip.Kind == ClipKind.Color && Shelf.TryColor(clip.Text, out var c))
         {
             var swatch = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(Look.Corner(3)), Background = new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B)),
@@ -654,7 +681,15 @@ public partial class MainWindow
             panel.Children.Add(swatch); panel.Children.Add(ClipLines(clip, layout.Body, line, 1, room, out _));
             content = panel;
         }
-        else content = ClipLines(clip, layout.Body, line, 3, room, out _);
+        else content = ClipLines(clip, layout.Body, line, noted ? 2 : 3, room, out _);
+        if (NoteTag(clip, layout.Aux, room) is { } note)
+        {
+            var left = new Grid();
+            left.RowDefinitions.Add(new RowDefinition()); left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(line) });
+            left.Children.Add(content);
+            Grid.SetRow(note, 1); left.Children.Add(note);
+            content = left;
+        }
         grid.Children.Add(content);
 
         TextBlock Fact(string text)
@@ -708,7 +743,7 @@ public partial class MainWindow
         frame.MouseEnter += (_, _) => Rules(true);
         frame.MouseLeave += (_, _) => Rules(false);
         frame.Child = body;
-        AutomationProperties.SetName(frame, clip.Kind == ClipKind.Image ? Loc.T("图片", "Picture") : Shelf.FirstLine(clip.Text).First);
+        AutomationProperties.SetName(frame, ClipName(clip, Shelf.FirstLine(clip.Text).First));
         _shelfRows[clip.Id] = (frame, slot);
         AttachRow(frame, slot, ShelfSide.Clipboard, clip.Id, picked: _picked.Contains(clip.Id), click: () => ClickClip(clip), menu: () => ClipMenu(clip), drag: () => ClipDrag(clip));
         if (_flash is { } flash && flash.Id == clip.Id && flash.Until > Environment.TickCount64) ShowFlash(frame, slot, flash.Text);
@@ -759,6 +794,9 @@ public partial class MainWindow
         // it is, and anything else keeps its time.
         string time = clip.Manual ? Loc.T("常用语", "Phrase") : Shelf.When(clip.Copied, DateTimeOffset.Now);
         var marked = ClipMarks(clip);
+        // A note takes the place of what the bottom line has at its left, and is cut to leave the time its room.
+        var noteTag = NoteTag(clip, layout.Aux, Math.Max(0, width - 2 * side - 6 - TextWidth(time, layout.Aux, FontWeights.Normal)), picture ? "#EBFFFFFF" : null);
+        if (noteTag is not null) left = "";
         if (left.Length > 0)
         {
             bool value = clip.Kind == ClipKind.Color;
@@ -770,6 +808,7 @@ public partial class MainWindow
         bottom.ColumnDefinitions.Add(new ColumnDefinition());
         bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (noteTag is not null) bottom.Children.Add(noteTag);
         if (left.Length > 0)
         {
             bool value = clip.Kind == ClipKind.Color;
@@ -790,7 +829,7 @@ public partial class MainWindow
         Grid.SetColumn(slot, 2); bottom.Children.Add(slot);
         Grid.SetRow(bottom, 1); body.Children.Add(bottom);
         frame.Child = body;
-        AutomationProperties.SetName(frame, picture ? Loc.T("图片", "Picture") : Shelf.FirstLine(clip.Text).First);
+        AutomationProperties.SetName(frame, ClipName(clip, Shelf.FirstLine(clip.Text).First));
         _shelfRows[clip.Id] = (frame, slot);
         AttachRow(frame, slot, ShelfSide.Clipboard, clip.Id, picked: picked, click: () => ClickClip(clip), menu: () => ClipMenu(clip), drag: () => ClipDrag(clip), rest: rest);
         if (_flash is { } flash && flash.Id == clip.Id && flash.Until > Environment.TickCount64) ShowFlash(frame, slot, flash.Text);

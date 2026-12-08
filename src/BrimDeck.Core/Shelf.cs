@@ -33,6 +33,10 @@ public sealed class ClipEntry
     [JsonPropertyName("Category")] public Guid? LegacyCategory { get => Shelf.First(Categories); set => Shelf.AddLegacy(Categories, value); }
     // A phrase the user wrote here instead of copying it.
     public bool Manual { get; set; }
+    // A note the user writes on the entry to tell it from others like it (which service a key is for), shown beside it and found
+    // by the search; empty when there is none. Written only when there is one (Shelf.CleanNote keeps it to one short line).
+    [JsonIgnore] public string Note { get; set; } = "";
+    [JsonPropertyName("Note"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SavedNote { get => Note.Length > 0 ? Note : null; set => Note = Shelf.CleanNote(value); }
 }
 
 public sealed class TransferFile
@@ -449,6 +453,27 @@ public static class Shelf
 
     // A search matches the text of an entry, or a file's name, ignoring case; pictures match nothing.
     public static bool Matches(string text, string query) => query.Trim().Length > 0 && text.Contains(query.Trim(), StringComparison.CurrentCultureIgnoreCase);
+    // A clipboard entry matches by its text or by its note; a picture only by its note.
+    public static bool Matches(ClipEntry clip, string query) => clip.Kind != ClipKind.Image && Matches(clip.Text, query) || Matches(clip.Note, query);
+
+    // The longest note an entry keeps, in characters.
+    public const int MaxNote = 100;
+    // A note as it is kept: one line, its line breaks and tabs turned into spaces, without spaces at its ends, at most MaxNote
+    // characters (never cut between the two halves of an emoji).
+    public static string CleanNote(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return "";
+        var line = string.Join(' ', note.Split(['\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return Cut(line, MaxNote).Trim();
+    }
+    // The start of a text at most `length` characters long, not between the two halves of a character outside the basic plane.
+    public static string Cut(string text, int length)
+    {
+        if (text.Length <= length) return text;
+        int end = length;
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end];
+    }
 
     // Where the query occurs in a line, for the blue background under the match.
     public static IEnumerable<(int Start, int Length)> MatchesIn(string line, string query)
