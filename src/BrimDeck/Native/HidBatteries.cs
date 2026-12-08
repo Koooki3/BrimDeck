@@ -1801,27 +1801,27 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     }
 
     // The A5 V2 Ultra's receiver 3837:100C (Dongles.MchoseA5V2*): report 0x11 set, 90 ms, got back, up to 20 rounds within
-    // 2 s; a reading only when two answers in a row decode the same. A round whose get fails or whose answer is none starts
-    // the pair afresh; a set that is refused ends the read.
+    // 2 s; a reading as soon as two answers in a row decode the same, else the last answer when the rounds or the time run
+    // out. A round whose get fails or whose answer is none starts the pair afresh; a set that is refused ends the read.
     private static (BatteryRead Read, int Model)? A5V2Ask(HidInfo info)
     {
         if (Dongles.MchoseA5V2Request(info.FeatureLength) is not { } request) return null;
         using var device = new HidDevice(info);
         long deadline = Environment.TickCount64 + Dongles.MchoseA5V2BudgetMs;
-        byte[]? previous = null;
+        byte[]? previous = null, last = null;
         for (int round = 0; round < Dongles.MchoseA5V2Rounds; round++)
         {
-            if (Environment.TickCount64 >= deadline || !device.SetFeature(request)) return null;
-            if (deadline - Environment.TickCount64 < Dongles.MchoseA5V2WaitMs) return null;
+            if (Environment.TickCount64 >= deadline || !device.SetFeature(request)) break;
+            if (deadline - Environment.TickCount64 < Dongles.MchoseA5V2WaitMs) break;
             Thread.Sleep(Dongles.MchoseA5V2WaitMs);
             byte[]? reply = null;
             try { reply = device.GetFeature(0x11, request.Length); }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or TimeoutException or IOException) { }
             if (reply is null || Dongles.MchoseA5V2Payload(reply) is not { } payload) { previous = null; continue; }
             if (previous is not null && payload.AsSpan().SequenceEqual(previous)) return Dongles.MchoseA5V2Battery(payload);
-            previous = payload;
+            previous = last = payload;
         }
-        return null;
+        return last is null ? null : Dongles.MchoseA5V2Battery(last);
     }
 
     // The MCHOSE keyboards on 41E4:2001 and 41E4:2004 (Dongles.MchoseKeyboardRequest): the command written, the answer read off the input
