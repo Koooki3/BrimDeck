@@ -64,6 +64,7 @@ try
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
     ClipboardNoticeTests.Run(Check);
+    MemoryNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
     QuotaRingTests.Run(root, Check);
     PanelThemeTests.Run(root, Check);
@@ -95,6 +96,7 @@ try
     DeviceProtocolTests.Run(Check);
     DeviceSafetyTests.Run(Check);
     DevicePollingTests.Run(Check);
+    DeviceUseTests.Run(Check);
     CompactTextRuleTests.Run(Check);
     OwnerModalTests.Run(Check);
     DeviceReadTests.Run(Check);

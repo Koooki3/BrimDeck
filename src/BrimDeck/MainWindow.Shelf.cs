@@ -26,8 +26,11 @@ public partial class MainWindow
     private string _shelfQuery = "";
     private bool _shelfSearching;
     private (ShelfSide Side, Guid Id)? _shelfDetail;
-    // The text entry being edited in place of the list (MainWindow.ShelfDetail.cs).
+    // The text entry being edited in place of the list, or the entry whose note is being written (_editingNote), and the details
+    // to go back to after (MainWindow.ShelfDetail.cs).
     private Guid? _shelfEdit;
+    private bool _editingNote;
+    private (ShelfSide Side, Guid Id)? _editReturn;
     private readonly HashSet<Guid> _picked = [];
     private Guid? _pickAnchor;
     // The row that was just pasted: its time reads "已粘贴" on a blue background for a moment.
@@ -92,7 +95,7 @@ public partial class MainWindow
         // Typing ends when the user goes to another window; the panel then closes as usual once the pointer is away.
         Deactivated += (_, _) =>
         {
-            if (_shelfEdit is not null && !_editCommitting) { _shelfEdit = null; if (IsShelfPage) RenderShelf(); }
+            if (_shelfEdit is not null && !_editCommitting) { LeaveEdit(); if (IsShelfPage) RenderShelf(); }
             if (_expanded && !_pointerInside && !ShelfHolds) PointerChanged(false);
         };
     }
@@ -284,7 +287,7 @@ public partial class MainWindow
     private object? Find(ShelfSide side, Guid id) => side == ShelfSide.Clipboard ? ShelfData.Clips.FirstOrDefault(clip => clip.Id == id) : ShelfData.Files.FirstOrDefault(file => file.Id == id);
     private bool Searching => _shelfSearching && _shelfQuery.Trim().Length > 0;
     private List<ClipEntry> VisibleClips() => Searching
-        ? ShelfData.Clips.Where(clip => clip.Kind != ClipKind.Image && Shelf.Matches(clip.Text, _shelfQuery)).ToList()
+        ? ShelfData.Clips.Where(clip => Shelf.Matches(clip, _shelfQuery)).ToList()
         : ShelfData.Clips.Where(clip => _clipTab is not { } id || clip.Categories.Contains(id)).ToList();
     private List<TransferFile> VisibleFiles() => Searching
         ? ShelfData.Files.Where(file => Shelf.Matches(file.Name, _shelfQuery)).ToList()
@@ -780,20 +783,27 @@ public partial class MainWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var firstLine = Shelf.FirstLine(clip.Text);
         var content = ClipContent(clip, layout, two, firstLine);
         grid.Children.Add(content);
+        // The note, after the text: it stays under the pointer, as it is what tells the entry from the others.
+        if (NoteTag(clip, layout.Aux, Math.Min(160, Math.Round(layout.ClipColumn * .4))) is { } note)
+        {
+            note.Margin = new Thickness(10, 0, 0, 0);
+            Grid.SetColumn(note, 1); grid.Children.Add(note);
+        }
         // In "全部", the categories an entry is in, in their order: a dot in each one's color, a star for "常用", at most three (the
         // tip names them all). Under the pointer they give way, as the time does (ShowMore).
         var aux = AuxSlot(clip.Manual ? Loc.T("常用语", "Phrase") : Shelf.When(clip.Copied, DateTimeOffset.Now), layout, () => OpenDetail(ShelfSide.Clipboard, clip.Id),
             extras: ClipDeeds(clip));
         var end = (RowEnd)aux.Tag;
         var mark = ClipMarkStrip(clip, end.Label, new Thickness(8, 0, 0, 0));
-        if (mark is not null) { Grid.SetColumn(mark, 1); grid.Children.Add(mark); }
+        if (mark is not null) { Grid.SetColumn(mark, 2); grid.Children.Add(mark); }
         end.Mark = mark; TrackTime(clip, exact: false, end.Label, end.Label);
-        Grid.SetColumn(aux, 2); grid.Children.Add(aux);
+        Grid.SetColumn(aux, 3); grid.Children.Add(aux);
         frame.Child = grid;
-        AutomationProperties.SetName(frame, clip.Kind == ClipKind.Image ? Loc.T("图片", "Picture") : firstLine.First);
+        AutomationProperties.SetName(frame, ClipName(clip, firstLine.First));
         _shelfRows[clip.Id] = (frame, aux);
         AttachRow(frame, aux, ShelfSide.Clipboard, clip.Id, picked: _picked.Contains(clip.Id),
             click: () => ClickClip(clip),
@@ -1405,7 +1415,7 @@ public partial class MainWindow
     private void BeginDrop(bool opened)
     {
         _dropping = true;
-        _shelfDetail = null; _shelfEdit = null; _shelfSearching = false; _shelfQuery = "";
+        _shelfDetail = null; _shelfEdit = null; _editingNote = false; _editReturn = null; _shelfSearching = false; _shelfQuery = "";
         if (opened)
         {
             _dropOpened = true; _dropReturn = null;

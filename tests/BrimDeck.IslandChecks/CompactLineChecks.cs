@@ -260,6 +260,12 @@ internal static class CompactLineChecks
         devices.Width = devices.PreferredWidth;
         yield return ("device", devices);
         yield return ("quota", new QuotaCarousel([(new double?[] { 60 }, "#E08A4A", "check", "", false)], layout.RingSize, layout.RingThickness, layout.RingScale, layout.RingGap, 1, 0, animate: false, rowHeight: layout.RowHeight));
+        // The words beside the rings (DeckSettings.QuotaRingNames and the rest): a name, two quotas with label, figure and reset,
+        // and a stale one; laid in the row, and pinned beside its ring as when it scrolls.
+        QuotaStripItem Detailed(bool stale) => new([60], "#E08A4A", "check", "", stale, "Claude 代码",
+            [new("5h", "42%", "2时15分"), new(Loc.T("周", "1w"), "27%", Loc.T("4天3时", "4d 3h"))]);
+        yield return ("quota details", new QuotaStrip([Detailed(false), Detailed(true)], layout, Math.Round(12 * layout.Scale), dpi, look));
+        yield return ("quota details pinned", QuotaStrip.CreatePinnedRow(Detailed(false), layout, dpi, 400 * layout.Scale, 0, TimeSpan.Zero, false, 0, look, out _));
         // The notices' icon and their number; an agent's words in Chinese; the file count.
         double s = CompactMusicLayout.SafeScale(scale);
         FrameworkElement Stack() => CompactStacks.Stack([(CompactStacks.Icon(null, CompactStacks.Diameter(s), s, look, "Q", Colors.Orange), 0.0)], s);

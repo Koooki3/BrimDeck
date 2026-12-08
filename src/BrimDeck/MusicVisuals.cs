@@ -382,14 +382,14 @@ internal sealed class MusicMarquee : FrameworkElement
     private string _text = "";
     private double _fontSize = 11.5, _overflow, _fadeWidth = -1;
     private FormattedText? _formatted;
-    // The scroll's cycle (MarqueeCycle), null until the text first scrolls. The rests are waited out on a timer (_turn) and a
-    // clock runs only while the text glides (_glide): one clock repeating the whole cycle ticked at 60 frames a second through
-    // the rests too, for as long as a song played. _since is when the scroll last went on (Eased.Now), NaN while it is held;
-    // _elapsed is how long the cycle had then run in all, not wrapped, so its laps can be counted (MarqueeCycle.Done).
+    // The scroll's cycle (MarqueeCycle), null until the text first scrolls. The rests are waited out on a timer (_turn), and the
+    // text moves only while it glides, on the shared row clock (RowFrames, 30 frames a second): WPF animation clocks for the
+    // glide made the layered window compose at the display's refresh rate. _since is when the scroll last went on (Eased.Now),
+    // NaN while it is held; _elapsed is how long the cycle had then run in all, not wrapped, so its laps can be counted
+    // (MarqueeCycle.Done).
     private MarqueeCycle? _scroll;
     private PromptTimer? _turn;
-    private ClockGroup? _glide;
-    private CycleStretch? _glideMove;
+    private bool _gliding;
     private double _since = double.NaN, _elapsed;
     private bool _scrolling, _running, _hovered, _rested;
     // With Laps set (the collapsed row's title), the text scrolls that many whole cycles and then rests at its start until the
@@ -402,9 +402,6 @@ internal sealed class MusicMarquee : FrameworkElement
     public double? Middle { get; init; }
     // Raised once the laps are done, so the window can keep the text resting when the row is built again.
     public event Action? Finished;
-    // Raised when the glide's clock starts and when it lets go: while it runs, WPF draws a frame every refresh anyway.
-    public event Action<bool>? Gliding;
-    public bool IsGliding => _glide is not null;
     public MusicMarquee()
     {
         Loaded += (_, _) => UpdateAnimation();
@@ -874,7 +871,7 @@ internal sealed class MusicMarquee : FrameworkElement
     private double EdgeStop => _fadeWidth > 0 ? Math.Min(.5, EdgeWidth / _fadeWidth) : 0;
     private void ResetAnimation()
     {
-        _turn?.Stop(); ReleaseGlide(); ShowGliding();
+        _turn?.Stop(); StopGlide();
         _scroll = null; _running = false; _since = double.NaN; _elapsed = 0;
         _shift.X = 0; _unshift.X = 0; _left.Offset = _tailLeft.Offset = 0; _right.Offset = _tailRight.Offset = 1 - EdgeStop;
     }
@@ -888,7 +885,7 @@ internal sealed class MusicMarquee : FrameworkElement
             // Held, the text stays where the cycle stood, with no clock or timer left behind.
             double now = Eased.Now;
             if (running) _since = now;
-            else { _elapsed = Position(now); _since = double.NaN; }
+            else { _elapsed = At(now); _since = double.NaN; }
             _running = running;
             Turn();
         }
@@ -900,96 +897,59 @@ internal sealed class MusicMarquee : FrameworkElement
 
     // How long the cycle has run at a time, in seconds from its first start (not wrapped).
     private double At(double now) => _scroll is null ? 0 : double.IsNaN(_since) ? _elapsed : _elapsed + now - _since;
-    // The same, taken from the glide's clock while it runs: that is where the text is on screen (CycleTurn.Where).
-    private double Position(double now)
-    {
-        double at = At(now);
-        if (_scroll is not { } cycle || _glide is null || _glideMove is not { } move) return at;
-        double within = cycle.Wrap(at);
-        return at - within + CycleTurn.Where(within, move, MusicVisuals.MoveClockOf(_glide), _glide.CurrentTime?.TotalSeconds ?? double.NaN);
-    }
 
-    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with no clock
-    // running, and just before it ends the glide starts on a clock of its own (CycleTurn.Lead), which lets go at the next turn.
-    private void Turn() { TurnClock(); ShowGliding(); }
-    private void TurnClock()
+    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with nothing
+    // running, and a glide moves on the row clock (Glide) until the turn at its end.
+    private void Turn()
     {
-        if (_scroll is not { } cycle) { _turn?.Stop(); return; }
-        // The time counted here follows the glide's clock, so the two never drift apart.
-        double now = Eased.Now, played = Position(now), at = cycle.Wrap(played);
+        if (_scroll is not { } cycle) { _turn?.Stop(); StopGlide(); return; }
+        double now = Eased.Now, played = At(now), at = cycle.Wrap(played);
         _elapsed = played; if (_running) _since = now;
         _turn ??= new PromptTimer(Dispatcher, Turn);
-        if (_running && _glide is not null && _glideMove is { } gliding && CycleTurn.Holds(MusicVisuals.MoveClockOf(_glide), at, gliding))
-        {
-            // Woken while the clock still glides: it finishes on its own, and the turn comes back for its end.
-            _turn.Interval = TimeSpan.FromSeconds(gliding.End - at + .005); _turn.Start();
-            return;
-        }
-        ReleaseGlide();
-        // Its laps done, the text rests at its start with no clock or timer left.
+        // Its laps done, the text rests at its start with no timer left.
         bool done = Laps && _running && cycle.Done(played);
         if (done) at = cycle.Played(played);
-        _shift.X = cycle.Shift(at); _unshift.X = cycle.Unshift(at); _left.Offset = _tailLeft.Offset = cycle.Left(at); _right.Offset = _tailRight.Offset = cycle.Right(at);
+        Place(cycle, at);
         if (done)
         {
-            _rested = true; _running = false; _since = double.NaN; _elapsed = 0; _turn.Stop();
+            _rested = true; _running = false; _since = double.NaN; _elapsed = 0; _turn.Stop(); StopGlide();
             TextOptions.SetTextHintingMode(Painter, TextHintingMode.Auto);
             Finished?.Invoke();
             return;
         }
-        if (!_running) { _turn?.Stop(); return; }
+        if (!_running) { _turn.Stop(); StopGlide(); return; }
         var stretch = cycle.StretchAt(at);
-        var turn = CycleTurn.Plan(stretch, cycle.StretchAt(stretch.End), at);
-        if (turn.Move is { } move) { Glide(cycle, -turn.Into); _glideMove = move; }
+        if (stretch.Moving) StartGlide(); else StopGlide();
         // A hair past the turn; a timer that still lands short of it only waits out what is left.
-        _turn.Interval = TimeSpan.FromSeconds(turn.Wait + .005);
+        _turn.Interval = TimeSpan.FromSeconds(Math.Max(0, stretch.End - at) + .005);
         _turn.Start();
     }
 
-    // The glide from the start to the end of the text, beginning in `delay` seconds (negative: that far into it), on WPF's render
-    // cadence: a background DispatcherTimer can be delayed by input and must not drive text motion. Each track holds its last
-    // value until the next turn takes it off; the keyframes are the cycle's own between its two rests.
-    private void Glide(MarqueeCycle cycle, double delay)
+    private void Place(MarqueeCycle cycle, double at)
     {
-        double travel = cycle.Travel, ramp = cycle.Ramp, edge = cycle.EdgeStop;
-        static KeyTime At(double seconds) => KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds));
-        var duration = TimeSpan.FromSeconds(travel);
-        DoubleAnimationUsingKeyFrames Track(params DoubleKeyFrame[] frames)
-        { var track = new DoubleAnimationUsingKeyFrames { Duration = duration }; foreach (var frame in frames) track.KeyFrames.Add(frame); return track; }
-        var glide = new ParallelTimeline { Duration = duration, BeginTime = TimeSpan.FromSeconds(delay), FillBehavior = FillBehavior.HoldEnd };
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(0, At(0)), new LinearDoubleKeyFrame(-cycle.Overflow, At(travel))));
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(0, At(0)), new LinearDoubleKeyFrame(edge, At(ramp)), new DiscreteDoubleKeyFrame(edge, At(travel))));
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(1 - edge, At(0)), new DiscreteDoubleKeyFrame(1 - edge, At(travel - ramp)), new LinearDoubleKeyFrame(1, At(travel))));
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(0, At(0)), new LinearDoubleKeyFrame(cycle.Overflow, At(travel))));
-        _glide = (ClockGroup)glide.CreateClock(true);
-        _shift.ApplyAnimationClock(TranslateTransform.XProperty, (AnimationClock)_glide.Children[0]);
-        _left.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[1]);
-        _right.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[2]);
-        // The tail's fade shares the clocks (a clock may drive several stops).
-        _tailLeft.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[1]);
-        _tailRight.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[2]);
-        _unshift.ApplyAnimationClock(TranslateTransform.XProperty, (AnimationClock)_glide.Children[3]);
+        _shift.X = cycle.Shift(at); _unshift.X = cycle.Unshift(at);
+        _left.Offset = _tailLeft.Offset = cycle.Left(at); _right.Offset = _tailRight.Offset = cycle.Right(at);
     }
-    private void ReleaseGlide()
+
+    private void StartGlide()
     {
-        if (_glide is null) return;
-        _glide.Controller?.Remove(); _glide = null; _glideMove = null;
-        _shift.ApplyAnimationClock(TranslateTransform.XProperty, null);
-        _unshift.ApplyAnimationClock(TranslateTransform.XProperty, null);
-        _left.ApplyAnimationClock(GradientStop.OffsetProperty, null);
-        _right.ApplyAnimationClock(GradientStop.OffsetProperty, null);
-        _tailLeft.ApplyAnimationClock(GradientStop.OffsetProperty, null);
-        _tailRight.ApplyAnimationClock(GradientStop.OffsetProperty, null);
+        if (_gliding) return;
+        _gliding = true;
+        RowFrames.Start(this, Glide);
     }
-    // Gliding is raised once a turn has settled, and only when whether a clock glides has changed: a turn that lets one clock go
-    // and starts the next (a new room for the text) raised it twice, and the bars' timer was stopped and started again for it.
-    private bool _glidingShown;
-    private void ShowGliding()
+    private void StopGlide()
     {
-        bool gliding = _glide is not null;
-        if (gliding == _glidingShown) return;
-        _glidingShown = gliding;
-        Gliding?.Invoke(gliding);
+        if (!_gliding) return;
+        _gliding = false;
+        RowFrames.Stop(this);
+    }
+    // A frame of the glide. The turn at the glide's end places its last values and stops it; a frame that comes before that turn
+    // and is already past the end shows the rest's values, which are the same.
+    private bool Glide(double now)
+    {
+        if (!_gliding || !_running || _scroll is not { } cycle) { _gliding = false; return false; }
+        Place(cycle, cycle.Wrap(At(now)));
+        return true;
     }
     protected override void OnRender(DrawingContext dc) { if (_glyphs is null) Draw(dc, RenderSize); }
     // The size comes from the element that draws: the child renders during this element's arrange, before its own size is set.
@@ -1073,7 +1033,7 @@ internal abstract class GlideCarousel : Grid
     private ClockGroup? _move;
     private CycleStretch? _moving;
     private bool _discrete, _enabled, _paused;
-    private double _since = double.NaN;
+    private double _since = double.NaN, _discreteStep;
     private TimeSpan _elapsed;
     public bool Rotates { get; protected set; }
     public double Travel { get; private set; }
@@ -1084,9 +1044,9 @@ internal abstract class GlideCarousel : Grid
     private DependencyProperty _axis = TranslateTransform.XProperty;
 
     // Starts the cycle that moves the strip (with a TranslateTransform) left by travel and back; up when vertical.
-    protected void Glide(FrameworkElement strip, double travel, TimeSpan elapsed, bool animate, bool vertical = false)
+    protected void Glide(FrameworkElement strip, double travel, TimeSpan elapsed, bool animate, bool vertical = false, double discreteStep = 0)
     {
-        _strip = strip; _discrete = !animate; _elapsed = elapsed;
+        _strip = strip; _discrete = !animate; _discreteStep = Math.Max(0, discreteStep); _elapsed = elapsed;
         _axis = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
         Loaded += (_, _) => Update();
         Unloaded += (_, _) => Update();
@@ -1114,7 +1074,7 @@ internal abstract class GlideCarousel : Grid
             if (_strip is not null) _strip.Opacity = 1;
             return;
         }
-        var cycle = new GlideCycle(Travel, _discrete);
+        var cycle = new GlideCycle(Travel, _discrete, _discreteStep);
         _cycle = cycle;
         _elapsed = TimeSpan.FromSeconds(cycle.Wrap(_elapsed.TotalSeconds));
         bool running = !double.IsNaN(_since);
@@ -1321,24 +1281,28 @@ internal sealed class ReadingsCarousel : GlideCarousel
     // The devices' batteries on a column line too wide for it scroll the same way.
     public ReadingsCarousel(DeviceStrip strip, double window, double travel, double edge, TimeSpan elapsed, bool animate)
         : this(strip, strip.PreferredWidth, window, travel, edge, elapsed, animate, 0) { }
-    private ReadingsCarousel(FrameworkElement strip, double width, double window, double travel, double edge, TimeSpan elapsed, bool animate, double cut)
+    // Quota rings with detail labels that exceed their region scroll the same way.
+    public ReadingsCarousel(QuotaStrip strip, double window, double travel, double edge, TimeSpan elapsed, bool animate, double cut = 0)
+        : this(strip, strip.PreferredWidth, window, travel, edge, elapsed, animate, cut) { }
+    // Detail text beside a pinned quota ring scrolls through the remaining window.
+    public ReadingsCarousel(FrameworkElement content, double width, double window, double travel, double edge, TimeSpan elapsed, bool animate, double cut = 0)
     {
         window = Math.Max(0, window); travel = Math.Max(0, travel); cut = Math.Max(0, cut);
         Rotates = travel > 0;
         edge = Rotates || cut > 0 ? Math.Max(0, edge) : 0;
-        Width = edge + window + edge; Height = strip.Height; ClipToBounds = true;
-        strip.Width = width; strip.HorizontalAlignment = HorizontalAlignment.Left; strip.VerticalAlignment = VerticalAlignment.Top; strip.Margin = new Thickness(0);
-        strip.RenderTransform = new TranslateTransform();
-        Canvas.SetLeft(strip, edge);
+        Width = edge + window + edge; Height = content.Height; ClipToBounds = true;
+        content.Width = width; content.HorizontalAlignment = HorizontalAlignment.Left; content.VerticalAlignment = VerticalAlignment.Top; content.Margin = new Thickness(0);
+        content.RenderTransform = new TranslateTransform();
+        Canvas.SetLeft(content, edge);
         // A Canvas measures the strip at its full width, as for the rings.
-        var host = new Canvas(); host.Children.Add(strip); Children.Add(host);
+        var host = new Canvas(); host.Children.Add(content); Children.Add(host);
         if (Rotates || cut > 0)
         {
             Margin = new Thickness(-edge, 0, -edge, 0);
             OpacityMask = Rotates ? QuotaCarousel.EdgeFades(Width, edge) : QuotaCarousel.CutFades(Width, edge, window, cut);
             Background = Brushes.Transparent;
         }
-        Glide(strip, travel, elapsed, animate);
+        Glide(content, travel, elapsed, animate, discreteStep: window);
     }
 }
 

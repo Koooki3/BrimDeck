@@ -63,6 +63,7 @@ Files are stored in `%LOCALAPPDATA%\BrimDeck`:
 | `notice-banners.json` | With "Turn off other apps' notification banners" on: the ids of the apps whose banner BrimDeck turned off and their previous `ShowBanner` value, so it can be put back exactly; and the ids of apps whose banner you turned on again in Windows, which BrimDeck leaves alone. Deleted once everything is restored and the switch is off |
 | `wechat-gate.json` | With WeChat's "Read message content" on: where the one byte lies in WeChat's program file (looked up once for each WeChat version), and the id and start time of the WeChat process BrimDeck changed, so it can be put back; no chat content. The messages read go to the notice history like any other notice |
 | `monitor.log` | Records of failed system monitor readings (the error, and the name of a drive, graphics card or board whose reading did not respond); each failure is recorded at most once in ten minutes and no readings are included; cleared when it exceeds 1 MB |
+| `weather.log` | Records of the background weather reading getting nothing new, reading again, the current location moving (the distance only) and the network coming back: times, counts and reasons only, never place names, positions or keys; each kind is recorded at most once in ten minutes; cleared when it exceeds 256 KB |
 
 ## Exported settings files
 

@@ -38,7 +38,96 @@ public partial class App
     // Called whenever a panel collapses, when the settings window closes and when the mode changes: a use, which the clean-up waits
     // a quiet stretch after. What BrimDeck does on its own (reading the usage every minute) is not one: counted as a use, it put
     // the balanced mode's clean-up off for good.
-    internal void RequestTrim() { _usedAt = DateTime.UtcNow; ScheduleTrim(); TidySoon(); }
+    internal void RequestTrim() { _usedAt = DateTime.UtcNow; ScheduleTrim(); TidySoon(); ScheduleAskedRelease(AfterClosing); }
+
+    // ----- A release the user asks for: the tray menu, the ReleaseMemory hotkey, a triple click on the open panel's clock. -----
+    // It runs only while every panel is collapsed and the settings window is closed or minimized, for the reasons the clean-up
+    // waits for them (PanelOrSettingsBusy): what is on screen would draw its pictures and take its pages back at once, and the
+    // collection would stop it for a moment. Asked meanwhile, it is owed and runs once they have closed (RequestTrim). The mode
+    // decides what is let go: the clean-up in the saver and balanced modes (TrimNow), the deep release in the smooth mode, which
+    // keeps the pages' shared drawings and prepares the rest again in the background once the user is back.
+    private bool _releaseAsked;
+    private DateTime _askedReleaseAt = DateTime.MinValue;
+    private DispatcherTimer? _askedRelease, _askedMeasure;
+    private long _askedBefore;
+    private string? _memoryNoticeId;
+    private static readonly TimeSpan AskedNow = TimeSpan.FromMilliseconds(200);
+    // After a panel collapses: its closing movement (DeckSettings.AnimationDuration) ends first.
+    private TimeSpan AfterClosing => TimeSpan.FromMilliseconds(Math.Clamp(Settings.AnimationDuration, 0, 2000) + 400);
+    // The second pass of the collection runs about 120 ms after the first (CollectAndCompact); the figure is read after it.
+    private static readonly TimeSpan MeasureAfter = TimeSpan.FromMilliseconds(1500);
+
+    internal void ReleaseMemoryNow()
+    {
+        if (Exiting || _releaseAsked) return;
+        if (MemoryNotice.Cooling(_askedReleaseAt, DateTime.UtcNow)) { PostMemoryNotice(MemoryNotice.Kind.Recent); return; }
+        _releaseAsked = true;
+        if (!Decks.Any(deck => deck.IsExpanded) && PanelOrSettingsBusy()) PostMemoryNotice(MemoryNotice.Kind.AfterSettings);
+        ScheduleAskedRelease(AskedNow);
+    }
+
+    private void ScheduleAskedRelease(TimeSpan after)
+    {
+        if (!_releaseAsked || Exiting) return;
+        if (_askedRelease is null)
+        {
+            _askedRelease = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher);
+            _askedRelease.Tick += (_, _) => RunAskedRelease();
+        }
+        _askedRelease.Stop(); _askedRelease.Interval = after; _askedRelease.Start();
+    }
+
+    private void RunAskedRelease()
+    {
+        _askedRelease?.Stop();
+        // Still open: it waits for the next closing, which calls RequestTrim.
+        if (!_releaseAsked || Exiting || PanelOrSettingsBusy()) return;
+        _releaseAsked = false;
+        _askedReleaseAt = DateTime.UtcNow;
+        _askedBefore = PrivateWorkingSet();
+        if (MemoryPlan.TrimWhenIdle) { TrimNow(); ScheduleTrim(); }
+        else SmoothDeepRelease(synchronous: false);
+        if (_askedMeasure is null)
+        {
+            _askedMeasure = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = MeasureAfter };
+            _askedMeasure.Tick += (_, _) =>
+            {
+                _askedMeasure.Stop();
+                if (Exiting) return;
+                long after = PrivateWorkingSet();
+                // Unknown (-1) when Windows gives no figure; a figure that rose meanwhile (a panel opened) gave back nothing.
+                PostMemoryNotice(MemoryNotice.Kind.Released, _askedBefore > 0 && after > 0 ? Math.Max(0, _askedBefore - after) : -1);
+            };
+        }
+        _askedMeasure.Stop(); _askedMeasure.Start();
+    }
+
+    // One notice at a time: a new one takes the place of one still showing or waiting (its ReplaceKey), and one that has ended is
+    // deleted first, so the same words show again.
+    private void PostMemoryNotice(MemoryNotice.Kind kind, long freedBytes = 0)
+    {
+        if (Notices is not { } notices || !Settings.NoticesEnabled) return;
+        if (_memoryNoticeId is { } previous && !notices.IsPending(previous)) { notices.Hub.Delete(previous); _memoryNoticeId = null; }
+        if (notices.Post(MemoryNotice.Input(kind, freedBytes, DateTimeOffset.Now)).Notice is { } notice) _memoryNoticeId = notice.Id;
+    }
+
+    // The figure Task Manager shows for the process: its private working set (PROCESS_MEMORY_COUNTERS_EX2, Windows 11 22H2 with the
+    // September 2023 update or later). 0 when Windows does not give it.
+    private static long PrivateWorkingSet()
+    {
+        var counters = new PROCESS_MEMORY_COUNTERS_EX2 { cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>() };
+        return GetProcessMemoryInfo(GetCurrentProcess(), ref counters, counters.cb) ? (long)counters.PrivateWorkingSetSize : 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS_EX2
+    {
+        public uint cb, PageFaultCount;
+        public nuint PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage, QuotaPeakNonPagedPoolUsage,
+            QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage, PrivateUsage, PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
+    }
+    [DllImport("psapi.dll")] private static extern bool GetProcessMemoryInfo(IntPtr process, ref PROCESS_MEMORY_COUNTERS_EX2 counters, uint size);
 
     internal void WeatherReleased()
     {
@@ -93,6 +182,14 @@ public partial class App
         if (Exiting || MemoryPlan.TrimDue(_usedAt, _trimmedAt) is null) return;
         // Someone is using a panel or the settings: try again after the next quiet stretch.
         if (PanelOrSettingsBusy()) { RequestTrim(); return; }
+        TrimNow();
+        // While nothing is used, again after the mode's period.
+        ScheduleTrim();
+    }
+
+    // The clean-up itself, for Trim and for a release the user asks for in a mode that cleans up (ReleaseMemoryNow).
+    private void TrimNow()
+    {
         _trimmedAt = DateTime.UtcNow;
         _trimmedDark = DisplayPower.Off;
         // Keep the single active city's weather snapshot (~20 KB) so re-opening Weather doesn't synchronously read disk JSON.
@@ -116,8 +213,6 @@ public partial class App
         }
         foreach (var deck in Decks) deck.TrimNoticeWindowGpuCaches();
         CollectAndCompact(trimWorkingSet: true, synchronous: false);
-        // While nothing is used, again after the mode's period.
-        ScheduleTrim();
     }
 
     // Two-step compaction: first pass collects managed garbage and queues finalizers (such as BitmapSourceSafeMILHandle
@@ -287,6 +382,8 @@ public partial class App
         SystemEvents.SessionSwitch -= OnSessionSwitchMemory;
         _finalizerPass?.Stop();
         _darkRelease?.Stop();
+        _askedRelease?.Stop();
+        _askedMeasure?.Stop();
     }
 
     // The display went off or came back on.

@@ -347,7 +347,7 @@ internal sealed partial class IslandNotice : Window
     private void NameHit()
     {
         if (Track is { } track) { AutomationProperties.SetName(_hit, Loc.T("正在播放：", "Now playing: ") + track.Title); return; }
-        if (ClipboardNotices.Owns(Notice))
+        if (ClipboardNotices.Owns(Notice) || MemoryNotice.Owns(Notice))
         {
             var (title, summary) = Texts();
             AutomationProperties.SetName(_hit, summary.Length > 0 ? title + Loc.T("：", ": ") + summary : title);
@@ -363,6 +363,8 @@ internal sealed partial class IslandNotice : Window
         // A track change's title is not a notice: the panel opens as it does from the island itself.
         if (Track is not null) { _deck.OpenFromHotkey(byKey: byKey); return; }
         if (ClipboardNotices.Owns(Notice)) { _deck.OpenClipboardPage(byKey); return; }
+        // A release of memory's notice is in no list and has no page: a click ends it.
+        if (MemoryNotice.Owns(Notice)) { Center.Dismiss(_deck, reportToSource: false); return; }
         if (acted && _item is { Persistent: true } && !DeckPages.Shown(Settings, DeckPage.Notices)) { Center.Dismiss(_deck, reportToSource: false); return; }
         string? id = Notice?.Id;
         _deck.OpenNoticesPage(byKey, id);
@@ -1297,7 +1299,7 @@ internal sealed partial class IslandNotice : Window
         if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice) return 0;
         bool ask = AgentAsk(notice) is not null;
         if (!NoticeActions.OnIsland(Settings.ClickToExpand, Settings.OpenDelay, Form, _part is not null, Settings.NoticeHoverStays, ask)) return 0;
-        bool offerCode = !ClipboardNotices.Owns(notice) && NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null;
+        bool offerCode = !ClipboardNotices.Owns(notice) && !MemoryNotice.Owns(notice) && NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null;
         var picked = !ask ? NoticeActions.Pick(Center.Buttons(notice), offerCode, Center.CanOpen(notice))
             : notice.Questions.Count > 0 ? NoticeActions.ForQuestions(notice.Questions) : NoticeActions.ForApproval(Center.Buttons(notice));
         if (picked.Count == 0) return 0;
