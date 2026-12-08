@@ -34,6 +34,7 @@ public static class SettingsMigrations
         MemoryModeFromSwitch(root);
         DateFromTwoLineClock(root);
         NoticeSwitchesPerProfile(root);
+        NoticesWithoutIslandSwitch(root);
         AgentNoticeRules(root);
         WeatherWithoutPerCity(root);
         WeatherDefaultSize(root);
@@ -151,7 +152,7 @@ public static class SettingsMigrations
         }
     }
 
-    // The notice switches became each profile's own, independent of each other (DeckSettings.NoticeIsland, NoticesPage). Before, one
+    // The notice switches became each profile's own, independent of each other (NoticeIsland, NoticesPage). Before, one
     // switch every profile shared (NoticesEnabled) received notices, "在岛上提示" (NoticeIsland, on by default) was shared as well,
     // and the expanded page (NoticesPage, on by default) was a profile's; each read as on only while notices were received. Every
     // profile starts with the switches as they read, so each screen shows what it showed. The screens a notice showed on
@@ -180,6 +181,21 @@ public static class SettingsMigrations
             values["NoticesPage"] = received && Flag(values, "NoticesPage");
         }
         root.Remove("NoticesEnabled"); root.Remove("NoticeScreen");
+    }
+
+    // "提示新通知" (NoticeIsland) is gone: a profile's notices page switch (NoticesPage) now decides whether its screens show
+    // notices at all. A profile that showed notices on its island keeps receiving them, so its switch is turned on. Not a step: it
+    // changed after 1.4.1 was released, while the builds still count as 1.4.1. It runs on any file or profile that has the old
+    // member, which nothing writes any more.
+    private static void NoticesWithoutIslandSwitch(JsonObject root)
+    {
+        var profiles = (root[nameof(DeckSettings.Profiles)] as JsonArray ?? []).OfType<JsonObject>().Select(profile => profile[nameof(DeckProfile.Values)]).OfType<JsonObject>();
+        foreach (var values in profiles.Prepend(root))
+        {
+            if (!values.ContainsKey("NoticeIsland")) continue;
+            if (Flag(values, "NoticeIsland")) values[nameof(DeckSettings.NoticesPage)] = true;
+            values.Remove("NoticeIsland");
+        }
     }
 
     // The weather settings of the first weather page (1.4.0 development builds): a source per city (CitySources) and alert switches

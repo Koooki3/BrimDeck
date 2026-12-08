@@ -1080,13 +1080,11 @@ public sealed class DeckSettings
     public bool QuotaAlerts { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
-    // Dynamic notices (see Notices/). Each profile has two switches of its own, both on by default: arriving notices show on its
-    // collapsed island (NoticeIsland, "提示新通知" under 收起外观), and the expanded panel has the notices page (NoticesPage, under
-    // 展开外观). Each screen's panel follows the switches of the profile it shows. Notices are received while
-    // any switch of any profile is on (NoticesEnabled); each source has its own switch besides.
-    public bool NoticeIsland { get; set; } = true;
-    [JsonIgnore] public bool NoticesEnabled => NoticeIsland || NoticesPage || (Profiles ?? []).Any(profile => profile.Id != CurrentProfile && profile.Values is { } values
-        && (Switched(values, nameof(NoticeIsland)) || Switched(values, nameof(NoticesPage))));
+    // Dynamic notices (see Notices/). Each profile's switch is its notices page (NoticesPage, "显示通知" under 展开外观): a screen
+    // whose profile has it on shows arriving notices on its island and lists them on the page. Notices are received while the
+    // switch of any profile is on (NoticesEnabled); each source has its own switch besides. Quiet times hold them back.
+    [JsonIgnore] public bool NoticesEnabled => NoticesPage || (Profiles ?? []).Any(profile => profile.Id != CurrentProfile && profile.Values is { } values
+        && Switched(values, nameof(NoticesPage)));
     private static bool Switched(JsonObject values, string name) => values[name] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue(out bool on) && on;
     // The WSL distributions whose notices are received (by name). None by default: not every PC has WSL, and the agent is
     // copied into a distribution only once the user chooses it.

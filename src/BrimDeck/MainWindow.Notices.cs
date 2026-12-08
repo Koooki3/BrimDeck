@@ -57,8 +57,8 @@ public partial class MainWindow
     internal string NoticeLane => _lead is null ? "main" : "display:" + (Display?.Id ?? "");
     // ui-2: nothing starts while the panel powers off; it draws back into the dot in sight (PowerOff ends a shown notice).
     internal bool CanShowNotices => IsVisible && !IsSuppressed && !_preview && !_poweringOff;
-    // Arriving notices show on this panel: the switch of the profile it shows ("提示新通知" under 收起外观).
-    internal bool ShowsNewNotices => Settings.NoticeIsland;
+    // Arriving notices show on this panel: the switch of the profile it shows ("显示通知" under 展开外观).
+    internal bool ShowsNewNotices => Settings.NoticesPage;
     private bool NoticeCovering => _noticeWindow?.Covering == true;
 
     private void SubscribeNotices()
@@ -82,14 +82,14 @@ public partial class MainWindow
     // ones). It is built a few seconds after the panel has started, while nothing moves, with no window shown.
     private void PrepareNoticeWindow()
     {
-        if (!Settings.NoticesEnabled || !Settings.NoticeIsland || !_app.MemoryPlan.WarmAtStart) return;
+        if (!Settings.NoticesPage || !_app.MemoryPlan.WarmAtStart) return;
         _prepareNoticeTimer?.Stop();
         var timer = _prepareNoticeTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(6) };
         timer.Tick += (_, _) =>
         {
             timer.Stop();
             if (ReferenceEquals(_prepareNoticeTimer, timer)) _prepareNoticeTimer = null;
-            if (_noticesSubscribed && _noticeWindow is null && !_expanded && !_booting && !_bootWaiting && CanShowNotices && Settings.NoticesEnabled && Settings.NoticeIsland && _app.MemoryPlan.WarmAtStart)
+            if (_noticesSubscribed && _noticeWindow is null && !_expanded && !_booting && !_bootWaiting && CanShowNotices && Settings.NoticesPage && _app.MemoryPlan.WarmAtStart)
                 (_noticeWindow = new IslandNotice(this, _app)).Prepare();
         };
         timer.Start();
@@ -113,7 +113,7 @@ public partial class MainWindow
 
     internal void ReleaseNoticeWindowIfDisabled()
     {
-        bool needed = Settings.NoticesEnabled && Settings.NoticeIsland || Settings.MusicTrackNotice && !TrackInPartPossible;
+        bool needed = Settings.NoticesPage || Settings.MusicTrackNotice && !TrackInPartPossible;
         if (needed) return;
         _prepareNoticeTimer?.Stop(); _prepareNoticeTimer = null;
         if (_noticeWindow is { Item: null } window) { window.Close(); _noticeWindow = null; }

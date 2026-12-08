@@ -4,14 +4,11 @@ When a notification arrives, the notch, capsule or indicator grows out of its pl
 
 ## Turning them on
 
-Notices have two switches, both on by default; notices are received while either is on, and no longer once both are off:
+Notices are turned on by Settings › Expanded view › Show notices, on by default. With it on, arriving notices show on the notch, the capsule or the indicator, and the open panel shows the notices page.
 
-- Settings › Collapsed view › Notices › Show new notices: arriving notices show on the notch, the capsule or the indicator.
-- Settings › Expanded view › Show notices: the open panel shows the notices page.
+To be left alone for a while, use "Pause notices" or "Quiet during focus and presentations" under Settings › Notices › General › Quiet times: meanwhile nothing shows on the island, and the notices still go to the notices page.
 
-The two switches are independent: with only the notices page on, notices do not interrupt you and only go to the page; with only "Show new notices" on, notices show as usual and there is no notices page.
-
-Both switches belong to a profile. When screens use different profiles (Settings › Displays and profiles), each screen shows notices by its own profile's switch; screens that use the same profile with "Show new notices" on all show them.
+The switch belongs to a profile. When screens use different profiles (Settings › Displays and profiles), each screen shows notices by its own profile's switch; once every profile has it off, notices are no longer received.
 
 The notch and the capsule can also show the "Notices" part, with the unread notices and the agents' sessions (see [Agents](agents.md)), off by default: under Settings › Collapsed view › Content you can turn "Notices" on or off, or drag it among the other parts. The unread notices need the notices page; a notice counts as read once that page has shown it at the left, and an agent session's notices count as one, read once the session has been shown at the left; with neither unread notices nor sessions the part shows nothing, and clicking it opens the notices page. Unread notices show as the icons of the apps they came from, stacked together (the newest at the right, at most 5, a missed call first), followed by the unread total. Under Settings › Notices › How notices show › Notices: switch off "Show app icons" to show a bell instead; switch on "Show the newest notice" (off by default) to show the sender and words of the newest unread notice after the icons, on one line ending in an ellipsis when too long, with the total after them when more than one notice is unread; switch off "Show agents" to show only the unread notices; switch on "Stack as one group" to stack the sessions' and the apps' icons in one group, the most urgent in front, with one word or number (by default they are two groups, the agents first). Without auto width, the part never widens the island: short of room, it narrows together with the quota rings, the system readings, the device batteries and the planner, each in proportion to its width, and scrolls back and forth in the room it keeps, stops at its start after three passes, and scrolls again when its content changes; with animations off it does not scroll, and what does not fit is cut where the right end fades. A notch on the left or right edge does not show the newest notice's words; short of room there, the tools drop their words, then each group keeps one icon. While a notice is unread, the indicator bar shows a dot in the theme's accent at its end, which goes once the notices page has shown the notice; it does not show while a notice's arrival plays.
 
@@ -385,7 +382,7 @@ brim-notify "New mail" --kind mail
 - A click on a notice on the island opens the notices page, with that notice at the top.
 - Order: what you are working with > high priority notices > other notices > quota alerts > track changes. Alarms, ended countdowns and event reminders are high priority (see "Time notices").
 - Nothing is shown while the session is locked or switched, while the panels are hidden or hidden by a full-screen rule. During a Windows focus session, presentation mode and BrimDeck's own pause nothing pops up; afterwards one summary shows how many arrived. Windows' separate "Do not disturb" switch has no public interface and is not detected; use BrimDeck's pause instead.
-- Several monitors: each screen shows notices when "Show new notices" is on in the profile it uses. If a screen's panel is hidden, the notice stays in the notice history; it does not jump to another screen. The same notice shows once on each screen that shows notices and counts once toward the limit; handling it on one screen (a click, opening the notices page) ends it on the others too.
+- Several monitors: each screen shows notices when "Show notices" is on in the profile it uses. If a screen's panel is hidden, the notice stays in the notice history; it does not jump to another screen. The same notice shows once on each screen that shows notices and counts once toward the limit; handling it on one screen (a click, opening the notices page) ends it on the others too.
 - Settings › Shortcuts › Open notices (unset by default): with a notice on screen it opens the details for the keyboard (Tab to move, Enter to choose, Esc to close); otherwise it opens the Notices page.
 
 ## Privacy

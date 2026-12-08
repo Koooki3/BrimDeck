@@ -65,7 +65,7 @@ internal static class NoticeFlashTests
         try
         {
             var store = new SettingsStore(folder);
-            store.Save(new DeckSettings { NoticeIsland = true, NoticeAppsListed = true, NoticeApps = [] });
+            store.Save(new DeckSettings { NoticeAppsListed = true, NoticeApps = [] });
             check("Flash table & settings: validates catalog, parses InstalledPath safely, and respects user removal",
                 ChatFlashApps.All.Where(a => a.Enabled).Select(a => a.Id).SequenceEqual(["wechat", "feishu", "dingtalk"])
                 && ChatFlashApps.Find(@"D:\x\Weixin.exe")?.Id == "wechat" && ChatFlashApps.Find(null) is null
