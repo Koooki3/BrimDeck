@@ -4,7 +4,8 @@ using BrimDeck.Core;
 namespace BrimDeck;
 
 // One clock, 30 frames a second, for the motion that runs for minutes on end: the scrolling title and lyric (MusicMarquee), the
-// karaoke sweep, the equalizer bars and the agents' spinners and pulses (CompactStacks). The window is layered, and each frame
+// karaoke sweep, the equalizer bars, the agents' spinners and pulses (CompactStacks), and the glides of the rings, readings and
+// parts too wide for their room (GlideCarousel, CompactScroll). The window is layered, and each frame
 // it composes costs the render thread several milliseconds whatever changed in it. The glide's animation clocks and the sweep's
 // CompositionTarget.Rendering made WPF compose at the display's 60 Hz while a song played, and the bars' and spinners' own
 // timers added frames that fell between those: with a song playing, the render thread used about 40% of a core (2026-12-08).

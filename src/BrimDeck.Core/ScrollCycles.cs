@@ -1,50 +1,12 @@
 namespace BrimDeck.Core;
 
 // The cycles of the collapsed row's scrolling regions as plain functions of the time within them (seconds from the cycle's
-// start). The window waits out their rests on a timer and runs an animation clock only while something moves: a cycle that
-// repeated forever on one clock kept WPF's animation clock ticking at 60 frames a second through every rest too, for as long
-// as a song played or the rings overflowed, and so did its discrete keyframes with animations off. The values are those of
-// the keyframes they replace (IdleCostTests compares them point by point).
+// start). The window waits out their rests on a timer and steps the moves on the shared row clock (RowFrames): a cycle that
+// repeated forever on one animation clock kept WPF composing at the display's refresh rate through every rest too, for as long
+// as a song played or the rings overflowed, and so did its discrete keyframes with animations off.
 
 // A stretch of a cycle: whether its values move in it, and when it starts and ends.
 public readonly record struct CycleStretch(bool Moving, double Start, double End);
-
-// What a running cycle does at a time within it: the move to hand to an animation clock now, if any (Into is how far into it
-// the cycle already is; negative, it starts that much later), and how long to wait before looking again.
-public readonly record struct CycleTurn(CycleStretch? Move, double Into, double Wait)
-{
-    // A move is handed to the clock this long before it starts, so a timer that wakes a little late never delays it; the clock
-    // then starts it on time.
-    public const double Lead = .05;
-
-    // now is the stretch at the time, next the one that follows it (taken at now.End, so both count from the same start).
-    public static CycleTurn Plan(CycleStretch now, CycleStretch next, double at, double lead = Lead)
-    {
-        if (now.Moving) return new(now, at - now.Start, Math.Max(0, now.End - at));
-        double left = Math.Max(0, now.End - at);
-        if (!next.Moving) return new(null, 0, left);
-        if (left <= lead) return new(next, at - next.Start, Math.Max(0, next.End - at));
-        return new(null, 0, left - lead);
-    }
-
-    // Where the cycle stands, from the time the window counts (planned) and the clock running a move: what the clock shows is
-    // what is on screen, so while it runs it is the truth (the move's start plus the clock's time), and once it has finished the
-    // cycle is at least at the move's end. A cycle already past the move (wrapped to its start) or a clock not yet begun leaves
-    // the planned time.
-    public static double Where(double planned, CycleStretch move, MoveClock clock, double clockSeconds) => clock switch
-    {
-        MoveClock.Active when double.IsFinite(clockSeconds) => move.Start + Math.Clamp(clockSeconds, 0, move.End - move.Start),
-        MoveClock.Filling when planned >= move.Start && planned < move.End => move.End,
-        _ => planned
-    };
-
-    // Whether a running move is left to finish on its clock: the timer woke while the clock still runs (it counts a little
-    // behind the window's time), so the move is not cut short; the turn waits for its end instead.
-    public static bool Holds(MoveClock clock, double at, CycleStretch move) => clock == MoveClock.Active && at < move.End;
-}
-
-// The state of the clock that runs a move (WPF's ClockState, with Waiting for one whose BeginTime has not come).
-public enum MoveClock { None, Waiting, Active, Filling }
 
 // The quota rings and the system readings (GlideCarousel): rest at the start for StartHold, glide by Travel on the (.4, 0, .6, 1)
 // spline at Speed DIP a second, rest at the end for EndHold, then fade out over Fade, jump back to the start and fade in over

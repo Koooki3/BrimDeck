@@ -234,13 +234,6 @@ internal static class MusicVisuals
         r += m; g += m; b += m;
         return Look.Readable(Color.FromRgb((byte)(r * 255), (byte)(g * 255), (byte)(b * 255)));
     }
-    // The state of a move's clock as the scrolling regions plan their turns with it (CycleTurn).
-    internal static MoveClock MoveClockOf(Clock clock) => clock.CurrentState switch
-    {
-        ClockState.Active => MoveClock.Active,
-        ClockState.Filling => MoveClock.Filling,
-        _ => clock.CurrentTime is null ? MoveClock.Waiting : MoveClock.None
-    };
 }
 
 // The bars change every frame. They are redrawn into a retained drawing, so a frame costs
@@ -1024,21 +1017,20 @@ internal abstract class GlideCarousel : Grid
     private PanelLook Look => PanelLook.Of(this);
     internal const double StartHold = GlideCycle.StartHold, EndHold = GlideCycle.EndHold, Speed = GlideCycle.Speed, Fade = GlideCycle.Fade, FadeEdge = 3;
     private FrameworkElement? _strip;
-    // The cycle (GlideCycle), null while there is no travel. The rests are waited out on a timer (_turn) and an animation clock
-    // runs only while the strip moves (_move: the glide, or the fade back to the start): a storyboard repeating forever kept
-    // WPF's animation clock ticking at 60 frames a second through the rests too, and so did its discrete keyframes with
-    // animations off. _since is when the cycle last went on (Eased.Now), NaN while it is held; _elapsed is where it stood then.
+    // The cycle (GlideCycle), null while there is no travel. The rests are waited out on a timer (_turn), and the strip moves only
+    // while it glides or fades back to the start, on the shared row clock (RowFrames, 30 frames a second). WPF animation clocks for
+    // those moves made the layered windows compose at the display's refresh rate: a notch too narrow for its readings glides them
+    // most of the time, and with three displays at 144 and 165 Hz that kept about 16% of a core busy with the song paused
+    // (2026-12-08). _since is when the cycle last went on (Eased.Now), NaN while it is held; _elapsed is where it stood then.
     private GlideCycle? _cycle;
     private PromptTimer? _turn;
-    private ClockGroup? _move;
-    private CycleStretch? _moving;
-    private bool _discrete, _enabled, _paused;
+    private bool _discrete, _enabled, _paused, _gliding;
     private double _since = double.NaN, _discreteStep;
     private TimeSpan _elapsed;
     public bool Rotates { get; protected set; }
     public double Travel { get; private set; }
     // Position within the cycle; the window hands it to the next carousel so a rebuild continues where this one was.
-    public TimeSpan Elapsed => _cycle is not null ? TimeSpan.FromSeconds(Position(Eased.Now)) : _elapsed;
+    public TimeSpan Elapsed => _cycle is not null ? TimeSpan.FromSeconds(At(Eased.Now)) : _elapsed;
 
     // The direction the strip moves in: left, or up for the collapsed column (ColumnCarousel).
     private DependencyProperty _axis = TranslateTransform.XProperty;
@@ -1059,17 +1051,15 @@ internal abstract class GlideCarousel : Grid
     {
         if (_cycle is not null)
         {
-            // The new cycle carries on from the same time (where the strip is on screen); a running one counts on from now. A move
-            // under way is taken up again with the new travel.
+            // The new cycle carries on from the same time (where the strip is on screen); a running one counts on from now.
             double now = Eased.Now;
-            _elapsed = TimeSpan.FromSeconds(Position(now));
+            _elapsed = TimeSpan.FromSeconds(At(now));
             if (!double.IsNaN(_since)) _since = now;
-            Release();
         }
         Travel = Math.Max(0, travel);
         if (Travel <= 0)
         {
-            _cycle = null; _turn?.Stop(); _since = double.NaN;
+            _cycle = null; _turn?.Stop(); StopFrames(); _since = double.NaN;
             if (_strip?.RenderTransform is TranslateTransform shift) shift.SetValue(_axis, 0d);
             if (_strip is not null) _strip.Opacity = 1;
             return;
@@ -1086,16 +1076,9 @@ internal abstract class GlideCarousel : Grid
 
     // Where the cycle stands at a time, in seconds from its start.
     private double At(double now) => _cycle is { } cycle ? cycle.Wrap(double.IsNaN(_since) ? _elapsed.TotalSeconds : _elapsed.TotalSeconds + now - _since) : 0;
-    // The same, taken from the move's clock while it runs: that is where the strip is on screen (CycleTurn.Where).
-    private double Position(double now)
-    {
-        double at = At(now);
-        if (_cycle is not { } cycle || _move is null || _moving is not { } move) return at;
-        return cycle.Wrap(CycleTurn.Where(at, move, MusicVisuals.MoveClockOf(_move), _move.CurrentTime?.TotalSeconds ?? double.NaN));
-    }
 
     // Runs while it is loaded, visible, enabled and not paused; held, it still shows where the cycle stands (a carousel built in
-    // place of one that was past its glide), with no clock or timer left behind.
+    // place of one that was past its glide), with no frames or timer left behind.
     private void Update()
     {
         if (_cycle is null) return;
@@ -1103,78 +1086,55 @@ internal abstract class GlideCarousel : Grid
         if (run == !double.IsNaN(_since)) { if (!run) Turn(); return; }
         double now = Eased.Now;
         if (run) _since = now;
-        else { _elapsed = TimeSpan.FromSeconds(Position(now)); _since = double.NaN; }
+        else { _elapsed = TimeSpan.FromSeconds(At(now)); _since = double.NaN; }
         Turn();
     }
 
-    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with no clock
-    // running, and just before it ends the next move (the glide, or the fade back to the start) starts on a clock of its own
-    // (CycleTurn.Lead), which lets go at the next turn. Without animations every stretch is a rest, and the strip only jumps.
+    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with nothing
+    // running, and a move (the glide, or the fade back to the start) steps on the row clock until the turn at its end. Without
+    // animations every stretch is a rest, and the strip only jumps.
     private void Turn()
     {
-        if (_cycle is not { } cycle || _strip?.RenderTransform is not TranslateTransform shift) { _turn?.Stop(); return; }
-        // The time counted here follows the move's clock, so the two never drift apart.
-        double now = Eased.Now, at = Position(now);
+        if (_cycle is not { } cycle || _strip?.RenderTransform is not TranslateTransform shift) { _turn?.Stop(); StopFrames(); return; }
+        double now = Eased.Now, at = At(now);
         bool running = !double.IsNaN(_since);
         _elapsed = TimeSpan.FromSeconds(at); if (running) _since = now;
         _turn ??= new PromptTimer(Dispatcher, Turn);
-        if (running && _move is not null && _moving is { } moving && CycleTurn.Holds(MusicVisuals.MoveClockOf(_move), at, moving))
-        {
-            // Woken while the clock still moves the strip: it finishes on its own, and the turn comes back for its end.
-            _turn.Interval = TimeSpan.FromSeconds(moving.End - at + .005); _turn.Start();
-            return;
-        }
-        Release();
-        shift.SetValue(_axis, cycle.Shift(at)); _strip.Opacity = cycle.Opacity(at);
-        if (!running) { _turn.Stop(); return; }
+        Place(cycle, shift, at);
+        if (!running) { _turn.Stop(); StopFrames(); return; }
         var stretch = cycle.StretchAt(at);
-        var turn = CycleTurn.Plan(stretch, cycle.StretchAt(stretch.End), at);
-        if (turn.Move is { } move) Move(cycle, shift, move, -turn.Into);
+        if (stretch.Moving) StartFrames(); else StopFrames();
         // A hair past the turn; a timer that still lands short of it only waits out what is left.
-        _turn.Interval = TimeSpan.FromSeconds(turn.Wait + .005);
+        _turn.Interval = TimeSpan.FromSeconds(Math.Max(0, stretch.End - at) + .005);
         _turn.Start();
     }
 
-    // One move of the cycle, beginning in `delay` seconds (negative: that far into it), with the keyframes the cycle had there.
-    // The glide eases from the start to the end; the reset fades out, jumps back to the start and fades in, so it never reads as
-    // a backwards scroll. Each holds its last value until the next turn takes it off.
-    private void Move(GlideCycle cycle, TranslateTransform shift, CycleStretch move, double delay)
+    private void Place(GlideCycle cycle, TranslateTransform shift, double at)
     {
-        static KeyTime At(double seconds) => KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds));
-        var length = TimeSpan.FromSeconds(move.End - move.Start);
-        var group = new ParallelTimeline { BeginTime = TimeSpan.FromSeconds(delay), Duration = length, FillBehavior = FillBehavior.HoldEnd };
-        bool glide = move.Start < cycle.GlideEnd;
-        if (glide)
-        {
-            var slide = new DoubleAnimationUsingKeyFrames { Duration = length };
-            slide.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(0)));
-            slide.KeyFrames.Add(new SplineDoubleKeyFrame(-Travel, At(move.End - move.Start),
-                new KeySpline(GlideCycle.CurveX1, GlideCycle.CurveY1, GlideCycle.CurveX2, GlideCycle.CurveY2)));
-            group.Children.Add(slide);
-        }
-        else
-        {
-            var back = new DoubleAnimationUsingKeyFrames { Duration = length };
-            back.KeyFrames.Add(new DiscreteDoubleKeyFrame(-Travel, At(0)));
-            back.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(Fade)));
-            var fade = new DoubleAnimationUsingKeyFrames { Duration = length };
-            fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, At(0)));
-            fade.KeyFrames.Add(new LinearDoubleKeyFrame(0, At(Fade)));
-            fade.KeyFrames.Add(new LinearDoubleKeyFrame(1, At(2 * Fade)));
-            group.Children.Add(back); group.Children.Add(fade);
-        }
-        _move = (ClockGroup)group.CreateClock(true); _moving = move;
-        shift.ApplyAnimationClock(_axis, (AnimationClock)_move.Children[0]);
-        if (!glide) _strip!.ApplyAnimationClock(OpacityProperty, (AnimationClock)_move.Children[1]);
+        double offset = cycle.Shift(at), opacity = cycle.Opacity(at);
+        if ((double)shift.GetValue(_axis) != offset) shift.SetValue(_axis, offset);
+        if (_strip!.Opacity != opacity) _strip.Opacity = opacity;
     }
 
-    // Takes the move's clock off the strip; the strip keeps the still values set after it.
-    private void Release()
+    private void StartFrames()
     {
-        if (_move is null) return;
-        _move.Controller?.Remove(); _move = null; _moving = null;
-        if (_strip?.RenderTransform is TranslateTransform shift) shift.ApplyAnimationClock(_axis, null);
-        _strip?.ApplyAnimationClock(OpacityProperty, null);
+        if (_gliding) return;
+        _gliding = true;
+        RowFrames.Start(this, Frame);
+    }
+    private void StopFrames()
+    {
+        if (!_gliding) return;
+        _gliding = false;
+        RowFrames.Stop(this);
+    }
+    // A frame of a move. The turn at the move's end places its last values and stops the frames; a frame that comes before that
+    // turn and is already past the end shows the next rest's values, which are the same.
+    private bool Frame(double now)
+    {
+        if (!_gliding || double.IsNaN(_since) || _cycle is not { } cycle || _strip?.RenderTransform is not TranslateTransform shift) { _gliding = false; return false; }
+        Place(cycle, shift, At(now));
+        return true;
     }
 }
 
