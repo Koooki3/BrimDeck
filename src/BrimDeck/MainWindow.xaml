@@ -43,6 +43,10 @@
              grayscale; TextClarity gives every element the ClearType hint (a see-through surface turns it back to grayscale). -->
         <!-- Turned back upright when the panel hangs from another edge than the top (MainWindow.Edge.cs). -->
         <Grid x:Name="IslandContent" local:TextClarity.ClearType="True">
+          <!-- What the panel shows, as see-through as its content is set (DeckSettings.CompactContentTransparency,
+               ExpandedContentTransparency; MainWindow.ApplySurface). The music backdrop lies under it, on IslandContent, as part
+               of the surface. -->
+          <Grid x:Name="ContentLayer">
           <Border x:Name="MusicIndicator" Height="4" HorizontalAlignment="Left" VerticalAlignment="Center" Background="#FF55555A" CornerRadius="2" Visibility="Collapsed" IsHitTestVisible="False"/>
           <!-- Compact music, quotas and the clock share the fixed content area. -->
           <Grid x:Name="Compact" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
@@ -215,6 +219,7 @@
                   <Button x:Name="SettingsButton" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource PanelSettingsButton}" Content="&#xE713;" FontFamily="{StaticResource FontIconMdl2}" FontSize="16" Click="Settings_Click"/>
                 </Grid>
               </Grid>
+          </Grid>
           </Grid>
         </Grid>
       </local:IslandBorder>
