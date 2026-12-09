@@ -683,12 +683,53 @@ internal sealed class ShelfService : IDisposable
         wait.Start();
     }
 
+    // An emoji or symbol of the clipboard page's "表情" and "符号": typed into the window being typed in as characters
+    // (PasteInput.SendText), so what the user copied stays on the clipboard and nothing new is recorded; a window run as
+    // administrator gets it from the paste helper. With no window to type into it is put on the clipboard (Copied), unrecorded.
+    public void Type(string text, Action<PasteResult> done)
+    {
+        var target = PasteInput.IsOther(PasteInput.Foreground) ? PasteInput.Foreground : TypingTarget;
+        if (!PasteInput.IsOther(target)) target = WindowsHost.LastForeground;
+        if (!PasteInput.IsOther(target)) { done(Put(TextData(text)) ? PasteResult.Copied : PasteResult.Busy); return; }
+        bool helped = PasteInput.HasMoreRights(target);
+        long started = Environment.TickCount64;
+        bool asked = false;
+        var wait = new DispatcherTimer(DispatcherPriority.Input, _dispatcher) { Interval = TimeSpan.FromMilliseconds(20) };
+        void Copy() => done(Put(TextData(text)) ? PasteResult.Copied : PasteResult.Busy);
+        wait.Tick += (_, _) =>
+        {
+            bool late = Environment.TickCount64 - started > 1000;
+            if (PasteInput.Foreground != target)
+            {
+                if (!asked) { asked = true; PasteInput.Activate(target); }
+                if (late) { wait.Stop(); Copy(); }
+                return;
+            }
+            if (PasteInput.ModifiersDown) { if (late) { wait.Stop(); Copy(); } return; }
+            wait.Stop();
+            if (helped) TypeThroughHelper(target, text, done);
+            else if (PasteInput.SendText(text)) done(PasteResult.Pasted);
+            else Copy();
+        };
+        wait.Start();
+    }
+
     private PasteHelper? _pasteHelper;
     private async void PasteThroughHelper(IntPtr target, Action<PasteResult> done)
     {
         _pasteHelper ??= new PasteHelper();
         bool pasted = await _pasteHelper.PasteAsync(target);
         _ = _dispatcher.BeginInvoke(() => done(pasted ? PasteResult.Pasted : PasteResult.Elevated));
+    }
+    private async void TypeThroughHelper(IntPtr target, string text, Action<PasteResult> done)
+    {
+        _pasteHelper ??= new PasteHelper();
+        bool typed = await _pasteHelper.TypeAsync(target, text);
+        _ = _dispatcher.BeginInvoke(() =>
+        {
+            if (typed) { done(PasteResult.Pasted); return; }
+            done(Put(TextData(text)) ? PasteResult.Elevated : PasteResult.Busy);
+        });
     }
 
     public void Dispose() { _expire.Stop(); _watch?.Dispose(); _watch = null; _pasteHelper?.Dispose(); _pasteHelper = null; }

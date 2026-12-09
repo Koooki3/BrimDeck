@@ -261,6 +261,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("page-switch-perf")) await PageSwitchPerfScene();
             // The clipboard and file transfer page built with few and with many entries, in each way of showing them; for checking.
             if (scenes.Contains("shelf-many-perf")) await ShelfManyPerfScene();
+            // The clipboard page's "表情" and "符号" in their sizes and states; for checking.
+            if (scenes.Contains("picker")) await PickerScene();
             if (scenes.Contains("page-toolbar")) await PageToolbarScene();
             // The notices page refreshed while its list is at the top: the scroll bar keeps its length; for checking.
             if (scenes.Contains("notice-refresh")) await NoticeRefreshScene();

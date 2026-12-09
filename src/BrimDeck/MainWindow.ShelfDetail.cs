@@ -81,7 +81,12 @@ public partial class MainWindow
             // The text starts 28 in (the box's padding 26 and the text box's own 2), where the caret blinks; the hint starts just after
             // it, so the caret does not cross its first letter.
             // It names the columns shown (DeckSettings.ShelfShown), and so does the box.
-            string what = Settings.ShelfShown switch
+            // On "表情" and "符号" the clipboard's side looks through the page shown (MainWindow.ShelfPicker.cs).
+            var page = Settings.ShelfShown == ShelfShown.Files ? null : PickerShown;
+            bool alone = Settings.ShelfShown == ShelfShown.Clipboard;
+            string what = page is PickerPage.Emoji ? (alone ? Loc.T("搜索表情", "Search emoji") : Loc.T("搜索表情与文件", "Search emoji and files"))
+                : page is PickerPage.Symbols ? (alone ? Loc.T("搜索符号", "Search symbols") : Loc.T("搜索符号与文件", "Search symbols and files"))
+                : Settings.ShelfShown switch
             {
                 ShelfShown.Clipboard => Loc.T("搜索剪贴板", "Search clipboard"),
                 ShelfShown.Files => Loc.T("搜索文件", "Search files"),
@@ -888,15 +893,26 @@ public partial class MainWindow
         return menu;
     }
     // The user's categories, with their counts, when they do not fit beside "全部" and "常用".
-    private ContextMenu CategoryListMenu(ShelfSide side, bool all = false)
+    // pages: "表情" and "符号" first, then a line and the categories (a clipboard header too narrow for them beside "常用").
+    private ContextMenu CategoryListMenu(ShelfSide side, bool all = false, bool pages = false)
     {
         var menu = NewMenu();
         var selected = side == ShelfSide.Clipboard ? _clipTab : _fileTab;
         string Number(Guid id) => (side == ShelfSide.Clipboard ? ShelfData.Clips.Count(c => c.Categories.Contains(id)) : ShelfData.Files.Count(f => f.Categories.Contains(id))).ToString(CultureInfo.InvariantCulture);
-        void Choose(Guid? id) { if (side == ShelfSide.Clipboard) _clipTab = id; else _fileTab = id; _picked.Clear(); RenderShelf(); }
+        void Choose(Guid? id)
+        {
+            if (side == ShelfSide.Clipboard) { _clipTab = id; _clipOffset = 0; } else _fileTab = id;
+            _picked.Clear(); RenderShelf();
+        }
         // The check column only when one of them is the one shown, so the menu has no empty column at its left.
         var own = ShelfData.OwnCategories(side).ToList();
-        bool chosen = all || own.Any(category => category.Id == selected);
+        bool chosen = all || own.Any(category => category.Id == selected) || pages && ShelfData.PickerPageOf(selected) is not null;
+        if (pages)
+        {
+            menu.Items.Add(Item(PickerName(PickerPage.Emoji), () => Choose(ShelfData.EmojiPage), check: chosen ? selected == ShelfData.EmojiPage : null));
+            menu.Items.Add(Item(PickerName(PickerPage.Symbols), () => Choose(ShelfData.SymbolPage), check: chosen ? selected == ShelfData.SymbolPage : null));
+            if (own.Count > 0) menu.Items.Add(Separator());
+        }
         if (all) menu.Items.Add(Item(Loc.T("全部", "All"), () => Choose(null), check: selected is null));
         foreach (var category in own)
             menu.Items.Add(Item(category.Name, () => Choose(category.Id), hint: Number(category.Id), check: chosen ? selected == category.Id : null, dot: category.Color));

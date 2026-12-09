@@ -45,6 +45,18 @@ Favorites is the fixed first category, and what is in it is always kept. Right-c
 
 A phrase is text you write directly, without copying it first: choose "New phrase" under Settings › Clipboard › Favorites, type it and save.
 
+### Emoji and symbols
+
+After Favorites come two pages, Emoji and Symbols, used as the Windows emoji panel (Win + .) is:
+
+- **Click**: types the emoji or symbol straight into the window you are typing in; the panel stays open, so you can type several in a row. Typing does not go through the clipboard: what you copied stays there, and nothing is added to the history. With no window to type into, it is copied instead, and "Copied" shows at the right of the column's title. A window run as administrator works as pasting does: the first time, you approve the system's permission prompt.
+- **Recently used**: the top row of each page holds what you used last, up to 30, kept apart for the two pages.
+- **Groups**: the emoji page has Smileys & Emotion, People & Body, Animals & Nature, Food & Drink, Travel & Places, Activities, Objects, Symbols and flags, and Kaomoji; the symbols page has Punctuation, Numbering, Math, Superscripts and subscripts, Arrows, Units and currency, Shapes, Greek letters, Pinyin and Other. Click a group's icon above the list to go to it.
+- **Search**: use the toolbar's search box to find them by their Chinese or English names and keywords, such as "heart" or "degree".
+- **Right-click**: Copy; in the recent row, Remove from recently used as well.
+
+The emoji page lists only the emoji this PC's emoji font draws as one picture; most flags and family groups show on Windows as letters or as several people, and are left out. The emoji's names and keywords come from Unicode CLDR.
+
 ## File transfer
 
 The file transfer holds files you will need shortly. It keeps only where each file is, never a copy, and the original files are not touched.

@@ -140,6 +140,7 @@ public partial class MainWindow
         _movingTimer?.Stop(); _movingTimer = null; _movingOut.Clear(); _movingChecking = false;
         _searchDebounce?.Stop(); _searchDebounce = null;
         _shelfNoticeTimer?.Stop(); _shelfNoticeTimer = null;
+        _pickerNoteTimer?.Stop(); _pickerNoteTimer = null; _pickerNoteText = null; _pickerNote = null;
         _wholeNameTimer?.Stop(); _wholeNameTimer = null; _wholeNameTarget = null;
         if (_wholeNameTip is not null) { _wholeNameTip.IsOpen = false; _wholeNameTip = null; }
         _picked.Clear(); _pickAnchor = null; _clipAnchor = null;
@@ -286,7 +287,9 @@ public partial class MainWindow
 
     private object? Find(ShelfSide side, Guid id) => side == ShelfSide.Clipboard ? ShelfData.Clips.FirstOrDefault(clip => clip.Id == id) : ShelfData.Files.FirstOrDefault(file => file.Id == id);
     private bool Searching => _shelfSearching && _shelfQuery.Trim().Length > 0;
-    private List<ClipEntry> VisibleClips() => Searching
+    // "表情" and "符号" show no entries (MainWindow.ShelfPicker.cs).
+    private List<ClipEntry> VisibleClips() => PickerShown is not null ? []
+        : Searching
         ? ShelfData.Clips.Where(clip => Shelf.Matches(clip, _shelfQuery)).ToList()
         : ShelfData.Clips.Where(clip => _clipTab is not { } id || clip.Categories.Contains(id)).ToList();
     private List<TransferFile> VisibleFiles() => Searching
@@ -304,6 +307,7 @@ public partial class MainWindow
         column.Children.Add(ColumnHeader(ShelfSide.Clipboard, layout.ClipColumn, layout, clips, null));
         FrameworkElement body;
         if (_shelfEdit is not null) body = TextEditor(layout);
+        else if (PickerShown is { } page) body = PickerBody(page, layout);
         else
         {
             // In the way the settings choose for the clipboard (MainWindow.ShelfViews.cs).
@@ -428,7 +432,7 @@ public partial class MainWindow
         tabs.Children.Add(title);
         if (Searching)
         {
-            int found = side == ShelfSide.Clipboard ? (clips ?? VisibleClips()).Count : (files ?? VisibleFiles()).Count;
+            int found = side == ShelfSide.Clipboard ? PickerShown is { } shownPage ? PickerResults(shownPage).Count : (clips ?? VisibleClips()).Count : (files ?? VisibleFiles()).Count;
             tabs.Children.Add(Label(Loc.T($"{found} 个结果", found == 1 ? "1 result" : $"{found} results"), layout.Aux, Look.Tertiary, HorizontalAlignment.Left, left: 10));
             return row;
         }
@@ -438,7 +442,9 @@ public partial class MainWindow
             // "清除" takes away at once what the filter shown holds (Shelf.Clear): in "全部" all that is not kept; in a category of the
             // user's, its entries, those also in another category only leaving this one. "常用" has none. The button stays while the
             // list shows anything, even when all of it is kept and a press takes nothing away.
-            if ((clips ?? VisibleClips()).Count > 0)
+            // "表情" and "符号" have none; there "已复制" shows for a moment after a copy (PickerNote).
+            if (PickerShown is not null) buttons.Children.Add(PickerNoteLabel(layout));
+            else if ((clips ?? VisibleClips()).Count > 0)
             {
                 string tip = _clipTab == ShelfData.Favorites ? Loc.T("“常用”中的内容不会被清除", "What is in Favorites is not cleared")
                     : _clipTab is { } id && ShelfData.ClipCategories.FirstOrDefault(c => c.Id == id) is { } category
@@ -464,6 +470,10 @@ public partial class MainWindow
         bool favorites = categories.Any(category => category.Id == ShelfData.Favorites);
         double fixedWidth = categories.Count == 0 ? 0 : BarWidth + TabWidth(Loc.T("全部", "All"), layout, false) + (favorites ? TabWidth(Loc.T("常用", "Favorites"), layout, false) : 0);
         double ownWidth = own.Sum(category => TabWidth(category.Name, layout, true));
+        // "表情" and "符号" after "常用" on the clipboard. Where even they do not fit, they go with the categories into the last
+        // filter (FilterPicker), which then names the one of them shown.
+        bool pickers = side == ShelfSide.Clipboard && favorites;
+        double pagesWidth = pickers ? TabWidth(PickerName(PickerPage.Emoji), layout, false) + TabWidth(PickerName(PickerPage.Symbols), layout, false) : 0;
         if (side == ShelfSide.Files)
         {
             var visibleFiles = files ?? VisibleFiles();
@@ -492,7 +502,8 @@ public partial class MainWindow
             }
         }
         double room = width - buttonsWidth - ButtonsMargin - 4;
-        bool fits = titleWidth + fixedWidth + ownWidth <= room;
+        bool fits = titleWidth + fixedWidth + pagesWidth + ownWidth <= room;
+        bool pagesShown = pickers && (fits || titleWidth + fixedWidth + pagesWidth + PickerChrome <= room);
         if (categories.Count > 0 && strip)
         {
             tabs.LastChildFill = true;
@@ -503,12 +514,18 @@ public partial class MainWindow
             tabs.Children.Add(new Border { Width = 1, Height = 12, Background = UI.Brush(Look.Hairline), Margin = new Thickness(8, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center });
             tabs.Children.Add(Tab(side, null, Loc.T("全部", "All"), layout, selected is null));
             if (favorites) tabs.Children.Add(Tab(side, ShelfData.Favorites, Loc.T("常用", "Favorites"), layout, selected == ShelfData.Favorites));
+            if (pagesShown)
+            {
+                tabs.Children.Add(Tab(side, ShelfData.EmojiPage, PickerName(PickerPage.Emoji), layout, selected == ShelfData.EmojiPage));
+                tabs.Children.Add(Tab(side, ShelfData.SymbolPage, PickerName(PickerPage.Symbols), layout, selected == ShelfData.SymbolPage));
+            }
             if (fits)
                 foreach (var category in own) tabs.Children.Add(Tab(side, category.Id, category.Name, layout, selected == category.Id, category.Color));
-            else if (own.Count > 0)
+            else if (own.Count > 0 || pickers && !pagesShown)
             {
                 tabs.LastChildFill = true;
-                tabs.Children.Add(FilterPicker(side, own.FirstOrDefault(category => category.Id == selected), layout, width - buttonsWidth - ButtonsMargin - titleWidth - fixedWidth - PickerChrome));
+                tabs.Children.Add(FilterPicker(side, own.FirstOrDefault(category => category.Id == selected), layout,
+                    width - buttonsWidth - ButtonsMargin - titleWidth - fixedWidth - (pagesShown ? pagesWidth : 0) - PickerChrome, pages: pickers && !pagesShown));
             }
         }
         // The size of everything on the file transfer, where there is room for it beside the filters.
@@ -589,13 +606,17 @@ public partial class MainWindow
     }
     // The user's categories when they do not all fit: "分类 ⌄", or the one shown, underlined, with "⌄". A click lists them.
     // all: the list starts with "全部" (the header of a narrow strip, which has no room for it beside the name).
-    private Border FilterPicker(ShelfSide side, ShelfCategory? shown, ShelfLayout layout, double labelRoom, bool all = false)
+    // pages: "表情" and "符号" are in it too, listed first; when one of them is shown, it is the one named.
+    private Border FilterPicker(ShelfSide side, ShelfCategory? shown, ShelfLayout layout, double labelRoom, bool all = false, bool pages = false)
     {
         // The dot at the left, "⌄" at the right, the word between them, trimmed when the header is short of room.
         var content = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
-        string text = shown?.Name ?? Loc.T("分类", "Categories");
+        var page = pages ? PickerShown : null;
+        bool chosen = shown is not null || page is not null;
+        string text = page is { } pageShown ? PickerName(pageShown) : shown?.Name
+            ?? (pages && !ShelfData.OwnCategories(side).Any() ? PickerName(PickerPage.Emoji) : Loc.T("分类", "Categories"));
         // In the narrowest file column only "⌄" (and the dot of the category shown) is left.
-        var label = Label(text, layout.Body, shown is null ? Look.Tertiary : Look.Primary, HorizontalAlignment.Left); label.MaxWidth = 110;
+        var label = Label(text, layout.Body, chosen ? Look.Primary : Look.Tertiary, HorizontalAlignment.Left); label.MaxWidth = 110;
         if (shown is not null)
         {
             var dot = CategoryDot(shown.Color, layout, labelRoom >= 16 ? label : null);
@@ -607,7 +628,7 @@ public partial class MainWindow
         DockPanel.SetDock(chevron, System.Windows.Controls.Dock.Right); content.Children.Add(chevron);
         if (labelRoom >= 16) content.Children.Add(label);
         // "分类" shows whole or not at all (never "分…"); a category's own long name is trimmed.
-        if (shown is null)
+        if (!chosen)
         {
             double whole = TextWidth(text, layout.Body, FontWeights.Normal);
             label.SizeChanged += (_, e) => { if (e.NewSize.Width + .5 < whole) label.Visibility = Visibility.Collapsed; };
@@ -615,19 +636,19 @@ public partial class MainWindow
         var face = new Grid();
         face.Children.Add(content);
         // From the dot to "⌄", which balances the dot at the right.
-        if (shown is not null) face.Children.Add(Underline(6, 6));
+        if (chosen) face.Children.Add(Underline(6, 6));
         var picker = new Border { Height = TabHeight(layout), CornerRadius = new CornerRadius(Look.Corner(6)), Child = face, Background = Brushes.Transparent, Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetName(picker, Loc.T("分类：", "Categories: ") + text);
         // Where the name has no room at all, only the dot and "⌄" are left, and the tip always says which category is shown.
-        if (shown is not null)
+        if (chosen)
         {
-            if (label.Parent is null) picker.ToolTip = shown.Name;
-            else CutTip(picker, label, shown.Name, layout);
+            if (label.Parent is null) picker.ToolTip = text;
+            else CutTip(picker, label, text, layout);
         }
         picker.MouseEnter += (_, _) => { label.Foreground = UI.Brush(Look.Primary); chevron.Foreground = UI.Brush(Look.Primary); };
-        picker.MouseLeave += (_, _) => { label.Foreground = UI.Brush(shown is null ? Look.Tertiary : Look.Primary); chevron.Foreground = UI.Brush(Look.Secondary); };
-        picker.MouseLeftButtonUp += (_, e) => { e.Handled = true; OpenMenu(CategoryListMenu(side, all), picker); };
+        picker.MouseLeave += (_, _) => { label.Foreground = UI.Brush(chosen ? Look.Primary : Look.Tertiary); chevron.Foreground = UI.Brush(Look.Secondary); };
+        picker.MouseLeftButtonUp += (_, e) => { e.Handled = true; OpenMenu(CategoryListMenu(side, all, pages), picker); };
         picker.MouseRightButtonUp += (_, e) => e.Handled = true;
         return picker;
     }
@@ -738,6 +759,7 @@ public partial class MainWindow
     private const string ShelfFormat = "BrimDeck.ShelfItems";
     private static bool TabAccepts(ShelfSide side, Guid? id, IDataObject data)
     {
+        if (ShelfData.PickerPageOf(id) is not null) return false;
         if (data.GetDataPresent(ShelfFormat)) return id is not null && data.GetData(ShelfFormat) is string text && text.StartsWith(side + "|", StringComparison.Ordinal);
         return side == ShelfSide.Files && DroppedFiles.May(data);
     }

@@ -71,8 +71,19 @@ public sealed class ShelfData
 {
     // "常用", the clipboard's own category: always first, never renamed or deleted; the phrases the user writes go there.
     public static readonly Guid Favorites = new("5f1c2b7e-0c4a-4f2e-9a61-3d2f8e1b6c01");
+    // "表情" and "符号" after "常用": not categories but pages to type from (PickerCatalog), shown as the clipboard's filters are
+    // (ShelfService.ClipTab).
+    public static readonly Guid EmojiPage = new("a3d9e0b4-6f21-4c8e-b7a5-1e2f3c4d5e61");
+    public static readonly Guid SymbolPage = new("a3d9e0b4-6f21-4c8e-b7a5-1e2f3c4d5e62");
+    public static PickerPage? PickerPageOf(Guid? tab) => tab == EmojiPage ? PickerPage.Emoji : tab == SymbolPage ? PickerPage.Symbols : null;
 
     public List<ClipEntry> Clips { get; set; } = [];
+    // What was typed from each of those pages, newest first (PickerCatalog.Used): the emoji page's emoji and kaomoji, and the
+    // symbols. Kept with the clipboard's data, and not cleared with its history.
+    public List<string> RecentEmoji { get; set; } = [];
+    public List<string> RecentSymbols { get; set; } = [];
+    public List<string> Recent(PickerPage page) => page == PickerPage.Emoji ? RecentEmoji : RecentSymbols;
+    public void SetRecent(PickerPage page, List<string> list) { if (page == PickerPage.Emoji) RecentEmoji = list; else RecentSymbols = list; }
     public List<TransferFile> Files { get; set; } = [];
     public List<ShelfCategory> ClipCategories { get; set; } = [new ShelfCategory { Id = Favorites, Name = "常用" }];
     public List<ShelfCategory> FileCategories { get; set; } = [];
@@ -94,6 +105,8 @@ public sealed class ShelfData
         data.Files = [.. (data.Files ?? []).Where(file => file is not null && file.Path.Length > 0)];
         data.ClipCategories = [.. (data.ClipCategories ?? []).Where(category => category is not null)];
         data.FileCategories = [.. (data.FileCategories ?? []).Where(category => category is not null && category.Id != Favorites)];
+        data.RecentEmoji = [.. (data.RecentEmoji ?? []).Where(text => !string.IsNullOrEmpty(text)).Distinct().Take(PickerCatalog.RecentKept)];
+        data.RecentSymbols = [.. (data.RecentSymbols ?? []).Where(text => !string.IsNullOrEmpty(text)).Distinct().Take(PickerCatalog.RecentKept)];
         foreach (var category in data.ClipCategories.Concat(data.FileCategories))
             if (category.Rule is { } rule) rule.Conditions = [.. (rule.Conditions ?? []).Where(condition => condition is not null)];
         // "常用" comes first, also in history saved before it existed, and the phrases written then are in it.

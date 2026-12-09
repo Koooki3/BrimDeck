@@ -63,6 +63,7 @@ try
     EqualizerModeTests.Run(root, Check);
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
+    PickerTests.Run(Check);
     ClipboardNoticeTests.Run(Check);
     MemoryNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
