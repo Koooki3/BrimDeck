@@ -422,9 +422,9 @@ static class AgendaFolderTests
             + "ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY;X-BRIMDECK-LINE=x;X-BRIMDECK-COLUMN=3;X-BRIMDECK-WIDTH=1.5:AQ==\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
         var odd = AgendaIcsItems.Read(Bytes(outside), China, "x");
         check("Agenda iCalendar: a picture's line and width are parameters of its ATTACH, and ones that make no sense are left out",
-            read.Pictures.SequenceEqual(placed.Pictures) && Unfolded(written).Contains(";X-BRIMDECK-LINE=1;X-BRIMDECK-COLUMN=2;X-BRIMDECK-WIDTH=0.6:")
+            read!.Pictures.SequenceEqual(placed.Pictures) && Unfolded(written).Contains(";X-BRIMDECK-LINE=1;X-BRIMDECK-COLUMN=2;X-BRIMDECK-WIDTH=0.6:")
             && !Unfolded(written).Contains(";X-BRIMDECK-LINE=2;X-BRIMDECK-COLUMN")
-            && odd.Pictures is [{ Line: null, Width: null, Column: null }]);
+            && odd!.Pictures is [{ Line: null, Width: null, Column: null }]);
 
         Directory.CreateDirectory(folder);
         var store = new AgendaFolder(folder);
@@ -481,7 +481,7 @@ static class AgendaFolderTests
         var read = AgendaIcsItems.Read(Bytes(file), China, "x");
         store.WriteIndex(ledger.Index(), China);
         var fromIndex = new AgendaLedger().Load(new AgendaFolder(folder).Open(Now, China, UtcNow));
-        bool kept = read.Pictures.SequenceEqual(two) && fromIndex.NotePictures[day].SequenceEqual(two)
+        bool kept = read!.Pictures.SequenceEqual(two) && fromIndex.NotePictures[day].SequenceEqual(two)
             && file.Split("ATTACH;FMTTYPE=image/png").Length == 3;
         bool one = book.SetNoteContent(day, "一\n二", [two[1]], new Dictionary<string, byte[]>()) && book.NotePictures(day).SequenceEqual([two[1]]);
         check("Agenda: the same picture twice in a note is two pictures, each in its place, in the file and the index", set && kept && one);
