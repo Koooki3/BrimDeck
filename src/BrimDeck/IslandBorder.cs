@@ -107,6 +107,10 @@ public sealed class IslandBorder : Border
         bool fading = material < 1;
         if (surface >= 1 && rim >= 1)
         {
+            if (_settledClip && !fading && Pixel <= 0 && Gradient is null && Pattern is null && Decor is null
+                && Background is SolidColorBrush bg && bg.Color.A == 255 && bg.Opacity >= 1
+                && TryDrawSettledSolid(drawingContext, outline))
+                return;
             drawingContext.DrawGeometry(Background, null, outline);
             if (material <= 0) return;
             if (fading) drawingContext.PushOpacity(material);
@@ -233,7 +237,63 @@ public sealed class IslandBorder : Border
         var widened = topEdge.GetWidenedPathGeometry(new Pen(Brushes.Black, RimWidth * 2));
         return StreamedGeometry.From(Geometry.Combine(outline, widened, GeometryCombineMode.Intersect, null));
     }
-    private RectangleGeometry? _bounds;
+    private RectangleGeometry? _bounds, _leftCapClip, _rightCapClip;
+    private (Size Size, double Left, double Right)? _capClipKey;
+
+    // Fast path for a settled solid opaque surface: splits the wide capsule/notch into two small rounded end caps
+    // plus an opaque axis-aligned center rectangle (with axis-aligned top/bottom rim rectangles). This eliminates
+    // per-frame Bezier StreamGeometry and Ring tessellation across the interior where all 30 FPS compact animations
+    // live, and lets WPF's opaque-occluder pass skip shadow/hover blending behind the center span.
+    private bool TryDrawSettledSolid(DrawingContext dc, Geometry outline)
+    {
+        double w = RenderSize.Width, h = RenderSize.Height;
+        if (w <= 0 || h <= 0 || Inset > 0) return false;
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
+        double sh = Math.Clamp(ShoulderRadius, 0, Math.Min(w / 4, h / 2));
+        double capL = Math.Max(sh, Math.Max(CornerRadius.TopLeft, CornerRadius.BottomLeft)) + Math.Max(0, RimWidth);
+        double capR = Math.Max(sh, Math.Max(CornerRadius.TopRight, CornerRadius.BottomRight)) + Math.Max(0, RimWidth);
+        // Snap cap boundaries up to exact whole device pixels so there is zero subpixel seam against the center rect.
+        capL = Math.Ceiling(capL * dpi) / dpi;
+        capR = Math.Ceiling(capR * dpi) / dpi;
+        double midW = w - capL - capR;
+        if (midW < 8) return false;
+
+        if (_capClipKey != (RenderSize, capL, capR) || _leftCapClip is null || _rightCapClip is null)
+        {
+            _capClipKey = (RenderSize, capL, capR);
+            _leftCapClip = new RectangleGeometry(new Rect(0, 0, capL, h)); _leftCapClip.Freeze();
+            _rightCapClip = new RectangleGeometry(new Rect(w - capR, 0, capR, h)); _rightCapClip.Freeze();
+        }
+
+        // Opaque axis-aligned center body + axis-aligned top/bottom rim strips.
+        dc.DrawRectangle(Background, null, new Rect(capL, 0, midW, h));
+        double topRim = EffectiveTopRim();
+        if (RimWidth > 0)
+        {
+            dc.DrawRectangle(RimBrush, null, new Rect(capL, h - RimWidth, midW, RimWidth));
+            if (topRim >= 1) dc.DrawRectangle(RimBrush, null, new Rect(capL, 0, midW, RimWidth));
+            else if (topRim > 0)
+            {
+                dc.PushOpacity(topRim);
+                dc.DrawRectangle(RimBrush, null, new Rect(capL, 0, midW, RimWidth));
+                dc.Pop();
+            }
+        }
+
+        // Curved left & right caps (outside the animated interior span).
+        dc.PushClip(_leftCapClip);
+        dc.DrawGeometry(Background, null, outline);
+        Rim(dc, outline);
+        dc.Pop();
+
+        dc.PushClip(_rightCapClip);
+        dc.DrawGeometry(Background, null, outline);
+        Rim(dc, outline);
+        dc.Pop();
+        return true;
+    }
+
     private Geometry Bounds()
     {
         var rect = new Rect(RenderSize);

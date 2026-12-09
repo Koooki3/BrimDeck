@@ -57,6 +57,7 @@ public partial class MainWindow
     private MediaSessions? _audioEventMedia;
     private int _lastElapsedSec = -1, _lastDurationSec = -1;
     private double _compactTextSlot, _karaokeFrameAt;
+    private (bool Ready, double Scale, bool Media, int SteadyRings, double FixedFace, double StripWidth, double Dpi, bool Equalizer, int Bars, bool ShowCover, double RingDiameter, double RingsWidth, double SteadyWanted, bool HasQuotaStrip) _compactFollowSpec;
     private MediaTrack? _seekTrack;
     private readonly MediaSeekPreview _seekPreview = new();
     // The collapsed lyric and the page's lines share one hold, so they never show different lines (LyricHold).
@@ -1337,11 +1338,44 @@ public partial class MainWindow
             // A new line scrolls again, also a line that comes back later in the song.
             _compactTitleRested = null;
             string compactText = CompactLyricText(track, currentLine);
-            // A lyric that follows its line only rebuilds the collapsed row when its width slot actually changes; otherwise
-            // updating _compactMarquee.Text in place avoids recreating ClockFace, MonitorStrip, QuotaCarousel, etc. every 3-5 s.
-            bool inPlace = _compactMarquee is not null && (!TextFollowsLength ||
-                Math.Abs(CompactMusicLayout.FollowSlot(CompactTextWidth(compactText, _compactMarquee.FontSize), CompactMusicLayout.SafeScale(Collapsed.Scale)) - _compactTextSlot) <= .5);
-            if (inPlace) _compactMarquee!.Text = compactText;
+            // A lyric that follows its line computes its exact wanted width first: if the width slot didn't change we
+            // update _compactMarquee.Text in place; if it changed we resize directly via FitCompactToContent so the row
+            // is rebuilt once at the new width instead of twice (once at the old width, then again at the new width).
+            if (_compactMarquee is not null && !CompactColumnMode)
+            {
+                if (!TextFollowsLength)
+                {
+                    _compactMarquee.Text = compactText;
+                }
+                else if (_compactFollowSpec.Ready)
+                {
+                    var f = _compactFollowSpec;
+                    double textWidth = CompactTextWidth(compactText, _compactMarquee.FontSize);
+                    double newSlot = f.HasQuotaStrip && textWidth > 0
+                        ? CompactMusicLayout.MeasuredTextSlot(textWidth)
+                        : CompactMusicLayout.FollowSlot(textWidth, f.Scale);
+                    double natural = CompactMusicLayout.NaturalWidth(f.Scale, f.Media, f.SteadyRings, true, f.FixedFace, f.StripWidth, f.Dpi, f.Equalizer, f.Bars, f.ShowCover, f.RingDiameter, newSlot, f.RingsWidth);
+                    double newWanted = CompactMusicLayout.FollowWidth(natural, f.SteadyWanted, FollowContentLimit(Collapsed));
+                    if (Math.Abs(newWanted - _compactWanted) <= .5 && (!f.HasQuotaStrip || Math.Abs(newSlot - _compactTextSlot) <= .5))
+                    {
+                        _compactTextSlot = newSlot;
+                        _compactMarquee.Text = compactText;
+                    }
+                    else
+                    {
+                        _compactWanted = newWanted;
+                        var before = Collapsed.Surface;
+                        FitCompactToContent();
+                        // If FitCompactToContent did not change the surface (e.g. NoticeHoldsWidth or clamped), keep the row and update text in place.
+                        if (Equals(Collapsed.Surface, before) && _compactMarquee is not null)
+                        {
+                            _compactTextSlot = newSlot;
+                            _compactMarquee.Text = compactText;
+                        }
+                    }
+                }
+                else { RenderCompact(); FitCompactToContent(); }
+            }
             else { RenderCompact(); if (TextFollowsLength) FitCompactToContent(); }
         }
         // The collapsed row's lyric lights each character up as it is sung (Karaoke), like the page's line; a row
@@ -1413,8 +1447,7 @@ public partial class MainWindow
     } && Settings.CompactAutoWidth(EffectiveStyle) && !CompactColumnMode;
     // The drawn width of a collapsed line, in the face and size MusicMarquee draws it with.
     private double CompactTextWidth(string text, double size) => text.Length == 0 ? 0
-        : new FormattedText(text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Fonts.Face(UiFontRole.Panel, FontWeights.Normal), size,
-            Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip).Width;
+        : CompactText.Width(text, Fonts.Face(UiFontRole.Panel, FontWeights.Normal), size, VisualTreeHelper.GetDpi(this).PixelsPerDip);
     // The most content the middle text may widen the surface to: the widest the style may be on this monitor (the screen, or the
     // work area for the capsule, as when its width is set by hand), less the surface's insets.
     private double FollowContentLimit(CollapsedShape shape)
@@ -1585,6 +1618,8 @@ public partial class MainWindow
         // the lyric line, or the title where the lyric shows it (no line yet, an instrumental with MusicInstrumentalTitle). Text
         // hidden while paused asks for no room at all.
         double textSlot = 0;
+        double steadyWanted = wanted;
+        _compactFollowSpec = default;
         if (steadyText && TextFollowsLength)
         {
             double textWidth = CompactTextWidth(text, layout.TextFont);
@@ -1592,7 +1627,8 @@ public partial class MainWindow
                 ? CompactMusicLayout.MeasuredTextSlot(textWidth)
                 : CompactMusicLayout.FollowSlot(textWidth, scale);
             double natural = CompactMusicLayout.NaturalWidth(scale, media, steadyRings, steadyText, fixedFace, strip?.PreferredWidth ?? 0, dpi, equalizer, Settings.EqualizerBars, showCover, ringDiameter, textSlot, steadyQuotaStrip?.PreferredWidth ?? 0);
-            wanted = CompactMusicLayout.FollowWidth(natural, wanted, FollowContentLimit(shape));
+            wanted = CompactMusicLayout.FollowWidth(natural, steadyWanted, FollowContentLimit(shape));
+            _compactFollowSpec = (true, scale, media, steadyRings, fixedFace, strip?.PreferredWidth ?? 0, dpi, equalizer, Settings.EqualizerBars, showCover, ringDiameter, steadyQuotaStrip?.PreferredWidth ?? 0, steadyWanted, steadyQuotaStrip is not null);
         }
         _compactTextSlot = textSlot;
         // The surface is never narrower than what the row must show (CompactMusicLayout.RequiredWidth).
@@ -1784,13 +1820,16 @@ public partial class MainWindow
             var shift = new TranslateTransform(i < at ? half : -half, 0);
             var own = part.RenderTransform;
             part.RenderTransform = own is null || own.Value.IsIdentity ? shift : new TransformGroup { Children = { own, shift } };
-            shift.BeginAnimation(TranslateTransform.XProperty, Timed(new DoubleAnimation { To = 0, EasingFunction = easing }, duration, track));
+            var slideAnim = Timed(new DoubleAnimation { To = 0, EasingFunction = easing }, duration, track);
+            Timeline.SetDesiredFrameRate(slideAnim, 30);
+            shift.BeginAnimation(TranslateTransform.XProperty, slideAnim);
         }
         if (delta <= 0 || !double.IsFinite(title.Width) || !double.IsFinite(title.Height)) return;
         double held = Math.Max(0, title.Width - delta);
         var room = new RectangleGeometry(new Rect((title.Width - held) / 2, 0, held, title.Height));
         title.Clip = room;
         var open = Timed(new RectAnimation { To = new Rect(0, 0, title.Width, title.Height), EasingFunction = easing }, duration, track);
+        Timeline.SetDesiredFrameRate(open, 30);
         open.Completed += (_, _) => { if (ReferenceEquals(title.Clip, room)) title.Clip = null; };
         room.BeginAnimation(RectangleGeometry.RectProperty, open);
     }
@@ -1877,6 +1916,7 @@ public partial class MainWindow
     // While bars move, the music ticks on the row clock (RowFrames), in the frames the scrolling text and the agents' spinners
     // take: the bars' own 33 ms timer added compositions of the layered window between theirs.
     private bool _musicFrames;
+    private int _musicFramesEvery;
     private bool MusicFrame(double now)
     {
         if (_musicFrames) TickMusic();
@@ -1908,7 +1948,8 @@ public partial class MainWindow
         if (needed && bars)
         {
             _musicTick.Stop();
-            if (!_musicFrames) { _musicFrames = true; _lastMusicTick = DateTimeOffset.UtcNow; RowFrames.Start(_musicTick, MusicFrame); }
+            int every = _expanded ? 1 : 2;
+            if (!_musicFrames || _musicFramesEvery != every) { _musicFrames = true; _musicFramesEvery = every; _lastMusicTick = DateTimeOffset.UtcNow; RowFrames.Start(_musicTick, MusicFrame, every); }
         }
         else if (needed)
         {

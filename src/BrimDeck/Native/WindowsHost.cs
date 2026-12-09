@@ -10,7 +10,7 @@ namespace BrimDeck.Native;
 
 public sealed class WindowsHost : IDisposable
 {
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1000) };
     private readonly Func<IntPtr> _monitor;
     // The foreground window's app, as the detection reads it: the empty pair on the desktop.
     private string _appName = "", _appPath = "";

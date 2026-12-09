@@ -124,16 +124,12 @@ public partial class App : Application
         Secrets = new ProviderSecrets(folder);
         WeatherSecrets.Use(Secrets);
         if (!LoadSettings(folder)) { Shutdown(); return; }
-        // Before the first window: WPF loads d3d9.dll when it first renders. With the compatibility setting on it never does. Otherwise
-        // a child process asks which GPU will draw while the rest starts (RenderAdapterProbe), and its answer is read when WPF first
-        // loads d3d9.dll: on an integrated GPU, BrimDeck draws in software as well (RenderPath).
-        if (Settings.AvoidDirect3D9) Native.Direct3D9Block.Install();
-        else if (Native.RenderAdapterProbe.Start() is { } renderProbe)
-            Native.Direct3D9Block.Install(() =>
-            {
-                RenderAdapters = Native.RenderAdapterProbe.Result(renderProbe);
-                return Core.RenderPath.Software(false, RenderAdapters);
-            });
+        // Before the first window: WPF's layered overlay windows (AllowsTransparency=True) cannot present via a hardware
+        // swapchain — D3D9 renders offscreen, reads pixels back to CPU RAM, and calls UpdateLayeredWindow, while keeping
+        // 80-150 MB of GPU driver DLLs/heaps resident and burning GPU+CPU on every animation frame. Blocking d3d9.dll keeps
+        // composition in software on a compact layered surface with zero GPU driver overhead and avoids blocking Optimus.
+        Native.Direct3D9Block.Install();
+        RenderAdapters = Core.RenderAdapters.SharedMemory;
         ReturnFromRule(); Profiles.Keep(Settings);
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);
@@ -583,10 +579,9 @@ public partial class App : Application
     // lingered: the page's linger just ran out (LingerPageExtras), so a sampler no longer wanted stops at once instead of lingering again.
     private void ApplyMonitorDemand(bool lingered)
     {
-        // A page that closed a moment ago is still read for, processes included, while its extras linger: opened again, it shows
-        // the current list at once instead of "Reading processes…" until the first list comes.
+        // Process enumeration and per-process GPU PDH only run while a monitor page is actually open.
         var pageDemand = PageDemand();
-        bool listing = (pageDemand & ExpandedDemand.Processes) != 0;
+        bool listing = _presentingMonitor.Count > 0 && (pageDemand & ExpandedDemand.Processes) != 0;
         bool wanted = pageDemand != ExpandedDemand.None || _stripMonitor.Count > 0 || FindDrivesForLayout;
         if (Exiting || Monitor is null && !wanted) return;
         // The sampler reads the choice of graphics adapter on its own thread, where each part is read whole.

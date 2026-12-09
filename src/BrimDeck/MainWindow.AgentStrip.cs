@@ -119,7 +119,7 @@ public partial class MainWindow
                 if (_agentElapsed is not { } shown || _expanded) { StopAgentClock(); return; }
                 var time = DateTimeOffset.UtcNow - _agentSince;
                 if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RenderCompact(); return; }
-                shown.Text = AgentStacks.Elapsed(time);
+                shown.SetTextInPlace(AgentStacks.Elapsed(time));
             };
         }
         if (!_agentClock.IsEnabled) _agentClock.Start();

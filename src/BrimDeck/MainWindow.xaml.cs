@@ -63,6 +63,11 @@ public partial class MainWindow : Window
     // The window's left edge in DIPs from the monitor's left edge. The window follows the island, so the island and the open
     // panel are placed relative to this.
     private double _windowOffset;
+    // The full expanded frame dimensions computed by ApplySettings. While collapsed and settled on the top edge, the layered
+    // HWND shrinks downward/inward (keeping Left and Top unchanged so Windows never shifts the existing layered bitmap) so that
+    // compact animations compose a ~10x smaller surface instead of a full-monitor expanded canvas.
+    private double _fullFrameWidth, _fullFrameHeight;
+    private bool _windowCompact;
     // The panel theme generation this window's surface and cached content were built for; see ApplyTheme.
     private int _themeGeneration = -1;
     private double _themeDpi;
@@ -492,9 +497,12 @@ public partial class MainWindow : Window
         double panelTop = hostPanel.Top;
         double hostAlong = _frame.Across ? largest.Height * _scale + hostPanel.HeaderExtra : Fit(largest.Width) * _scale;
         double hostDepth = _frame.Across ? Fit(largest.Width) * _scale : largest.Height * _scale + (panelTop > 0 ? 0 : hostPanel.HeaderExtra);
-        FrameWidth = Math.Min(MonitorBoundsDip.Width, Math.Max(Math.Max(hostAlong, widestSurface), Collapsed.Surface.Width) + 2 * ResizeGrips.Room);
+        _fullFrameWidth = Math.Min(MonitorBoundsDip.Width, Math.Max(Math.Max(hostAlong, widestSurface), Collapsed.Surface.Width) + 2 * ResizeGrips.Room);
         double panelSpace = panelTop > 0 ? panelTop + hostPanel.HeaderExtra + hostDepth + 12 : Math.Min(hostDepth + 16, WorkDip.Bottom - 16);
-        FrameHeight = Math.Max(1, Math.Min(MonitorBoundsDip.Height, Math.Max(Math.Max(140, panelSpace), Collapsed.Surface.Bottom + 24)));
+        _fullFrameHeight = Math.Max(1, Math.Min(MonitorBoundsDip.Height, Math.Max(Math.Max(140, panelSpace), Collapsed.Surface.Bottom + 24)));
+        _windowCompact = false;
+        FrameWidth = _fullFrameWidth;
+        FrameHeight = _fullFrameHeight;
         Place(bounds, scale);
         UpdateClock();
         if (!pageOnly || newEdge) RenderCompact();
@@ -666,7 +674,10 @@ public partial class MainWindow : Window
         if (_expanded) return;
         // A surface that no longer lies within the window (wider, or moved along a screen edge) places the window again.
         // Arriving on a new edge, still cleared, the surface takes its size at once (MainWindow.Edge.cs).
-        if (Collapsed.Surface.X < _windowOffset || Collapsed.Surface.X + Collapsed.Surface.Width > _windowOffset + FrameWidth || Collapsed.Surface.Bottom + 24 > FrameHeight) { ApplySettings(); return; }
+        double maxW = _fullFrameWidth > 0 ? _fullFrameWidth : FrameWidth;
+        double maxH = _fullFrameHeight > 0 ? _fullFrameHeight : FrameHeight;
+        if (Collapsed.Surface.X < _windowOffset || Collapsed.Surface.X + Collapsed.Surface.Width > _windowOffset + maxW || Collapsed.Surface.Bottom + 24 > maxH) { ApplySettings(); return; }
+        EnsureCompactWindowFits();
         _contentResize = true;
         try { SetExpanded(false, _edgeArriving); } finally { _contentResize = false; }
     }
@@ -713,8 +724,10 @@ public partial class MainWindow : Window
     // On a side edge the page's height runs along the edge, within the window's length there.
     private double PageHeight(double wanted, PanelPlacement panel)
     {
-        if (_frame.Across) return Math.Max(0, Math.Min(wanted, (FrameWidth - 2 * ResizeGrips.Room - panel.HeaderExtra) / _scale));
-        double height = Math.Max(0, Math.Min(wanted, (FrameHeight - (panel.Top > 0 ? 0 : 12) - panel.Top - panel.HeaderExtra) / _scale));
+        double fw = _fullFrameWidth > 0 ? _fullFrameWidth : FrameWidth;
+        double fh = _fullFrameHeight > 0 ? _fullFrameHeight : FrameHeight;
+        if (_frame.Across) return Math.Max(0, Math.Min(wanted, (fw - 2 * ResizeGrips.Room - panel.HeaderExtra) / _scale));
+        double height = Math.Max(0, Math.Min(wanted, (fh - (panel.Top > 0 ? 0 : 12) - panel.Top - panel.HeaderExtra) / _scale));
         return panel.Top > 0 ? Math.Max(0, Math.Min(height, (PanelBottom - panel.Top - panel.HeaderExtra) / _scale)) : height;
     }
     // pageHeight is unscaled; the panel's place depends on its height as drawn.
@@ -765,10 +778,9 @@ public partial class MainWindow : Window
         Foreground = UI.Brush(Look.Primary);
         _weatherView?.Show(force: true);
         Look.Dress(Island, dpiScale: dpi);
-        if (IslandShadow.Effect is System.Windows.Media.Effects.DropShadowEffect shadow) Look.Dress(shadow);
+        IslandShadow.ApplyTheme(Look.Current);
         // Pixel art draws the island's text unsmoothed, as on a pixel screen, and casts a stepped shadow.
         Look.Text(Island);
-        if (IslandShadow.Children.OfType<IslandBorder>().FirstOrDefault() is { } caster) caster.Pixel = Look.Current.Effects.Pixel;
         FitShadowCache(dpi);
         MusicIndicator.Background = UI.Brush(Look.Hex("indicatorProgress"));
         PaintLineDot();
@@ -933,12 +945,47 @@ public partial class MainWindow : Window
                     Island.SettledClip = true;
                     // Re-apply the wash's outline clip: SettledClip switches the island to a rectangular layout clip.
                     FitMusicWash();
+                    ShrinkWindowForCompact();
                 }
             };
         }
         _clipSettle.Stop();
         _clipSettle.Interval = TimeSpan.FromMilliseconds(Math.Max(1, after) + 100);
         _clipSettle.Start();
+    }
+
+    // Shrinks the layered HWND to cover only the collapsed island + shadow + grip margin while collapsed and settled on the
+    // top edge. Left and Top stay unchanged so Windows never shifts the existing layered bitmap on shrink or restore.
+    private void ShrinkWindowForCompact()
+    {
+        if (_expanded || _preview || _poweringOff || _booting || _bootWaiting || Resizing || _moveArmed) return;
+        if (_frame.Edge != ScreenEdge.Top || _fullFrameHeight <= 0 || _fullFrameWidth <= 0) return;
+        double compactH = Math.Min(_fullFrameHeight, Math.Max(64, Math.Ceiling(Collapsed.Surface.Bottom + 36)));
+        double compactW = _windowOffset == 0
+            ? Math.Min(_fullFrameWidth, Math.Max(200, Math.Ceiling(Collapsed.Surface.Right + 120)))
+            : _fullFrameWidth;
+        if (Math.Abs(FrameHeight - compactH) >= 1) FrameHeight = compactH;
+        if (Math.Abs(FrameWidth - compactW) >= 1) FrameWidth = compactW;
+        _windowCompact = FrameHeight < _fullFrameHeight - 0.5 || FrameWidth < _fullFrameWidth - 0.5;
+    }
+
+    private void EnsureCompactWindowFits()
+    {
+        if (!_windowCompact || _frame.Edge != ScreenEdge.Top || _fullFrameHeight <= 0 || _fullFrameWidth <= 0) return;
+        double needH = Math.Min(_fullFrameHeight, Math.Max(64, Math.Ceiling(Collapsed.Surface.Bottom + 36)));
+        double needW = _windowOffset == 0
+            ? Math.Min(_fullFrameWidth, Math.Max(200, Math.Ceiling(Collapsed.Surface.Right + 120)))
+            : _fullFrameWidth;
+        if (FrameHeight < needH) FrameHeight = needH;
+        if (FrameWidth < needW) FrameWidth = needW;
+    }
+
+    private void RestoreFullWindowSize()
+    {
+        if (!_windowCompact || _fullFrameWidth <= 0 || _fullFrameHeight <= 0) return;
+        _windowCompact = false;
+        if (Math.Abs(FrameWidth - _fullFrameWidth) >= 0.5) FrameWidth = _fullFrameWidth;
+        if (Math.Abs(FrameHeight - _fullFrameHeight) >= 0.5) FrameHeight = _fullFrameHeight;
     }
 
     // The panel has just turned from open to closed (_expanded is already false), by SetExpanded or by a new foreground context:
@@ -984,6 +1031,8 @@ public partial class MainWindow : Window
     public void SetExpanded(bool expanded, bool instant = false, bool keyboard = false)
     {
         if (expanded && IsSuppressed || _poweringOff) return;
+        if (expanded || _preview || _morphingShape || Resizing || _moveArmed) RestoreFullWindowSize();
+        else EnsureCompactWindowFits();
         if (expanded && !_expanded) EndBoot();
         // Only the panel under the pointer is open; the others close at once and give up the Escape key.
         if (expanded && !_preview)
@@ -1214,7 +1263,11 @@ public partial class MainWindow : Window
         double centred = resizing && !across && double.IsFinite(Compact.Width) && Compact.Width > 0 ? Compact.Width : pageWidth;
         if (duration == 0) SetImmediate(Island, WidthProperty, width);
         else if (!AtAnimationTarget(Island, WidthProperty, width))
-            Island.BeginAnimation(WidthProperty, Timed(new SnappedWidthAnimation { To = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+        {
+            var widthAnim = Timed(new SnappedWidthAnimation { To = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface);
+            if (resizing) Timeline.SetDesiredFrameRate(widthAnim, 30);
+            Island.BeginAnimation(WidthProperty, widthAnim, HandoffBehavior.SnapshotAndReplace);
+        }
         // The row built for the new width travels there with the surface's ends rather than standing there from the start.
         if (resizing && !line && !across) SlideCompactRow(width - fromWidth, duration, surface, settle);
         Animate(Island, HeightProperty, height, duration, surface, settle);
@@ -1240,11 +1293,19 @@ public partial class MainWindow : Window
                 SetImmediate(HoverExtension, MarginProperty, from);
                 var to = new Thickness(box.Left - left, boxTop, 0, 0);
                 if (from != to)
-                    HoverExtension.BeginAnimation(MarginProperty, Timed(new ThicknessAnimation { From = from, To = to, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+                {
+                    var extAnim = Timed(new ThicknessAnimation { From = from, To = to, EasingFunction = settle }, duration, surface);
+                    if (resizing) Timeline.SetDesiredFrameRate(extAnim, 30);
+                    HoverExtension.BeginAnimation(MarginProperty, extAnim, HandoffBehavior.SnapshotAndReplace);
+                }
             }
             // When width changes the snapped left edge follows its parity even at a fixed destination.
             if (fromWidth != width || !AtAnimationTarget(HoverZone, MarginProperty, new Thickness(left, 0, 0, 0)))
-                HoverZone.BeginAnimation(MarginProperty, Timed(new SnappedLeftAnimation { To = left, FromWidth = fromWidth, ToWidth = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
+            {
+                var leftAnim = Timed(new SnappedLeftAnimation { To = left, FromWidth = fromWidth, ToWidth = width, Page = centred, Scale = dpi, EasingFunction = settle }, duration, surface);
+                if (resizing) Timeline.SetDesiredFrameRate(leftAnim, 30);
+                HoverZone.BeginAnimation(MarginProperty, leftAnim, HandoffBehavior.SnapshotAndReplace);
+            }
             var margin = new Thickness(0, gap, 0, 0);
             if (!AtAnimationTarget(Island, MarginProperty, margin))
                 Island.BeginAnimation(MarginProperty, Timed(new ThicknessAnimation { To = margin, EasingFunction = settle }, duration, surface), HandoffBehavior.SnapshotAndReplace);
@@ -1559,6 +1620,7 @@ public partial class MainWindow : Window
                 _queuedCompletionOnly = true; _refreshRequested = false;
                 _ = RefreshAsync(backgroundCompletion: completionOnly);
             }
+            else _app.TidyAfterUsageRefresh();
         }
     }
 

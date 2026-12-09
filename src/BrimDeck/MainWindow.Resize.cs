@@ -263,6 +263,7 @@ public partial class MainWindow
     // size it shows, which a smaller monitor may hold below the saved one. Returns whether it picked up a settling resize.
     private bool BeginResize(bool compact)
     {
+        RestoreFullWindowSize();
         bool settling = SettlingHere(compact);
         if (_resizeSettling && !settling) { StopSpring(); FinishResize(); }
         if (!compact) { _monitorView?.CloseCard(); _detailPopup?.Close(); }

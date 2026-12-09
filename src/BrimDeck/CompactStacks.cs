@@ -248,14 +248,12 @@ internal static class CompactStacks
         DrivenMotion? motion = null;
         if (state == AgentState.Working)
         {
-            // A quarter and a little more of the ring in the working color, over the whole ring faint, turning once a second.
+            // A quarter and a little more of the ring in the working color, over the whole ring faint, turning once every 1.1 s.
             ring.Stroke = UI.Brush(Color.FromArgb(56, color.R, color.G, color.B));
             body.Children.Add(ring);
-            double r = (whole - stroke) / 2, c = whole / 2;
-            var turn = new RotateTransform(0, c, c);
-            var spinner = new Path { Data = UI.ShareArc(.25, new Point(c, c), r), Stroke = brush, StrokeThickness = stroke, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, RenderTransform = turn };
+            var spinner = new SpinnerSprite(whole, stroke, color);
             body.Children.Add(spinner);
-            if (animate) motion = new(spinner, t => turn.Angle = (t % 1.1) / 1.1 * 360.0, () => turn.Angle = 0);
+            if (animate) motion = new(spinner, t => spinner.SetPhase((t % 1.1) / 1.1), () => spinner.SetPhase(0));
         }
         else
         {
@@ -347,6 +345,130 @@ internal static class CompactStacks
     private static Geometry Without(double width, double height, Geometry hole)
     {
         return StreamedGeometry.From(new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-width, -height, 3 * width, 3 * height)), hole));
+    }
+
+    // Pre-rendered frozen sprite ring for the 30 FPS working spinner: eliminates per-frame vector arc tessellation and
+    // stroke expansion in wpfgfx while preserving exact 30 FPS smooth rotation (33 frames per 1.1 s cycle, ~150 KB shared).
+    private sealed class SpinnerSprite : FrameworkElement
+    {
+        private const int FrameCount = 33;
+        private static readonly Dictionary<(int Px, int StrokeQ, uint Argb), BitmapSource[]> Cache = [];
+        private readonly double _size, _stroke;
+        private readonly Color _color;
+        private readonly ImageDrawing _drawing = new();
+        private BitmapSource[]? _frames;
+        private double _dpi;
+        private int _index = -1;
+
+        public SpinnerSprite(double size, double stroke, Color color)
+        {
+            _size = size; _stroke = stroke; _color = color;
+            Width = size; Height = size;
+            IsHitTestVisible = false;
+            UseLayoutRounding = false;
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+            _drawing.Rect = new Rect(0, 0, size, size);
+        }
+
+        public void SetPhase(double phase)
+        {
+            if (_frames is null) return;
+            int idx = (int)(phase * FrameCount) % FrameCount;
+            if (idx < 0) idx += FrameCount;
+            if (idx == _index) return;
+            _index = idx;
+            _drawing.ImageSource = _frames[idx];
+        }
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            _dpi = 0; _frames = null; _index = -1;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
+            if (_frames is null || _dpi != dpi)
+            {
+                _dpi = dpi;
+                _frames = FramesFor(_size, _stroke, _color, dpi);
+                _drawing.Rect = new Rect(0, 0, _frames[0].PixelWidth / dpi, _frames[0].PixelHeight / dpi);
+                int idx = _index >= 0 ? _index % FrameCount : 0;
+                _index = idx;
+                _drawing.ImageSource = _frames[idx];
+            }
+            dc.DrawDrawing(_drawing);
+        }
+
+        private static BitmapSource[] FramesFor(double size, double stroke, Color color, double dpi)
+        {
+            int px = Math.Max(4, (int)Math.Ceiling(size * dpi));
+            int strokeQ = Math.Max(1, (int)Math.Round(stroke * dpi * 4));
+            uint argb = ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+            var key = (px, strokeQ, argb);
+            if (Cache.TryGetValue(key, out var frames)) return frames;
+            if (Cache.Count >= 24) Cache.Clear();
+            frames = new BitmapSource[FrameCount];
+            double radius = (size - stroke) * 0.5 * dpi;
+            double halfStroke = stroke * 0.5 * dpi;
+            double center = size * 0.5 * dpi;
+            const double sweep = Math.PI * 0.5; // 0.25 of a full circle (UI.ShareArc(.25, ...))
+            var buf = new byte[px * px * 4];
+            for (int f = 0; f < FrameCount; f++)
+            {
+                // Matches UI.ShareArc starting at -pi/2 (12 o'clock) + clockwise rotation.
+                double start = -Math.PI * 0.5 + (2 * Math.PI * f) / FrameCount;
+                double end = start + sweep;
+                double sx = center + radius * Math.Cos(start), sy = center + radius * Math.Sin(start);
+                double ex = center + radius * Math.Cos(end), ey = center + radius * Math.Sin(end);
+                double mid = start + sweep * 0.5;
+                double halfSpan = sweep * 0.5;
+                Array.Clear(buf);
+                for (int y = 0; y < px; y++)
+                {
+                    double dy = (y + 0.5) - center;
+                    int row = y * px * 4;
+                    for (int x = 0; x < px; x++)
+                    {
+                        double dx = (x + 0.5) - center;
+                        double distToCenter = Math.Sqrt(dx * dx + dy * dy);
+                        double radial = Math.Abs(distToCenter - radius);
+                        if (radial > halfStroke + 1.2) continue;
+                        double angle = Math.Atan2(dy, dx);
+                        double diff = angle - mid;
+                        while (diff > Math.PI) diff -= 2 * Math.PI;
+                        while (diff < -Math.PI) diff += 2 * Math.PI;
+                        double d;
+                        if (Math.Abs(diff) <= halfSpan)
+                        {
+                            d = radial - halfStroke;
+                        }
+                        else
+                        {
+                            double d1 = Math.Sqrt((x + 0.5 - sx) * (x + 0.5 - sx) + (y + 0.5 - sy) * (y + 0.5 - sy)) - halfStroke;
+                            double d2 = Math.Sqrt((x + 0.5 - ex) * (x + 0.5 - ex) + (y + 0.5 - ey) * (y + 0.5 - ey)) - halfStroke;
+                            d = Math.Min(d1, d2);
+                        }
+                        if (d >= 0.5) continue;
+                        double cov = d <= -0.5 ? 1.0 : 0.5 - d;
+                        int a = (int)Math.Round(cov * color.A);
+                        if (a <= 0) continue;
+                        int o = row + x * 4;
+                        buf[o] = (byte)((color.B * a + 127) / 255);
+                        buf[o + 1] = (byte)((color.G * a + 127) / 255);
+                        buf[o + 2] = (byte)((color.R * a + 127) / 255);
+                        buf[o + 3] = (byte)a;
+                    }
+                }
+                var bmp = BitmapSource.Create(px, px, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32, null, buf, px * 4);
+                bmp.Freeze();
+                frames[f] = bmp;
+            }
+            return Cache[key] = frames;
+        }
     }
 
     // Drives the visible repeating collapsed-row animations (agent spinners, waiting pulses, ringing calls) on the row clock

@@ -235,7 +235,7 @@ public partial class App
         _finalizerTrimWs |= trimWorkingSet;
         if (_finalizerPass is null)
         {
-            _finalizerPass = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromMilliseconds(120) };
+            _finalizerPass = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(140) };
             _finalizerPass.Tick += (_, _) => RunFinalizerCompactionPass();
         }
         _finalizerPass.Stop();
@@ -251,12 +251,12 @@ public partial class App
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         CompactNativeHeap(trimWs);
+        if (!trimWs) ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
     }
 
     private static void CompactNativeHeap(bool trimWorkingSet)
     {
-        var heap = GetProcessHeap();
-        if (heap != IntPtr.Zero) HeapCompact(heap, 0);
+        HeapPages.CompactAllHeaps();
         if (trimWorkingSet) SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
     }
 
@@ -435,14 +435,49 @@ public partial class App
             ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
         };
         _heapPages.Start();
+        // Return cold startup burst pages once the first-round boot settles while collapsed.
+        _bootTrim = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(14) };
+        _bootTrim.Tick += (_, _) =>
+        {
+            _bootTrim.Stop();
+            if (Exiting || PanelOrSettingsBusy()) return;
+            CollectAndCompact(trimWorkingSet: true, synchronous: false);
+        };
+        _bootTrim.Start();
     }
 
-    private DispatcherTimer? _heapPages;
-    private static readonly TimeSpan HeapPagesEvery = TimeSpan.FromSeconds(30);
+    private DispatcherTimer? _heapPages, _bootTrim, _refreshTidy;
+    private static readonly TimeSpan HeapPagesEvery = TimeSpan.FromSeconds(20);
+
+    // Periodic usage refreshes allocate transient JSON/HTTP buffers that leave 20-45 MB of committed dead GC segments
+    // sitting in the working set while collapsed. Schedule a quiet Background compaction once the refresh settles;
+    // HeapPages.Trim() runs after the second compaction pass finishes so dead segments stay out of PrivWS.
+    internal void TidyAfterUsageRefresh()
+    {
+        if (Exiting || PanelOrSettingsBusy()) return;
+        if (_refreshTidy is null)
+        {
+            _refreshTidy = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(1500) };
+            _refreshTidy.Tick += (_, _) =>
+            {
+                _refreshTidy.Stop();
+                if (Exiting || PanelOrSettingsBusy()) return;
+                if (GC.GetGCMemoryInfo().TotalCommittedBytes > (12L << 20))
+                    CollectAndCompact(trimWorkingSet: false, synchronous: false);
+                else
+                    ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
+            };
+        }
+        _refreshTidy.Stop();
+        _refreshTidy.Start();
+    }
+
     internal void UninstallMemorySessionWatch()
     {
         SystemEvents.SessionSwitch -= OnSessionSwitchMemory;
         _heapPages?.Stop();
+        _bootTrim?.Stop();
+        _refreshTidy?.Stop();
         _finalizerPass?.Stop();
         _darkRelease?.Stop();
         _askedRelease?.Stop();
