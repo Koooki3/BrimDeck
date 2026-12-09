@@ -199,6 +199,7 @@ public partial class MainWindow
         // priority in the middle of the switch, which stalled it. Marked now, the change arrives while another page still shows.
         if (page == DeckPage.Notices && changed && _expanded) NoticesPageShown();
         ShowPage(page, animatePage: changed && _expanded && !_preview);
+        if (changed) _app.PresentMusicPage(this, MusicPageShown);
         if (picture is not null)
         {
             bool back = Settings.PageOrder.IndexOf(page) < Settings.PageOrder.IndexOf(before);
@@ -1891,6 +1892,7 @@ public partial class MainWindow
         SyncAudioEventSubscription();
         bool musicVisible = MusicPresentationVisible, systemVisible = SystemLevelsVisible;
         _app.PresentMedia(this, PlayerLevelsVisible, systemVisible);
+        _app.PresentMusicPage(this, MusicPageShown);
         bool progressVisible = !_expanded && EffectiveStyle == CompactStyle.Line && Settings.MusicIndicatorProgress && _mediaTrack is { HasTimeline: true, State: not MediaState.Stopped };
         bool animations = Animates;
         // A paused song rests at the start of its line; an endless scroll would keep the window composing for hours. So does a
@@ -1938,6 +1940,8 @@ public partial class MainWindow
         && (_expanded ? IsMusicPage : (Settings.ShowsMusic(EffectiveStyle) || _compactEqualizer is not null));
     // The bars seen with a song: the music page's, or the collapsed row's.
     private bool PlayerLevelsVisible => MusicPresentationVisible && (_expanded || _compactEqualizer is not null);
+    // The open music page, where a player's heart and playback mode show.
+    private bool MusicPageShown => _expanded && IsMusicPage && SurfaceOnScreen;
     // The collapsed bars shown at all times read the whole system's sound while no song plays.
     private bool SystemLevelsVisible => !_expanded && SurfaceOnScreen
         && Settings.EqualizerAlways && _compactEqualizer is not null && !MusicAudioActive;
@@ -1969,6 +1973,6 @@ public partial class MainWindow
         _lyricsRequest?.Cancel(); _app.MediaChanged -= MediaChanged;
         if (_audioEventMedia is not null) { _audioEventMedia.AudioResumed -= OnAudioResumed; _audioEventMedia = null; }
         _app.Lyrics.AppleLyricsWritten -= LocalLyricsWritten; _app.Lyrics.KugouLyricsWritten -= LocalLyricsWritten;
-        DisplayPower.Changed -= DisplayPowerChanged; _app.PresentMedia(this, false, false);
+        DisplayPower.Changed -= DisplayPowerChanged; _app.PresentMedia(this, false, false); _app.PresentMusicPage(this, false);
     }
 }

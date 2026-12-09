@@ -63,6 +63,7 @@ internal sealed class MediaSessions : IDisposable
     private CloudyMediaConnection Cloudy { get; } = new();
     private (int Pid, string AppId) _cloudyOwner;
     public bool CloudyFullControl { get => Cloudy.Enabled; set => Cloudy.Enabled = value; }
+    public bool CloudyControlsWanted { set => Cloudy.ControlsWanted = value; }
     private readonly AppleMusicControls _appleMusic;
     // Each attempt bounds itself (CoverAttempt); this only has to outlast one.
     private readonly HttpClient _coverHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -456,18 +457,22 @@ internal sealed class MediaSessions : IDisposable
                         if (leading is not null)
                             artwork = MediaRouting.LogMatchesSession(log, leading) && cache.Cover is { } logCover ? logCover : route.System!.Cover ?? cache.Cover ?? cache.Previous;
                         else artwork = native.IsNeteaseLog && native.Title.Length == 0 ? route.System?.Cover : cache.Cover ?? cache.Previous;
-                        // Use the matching Cloudy session's artwork and standard transport. The
-                        // player supplies the song identity, playback mode and heart.
-                        if (route.Connection is CloudyMediaConnection && route.System?.Track is { } systemTrack && MediaRouting.SameSong(track, systemTrack))
+                        // Use the Cloudy session's artwork and standard transport. The player supplies the song identity,
+                        // playback mode and heart. A session already on the next song has Cloudy read again at once; until
+                        // then the song and its cover stay as they are.
+                        if (route.Connection is CloudyMediaConnection && route.System?.Track is { } systemTrack)
                         {
-                            track = CloudyMediaConnection.WithSystemPlayback(track, systemTrack);
-                            artwork ??= route.System.Cover;
+                            track = CloudyMediaConnection.WithSystemPlayback(track, systemTrack, out bool songChanged);
+                            if (songChanged) { Cloudy.Wake(systemTrack.SongKey); artwork ??= Current?.Id == route.Id ? Cover : null; }
+                            else artwork ??= route.System.Cover;
                         }
                     }
                     else
                     {
                         var source = route.System;
                         track = source?.Track is { } system ? system with { Id = route.Id } : null; artwork = source?.Cover;
+                        // A Cloudy session Windows names by an id of its own is still shown as Cloudy's (its full control entry).
+                        if (track is not null && track.Source != "Cloudy" && IsCloudySession(source!.App)) track = track with { Source = "Cloudy" };
                         if (route.Departed)
                         {
                             // A departed session no longer plays; it only keeps its place until a successor arrives or the hold ends.
@@ -505,7 +510,10 @@ internal sealed class MediaSessions : IDisposable
                 // so a brief stop is shown as a pause; the recheck shows a lasting stop once the stack's grace ends.
                 if (current is { State: MediaState.Stopped } && _stack.BrieflyStopped(current.Id, now)) current = current with { State = MediaState.Paused };
                 var cover = current is null ? null : covers.GetValueOrDefault(current.Id);
-                string? connectionError = routes.FirstOrDefault(r => r.Id == current?.Id)?.Connection?.Error;
+                var currentRoute = routes.FirstOrDefault(r => r.Id == current?.Id);
+                // Cloudy shown through its system session alone while full control is on: why full control cannot read it.
+                string? connectionError = currentRoute?.Connection?.Error
+                    ?? (currentRoute is { Connection: null, System: { } shownSystem } && Cloudy.Enabled && IsCloudySession(shownSystem.App) ? Cloudy.Error : null);
                 // The end of a restart changes nothing else once the player is back, yet the entries it disabled must return.
                 bool restarting = RestartingNetease;
                 bool changed = Error != connectionError || !Tracks.SequenceEqual(tracks) || Current != current || Cover != cover || _announcedPin != _pinned || _announcedRestarting != restarting;
@@ -547,22 +555,23 @@ internal sealed class MediaSessions : IDisposable
             return new IgnoredMediaApp(appId, SourceName(appId), AppIdentity.FindImage(owner));
         })
         .DistinctBy(app => app.AppId, StringComparer.OrdinalIgnoreCase).ToList();
+    private bool IsCloudySession(string app) => MediaAppTarget.SessionOf(app, "Cloudy") ||
+        app.Length > 0 && app.Equals(_cloudyOwner.AppId, StringComparison.OrdinalIgnoreCase);
     private List<Route> BuildRoutes()
     {
         var routes = new List<Route>();
         var consumed = new HashSet<SystemSource>();
         var current = _manager?.GetCurrentSession();
+        // Windows may give an unpackaged executable an opaque session id. Resolve it from Cloudy's process once per instance
+        // (the socket's handshake, or the running process while the socket cannot be used) so its session is known as Cloudy's.
+        if (Cloudy.RunningPid is { } cloudyPid && _cloudyOwner.Pid != cloudyPid)
+            _cloudyOwner = (cloudyPid, AppIdentity.Describe(cloudyPid).AppId);
         foreach (var connection in _connections)
         {
             if (connection.ProcessId is not { } pid || connection.Snapshot is not { } snapshot) continue;
             bool netease = connection is NeteaseSource;
             string name = connection switch { NeteaseSource => "cloudmusic", KugouCdpConnection => "kugou", CloudyMediaConnection => "Cloudy", _ => "QQMusic" };
-            // Windows may give an unpackaged executable an opaque session id. Resolve the PID
-            // from Cloudy's handshake once per instance so its system cover and transport stay together.
-            if (connection == Cloudy && _cloudyOwner.Pid != pid)
-                _cloudyOwner = (pid, AppIdentity.Describe(pid).AppId);
-            var systems = _sessions.Values.Where(s => MediaAppTarget.SessionOf(s.App, name) ||
-                connection == Cloudy && s.App.Length > 0 && s.App.Equals(_cloudyOwner.AppId, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var systems = _sessions.Values.Where(s => connection == Cloudy ? IsCloudySession(s.App) : MediaAppTarget.SessionOf(s.App, name)).ToArray();
             SystemSource? system;
             if (connection == Cloudy)
                 system = CloudyMediaConnection.ClaimSystemSession(FromDesktop(snapshot), systems, s => s.Track, consumed);
@@ -844,8 +853,10 @@ internal sealed class MediaSessions : IDisposable
             {
                 if (command == MediaCommand.Like)
                     return await cloudy.SetLikedAsync(displayed.SongId, !displayed.Liked) == DesktopCommandResult.Sent;
+                // Play and pause do not depend on the song; a skip waits until the song shown is the session's, so that a
+                // click during a song change does not skip the next song too.
                 return command is (MediaCommand.PlayPause or MediaCommand.Previous or MediaCommand.Next) &&
-                    route.System?.Track is { } system && MediaRouting.SameSong(current, system) &&
+                    route.System?.Track is { } system && (command == MediaCommand.PlayPause || MediaRouting.SameSong(current, system)) &&
                     await SystemCommandAsync(route.System.Session, command).WaitAsync(TimeSpan.FromSeconds(2));
             }
             if (command is MediaCommand.Shuffle or MediaCommand.Repeat && current.SeparateModes && _appleMusic is { } apple)

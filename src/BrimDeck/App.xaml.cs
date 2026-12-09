@@ -60,7 +60,7 @@ public partial class App : Application
     internal ClipboardSyncService ClipboardSync { get; private set; } = null!;
     // A window being dragged by its title bar or edge; the panels do not open on it (see MainWindow.TrackPointer).
     internal WindowDrags WindowDrags { get; private set; } = null!;
-    private readonly HashSet<MainWindow> _presentingMedia = [], _presentingSystemAudio = [];
+    private readonly HashSet<MainWindow> _presentingMedia = [], _presentingSystemAudio = [], _showingMusicPage = [];
     // The system monitor page's readings, shared by every panel; created when a panel first shows the page.
     internal SystemSampler? Monitor { get; private set; }
     internal event Action<MonitorSnapshot>? MonitorUpdated;
@@ -511,6 +511,7 @@ public partial class App : Application
             var kept = _restingMedia; _restingMedia = null;
             Media = kept ?? new MediaSessions(Dispatcher) { Ignored = Settings.IgnoredMediaApps };
             UseMediaPlan(Media, MemoryPlan); Media.Changed += RaiseMediaChanged; Media.SetPresentationActive(_presentingMedia.Count > 0, _presentingSystemAudio.Count > 0);
+            Media.CloudyControlsWanted = _showingMusicPage.Count > 0;
             if (kept is null) _ = Media.StartAsync(); else Dispatcher.BeginInvoke(() => { if (ReferenceEquals(Media, kept)) RaiseMediaChanged(); });
         }
         // Switched off, the panels show no music at once; the players themselves are let go later (ReleaseUnused), so a switch
@@ -534,6 +535,12 @@ public partial class App : Application
         if (active) _presentingMedia.Add(deck); else _presentingMedia.Remove(deck);
         if (system) _presentingSystemAudio.Add(deck); else _presentingSystemAudio.Remove(deck);
         Media?.SetPresentationActive(_presentingMedia.Count > 0, _presentingSystemAudio.Count > 0);
+    }
+    // Cloudy's heart and playback mode are read again every few seconds only while a panel shows the music page open.
+    internal void PresentMusicPage(MainWindow deck, bool shown)
+    {
+        if (shown) _showingMusicPage.Add(deck); else _showingMusicPage.Remove(deck);
+        if (Media is not null) Media.CloudyControlsWanted = _showingMusicPage.Count > 0;
     }
     // The system is read while any panel shows the monitor page open (and briefly after; see SystemSampler) or shows readings in
     // its collapsed row. Processes are listed only for an open page.

@@ -24,6 +24,10 @@ internal static class CloudyWindowControls
             if (window.Minimized) FitMinimizedSurface(surface);
             // A hidden MyGo window processes accessibility actions and refreshes labels on its
             // next paint. Request that frame on the drawing surface without showing the window.
+            // MyGo draws a frame for every WM_PAINT. RedrawWindow(RDW_UPDATENOW) would ask for
+            // the same frame without a time limit; this message gives up on a hung Cloudy.
+            // CloudyMediaConnection reads the controls once per song, so a hidden Cloudy draws
+            // a frame for it once per song, or every two seconds while the music page is open.
             if ((!window.Visible || window.Minimized) &&
                 SendMessageTimeout(surface, 0x000F /* WM_PAINT */, 0, 0, 2 /* SMTO_ABORTIFHUNG */, 250, out _) == 0)
                 return new(null, null);

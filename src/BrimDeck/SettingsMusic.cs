@@ -420,6 +420,12 @@ public sealed partial class SettingsWindow
                 Loc.T("网易云音乐以普通方式启动后，BrimDeck 会自动将它重启一次，改为完整控制，通常需要几秒钟。",
                     "When NetEase Cloud Music is started the normal way, BrimDeck restarts it once with full control, which usually takes a few seconds.")),
             NeteaseSwitch());
+        // Without full control Cloudy plays, pauses, skips and seeks through its system media session; full control adds what
+        // that session does not carry.
+        SectionTitle("Cloudy");
+        Group(Toggle(Loc.T("启用完整控制", "Enable full control"), S.CloudyFullControl, v => Change(s => s.CloudyFullControl = v), S.MusicPage,
+            Loc.T("切换播放模式，并同步当前歌曲的喜欢状态；歌词按网易云歌曲 ID 获取。",
+                "Switches the playback mode and syncs the current song's heart; lyrics are found by the NetEase song ID.")));
         SectionTitle(Loc.T("酷狗音乐", "KuGou Music"));
         // Without full control KuGou is seen only through its system media session, an option in KuGou's own settings.
         PlayerNote(Loc.T("在酷狗“设置 › 常规设置 › 播放”中勾选“支持系统播放控件，如锁屏界面”，即可显示曲目并控制播放。",
@@ -434,10 +440,6 @@ public sealed partial class SettingsWindow
         // Soda Music reports its playback to the system media session by itself; it has nothing to set.
         SectionTitle(Loc.T("汽水音乐", "Soda Music"));
         PlayerNote(Loc.T("无需任何设置。", "Needs no setup."), last: true);
-        SectionTitle("Cloudy");
-        Group(Toggle(Loc.T("启用完整控制", "Enable full control"), S.CloudyFullControl, v => Change(s => s.CloudyFullControl = v), S.MusicPage,
-            Loc.T("通过 Cloudy 的本机接口拖动进度、切换播放模式，并同步当前歌曲的喜欢状态。",
-                "Use Cloudy's local connection to seek, switch playback modes and sync the current song's heart.")));
     }
     // Whether the ignored apps are shown under their row, kept while the row is rebuilt after an app is added or removed.
     private bool _ignoredOpen;
