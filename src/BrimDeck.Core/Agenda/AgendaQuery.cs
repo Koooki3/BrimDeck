@@ -87,7 +87,7 @@ public static class AgendaQuery
 
     // The to-dos of a day, in the order they were made; a ticked one stays where it was. Main: those of the day, an unfinished
     // one staying on its day after it has passed. LongTerm: those without a day, unfinished ones on every day, ticked ones on the
-    // day they were ticked.
+    // day whose list they were ticked on (DoneDay).
     public static AgendaTodoDay Todos(IEnumerable<AgendaTodo> todos, DateOnly day, DateOnly today)
     {
         var all = todos.Select((todo, order) => (Todo: todo, Order: order)).OrderBy(pair => pair.Todo.Created).ThenBy(pair => pair.Order).Select(pair => pair.Todo).ToList();

@@ -123,7 +123,7 @@ public sealed record AgendaEvent
 }
 
 // A to-do. Day: the day it belongs to, or null for "长期" (no day); one not done by its day stays on it. DoneAt: when it was
-// ticked, null while open.
+// ticked, on the day whose list it was ticked on (AgendaBook.SetDone), null while open.
 public sealed record AgendaTodo
 {
     public required string Id { get; init; }
@@ -135,7 +135,7 @@ public sealed record AgendaTodo
     public DateTime Created { get; init; }
     internal JsonObject? Extra { get; init; }
 
-    // The day it was ticked, for a done to-do without a day of its own.
+    // The day it was ticked on, for a done to-do without a day of its own.
     public DateOnly? DoneDay => Done && DoneAt is { } at ? DateOnly.FromDateTime(at) : null;
 }
 

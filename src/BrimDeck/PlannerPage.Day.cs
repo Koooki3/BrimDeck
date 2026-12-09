@@ -798,7 +798,8 @@ internal sealed partial class PlannerPage
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         var check = AgendaFields.Check(Look, todo.Done, Loc.T("完成：", "Done: ") + todo.Text);
         string id = todo.Id;
-        check.Checked += (_, _) => Book.SetDone(id, true, Now);
+        // Done on the day shown: a "长期" one ticked on another day's list stays on that day (AgendaBook.SetDone).
+        check.Checked += (_, _) => Book.SetDone(id, true, Now, _day);
         check.Unchecked += (_, _) => Book.SetDone(id, false, Now);
         var text = new StackPanel();
         TextBlock firstLine;

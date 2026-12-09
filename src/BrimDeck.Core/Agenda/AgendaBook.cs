@@ -221,9 +221,10 @@ public sealed class AgendaBook
         return item;
     }
 
-    // Ticks (now is kept as the time it was done) or unticks a to-do. Null when there is no such to-do.
-    public AgendaTodo? SetDone(string id, bool done, DateTime now)
-        => ChangeTodo(id, item => item.Done == done ? item : item with { Done = done, DoneAt = done ? AgendaTime.Second(now) : null });
+    // Ticks or unticks a to-do. Null when there is no such to-do. A tick is kept as now (DoneAt), moved to shown when it is given:
+    // the day whose list it was ticked on, so a "长期" one ticked on another day's list stays done on that day, not on today.
+    public AgendaTodo? SetDone(string id, bool done, DateTime now, DateOnly? shown = null)
+        => ChangeTodo(id, item => item.Done == done ? item : item with { Done = done, DoneAt = done ? AgendaTime.Second(shown is { } day ? day.ToDateTime(TimeOnly.FromDateTime(now)) : now) : null });
 
     // Null when there is no such to-do or the text is blank.
     public AgendaTodo? SetTodoText(string id, string text)
