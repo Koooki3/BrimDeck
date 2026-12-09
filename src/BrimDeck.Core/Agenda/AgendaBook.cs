@@ -88,6 +88,36 @@ public sealed class AgendaBook
         return taken;
     }
 
+    // Takes in what changed in the planner's folder (AgendaLedger.Merge), in one change: the items given replace those with their
+    // Id (an event may replace a to-do, or the other way) or are added at the end; the items of drop go; a day's note becomes the
+    // text given, or goes with null. Whether anything changed.
+    public bool MergeExternal(IReadOnlyList<AgendaEvent> events, IReadOnlyList<AgendaTodo> todos, IReadOnlyCollection<string> drop, IReadOnlyDictionary<DateOnly, string?> notes)
+    {
+        bool changed = false;
+        foreach (var id in drop) changed |= _events.RemoveAll(item => item.Id == id) + _todos.RemoveAll(item => item.Id == id) > 0;
+        foreach (var item in events)
+        {
+            int at = _events.FindIndex(each => each.Id == item.Id);
+            if (at >= 0) _events[at] = item;
+            else { _todos.RemoveAll(each => each.Id == item.Id); _events.Add(item); }
+            changed = true;
+        }
+        foreach (var item in todos)
+        {
+            int at = _todos.FindIndex(each => each.Id == item.Id);
+            if (at >= 0) _todos[at] = item;
+            else { _events.RemoveAll(each => each.Id == item.Id); _todos.Add(item); }
+            changed = true;
+        }
+        foreach (var (day, text) in notes)
+        {
+            if (string.IsNullOrWhiteSpace(text)) changed |= _notes.Remove(day);
+            else if (!(_notes.TryGetValue(day, out var old) && old == text)) { _notes[day] = text; changed = true; }
+        }
+        if (changed) Raise();
+        return changed;
+    }
+
     private void Raise() { Revision++; Changed?.Invoke(); }
     private static string NewId() => Guid.NewGuid().ToString("N");
     private static string? Clean(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
@@ -242,12 +272,13 @@ public sealed class AgendaBook
         return item;
     }
 
-    // AgendaLeftTodos.Move: the to-dos left on earlier days unfinished (AgendaQuery.Overdue) now belong to today. Returns how many moved.
-    public int MoveToToday(DateOnly today)
+    // AgendaLeftTodos.Move: the to-dos left on earlier days unfinished (AgendaQuery.Overdue) now belong to today; only those which
+    // takes when it is given (BrimDeck's own, not another program's). Returns how many moved.
+    public int MoveToToday(DateOnly today, Func<AgendaTodo, bool>? which = null)
     {
         int moved = 0;
         for (int i = 0; i < _todos.Count; i++)
-            if (AgendaQuery.Overdue(_todos[i], today)) { _todos[i] = _todos[i] with { Day = today }; moved++; }
+            if (AgendaQuery.Overdue(_todos[i], today) && (which is null || which(_todos[i]))) { _todos[i] = _todos[i] with { Day = today }; moved++; }
         if (moved > 0) Raise();
         return moved;
     }

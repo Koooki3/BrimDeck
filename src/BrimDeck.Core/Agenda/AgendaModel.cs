@@ -4,7 +4,7 @@ using BrimDeck.Core.Notices;
 
 namespace BrimDeck.Core.Agenda;
 
-// The planner page ("计划" / "Planner"): events, to-dos and one note a day, kept in agenda.json (AgendaStore). Every time here
+// The planner page ("计划" / "Planner"): events, to-dos and one note a day, kept in the planner's folder (AgendaFolder). Every time here
 // is local wall time, a DateTime of Kind Unspecified to the minute: "14:00" is 14:00 wherever the PC is, and nothing is ever
 // turned into UTC. Nothing in this namespace reads the clock; "now" and "today" are always passed in.
 

@@ -16,7 +16,8 @@ public sealed record AgendaRead(AgendaReadState State, AgendaData Data, string? 
     public bool Writable => State is AgendaReadState.Empty or AgendaReadState.Loaded or AgendaReadState.Recovered;
 }
 
-// agenda.json in BrimDeck's data folder: plain UTF-8 JSON, not encrypted, since it is personal data to keep for years and
+// agenda.json in BrimDeck's data folder, as versions before the planner's folder (AgendaFolder) kept the planner: read to move it
+// into the folder and to import it; its item layout is also the index's. Plain UTF-8 JSON, not encrypted, since it is personal data to keep for years and
 // Windows' per-account encryption cannot be read back after Windows is reinstalled. "format" is the version of the layout.
 // Reading keeps fields it does not know and writes them back; an item that does not make sense is dropped alone.
 public sealed class AgendaStore(string directory)
@@ -120,7 +121,7 @@ public sealed class AgendaStore(string directory)
     private static readonly string[] TodoKeys = ["id", "text", "day", "due", "done", "doneAt", "source", "created"];
     private static readonly string[] SourceKeys = ["notice", "app", "appName", "sender", "icon"];
 
-    private static JsonObject Node(AgendaEvent item)
+    internal static JsonObject Node(AgendaEvent item)
     {
         var node = item.Extra?.DeepClone().AsObject() ?? [];
         node["id"] = item.Id; node["title"] = item.Title;
@@ -138,7 +139,7 @@ public sealed class AgendaStore(string directory)
         return node;
     }
 
-    private static JsonObject Node(AgendaTodo item)
+    internal static JsonObject Node(AgendaTodo item)
     {
         var node = item.Extra?.DeepClone().AsObject() ?? [];
         node["id"] = item.Id; node["text"] = item.Text;
@@ -159,7 +160,7 @@ public sealed class AgendaStore(string directory)
 
     // An event that makes sense, put in shape (AgendaBook.Shape), or null. A missing id is made up; a missing creation time
     // takes the start's.
-    private static AgendaEvent? Event(JsonObject node)
+    internal static AgendaEvent? Event(JsonObject node)
     {
         if (Text(node["title"]) is not { } title || AgendaTime.Parse(Text(node["start"])) is not { } start) return null;
         bool allDay = node["allDay"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
@@ -177,7 +178,7 @@ public sealed class AgendaStore(string directory)
         return item is null ? null : item with { Extra = Rest(node, unknown ? EventKeys[..^3] : EventKeys) };
     }
 
-    private static AgendaTodo? Todo(JsonObject node)
+    internal static AgendaTodo? Todo(JsonObject node)
     {
         if (Text(node["text"]) is not { } text || string.IsNullOrWhiteSpace(text)) return null;
         bool done = node["done"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

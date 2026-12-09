@@ -85,7 +85,7 @@ public static class Profiles
         nameof(DeckSettings.NoticeApps), nameof(DeckSettings.NoticeAppsListed), nameof(DeckSettings.NoticeClockUnlisted), nameof(DeckSettings.AgentHarnessesFound), nameof(DeckSettings.AgentApprovalsHeld), nameof(DeckSettings.AgentQuestionsHeld), nameof(DeckSettings.AgentHarnessesSeen), nameof(DeckSettings.AgentStyles), nameof(DeckSettings.AgentStyleOf), nameof(DeckSettings.MailAccounts),
         nameof(DeckSettings.AgendaStripMode), nameof(DeckSettings.AgendaStripEvents), nameof(DeckSettings.AgendaStripTodos), nameof(DeckSettings.AgendaStripNote), nameof(DeckSettings.AgendaStripEventForm), nameof(DeckSettings.AgendaStripTodoForm),
         nameof(DeckSettings.AgendaWeekStart), nameof(DeckSettings.AgendaEventMinutes), nameof(DeckSettings.AgendaRemindTimed), nameof(DeckSettings.AgendaRemindAllDay), nameof(DeckSettings.AgendaSnoozeMinutes),
-        nameof(DeckSettings.AgendaLeftTodos), nameof(DeckSettings.AgendaDoneTodos), nameof(DeckSettings.AgendaFromNotices)
+        nameof(DeckSettings.AgendaLeftTodos), nameof(DeckSettings.AgendaDoneTodos), nameof(DeckSettings.AgendaFromNotices), nameof(DeckSettings.AgendaRemindOthers)
     };
 
     public static bool IsProfileKey(string key) => !GlobalKeys.Contains(key);

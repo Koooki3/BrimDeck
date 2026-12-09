@@ -152,6 +152,7 @@ try
     await CursorUsageTests.Run(root, Check);
     AgendaTests.Run(root, Check);
     AgendaReminderTests.Run(root, Check);
+    AgendaFolderTests.Run(root, Check);
     AgendaStripTests.Run(Check);
     SettingsStoreTests.Run(root, Check);
     await ClaudeQuotaTests.Run(root, Check);

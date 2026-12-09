@@ -993,7 +993,8 @@ public sealed class DeckSettings
     // as AgendaEvent.Remind counts them, null for none (AgendaReminders). AgendaSnoozeMinutes: how long the island's button puts a
     // reminder off (AgendaReminders.SnoozeChoices). AgendaLeftTodos: what becomes of unfinished to-dos of earlier days.
     // AgendaDoneTodos: where a day's ticked to-dos show. AgendaFromNotices: a notice that names a time offers to add it as an
-    // event; off, the time is not looked for, and the notice can still be added by hand.
+    // event; off, the time is not looked for, and the notice can still be added by hand. AgendaRemindOthers: the events of
+    // calendars another program keeps in the planner's folder (a sync tool) remind too; off, only BrimDeck's own events remind.
     public AgendaWeekStart AgendaWeekStart { get; set; }
     public int AgendaEventMinutes { get; set; } = AgendaCalendar.DefaultEventLength;
     public int? AgendaRemindTimed { get; set; } = AgendaReminders.DefaultTimed;
@@ -1002,6 +1003,7 @@ public sealed class DeckSettings
     public AgendaLeftTodos AgendaLeftTodos { get; set; }
     public AgendaDoneTodos AgendaDoneTodos { get; set; }
     public bool AgendaFromNotices { get; set; } = true;
+    public bool AgendaRemindOthers { get; set; }
     // A new event's reminder as the settings have it: for a timed event or for an all-day one.
     public int? AgendaRemind(bool allDay) => allDay ? AgendaRemindAllDay : AgendaRemindTimed;
     // The devices' order, names and where each shows (DeviceLists), by their key (DeviceBattery.Key). Empty until the user changes
