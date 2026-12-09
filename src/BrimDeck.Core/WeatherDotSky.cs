@@ -3,8 +3,8 @@ using System.Globalization;
 namespace BrimDeck.Core;
 
 // Dot-matrix sky simulation and 7x7 pixel weather glyphs.
-// Ported from jiuyang5354/bilibili-margin (src/content/ui/dotsky.ts, MIT License),
-// which itself adapts 21st "Weather Widget" (vijayksingh).
+// Ported from jiuyang5354/bilibili-margin (src/content/ui/dotsky.ts, MIT License, Copyright (c) 2026 jiuyang5354),
+// which itself adapts 21st "Weather Widget" by vijayksingh (MIT License); see ThirdPartyNotices.txt.
 public enum WeatherDotKind
 {
     Clear,
