@@ -103,6 +103,10 @@ internal sealed class NoteEditor : Grid
         Box.PreviewDragOver += PictureOver;
         Box.PreviewDragLeave += (_, _) => _line.Visibility = Visibility.Collapsed;
         Box.PreviewDrop += PictureDrop;
+        // A note that scrolls keeps the wheel, at its top and bottom too, as the panel's other scrolling parts do; the box itself
+        // keeps it only while it can still move that way, and past its ends the wheel went on to the panel and switched the page.
+        // A note with nothing to scroll leaves it to the panel (MainWindow.PanelWheel).
+        Box.AddHandler(MouseWheelEvent, new MouseWheelEventHandler((_, e) => { if (_scroll is { ScrollableHeight: >= 1 }) e.Handled = true; }), true);
     }
 
     public void Undo() => Back(_undo, _redo);

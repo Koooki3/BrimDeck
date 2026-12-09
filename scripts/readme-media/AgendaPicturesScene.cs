@@ -141,6 +141,30 @@ internal sealed partial class Renderer
         Choose(today); await Shot("760-words");
         HoverPicture(0); await Settle(); await Save("note-pictures-760-hover", scale);
         {
+            // The wheel past the note's top and bottom stays with the note (it once went on to the panel and switched the page);
+            // on a note with nothing to scroll it goes on to the panel.
+            bool Kept(int delta)
+            {
+                var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta) { RoutedEvent = UIElement.MouseWheelEvent };
+                var page = Program.GetProperty(_deck, "CurrentPage");
+                Box().RaiseEvent(wheel);
+                var after = Program.GetProperty(_deck, "CurrentPage");
+                if (!Equals(page, after)) { Console.WriteLine($"the wheel switched the page: {page} to {after}"); SelectPage(DeckPage.Agenda); }
+                return wheel.Handled;
+            }
+            var viewer = (ScrollViewer)Box().Template.FindName("PART_ContentHost", Box());
+            viewer.ScrollToTop(); await Settle();
+            bool top = Kept(120);
+            viewer.ScrollToBottom(); await Settle();
+            bool bottom = Kept(-120);
+            Console.WriteLine($"wheel on a note that scrolls ({viewer.ScrollableHeight:0} to scroll): up at the top kept {top}, down at the bottom kept {bottom}");
+            viewer.ScrollToTop();
+            Program.SetField(Page(), "_noteDirty", false);
+            Choose(today.AddDays(3)); await Settle();
+            Console.WriteLine($"wheel on an empty note: kept {Kept(-120)}");
+            Choose(today); await Settle();
+        }
+        {
             var box = Box();
             System.Windows.Documents.TextPointer At(int line, int offset) => (System.Windows.Documents.TextPointer)Program.Call(Editor(), "Position", [typeof(int), typeof(int)], line, offset)!;
             string Rect(System.Windows.Documents.TextPointer at)
