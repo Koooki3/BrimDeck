@@ -18,10 +18,11 @@ internal sealed class TaskbarFlashWatch : IDisposable
     private readonly HwndSource _window;
     private readonly uint _shellHook;
     private readonly ChatFlashFilter _filter;
-    private readonly Action<NoticeInput> _flashed;
+    // The notice, and the process of the window that flashed.
+    private readonly Action<NoticeInput, int> _flashed;
     private bool _disposed;
 
-    public TaskbarFlashWatch(Action<NoticeInput> flashed)
+    public TaskbarFlashWatch(Action<NoticeInput, int> flashed)
     {
         _flashed = flashed;
         _filter = new ChatFlashFilter(ImageName, InApplication, () => DateTimeOffset.UtcNow);
@@ -41,7 +42,7 @@ internal sealed class TaskbarFlashWatch : IDisposable
     private IntPtr Hook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (_disposed || (uint)message != _shellHook || wParam.ToInt64() != HShellFlash) return IntPtr.Zero;
-        try { if (_filter.OnFlash(lParam) is { } input) _flashed(input); }
+        try { if (_filter.OnFlash(lParam) is { } input) { GetWindowThreadProcessId(lParam, out uint pid); _flashed(input, (int)pid); } }
         // A process that ended meanwhile, or one that cannot be opened, is no notice.
         catch (Exception ex) when (ex is Win32Exception or ArgumentException or InvalidOperationException) { }
         return IntPtr.Zero;
