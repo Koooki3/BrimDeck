@@ -783,6 +783,9 @@ public sealed class DeckSettings
     public DefaultDeckPage DefaultPage { get; set; }
     // A right click on the expanded panel opens the settings window.
     public bool RightClickSettings { get; set; } = true;
+    // The expanded panel's handles (ResizeGripLayer): its edges resize it and the handle above its clock moves it. Turned off,
+    // none of them shows or works; the resize shortcut still does.
+    public bool PanelHandles { get; set; } = true;
     // A notch or capsule wider than every page opens its panel under the pointer when hovered, instead of at its middle.
     public bool ExpandAtPointer { get; set; }
     // What the mouse wheel does while the panel is expanded; scrolling parts of a page keep their wheel.
