@@ -230,8 +230,11 @@ public static class Profiles
     {
         string suffix = $" {n}";
         int maxBase = Math.Max(1, MaximumName - suffix.Length);
-        string head = baseName.Length > maxBase ? baseName[..maxBase].TrimEnd() : baseName;
-        if (head.Length == 0) head = baseName[..Math.Min(maxBase, baseName.Length)];
+        int cut = Math.Min(maxBase, baseName.Length);
+        if (cut > 0 && cut < baseName.Length && char.IsHighSurrogate(baseName[cut - 1]) && char.IsLowSurrogate(baseName[cut]))
+            cut--;
+        string head = baseName[..cut].TrimEnd();
+        if (head.Length == 0) head = baseName[..cut];
         return head + suffix;
     }
 

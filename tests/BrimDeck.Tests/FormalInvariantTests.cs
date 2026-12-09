@@ -122,6 +122,17 @@ static class FormalInvariantTests
             && ps.Profiles.Count == 3
             && ps.Profiles.All(p => p.Name.Length <= Profiles.MaximumName)
             && ps.Profiles.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 3);
+
+        var psEmoji = new DeckSettings();
+        psEmoji.Normalize();
+        string emojiName = new string('甲', 37) + "😀乙";
+        psEmoji.Profiles[0].Name = emojiName;
+        string freeEmoji = Profiles.FreeName(psEmoji, emojiName);
+        bool validUtf16 = !freeEmoji.Where((ch, idx) =>
+            (char.IsHighSurrogate(ch) && (idx + 1 >= freeEmoji.Length || !char.IsLowSurrogate(freeEmoji[idx + 1])))
+            || (char.IsLowSurrogate(ch) && (idx == 0 || !char.IsHighSurrogate(freeEmoji[idx - 1])))).Any();
+        check("Profiles.FreeName keeps valid UTF-16 surrogate pairs when truncating near MaximumName",
+            freeEmoji.Length <= Profiles.MaximumName && freeEmoji != emojiName && validUtf16 && freeEmoji.EndsWith(" 2", StringComparison.Ordinal));
     }
 
     private static void CheckColorAndThemeInvariants(Action<string, bool> check)
@@ -132,28 +143,35 @@ static class FormalInvariantTests
         var baseColor = new ThemeColor(0xFF, 0x60, 0x60, 0x60);
         var adjustedSingle = baseColor.EnsureContrast(ThemeColor.Black, 4.5);
         var adjustedList = baseColor.EnsureContrast(new[] { ThemeColor.Black, new ThemeColor(0xFF, 0x10, 0x10, 0x10) }, 4.5);
-        check("ThemeColor guards NaN/Inf and EnsureContrast achieves >= 4.5:1 across overloads",
+        var closerDark = ThemeColor.Parse("#81790B").EnsureContrast(ThemeColor.Parse("#527A26"), 3.0);
+        var alreadyPassing = ThemeColor.White.EnsureContrast(ThemeColor.Black, 4.5);
+        check("ThemeColor guards NaN/Inf, preserves already-passing colors, and EnsureContrast picks the nearer direction across scan intervals",
             mixed == ThemeColor.Black && hsl.A == 255
+            && alreadyPassing == ThemeColor.White
             && ThemeColor.Contrast(adjustedSingle, ThemeColor.Black) >= 4.5
             && ThemeColor.Contrast(adjustedList, ThemeColor.Black) >= 4.5
-            && ThemeColor.Contrast(adjustedList, new ThemeColor(0xFF, 0x10, 0x10, 0x10)) >= 4.5);
+            && ThemeColor.Contrast(adjustedList, new ThemeColor(0xFF, 0x10, 0x10, 0x10)) >= 4.5
+            && ThemeColor.Contrast(closerDark, ThemeColor.Parse("#527A26")) >= 3.0
+            && ThemeColor.ToHsl(closerDark).L < ThemeColor.ToHsl(ThemeColor.Parse("#81790B")).L);
 
-        // PanelThemeDraft.Own uses last-wins case-insensitive semantics and SetEffect ignores NaN/Inf.
-        var file = new PanelThemeFile
-        {
-            Colors = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["accent"] = "#111111",
-                ["Accent"] = "#222222"
-            }
-        };
-        var draft = new PanelThemeDraft("test");
-        draft.SetColor(file, "accent", ThemeColor.Parse("#222222"));
-        draft.SetEffect(file, "blur", double.NaN);
-        draft.SetEffect(file, "blur", double.PositiveInfinity);
-        var built = PanelThemes.Build("test", file);
-        check("PanelThemeDraft.Own uses last-wins semantics, SetEffect ignores non-finite values, and PanelThemes.Build resolves case-insensitively",
-            draft.Colors.Count == 0 && draft.Effects.Count == 0 && built.Colors["accent"] != ThemeColor.Parse("#111111"));
+        // PanelThemeDraft.Own & WriteDraft use last-wins case-insensitive semantics and SetEffect ignores NaN/Inf.
+        const string dupJson = """{ "name": "dup", "colors": { "accent": "#111111", "Accent": "#222222" } }""";
+        var dupFile = PanelThemes.Parse(dupJson);
+        var draft = new PanelThemeDraft("dup");
+        draft.SetColor(dupFile, "accent", ThemeColor.Parse("#222222"));
+        draft.SetEffect(dupFile, "blur", double.NaN);
+        draft.SetEffect(dupFile, "blur", double.PositiveInfinity);
+        bool noOpSameAsLast = draft.Colors.Count == 0 && draft.Effects.Count == 0;
+        draft.SetColor(dupFile, "accent", ThemeColor.Parse("#111111"));
+        string savedJson = PanelThemes.WriteDraft(dupJson, draft);
+        var reloadedFile = PanelThemes.Parse(savedJson);
+        var reloadedBuilt = PanelThemes.Build("dup", reloadedFile);
+        check("PanelThemeDraft.Own & WriteDraft preserve last-wins edits across save/reload and ignore non-finite effects",
+            noOpSameAsLast
+            && draft.Colors.Count == 1
+            && reloadedFile.Colors is not null
+            && reloadedFile.Colors["Accent"] == "#111111"
+            && reloadedBuilt.WrittenColors["accent"] == ThemeColor.Parse("#111111"));
     }
 
     private static void CheckGeometryLayoutAndMonitorInvariants(Action<string, bool> check)

@@ -102,7 +102,7 @@ public static partial class PanelThemes
         {
             var (members, close) = Members(text, open);
             bool last = depth == path.Count - 1;
-            int at = members.FindIndex(member => string.Equals(member.Key, path[depth], StringComparison.OrdinalIgnoreCase));
+            int at = members.FindLastIndex(member => string.Equals(member.Key, path[depth], StringComparison.OrdinalIgnoreCase));
             if (at < 0) return InsertMember(text, open, members, close, $"{Quote(path[depth])}: {Nested(path, depth + 1, value)}");
             var (_, _, start, end) = members[at];
             if (last) return text[..start] + value + text[end..];

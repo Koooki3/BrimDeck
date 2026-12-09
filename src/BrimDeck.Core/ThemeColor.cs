@@ -132,8 +132,8 @@ public readonly record struct ThemeColor(byte A, byte R, byte G, byte B)
             int direction = pass == 0 ? 1 : -1;
             for (int i = 1; i <= LightnessSteps; i++)
             {
+                if ((i - 1) / (double)LightnessSteps >= bestDist) break;
                 double delta = i / (double)LightnessSteps;
-                if (delta >= bestDist) break;
                 double at = Math.Clamp(l + direction * delta, 0, 1);
                 if (FromHsl(h, s, at).ContrastScore(needs) >= 1)
                 {
