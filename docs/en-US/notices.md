@@ -33,7 +33,7 @@ Once a notice has grown to size, its surface moves like a viscous liquid for a m
 
 The glow shows on light and dark desktops alike: behind the island a white backlight lies over a soft shade, and a line of light along the island's own edge flashes with it. On a long capsule or notch, long, low swells carry the liquid's motion from its ends to its middle.
 
-How much of the motion plays follows the notice's level; see "Notice levels" below. The glow's and the droplets' colors and edges follow the [panel theme](themes.md); the pixel theme uses blocks. With animations off (BrimDeck's setting or Windows' own "animation effects") or in high contrast it does not play, and the notice is as it was; the capsule's and the notch's motion takes the display's frames only while it plays, about two seconds, and the indicator's is the panel's own animation; nothing otherwise. Quota alerts and track-change prompts are drawn by the island itself and do not play it.
+How much of the motion plays follows the notice's level; see "Notice levels" below. The glow's and the droplets' colors and edges follow the [panel theme](themes.md); the pixel theme uses blocks. With BrimDeck's animations off or in high contrast it does not play, and the notice is as it was; the capsule's and the notch's motion takes the display's frames only while it plays, about two seconds, and the indicator's is the panel's own animation; nothing otherwise. Quota alerts and track-change prompts are drawn by the island itself and do not play it.
 
 Notices follow the "Scale" setting (100% / 150%): their size, corners, droplets, glow and the indicator's draw-back and carry grow with it, as the collapsed form and the open panel do.
 
@@ -91,7 +91,7 @@ A notice that stays ends when:
 - its source no longer has it: it was cleared from Windows' notification center (BrimDeck finds out the next time it reads the whole list), the alarm or countdown was stopped, the sender closed it with `brim-notify close` or sent the same `-r` key again at another level;
 - it has shown for its longest stay: 1 minute by default, 10 seconds to 3 minutes under level 3 on the "How notices show" page; a sender that gives a shorter `--timeout` gets its own time. Once gone from the island, the notice stays on the notices page, where it can still be handled.
 
-While it shows, other notices go to the notice history and wait as usual; a normal notice that waited over 30 seconds is not shown late. With animations off (in BrimDeck's settings or Windows' "Animation effects") or in high contrast, every level only shows the words.
+While it shows, other notices go to the notice history and wait as usual; a normal notice that waited over 30 seconds is not shown late. With BrimDeck's animations off or in high contrast, every level only shows the words.
 
 ## Sources
 

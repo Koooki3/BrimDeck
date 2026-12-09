@@ -256,7 +256,7 @@ On many PCs Windows does not provide either. Turn on enhanced sensors under Sett
 The device has to be connected and be one of the connections or models listed in [Supported devices](docs/en-US/devices.md). For a device that is not listed, you are welcome to report its model in [Issues](https://github.com/MoFeng2223/BrimDeck/issues).
 
 **Animations or the equalizer bars never move. Why?**
-BrimDeck's animations and equalizer bars need two settings turned on: BrimDeck's Settings › General › Hover and animation › Animate expanding and collapsing, and Windows Settings › Accessibility › Visual effects › Animation effects. If either is off, the expand animation, the equalizer bars and scrolling text all stop.
+Check that Settings › General › Hover and animation › Animations is on in BrimDeck. With it off, or with Windows in high contrast, the expand animation, the equalizer bars and scrolling text all stop. Windows' own Animation effects setting does not affect BrimDeck.
 
 **Notices from an app never arrive. Why?**
 BrimDeck reads the notifications apps send to Windows. Make sure the app's own desktop notifications are on, that Windows Settings › System › Notifications allows it, and that Do not disturb is off. WeChat, DingTalk and Feishu send no Windows notifications; for how they are noticed, see [Notices](docs/en-US/notices.md#common-chat-apps).

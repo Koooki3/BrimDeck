@@ -44,7 +44,6 @@ internal static class Program
         Dispatcher.CurrentDispatcher.UnhandledException += (_, e) => { if (e.Exception is StartupSkipped) e.Handled = true; };
         // The one setting OnStartup applies before anything else: the narrow scroll bars of the panel and settings.
         app.Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
-        AnimateWhateverWindowsSays();
         Dispatcher.CurrentDispatcher.BeginInvoke(async () =>
         {
             try { await new Renderer(app, output, language, args.Length > 2 ? args[2].Split(',') : []).RunAsync(); }
@@ -53,19 +52,6 @@ internal static class Program
         });
         Dispatcher.Run();
         return exit;
-    }
-
-    // With Windows' "animation effects" off (Settings › Accessibility › Visual effects; remote sessions and power saving can turn
-    // them off too), the panel switches pages without motion (Soft.For) and the README's animation loses its transitions. The
-    // pictures show the panel as most people see it: WPF keeps the setting in SystemParameters' cache once read, and the cached
-    // answer is set to "on". Nothing is written to Windows.
-    private static void AnimateWhateverWindowsSays()
-    {
-        if (SystemParameters.ClientAreaAnimation) return;
-        (typeof(SystemParameters).GetField("_clientAreaAnimation", Any) ?? throw new MissingFieldException(nameof(SystemParameters), "_clientAreaAnimation"))
-            .SetValue(null, true);
-        if (!SystemParameters.ClientAreaAnimation) throw new InvalidOperationException("Windows' animation effects are off and could not be turned on for the renderer.");
-        Console.Error.WriteLine("Windows' animation effects are off; the renderer animates the panel anyway.");
     }
 
     internal static object? Field(object target, string name) => target.GetType().GetField(name, Any)!.GetValue(target);
