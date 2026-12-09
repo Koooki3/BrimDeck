@@ -168,8 +168,8 @@ internal sealed class ResizeGripLayer : RasterTextElement
         double near = Math.Clamp(_near.At(now), 0, 1), left = Lit(_left, now), right = Lit(_right, now), bottom = Lit(_bottom, now);
         double nearTop = Math.Clamp(_nearTop.At(now), 0, 1), top = Lit(_top, now);
         var r = _rect;
-        // The handle above the clock: the bottom's, just inside the top edge. It moves the panel, so its edge does not glow.
         Handle(drawing, new Point(r.X + r.Width / 2, r.Y + HandleInset), false, nearTop, top);
+        if (top > .01) Glow(drawing, new Point(r.X + _radius, r.Y), new Point(r.Right - _radius, r.Y), -1, top);
         if (near + left + right + bottom < .01) return;
         double below = r.Y + _header, middle = below + (r.Bottom - _radius - below) / 2;
         // The glow along each lit edge, between the header and the corner, or between the corners.
