@@ -387,7 +387,7 @@ public static class WeatherAggregator
             if (night?.Code is { } code) point.NightCode = code;
         }
         var localNow = localStart.DateTime;
-        bool daylight = current.IsDay ?? (localNow.Hour is >= 6 and < 18);
+        bool daylight = current.IsDay ?? WeatherPhenomenon.SolarIsDay(city.Latitude, city.Longitude, anchor);
         if (dayMap.TryGetValue(WeatherClock.DateKey(localNow), out var localDay)
             && DateTime.TryParse(localDay.Sunrise, out var sunrise) && DateTime.TryParse(localDay.Sunset, out var sunset)
             && sunrise.Date == localNow.Date && sunset.Date == localNow.Date && sunrise < sunset)
@@ -456,6 +456,7 @@ public static class WeatherAggregator
         any |= Set(ref target.PrecipRateMmH, source.PrecipRateMmH);
         any |= FillString(ref target.WindDir, source.WindDir);
         any |= FillString(ref target.PrecipType, source.PrecipType);
+        any |= FillString(ref target.Condition, source.Condition);
         return any;
     }
 

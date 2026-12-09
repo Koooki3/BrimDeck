@@ -44,25 +44,38 @@ public sealed class XiaomiSource : IWeatherSource
         string site = key + "|" + WeatherRoute.Site(city) + "|" + (chinese ? "zh" : "en");
         bool wantAll = need.Any(domain => domain is not WeatherDomain.Hourly);
         // 失败时不用旧的副本：小米连不上时这个地点改用 Open-Meteo，比显示旧数据好。直接缓存解析后的结构化数据，避免二次解析。
-        var all = wantAll ? FetchPart("v2|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token, city) : Task.FromResult<WeatherPart?>(null);
-        var hourly = need.Contains(WeatherDomain.Hourly) ? FetchPart("v2|hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", chinese, token) : Task.FromResult<WeatherPart?>(null);
+        var all = wantAll ? FetchPart("v3|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token, city) : Task.FromResult<WeatherPart?>(null);
+        var hourly = need.Contains(WeatherDomain.Hourly) ? FetchPart("v3|hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", chinese, token) : Task.FromResult<WeatherPart?>(null);
         var grid = need.Contains(WeatherDomain.Current) ? WeatherCnGrid.FetchAsync(city, token) : Task.FromResult<CurrentPart?>(null);
         await Task.WhenAll(all, hourly, grid).ConfigureAwait(false);
         if (wantAll && all.Result is null) return null;
         var part = Combine(all.Result, hourly.Result, grid.Result);
-        // 逐小时接口失败而其余取到时，逐小时改由 Open-Meteo 提供（记在 Credits 里），小时图不至于只剩已经过去的小时。
-        if (need.Contains(WeatherDomain.Hourly) && part?.Hours is not { Count: > 0 } && WeatherSources.Find(WeatherRoute.OpenMeteo) is { } openMeteo)
+        // 逐小时接口失败而其余取到时，优先由 Open-Meteo 补齐；若 Open-Meteo 也不可用，再降级使用 weather/all 内嵌的未来 23 小时预报。
+        if (need.Contains(WeatherDomain.Hourly) && part?.Hours is not { Count: > 0 })
         {
-            WeatherPart? other = null;
-            try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch { }
-            if (other?.Hours is { Count: > 0 } hours)
+            if (WeatherSources.Find(WeatherRoute.OpenMeteo) is { } openMeteo)
             {
-                part ??= new WeatherPart { TimeZone = other.TimeZone };
-                part.Hours = hours;
-                part.Credits ??= [];
-                part.Credits[WeatherDomain.Hourly] = openMeteo.Info.Name;
+                WeatherPart? other = null;
+                try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch { }
+                if (other?.Hours is { Count: > 0 } hours)
+                {
+                    part ??= new WeatherPart { TimeZone = other.TimeZone };
+                    part.Hours = hours;
+                    part.Credits ??= [];
+                    part.Credits[WeatherDomain.Hourly] = openMeteo.Info.Name;
+                }
+            }
+            if (part?.Hours is not { Count: > 0 })
+            {
+                var bundled = WeatherHourHistory.Read(CompactForecastKey(city)).Values
+                    .OrderBy(hour => hour.Time, StringComparer.Ordinal).ToList();
+                if (bundled.Count > 0)
+                {
+                    part ??= new WeatherPart { TimeZone = "Asia/Shanghai" };
+                    part.Hours = bundled;
+                }
             }
         }
         return part;
@@ -164,16 +177,21 @@ public sealed class XiaomiSource : IWeatherSource
             4 => 95,             // 雷阵雨
             5 => 96,             // 雷阵雨伴有冰雹
             6 => 68,             // 雨夹雪
-            7 => 61,             // 小雨
+            7 or 301 => 61,      // 小雨、雨
             8 or 21 => 63,       // 中雨、小到中雨
             9 or 10 or 11 or 12 or 22 or 23 or 24 or 25 => 65,   // 大雨、暴雨、大暴雨、特大暴雨及其间的过渡
             13 => 85,            // 阵雪
-            14 => 71,            // 小雪
+            14 or 302 => 71,     // 小雪、雪
             15 or 26 => 73,      // 中雪、小到中雪
-            16 or 17 or 27 or 28 => 75,   // 大雪、暴雪及其间的过渡
-            18 or 32 or 49 or 57 => 45,   // 雾、浓雾、强浓雾、大雾
+            16 or 27 => 75,      // 大雪、中到大雪
+            17 or 28 => 38,      // 暴雪、大到暴雪
+            18 => 45,            // 雾
             19 => 66,            // 冻雨
-            20 or 29 or 30 or 31 => 7,    // 沙尘暴、浮尘、扬沙、强沙尘暴
+            20 => 9,             // 沙尘暴
+            29 => 6,             // 浮尘
+            30 => 7,             // 扬沙
+            31 => 34,            // 强沙尘暴
+            32 or 49 or 57 or 58 => 47,   // 浓雾、强浓雾、大雾、特强浓雾
             53 or 54 or 55 or 56 => 5,    // 霾（中度、重度、严重）
             _ => null
         };
@@ -202,15 +220,24 @@ public sealed class XiaomiSource : IWeatherSource
     {
         if (part is null) return grid?.Copy();
         if (grid is null) return part;
-        part.ObservedAt = grid.ObservedAt ?? part.ObservedAt;
+        // 保留小米的真实观测时间，避免被格点接口的本机拉取时刻覆盖。
+        part.ObservedAt = part.ObservedAt ?? grid.ObservedAt;
         // 体感跟着温度平移：小米的体感是按它自己的区县温度给的（中江取样：温度 7°、体感 12°），格点温度不同时直接并排会对不上。
         // 体感 = 小米的体感 +（格点温度 − 小米的实况温度），保持小米原来给出的差距。小米缺体感或实况温度时不给体感，不估算。
         if (grid.Temperature is { } gridTemperature)
             part.FeelsLike = part.FeelsLike is { } feels && part.Temperature is { } own ? feels + (gridTemperature - own) : null;
         part.Temperature = grid.Temperature ?? part.Temperature;
         part.Humidity = grid.Humidity ?? part.Humidity;
-        part.Code = grid.Code ?? part.Code;
-        part.IsDay = grid.IsDay;
+        if (grid.Code is not null)
+        {
+            part.Code = grid.Code;
+            part.Condition = grid.Condition;
+        }
+        else if (part.Condition is null && grid.Condition is not null)
+        {
+            part.Condition = grid.Condition;
+        }
+        if (grid.IsDay is not null) part.IsDay = grid.IsDay;
         // 风整组取格点的（等级与方向），不与小米的风速混用。
         if (grid.WindScale is not null || grid.WindDir is not null)
         {
@@ -395,7 +422,7 @@ public static class WeatherCnGrid
     {
         string url = FormattableString.Invariant($"https://forecast.weather.com.cn/town/api/v1/sk?lat={city.Latitude:0.####}&lng={city.Longitude:0.####}");
         // 实况很快过时，取不到时不用旧的。
-        return WeatherCache.GetAsync<CurrentPart>(Id, "sk|" + WeatherRoute.Site(city), TimeSpan.FromMinutes(10), async ct =>
+        return WeatherCache.GetAsync<CurrentPart>(Id, "v3|sk|" + WeatherRoute.Site(city), TimeSpan.FromMinutes(10), async ct =>
         {
             var result = await Get(url, ct).ConfigureAwait(false);
             return result.Body is { } body ? Parse(body, Clock()) : null;
@@ -418,10 +445,12 @@ public static class WeatherCnGrid
                 var numbers = System.Text.RegularExpressions.Regex.Matches(power, "\\d+").Select(match => int.Parse(match.Value, CultureInfo.InvariantCulture)).ToList();
                 if (numbers.Count > 0) scale = (int)Math.Round(numbers.Average());
             }
+            string? words = Json.Text(root, "weather")?.Trim();
             return new CurrentPart
             {
                 ObservedAt = at, Temperature = temperature, Humidity = Json.Integer(root, "humidity"),
-                Code = XiaomiSource.CodeOf(code) ?? (Json.Text(root, "weather") is { Length: > 0 } words ? WeatherCodes.FromText(words) : null),
+                Code = XiaomiSource.CodeOf(code) ?? (words is { Length: > 0 } ? WeatherCodes.FromText(words) : null),
+                Condition = string.IsNullOrEmpty(words) ? null : words,
                 IsDay = code is { Length: > 0 } && code[0] is 'd' or 'n' ? code[0] == 'd' : null,
                 WindScale = scale, WindKmh = scale is { } s ? WeatherCodes.FromWindPower(s.ToString(CultureInfo.InvariantCulture)) : null,
                 WindDir = string.IsNullOrEmpty(direction) ? null : direction,
