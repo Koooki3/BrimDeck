@@ -46,7 +46,7 @@ public readonly record struct ThemeColor(byte A, byte R, byte G, byte B)
     // Linear interpolation of every channel, alpha included.
     public static ThemeColor Mix(ThemeColor from, ThemeColor to, double amount)
     {
-        double t = Math.Clamp(amount, 0, 1);
+        double t = double.IsFinite(amount) ? Math.Clamp(amount, 0, 1) : 0;
         byte Lerp(byte a, byte b) => (byte)Math.Round(a + (b - a) * t);
         return new(Lerp(from.A, to.A), Lerp(from.R, to.R), Lerp(from.G, to.G), Lerp(from.B, to.B));
     }
@@ -94,32 +94,58 @@ public readonly record struct ThemeColor(byte A, byte R, byte G, byte B)
         return lowest;
     }
 
+    public double ContrastScore(ReadOnlySpan<ContrastNeed> needs)
+    {
+        double lowest = double.PositiveInfinity;
+        for (int i = 0; i < needs.Length; i++) lowest = Math.Min(lowest, Contrast(this, needs[i].Background) / needs[i].Minimum);
+        return lowest;
+    }
+
+    public ThemeColor EnsureContrast(IReadOnlyList<ContrastNeed> needs)
+    {
+        int n = needs.Count;
+        if (n == 0) return this;
+        if (n <= 16)
+        {
+            Span<ContrastNeed> buf = stackalloc ContrastNeed[n];
+            for (int i = 0; i < n; i++) buf[i] = needs[i];
+            return EnsureContrast((ReadOnlySpan<ContrastNeed>)buf);
+        }
+        var arr = new ContrastNeed[n];
+        for (int i = 0; i < n; i++) arr[i] = needs[i];
+        return EnsureContrast((ReadOnlySpan<ContrastNeed>)arr);
+    }
+
     // The nearest color of the same hue and saturation that meets every need. A color that already does is returned unchanged,
     // so a theme that passes looks exactly as designed. Lightness moves in whichever direction needs the smaller step; the step
     // is found on a fine scan and then refined. When no lightness meets every need (backgrounds both light and dark), the
     // lightness with the best worst case is used, and never one that scores worse than the color as written. A translucent color
     // is settled over the first background and comes back opaque once it has to move.
-    public ThemeColor EnsureContrast(IReadOnlyList<ContrastNeed> needs)
+    public ThemeColor EnsureContrast(ReadOnlySpan<ContrastNeed> needs)
     {
-        if (needs.Count == 0 || ContrastScore(needs) >= 1) return this;
+        if (needs.Length == 0 || ContrastScore(needs) >= 1) return this;
         var (h, s, l) = ToHsl(Over(needs[0].Background.Over(Black)));
-        bool Passes(double lightness) => FromHsl(h, s, lightness).ContrastScore(needs) >= 1;
         double? best = null;
-        foreach (int direction in new[] { 1, -1 })
+        double bestDist = double.PositiveInfinity;
+        for (int pass = 0; pass < 2; pass++)
         {
+            int direction = pass == 0 ? 1 : -1;
             for (int i = 1; i <= LightnessSteps; i++)
             {
-                double at = Math.Clamp(l + direction * i / (double)LightnessSteps, 0, 1);
-                if (Passes(at))
+                double delta = i / (double)LightnessSteps;
+                if (delta >= bestDist) break;
+                double at = Math.Clamp(l + direction * delta, 0, 1);
+                if (FromHsl(h, s, at).ContrastScore(needs) >= 1)
                 {
                     // Refine between the last failing step and this one.
-                    double fail = l + direction * (i - 1) / (double)LightnessSteps, pass = at;
+                    double fail = l + direction * (i - 1) / (double)LightnessSteps, passL = at;
                     for (int k = 0; k < 12; k++)
                     {
-                        double mid = (fail + pass) / 2;
-                        if (Passes(mid)) pass = mid; else fail = mid;
+                        double mid = (fail + passL) / 2;
+                        if (FromHsl(h, s, mid).ContrastScore(needs) >= 1) passL = mid; else fail = mid;
                     }
-                    if (best is null || Math.Abs(pass - l) < Math.Abs(best.Value - l)) best = pass;
+                    double dist = Math.Abs(passL - l);
+                    if (dist < bestDist) { best = passL; bestDist = dist; }
                     break;
                 }
                 if (at is 0 or 1) break;
@@ -135,9 +161,26 @@ public readonly record struct ThemeColor(byte A, byte R, byte G, byte B)
         return double.IsNaN(lightness) ? this : FromHsl(h, s, lightness);
     }
     // One minimum against several backgrounds, such as a surface and its gradient stops.
-    public ThemeColor EnsureContrast(IReadOnlyList<ThemeColor> backgrounds, double minimum) => EnsureContrast(backgrounds.Select(background => new ContrastNeed(background, minimum)).ToList());
+    public ThemeColor EnsureContrast(IReadOnlyList<ThemeColor> backgrounds, double minimum)
+    {
+        int n = backgrounds.Count;
+        if (n == 0) return this;
+        if (n <= 16)
+        {
+            Span<ContrastNeed> buf = stackalloc ContrastNeed[n];
+            for (int i = 0; i < n; i++) buf[i] = new ContrastNeed(backgrounds[i], minimum);
+            return EnsureContrast((ReadOnlySpan<ContrastNeed>)buf);
+        }
+        var arr = new ContrastNeed[n];
+        for (int i = 0; i < n; i++) arr[i] = new ContrastNeed(backgrounds[i], minimum);
+        return EnsureContrast((ReadOnlySpan<ContrastNeed>)arr);
+    }
     // The single-background form, for callers outside a palette.
-    public ThemeColor EnsureContrast(ThemeColor background, double minimum) => EnsureContrast([new ContrastNeed(background, minimum)]);
+    public ThemeColor EnsureContrast(ThemeColor background, double minimum)
+    {
+        Span<ContrastNeed> single = [new ContrastNeed(background, minimum)];
+        return EnsureContrast((ReadOnlySpan<ContrastNeed>)single);
+    }
 
     public static (double H, double S, double L) ToHsl(ThemeColor color)
     {
@@ -150,7 +193,9 @@ public readonly record struct ThemeColor(byte A, byte R, byte G, byte B)
     }
     public static ThemeColor FromHsl(double h, double s, double l, byte alpha = 255)
     {
-        l = Math.Clamp(l, 0, 1); s = Math.Clamp(s, 0, 1); h = (h % 360 + 360) % 360;
+        l = double.IsFinite(l) ? Math.Clamp(l, 0, 1) : 0;
+        s = double.IsFinite(s) ? Math.Clamp(s, 0, 1) : 0;
+        h = double.IsFinite(h) ? (h % 360 + 360) % 360 : 0;
         double c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = l - c / 2;
         var (r, g, b) = h switch { < 60 => (c, x, 0d), < 120 => (x, c, 0d), < 180 => (0d, c, x), < 240 => (0d, x, c), < 300 => (x, 0d, c), _ => (c, 0d, x) };
         static byte Byte(double value) => (byte)Math.Round(Math.Clamp(value, 0, 1) * 255);

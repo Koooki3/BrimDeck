@@ -379,8 +379,11 @@ public sealed class AppEntry
         SingleRingQuota = (SingleRingQuota ?? "").Trim();
         if (SingleRingQuota.Length > 500) SingleRingQuota = "";
         RingQuotas = QuotaRing.Slots(RingQuotas);
-        QuotaTargets = (QuotaTargets ?? []).Where(pair => pair.Key.Length is > 0 and <= 500 && pair.Value > 0 && pair.Value <= AppPresets.MaximumBalanceTarget).Take(32)
-            .ToDictionary(pair => pair.Key, pair => decimal.Round(pair.Value, 2, MidpointRounding.AwayFromZero));
+        QuotaTargets = (QuotaTargets ?? [])
+            .Select(pair => (pair.Key, Rounded: decimal.Round(pair.Value, 2, MidpointRounding.AwayFromZero)))
+            .Where(item => item.Key.Length is > 0 and <= 500 && item.Rounded > 0 && item.Rounded <= AppPresets.MaximumBalanceTarget)
+            .Take(32)
+            .ToDictionary(item => item.Key, item => item.Rounded);
     }
 }
 
@@ -1260,7 +1263,9 @@ public sealed class DeckSettings
         copy.AgentStyleOf = new(AgentStyleOf ?? [], StringComparer.Ordinal);
         copy.MailAccounts = (MailAccounts ?? []).Select(account => account.Copy()).ToList();
         copy.ThemeChoices = (ThemeChoices ?? []).ToDictionary(pair => pair.Key, pair => pair.Value.Copy());
-        copy.FullscreenRules = FullscreenRules.Select(rule => rule with { }).ToList();
+        copy.FullscreenExceptions = (FullscreenExceptions ?? []).Select(entry => entry with { }).ToList();
+        copy.FullscreenRules = (FullscreenRules ?? []).Select(rule => rule with { }).ToList();
+        copy.ClipboardExcluded = [.. ClipboardExcluded ?? []];
         copy.NoticeWslDistros = [.. NoticeWslDistros ?? []];
         copy.NoticeApps = (NoticeApps ?? []).Select(rule => rule.Copy()).ToList();
         copy.NoticeStyles = (NoticeStyles ?? new()).Copy();
@@ -1393,6 +1398,10 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(MusicCaptionOrder)) MusicCaptionOrder = MusicCaptionOrder.TitleArtist;
         if (!Enum.IsDefined(MusicCompactBackdrop)) MusicCompactBackdrop = MusicBackdrop.None;
         if (!Enum.IsDefined(MusicBackdrop)) MusicBackdrop = MusicBackdrop.None;
+        if (!Enum.IsDefined(EqualizerColor)) EqualizerColor = ClockColor.Cover;
+        EqualizerCustomColor = AppPresets.NormalizeColor(EqualizerCustomColor) is { Length: > 0 } eqCustom ? eqCustom : ClockColors.DefaultCustom;
+        if (!Enum.IsDefined(MusicLyricColor)) MusicLyricColor = ClockColor.Cover;
+        MusicLyricCustomColor = AppPresets.NormalizeColor(MusicLyricCustomColor) is { Length: > 0 } lyricCustom ? lyricCustom : ClockColors.DefaultCustom;
         if (!Enum.IsDefined(ClockStyle)) ClockStyle = ClockStyle.Minimal;
         if (!Enum.IsDefined(ClockColor)) ClockColor = ClockColor.White;
         if (!Enum.IsDefined(ClockDatePosition)) ClockDatePosition = ClockDatePosition.Right;
@@ -1478,6 +1487,9 @@ public sealed class DeckSettings
         {
             var city = cities[i];
             if (city is null || string.IsNullOrWhiteSpace(city.Name)) continue;
+            if (!double.IsFinite(city.Latitude) || Math.Abs(city.Latitude) > 90
+                || !double.IsFinite(city.Longitude) || Math.Abs(city.Longitude) > 180)
+                continue;
             kept.Add((i, city with { Name = city.Name.Trim(), LocationId = (city.LocationId ?? "").Trim() }));
         }
         WeatherCities = kept.Take(MaxWeatherCities).Select(entry => entry.City).ToList();

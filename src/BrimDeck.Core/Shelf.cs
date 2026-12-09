@@ -601,8 +601,10 @@ public sealed record ShelfLayout(ShelfTier Tier, double Side, double Gap, double
     // The file column's width side by side for the room both columns share (less the gap between them).
     public static double FileWidth(double inner, double share, FileView view = FileView.Single)
     {
+        if (!double.IsFinite(inner) || inner <= 0) return 0;
         double want = Math.Round(inner * ClampShare(share, view) / 100);
-        return Math.Max(LeastFile(view), Math.Min(want, inner - MinClip));
+        double least = Math.Min(LeastFile(view), inner);
+        return Math.Max(least, Math.Min(want, inner - MinClip));
     }
     // The share a dragged divider leaves the file column: its width over the room both columns share, in whole percent.
     public static double ShareOf(double fileWidth, double inner, FileView view = FileView.Single) => inner <= 0 ? DefaultShare : ClampShare(Math.Round(fileWidth / inner * 100), view);

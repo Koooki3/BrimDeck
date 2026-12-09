@@ -257,15 +257,50 @@ public sealed record ProcessSample(int Pid, string Name, double CpuPercent, ulon
     // The app's totals are shared by all three rankings. Its representative and its member order depend on the sort.
     private readonly record struct Group(ProcessSample First, ProcessSample[]? Processes, double Cpu, ulong Memory, double? Gpu);
 
+    private sealed class GroupAccumulator(ProcessSample first)
+    {
+        public ProcessSample First = first;
+        public List<ProcessSample>? Members;
+        public double Cpu = first.CpuPercent;
+        public decimal Memory = first.MemoryBytes;
+        public List<int>? Pids;
+    }
+
     private static List<Group> Groups(IEnumerable<ProcessSample> list, GpuProcessUsage? gpu)
     {
-        var groups = new List<Group>();
-        foreach (var app in list.GroupBy(sample => sample.Id, StringComparer.OrdinalIgnoreCase))
+        var byId = new Dictionary<string, GroupAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<GroupAccumulator>();
+        foreach (var sample in list)
         {
-            var first = app.First();
-            if (app.Count() == 1) groups.Add(new(first, null, 0, 0, null));
-            else groups.Add(new(first, app.ToArray(), app.Sum(p => p.CpuPercent), (ulong)app.Sum(p => (decimal)p.MemoryBytes),
-                gpu?.Of(app.Select(p => p.Pid))));
+            string id = sample.Id;
+            if (!byId.TryGetValue(id, out var acc))
+            {
+                acc = new GroupAccumulator(sample);
+                byId[id] = acc;
+                order.Add(acc);
+            }
+            else
+            {
+                if (acc.Members is null)
+                {
+                    acc.Members = [acc.First, sample];
+                    if (gpu is not null) acc.Pids = [acc.First.Pid, sample.Pid];
+                }
+                else
+                {
+                    acc.Members.Add(sample);
+                    acc.Pids?.Add(sample.Pid);
+                }
+                acc.Cpu += sample.CpuPercent;
+                acc.Memory += sample.MemoryBytes;
+            }
+        }
+        var groups = new List<Group>(order.Count);
+        for (int i = 0; i < order.Count; i++)
+        {
+            var acc = order[i];
+            if (acc.Members is null) groups.Add(new(acc.First, null, 0, 0, null));
+            else groups.Add(new(acc.First, acc.Members.ToArray(), acc.Cpu, (ulong)acc.Memory, gpu is not null ? gpu.Of(acc.Pids!) : null));
         }
         return groups;
     }

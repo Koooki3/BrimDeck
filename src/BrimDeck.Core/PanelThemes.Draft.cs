@@ -23,13 +23,13 @@ public sealed class PanelThemeDraft(string themeId)
     public void SetApp(PanelThemeFile file, string key, ThemeColor? value) { Set(Apps, Own(file.Apps, key), key, value); Version++; }
     public void SetEffect(PanelThemeFile file, string key, double? value)
     {
-        if (value is not { } number || PanelThemes.Effect(file.Effects, key) is { } own && Math.Abs(own - number) < 1e-9) Effects.Remove(key);
+        if (value is not { } number || !double.IsFinite(number) || PanelThemes.Effect(file.Effects, key) is { } own && Math.Abs(own - number) < 1e-9) Effects.Remove(key);
         else Effects[key] = number;
         Version++;
     }
 
     private static string? Own(Dictionary<string, string>? values, string key)
-        => values?.FirstOrDefault(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+        => values?.LastOrDefault(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
     private static void Set(Dictionary<string, string> changes, string? own, string key, ThemeColor? value)
     {
         if (value is not { } color || ThemeColor.TryParse(own, out var written) && written == color) changes.Remove(key);

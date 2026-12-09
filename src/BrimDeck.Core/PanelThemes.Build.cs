@@ -32,6 +32,11 @@ public static partial class PanelThemes
 
     // night lays the file's night look over it, when it has one.
     public static PanelPalette Build(string id, PanelThemeFile file, bool night = false) => Build(id, file, night ? DaylightLook.Night : DaylightLook.Day);
+    private static Dictionary<string, string>? _tokenKeyLookup;
+    private static Dictionary<string, string>? _appKeyLookup;
+    private static Dictionary<string, string> TokenKeyLookup => _tokenKeyLookup ??= Tokens.ToDictionary(t => t.Key, t => t.Key, StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string> AppKeyLookup => _appKeyLookup ??= AppKeys.ToDictionary(k => k, k => k, StringComparer.OrdinalIgnoreCase);
+
     // The night or dusk look is laid over the day look, when the file has it.
     public static PanelPalette Build(string id, PanelThemeFile file, DaylightLook look)
     {
@@ -46,9 +51,9 @@ public static partial class PanelThemes
         foreach (var layer in chain)
         {
             foreach (var (key, value) in layer.Colors ?? [])
-                if (Tokens.FirstOrDefault(token => string.Equals(token.Key, key, StringComparison.OrdinalIgnoreCase)) is { } token && ThemeColor.TryParse(value, out var color)) colors[token.Key] = color;
+                if (TokenKeyLookup.TryGetValue(key, out var canonical) && ThemeColor.TryParse(value, out var color)) colors[canonical] = color;
             foreach (var (key, value) in layer.Apps ?? [])
-                if (AppKeys.FirstOrDefault(app => string.Equals(app, key, StringComparison.OrdinalIgnoreCase)) is { } app && ThemeColor.TryParse(value, out var color)) apps[app] = color;
+                if (AppKeyLookup.TryGetValue(key, out var app) && ThemeColor.TryParse(value, out var color)) apps[app] = color;
             if (layer.Clock is { } layerClock && ClockProblem(layerClock) is null) clock = MergeClock(clock, layerClock);
             if (layer.Effects is { } layerEffects) MergeEffects(effects, layerEffects);
         }

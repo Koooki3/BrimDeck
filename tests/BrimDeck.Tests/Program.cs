@@ -155,6 +155,7 @@ try
     await QuotaParserTests.Run(Check);
     await PricingCatalogTests.Run(root, Check);
     UsageLogTests.Run(root, Check);
+    FormalInvariantTests.Run(Check);
     Console.WriteLine($"\n{passed} checks passed.");
 }
 

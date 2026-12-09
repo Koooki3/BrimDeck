@@ -90,12 +90,26 @@ public static class Profiles
 
     public static bool IsProfileKey(string key) => !GlobalKeys.Contains(key);
 
+    private static readonly JsonSerializerOptions ProfileValuesOptions = new()
+    {
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                ti =>
+                {
+                    if (ti.Type != typeof(DeckSettings)) return;
+                    for (int i = ti.Properties.Count - 1; i >= 0; i--)
+                        if (!IsProfileKey(ti.Properties[i].Name))
+                            ti.Properties.RemoveAt(i);
+                }
+            }
+        }
+    };
+
     // A profile's part of these settings, as settings.json writes it.
     public static JsonObject Values(DeckSettings settings)
-    {
-        var all = JsonSerializer.SerializeToNode(settings)!.AsObject();
-        return new JsonObject(all.Where(pair => IsProfileKey(pair.Key)).Select(pair => KeyValuePair.Create(pair.Key, pair.Value?.DeepClone())));
-    }
+        => JsonSerializer.SerializeToNode(settings, ProfileValuesOptions)!.AsObject();
 
     // A new profile's values: what a profile holds when nothing was chosen.
     private static readonly Lazy<JsonObject> Defaults = new(() => Values(new DeckSettings()));
@@ -212,6 +226,15 @@ public static class Profiles
     // A new profile with every setting of its own at its default, as a new user starts.
     public static DeckProfile Blank(string name) => new() { Name = name, Values = (JsonObject)Defaults.Value.DeepClone() };
 
+    private static string WithSuffix(string baseName, int n)
+    {
+        string suffix = $" {n}";
+        int maxBase = Math.Max(1, MaximumName - suffix.Length);
+        string head = baseName.Length > maxBase ? baseName[..maxBase].TrimEnd() : baseName;
+        if (head.Length == 0) head = baseName[..Math.Min(maxBase, baseName.Length)];
+        return head + suffix;
+    }
+
     // A name not yet taken: "专注", then "专注 2", "专注 3" and so on.
     public static string FreeName(DeckSettings settings, string name, Guid? except = null)
     {
@@ -219,7 +242,7 @@ public static class Profiles
         if (name.Length == 0) name = Loc.T("配置", "Profile");
         bool Taken(string candidate) => settings.Profiles.Any(p => p.Id != except && string.Equals(Name(p), candidate, StringComparison.CurrentCultureIgnoreCase));
         if (!Taken(name)) return name;
-        for (int n = 2; ; n++) { var candidate = $"{name} {n}"; if (!Taken(candidate)) return candidate; }
+        for (int n = 2; ; n++) { var candidate = WithSuffix(name, n); if (!Taken(candidate)) return candidate; }
     }
 
     public static string Clean(string? name)
@@ -282,7 +305,7 @@ public static class Profiles
                 names.Add(name);
             }
             var unique = name;
-            for (int n = 2; !named.Add(unique); n++) unique = $"{name} {n}";
+            for (int n = 2; !named.Add(unique); n++) unique = WithSuffix(name, n);
             profile.Name = unique;
             // The current profile's settings are the ones in use (a file written before profiles); another without any takes the defaults.
             if (profile.Id == settings.CurrentProfile) profile.Values ??= Values(settings);

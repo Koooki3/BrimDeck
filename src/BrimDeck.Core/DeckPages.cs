@@ -43,7 +43,12 @@ public static class DeckPages
     // Sizes are before the scale (PanelScales): drawn at 150 %, a page of the largest size is 1800 x 600 DIP.
     public const double MinWidth = 440, MaxWidth = 1200, MinHeight = 140, MaxHeight = 400;
     // The widest a page can be on a monitor with this work area: drawn at the scale, the work area's width less 12 DIP each side.
-    public static double MaxWidthOn(double workWidth, double scale = 1) => Math.Max(MinWidth, Math.Min(MaxWidth, Math.Floor((workWidth - 24) / scale)));
+    public static double MaxWidthOn(double workWidth, double scale = 1)
+    {
+        if (!double.IsFinite(workWidth) || !double.IsFinite(scale) || scale <= 0) return MinWidth;
+        double fit = Math.Floor((workWidth - 24) / scale);
+        return double.IsFinite(fit) ? Math.Max(MinWidth, Math.Min(MaxWidth, fit)) : MinWidth;
+    }
 
     public static (double MinWidth, double MaxWidth, double MinHeight, double MaxHeight) Limits(DeckSettings settings, DeckPage page)
         => (page == DeckPage.Usage ? Math.Max(MinWidth, settings.MinimumWidth) : MinWidth, MaxWidth, MinHeight, MaxHeight);
@@ -52,7 +57,9 @@ public static class DeckPages
     public static void SetSize(DeckSettings settings, DeckPage page, double width, double height)
     {
         var (minWidth, maxWidth, minHeight, maxHeight) = Limits(settings, page);
-        width = Math.Clamp(width, minWidth, Math.Max(minWidth, maxWidth)); height = Math.Clamp(height, minHeight, maxHeight);
+        double hiW = Math.Max(minWidth, maxWidth);
+        width = double.IsFinite(width) ? Math.Clamp(width, minWidth, hiW) : minWidth;
+        height = double.IsFinite(height) ? Math.Clamp(height, minHeight, maxHeight) : minHeight;
         switch (page)
         {
             case DeckPage.Weather:
