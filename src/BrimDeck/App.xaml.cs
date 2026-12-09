@@ -14,6 +14,8 @@ public partial class App : Application
     public App() => InputInk.Register();
 
     private Mutex? _mutex;
+    // What the GPUs that draw BrimDeck's windows are, as asked at start (RenderAdapterProbe); Unknown when not asked.
+    internal Core.RenderAdapters RenderAdapters { get; private set; } = Core.RenderAdapters.Unknown;
     private EventWaitHandle? _settingsEvent;
     private RegisteredWaitHandle? _listener;
     private TrayIcon? _tray;
@@ -58,7 +60,7 @@ public partial class App : Application
     internal ClipboardSyncService ClipboardSync { get; private set; } = null!;
     // A window being dragged by its title bar or edge; the panels do not open on it (see MainWindow.TrackPointer).
     internal WindowDrags WindowDrags { get; private set; } = null!;
-    private readonly HashSet<MainWindow> _presentingMedia = [], _presentingSystemAudio = [];
+    private readonly HashSet<MainWindow> _presentingMedia = [], _presentingSystemAudio = [], _showingMusicPage = [];
     // The system monitor page's readings, shared by every panel; created when a panel first shows the page.
     internal SystemSampler? Monitor { get; private set; }
     internal event Action<MonitorSnapshot>? MonitorUpdated;
@@ -122,8 +124,16 @@ public partial class App : Application
         Secrets = new ProviderSecrets(folder);
         WeatherSecrets.Use(Secrets);
         if (!LoadSettings(folder)) { Shutdown(); return; }
-        // Before the first window: WPF loads d3d9.dll when it first renders.
+        // Before the first window: WPF loads d3d9.dll when it first renders. With the compatibility setting on it never does. Otherwise
+        // a child process asks which GPU will draw while the rest starts (RenderAdapterProbe), and its answer is read when WPF first
+        // loads d3d9.dll: on an integrated GPU, BrimDeck draws in software as well (RenderPath).
         if (Settings.AvoidDirect3D9) Native.Direct3D9Block.Install();
+        else if (Native.RenderAdapterProbe.Start() is { } renderProbe)
+            Native.Direct3D9Block.Install(() =>
+            {
+                RenderAdapters = Native.RenderAdapterProbe.Result(renderProbe);
+                return Core.RenderPath.Software(false, RenderAdapters);
+            });
         ReturnFromRule(); Profiles.Keep(Settings);
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);
@@ -286,7 +296,8 @@ public partial class App : Application
             {
                 NoticeEntry = () => !Settings.NoticesEnabled ? null
                     : Notices.Paused ? (Loc.T("恢复通知提醒", "Resume notices"), () => Notices.Pause(null))
-                    : (Loc.T("暂停通知提醒 1 小时", "Pause notices for 1 hour"), () => Notices.Pause(TimeSpan.FromHours(1)))
+                    : (Loc.T("暂停通知提醒 1 小时", "Pause notices for 1 hour"), () => Notices.Pause(TimeSpan.FromHours(1))),
+                ReleaseMemory = () => ReleaseMemoryNow()
             };
         else if (!Settings.ShowTrayIcon && _tray is not null) { _tray.Dispose(); _tray = null; }
     }
@@ -357,6 +368,10 @@ public partial class App : Application
         // A monitor page switched on in the smooth mode has its counters set up ahead, as at start, and a planner or weather page
         // or the island's notices switched on their code (PageWarm).
         else if (MemoryPlan.WarmAtStart) { WarmMonitor(); WarmPowerIfNeeded(); PageWarm.Start(Dispatcher, Settings); }
+        // Readings kept for a closed page (MemoryPlan.KeepReading) start their linger once the mode or the page no longer keeps them,
+        // and start for a page switched on.
+        LingerPageExtras();
+        StartKeptReadings();
         if (Settings.DeviceBatteryEstimates) EnsureDevicePaceLoaded();
         SyncDevicePaceTick();
         // What a page switched off leaves behind is let go once the settings have rested a while.
@@ -496,6 +511,7 @@ public partial class App : Application
             var kept = _restingMedia; _restingMedia = null;
             Media = kept ?? new MediaSessions(Dispatcher) { Ignored = Settings.IgnoredMediaApps };
             UseMediaPlan(Media, MemoryPlan); Media.Changed += RaiseMediaChanged; Media.SetPresentationActive(_presentingMedia.Count > 0, _presentingSystemAudio.Count > 0);
+            Media.CloudyControlsWanted = _showingMusicPage.Count > 0;
             if (kept is null) _ = Media.StartAsync(); else Dispatcher.BeginInvoke(() => { if (ReferenceEquals(Media, kept)) RaiseMediaChanged(); });
         }
         // Switched off, the panels show no music at once; the players themselves are let go later (ReleaseUnused), so a switch
@@ -504,12 +520,12 @@ public partial class App : Application
         else if (!wanted && Media is not null)
         {
             Media.Changed -= RaiseMediaChanged; Media.SetPresentationActive(false, false);
-            Media.NeteaseAutoFullControl = false; Media.NeteaseFileControlWanted = false; Media.KugouFullControlWanted = false;
+            Media.CloudyFullControl = false; Media.NeteaseAutoFullControl = false; Media.NeteaseFileControlWanted = false; Media.KugouFullControlWanted = false;
             _restingMedia = Media; Media = null; RaiseMediaChanged();
         }
         // Switching the setting off leaves full control on until BrimDeck restarts.
         if (Settings.AppleMusicFullControl && Media is { AppleMusicFullControl: false } media) media.EnableAppleMusicFullControl();
-        if (Media is not null) { Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
+        if (Media is not null) { Media.CloudyFullControl = Settings.CloudyFullControl; Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
     }
     private void RaiseMediaChanged() => MediaChanged?.Invoke();
     // Audio levels are read while any panel shows music: the player's while it shows a song's bars, the whole system's while
@@ -519,6 +535,12 @@ public partial class App : Application
         if (active) _presentingMedia.Add(deck); else _presentingMedia.Remove(deck);
         if (system) _presentingSystemAudio.Add(deck); else _presentingSystemAudio.Remove(deck);
         Media?.SetPresentationActive(_presentingMedia.Count > 0, _presentingSystemAudio.Count > 0);
+    }
+    // Cloudy's heart and playback mode are read again every few seconds only while a panel shows the music page open.
+    internal void PresentMusicPage(MainWindow deck, bool shown)
+    {
+        if (shown) _showingMusicPage.Add(deck); else _showingMusicPage.Remove(deck);
+        if (Media is not null) Media.CloudyControlsWanted = _showingMusicPage.Count > 0;
     }
     // The system is read while any panel shows the monitor page open (and briefly after; see SystemSampler) or shows readings in
     // its collapsed row. Processes are listed only for an open page.
@@ -674,11 +696,14 @@ public partial class App : Application
             _pageLinger?.Stop();
             _lastPageDemand = PageDemand();
             _pageExtras = true; _pagePower = _presentingPower.Count > 0; _pageFrames = _presentingMonitor.Any(deck => deck.PageShowsFrames);
+            _keptReadingsAway = false;
             return;
         }
         if (!_pageExtras) return;
         var plan = MemoryPlan;
         if (!plan.LingerExtras || Exiting) { _pageLinger?.Stop(); _pageExtras = false; return; }
+        // The smooth mode reads on without an end while the user is here (MemoryPlan.KeepReading); away, the linger below runs out as usual.
+        if (KeepsPageReadings) { _pageLinger?.Stop(); return; }
         if (_pageLinger is null)
         {
             _pageLinger = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);

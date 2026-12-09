@@ -452,7 +452,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
 
     private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(SystemParameters.ClientAreaAnimation) or nameof(SystemParameters.HighContrast))
+        if (e.PropertyName is nameof(SystemParameters.HighContrast))
             Dispatcher.BeginInvoke(SyncMotion);
     }
 

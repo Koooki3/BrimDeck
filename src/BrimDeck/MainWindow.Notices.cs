@@ -57,8 +57,8 @@ public partial class MainWindow
     internal string NoticeLane => _lead is null ? "main" : "display:" + (Display?.Id ?? "");
     // ui-2: nothing starts while the panel powers off; it draws back into the dot in sight (PowerOff ends a shown notice).
     internal bool CanShowNotices => IsVisible && !IsSuppressed && !_preview && !_poweringOff;
-    // Arriving notices show on this panel: the switch of the profile it shows ("提示新通知" under 收起外观).
-    internal bool ShowsNewNotices => Settings.NoticeIsland;
+    // Arriving notices show on this panel: the switch of the profile it shows ("显示通知" under 展开外观).
+    internal bool ShowsNewNotices => Settings.NoticesPage;
     private bool NoticeCovering => _noticeWindow?.Covering == true;
 
     private void SubscribeNotices()
@@ -82,14 +82,14 @@ public partial class MainWindow
     // ones). It is built a few seconds after the panel has started, while nothing moves, with no window shown.
     private void PrepareNoticeWindow()
     {
-        if (!Settings.NoticesEnabled || !Settings.NoticeIsland || !_app.MemoryPlan.WarmAtStart) return;
+        if (!Settings.NoticesPage || !_app.MemoryPlan.WarmAtStart) return;
         _prepareNoticeTimer?.Stop();
         var timer = _prepareNoticeTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(6) };
         timer.Tick += (_, _) =>
         {
             timer.Stop();
             if (ReferenceEquals(_prepareNoticeTimer, timer)) _prepareNoticeTimer = null;
-            if (_noticesSubscribed && _noticeWindow is null && !_expanded && !_booting && !_bootWaiting && CanShowNotices && Settings.NoticesEnabled && Settings.NoticeIsland && _app.MemoryPlan.WarmAtStart)
+            if (_noticesSubscribed && _noticeWindow is null && !_expanded && !_booting && !_bootWaiting && CanShowNotices && Settings.NoticesPage && _app.MemoryPlan.WarmAtStart)
                 (_noticeWindow = new IslandNotice(this, _app)).Prepare();
         };
         timer.Start();
@@ -113,7 +113,7 @@ public partial class MainWindow
 
     internal void ReleaseNoticeWindowIfDisabled()
     {
-        bool needed = Settings.NoticesEnabled && Settings.NoticeIsland || Settings.MusicTrackNotice && !TrackInPartPossible;
+        bool needed = Settings.NoticesPage || Settings.MusicTrackNotice && !TrackInPartPossible;
         if (needed) return;
         _prepareNoticeTimer?.Stop(); _prepareNoticeTimer = null;
         if (_noticeWindow is { Item: null } window) { window.Close(); _noticeWindow = null; }
@@ -1985,6 +1985,9 @@ public partial class MainWindow
         return empty;
     }
 
+    // The room a row's bin takes at the right of the title line: its 22 DIP, less the 3 it reaches into the row's padding.
+    private const double BinRoom = 19;
+
     // The most characters of a row's preview: more than the widest list fits at its narrowest letters (about 3 DIP at 12).
     private const int PreviewLength = 160;
 
@@ -2044,6 +2047,15 @@ public partial class MainWindow
         IslandNotice.Directed(second);
         if (codeWords.HasCode && notice.Body.Length > 0) AutomationProperties.SetName(second, (status.Length > 0 ? status + ", " : "") + NoticeText.Summary(codeWords.SpokenBody));
         texts.Children.Add(second);
+        // Under the pointer a bin stands at the right end of the title line, in the time's place: it deletes what the row stands
+        // for, as the delete of its menu does. The title leaves it room (NoticeRowTexts.EndRoom), also where the time sits under it.
+        var binGlyph = MenuGlyph(BinIcon, UI.Secondary); binGlyph.Margin = new Thickness(0); binGlyph.HorizontalAlignment = HorizontalAlignment.Center;
+        binGlyph.LayoutTransform = new ScaleTransform(13 / 16.0, 13 / 16.0);
+        var bin = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(PanelTheme.Corner(6)), Child = binGlyph, Cursor = Cursors.Hand,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, (NoticeLines.RowTitleLine - 22) / 2, -3, 0),
+            Visibility = Visibility.Collapsed };
+        Grid.SetColumnSpan(bin, 2); grid.Children.Add(bin);
+        AutomationProperties.SetName(bin, Loc.T("删除", "Delete"));
         // The row's states: the chosen one has the selected fill, one under the pointer the hover fill, one being pressed the pressed
         // fill. Its time is drawn in the secondary text on any of them (the tertiary text is not held to 4.5:1 on those fills).
         bool over = false, down = false;
@@ -2055,11 +2067,24 @@ public partial class MainWindow
             row.Background = UI.Brush(fill is null ? "Transparent" : PanelTheme.Hex(fill));
             when.Foreground = UI.Brush(fill is null ? UI.Tertiary : UI.Secondary);
             dot?.Stroke = UI.Brush(RowGround(fill));
+            bool shown = over && heldBy is null;
+            bin.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            bin.Background = bin.IsMouseOver ? UI.Brush(PanelTheme.Hex("pressed")) : Brushes.Transparent;
+            binGlyph.Stroke = UI.Brush(bin.IsMouseOver ? UI.Primary : UI.Secondary);
+            texts.EndRoom = shown ? BinRoom : 0;
         }
         Paint();
+        bin.MouseEnter += (_, _) =>
+        {
+            AutomationProperties.SetName(bin, RowDeleteName(notice));
+            Paint();
+        };
+        bin.MouseLeave += (_, _) => Paint();
+        bin.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        bin.MouseLeftButtonUp += (_, e) => { e.Handled = true; DeleteFromRow(notice); };
         row.MouseEnter += (_, _) => { over = true; Paint(); };
         row.MouseLeave += (_, _) => { over = heldBy is not null; down = false; Paint(); };
-        row.PreviewMouseLeftButtonDown += (_, _) => { down = true; Paint(); };
+        row.PreviewMouseLeftButtonDown += (_, _) => { if (bin.IsMouseOver) return; down = true; Paint(); };
         row.MouseLeftButtonUp += (_, e) => { down = false; Paint(); PickNotice(notice); e.Handled = true; };
         // From the keyboard, once a hotkey gave the panel the keyboard (MainWindow.Hotkeys.cs): Enter or Space puts the notice in front.
         row.Focusable = true;

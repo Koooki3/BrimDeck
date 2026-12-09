@@ -568,12 +568,7 @@ public sealed partial class SettingsWindow
         else
         {
             string title = Loc.T("最长停留时间", "Stays at most");
-            string hint = Loc.T("超过此时间仍未处理时，提示从岛上移除，并保留在通知页。", "Not handled by then, the notice leaves the island and stays on the notices page.") + moment switch
-            {
-                AgentMoment.Approval => Loc.T("设为“仅在岛上审批”的工具随后在工具内显示确认框。", " A tool set to “Island only” then shows its own prompt."),
-                AgentMoment.Question => Loc.T("设为“仅在岛上回答”的工具随后在工具内显示提问。", " A tool set to “Island only” then asks in its own window."),
-                _ => ""
-            };
+            string hint = Loc.T("超过此时间仍未处理时，提示从岛上移除，并保留在通知页。", "Not handled by then, the notice leaves the island and stays on the notices page.");
             time = LookCell(title, LookSlider(name + " " + title, look.StaySeconds, [.. AgentMomentLook.StaySteps.Select(step => (double)step)],
                 StayText, seconds => Edit(own => own.StaySeconds = (int)seconds)), hint);
         }

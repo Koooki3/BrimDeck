@@ -194,7 +194,7 @@ public static class AgentHook
                     _ => new()
                 };
             case "permissionrequest" when format != AgentHookFormats.Cursor:
-                if (tool != QuestionTool) return BypassedAsk(scope, input) ? new() : Approval(scope, input, tool ?? "", args);
+                if (tool != QuestionTool) return BypassedAsk(scope, input) || AutoReviewed(scope, input) ? new() : Approval(scope, input, tool ?? "", args);
                 // The Qoder IDE shows its question only once this hook returned, and how it would read answers is not known: the
                 // island tells of the question, and the IDE asks it at once.
                 if (scope.Ide) return scope.Told(AgentSessionStates.Question, Header(args) ?? T("需要你选择", "Needs your choice"), FirstQuestion(args), null, Stamp(tool, args));
@@ -217,6 +217,13 @@ public static class AgentHook
     // without the hook. Auto mode refuses such a removal without waiting for the hook (seen the same day).
     private static bool BypassedAsk(Scope scope, JsonElement input)
         => scope.Format == AgentHookFormats.Claude && scope.Id == "claude" && Text(input, "permission_mode") == "bypassPermissions";
+
+    // Codex runs its PermissionRequest hooks before its automatic reviewer ("Approve for me", Auto), which then decides, and
+    // waits for them: a hook that held the request for the island kept the session waiting for an answer nobody was asked for
+    // (codex-rs/core/src/tools/approvals.rs, request_approval_with_user_prompt). Such a request is left to the reviewer at once;
+    // the hook's input does not tell this mode, the session's transcript does (CodexTranscripts).
+    private static bool AutoReviewed(Scope scope, JsonElement input)
+        => scope.Format == AgentHookFormats.Codex && CodexTranscripts.AutoReviewed(Text(input, "transcript_path"));
 
     // What Antigravity reads from a hook that decides nothing: an empty object, and for Stop a decision that lets the loop end.
     // Before a tool runs it reads a decision; with nothing printed it goes on as it would without the hook (seen in its app),
