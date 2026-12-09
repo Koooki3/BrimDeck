@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -760,6 +761,7 @@ public sealed partial class SettingsWindow
             row.Children.Add(icon);
 
             var label = TextLine(c.Title, 12, TextSecondary);
+            label.ClearValue(TextBlock.ForegroundProperty);
             row.Children.Add(label);
 
             if (c.Id == "about")
@@ -778,6 +780,7 @@ public sealed partial class SettingsWindow
                 Margin = new Thickness(0, 0, 0, 3),
                 Padding = new Thickness(11, 7, 10, 7),
             };
+            icon.SetBinding(Shape.StrokeProperty, new Binding(nameof(Control.Foreground)) { Source = btn });
             AutomationProperties.SetName(btn, c.Title);
             AutomationProperties.SetAutomationId(btn, "nav:" + c.Id);
             btn.Click += (_, _) =>
@@ -801,9 +804,6 @@ public sealed partial class SettingsWindow
         {
             bool selected = catId == _currentRoute.CategoryId;
             item.Button.Tag = selected ? "Selected" : null;
-            string color = selected ? _palette.NavSelectedText : TextSecondary;
-            item.Icon.Stroke = UI.Brush(color);
-            item.Label.SetResourceReference(TextBlock.ForegroundProperty, selected ? "SettingsNavSelectedText" : "SettingsTextSecondary");
             item.Label.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
