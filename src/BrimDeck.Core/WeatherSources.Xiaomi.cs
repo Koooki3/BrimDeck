@@ -56,7 +56,9 @@ public sealed class XiaomiSource : IWeatherSource
             if (WeatherSources.Find(WeatherRoute.OpenMeteo) is { } openMeteo)
             {
                 WeatherPart? other = null;
-                try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], token).ConfigureAwait(false); }
+                using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                fallbackCts.CancelAfter(TimeSpan.FromSeconds(5));
+                try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], fallbackCts.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch { }
                 if (other?.Hours is { Count: > 0 } hours)
