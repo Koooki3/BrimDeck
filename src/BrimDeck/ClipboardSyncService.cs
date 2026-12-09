@@ -55,6 +55,7 @@ internal sealed partial class ClipboardSyncService : IDisposable
     public ClipboardSyncService(App app, string folder)
     {
         _app = app; Folder = Path.Combine(folder, "clipboard-sync"); _file = Path.Combine(Folder, "accounts.dat");
+        RecentCopies.Active = () => !_disposed && _workers.Count > 0;
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkChanged;
         try
         {
@@ -313,6 +314,7 @@ internal sealed partial class ClipboardSyncService : IDisposable
         _pending.TryRemove(doubao, out _);
         _status.Remove(doubao);
         _lastSent.TryRemove(doubao, out _);
+        if (_workers.Count == 0) RecentCopies.Store.Clear();
     }
     // Which services a copy goes to. Not to the one whose own application put it on the clipboard: an input method installed
     // here and syncing by itself writes there what it received, and sends by itself what is copied here. And not what was
@@ -489,6 +491,7 @@ internal sealed partial class ClipboardSyncService : IDisposable
                 {
                     _workers.Remove(doubao);
                     _pending.TryRemove(doubao, out _);
+                    if (_workers.Count == 0) RecentCopies.Store.Clear();
                     if (!doubao) ApplyFileOffers();
                     ReleaseIdleWatcher();
                 }
@@ -541,10 +544,9 @@ internal sealed partial class ClipboardSyncService : IDisposable
             {
                 var (png, image) = ShelfService.DecodeRemotePicture(encoded);
                 ct.ThrowIfCancellationRequested();
-                if (RecentCopies.Store.HasPicture(png.Width, png.Height) && RecentCopies.Print(image) is { } print
-                    && RecentCopies.Store.FindPicture(print, out _) is var match and not ImageMatch.None)
+                if (RecentCopies.Store.HasPicture(png.Width, png.Height) && RecentCopies.Store.FindPicture(png.Width, png.Height, known => PicturePixels.Same(known, image), out _))
                 {
-                    Log(name + " not accepted: copied on this computer (" + (match == ImageMatch.Exact ? "same pixels" : "close pixels") + ")");
+                    Log(name + " not accepted: copied on this computer (same pixels)");
                     return true;
                 }
                 // A copy made here while the picture was on its way stays on the clipboard.
@@ -584,5 +586,6 @@ internal sealed partial class ClipboardSyncService : IDisposable
         _fileOffersLife?.Cancel();
         foreach (var source in _workers.Values) source.Cancel();
         _workers.Clear(); _pending.Clear(); _watch?.Dispose(); _watch = null;
+        RecentCopies.Store.Clear();
     }
 }

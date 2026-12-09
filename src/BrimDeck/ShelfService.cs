@@ -113,7 +113,7 @@ internal sealed class ShelfService : IDisposable
     private bool CameBack(ClipCopy copy, byte[] png, DateTimeOffset now)
     {
         if (!RecentCopies.FromInputMethod(copy.SourcePath) || !RecentCopies.Store.HasPicture(copy.PixelWidth, copy.PixelHeight)) return false;
-        if (RecentCopies.Print(png) is not { } print || RecentCopies.Store.FindPicture(print, out var id) == BrimDeck.Core.ClipboardSync.ImageMatch.None) return false;
+        if (!RecentCopies.Store.FindPicture(copy.PixelWidth, copy.PixelHeight, known => PicturePixels.Same(known, png), out var id)) return false;
         if (Data.Clips.FirstOrDefault(clip => clip.Id == id) is { } same && Data.Clips.IndexOf(same) > 0)
         {
             Data.Clips.Remove(same);
