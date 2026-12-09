@@ -21,7 +21,7 @@ internal static class SettingsCenterChecks
         {
             var settings = new DeckSettings { Language = Loc.Chinese, Theme = SettingsTheme.Dark };
             settings.Normalize();
-            settings.SurfaceTransparency = 55;
+            settings.ExpandedSurfaceTransparency = 55;
             settings.Weather.Style = WeatherViewStyle.DotMatrix;
             settings.NoticeCodeCopy = false; // for ConditionGate test on notices.codes.hide
 

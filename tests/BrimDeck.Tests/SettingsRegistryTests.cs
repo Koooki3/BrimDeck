@@ -171,7 +171,7 @@ static partial class SettingsRegistryTests
         // Single-item reset roundtrip.
         var modified = new DeckSettings();
         modified.Normalize();
-        modified.SurfaceTransparency = 75;
+        modified.ExpandedSurfaceTransparency = 75;
         modified.Animations = false;
         modified.Weather.Style = WeatherViewStyle.DotMatrix;
         check("CountModified reflects >= 3 modified settings", SettingsCatalog.CountModified(modified) >= 3);
@@ -205,7 +205,7 @@ static partial class SettingsRegistryTests
 
         var settings = new DeckSettings();
         settings.Normalize();
-        settings.SurfaceTransparency = 80;
+        settings.ExpandedSurfaceTransparency = 80;
         settings.Exclusive = WindowBehavior.Normal;
         settings.Weather.Style = WeatherViewStyle.DotMatrix;
         settings.Profiles.Add(new DeckProfile { Id = Guid.NewGuid(), Name = "副屏工作模式" });
@@ -234,7 +234,7 @@ static partial class SettingsRegistryTests
             ("温度单位", "weather.display.units"),
             ("歌词", "music.style.lyricsEnabled"),
             ("剪贴板", "shelf.clipboard.record"),
-            ("通知", "notices.general.island"),
+            ("通知", "notices.general.styles"),
             ("专注时段", "notices.quiet.respectFocus"),
             ("验证码", "notices.codes.copy"),
             ("电量警告", "devices.alerts.thresholds"),
@@ -472,10 +472,10 @@ static partial class SettingsRegistryTests
         var before = new DeckSettings();
         before.Normalize();
         var after = before.Copy();
-        after.SurfaceTransparency = 42;
+        after.ExpandedSurfaceTransparency = 42;
         after.Weather.Style = WeatherViewStyle.DotMatrix;
         var changed = SettingsCatalog.DetectChangedIds(before, after);
-        check("S6 DetectChangedIds finds SurfaceTransparency and Weather.Style",
+        check("S6 DetectChangedIds finds ExpandedSurfaceTransparency and Weather.Style",
             changed.Contains("general.appearance.transparency") && changed.Contains("weather.display.style") && changed.Count == 2);
 
         // M01 + Invariant 1.13: Pin cap never silently evicts, and whitespace IDs canonicalize cleanly.

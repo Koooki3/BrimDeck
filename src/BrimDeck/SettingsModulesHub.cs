@@ -71,7 +71,7 @@ public sealed partial class SettingsWindow
             s => s.NotchNotices, (s, v) => s.NotchNotices = v,
             s => s.CapsuleNotices, (s, v) => s.CapsuleNotices = v,
             new("notices", "general", SettingsCatalog.PageNoticesGeneral),
-            s => s.NoticeIsland ? Loc.T("灵动岛已开", "Island on") : Loc.T("灵动岛关闭", "Island off")),
+            s => s.NoticesPage ? Loc.T("通知已开", "Notices on") : Loc.T("通知关闭", "Notices off")),
 
         new("计划与日程", "Planner", "月历、日程提醒、待办事项与收起栏日程条", "Calendar, reminders, to-dos & compact strip",
             s => s.AgendaPage, (s, v) => s.AgendaPage = v,

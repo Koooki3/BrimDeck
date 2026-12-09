@@ -883,6 +883,7 @@ public sealed partial class SettingsWindow
         {
             _expandedSource = null;
             _openSizes.Clear();
+            _openSeeThrough.Clear();
             _phraseEdit = null;
             _agendaResult = null;
             if (_preview) { _preview = false; _app.PreviewDeck.Preview(false); }

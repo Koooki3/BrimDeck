@@ -51,11 +51,39 @@ public static partial class SettingsCatalog
                 descZh: "按 100% 或 150% 缩放收起与展开面板", descEn: "Scale the collapsed and expanded panel (100% or 150%)",
                 kwZh: ["缩放", "放大", "高分屏", "DPI", "大小", "2K", "4K", "发糊", "模糊"], kwEn: ["dpi", "zoom", "hidpi", "size", "blurry"]),
 
-            Prop("general.appearance.transparency", PageGeneral, "背景透明度", "Background transparency",
-                nameof(DeckSettings.SurfaceTransparency), s => s.SurfaceTransparency, (s, v) => s.SurfaceTransparency = v,
-                kind: SettingControlKind.Slider,
-                descZh: "调节面板背景透明度（0–100%）", descEn: "Adjust panel surface transparency (0–100%)",
-                kwZh: ["透明度", "半透明", "背景透明", "通透"], kwEn: ["transparency", "opacity", "translucent"]),
+            GroupEntry("general.appearance.transparency", PageGeneral, "背景透明度", "Background transparency",
+                [
+                    nameof(DeckSettings.CompactSurfaceTransparency), nameof(DeckSettings.ExpandedSurfaceTransparency),
+                    nameof(DeckSettings.CompactRimTransparency), nameof(DeckSettings.ExpandedRimTransparency)
+                ], kind: SettingControlKind.Slider,
+                descZh: "分别调节收起与展开时的面板底色和边框透明度（0–100%）",
+                descEn: "Adjust collapsed and expanded panel background and outline transparency (0–100%)",
+                kwZh: ["透明度", "半透明", "背景透明", "通透", "边框透明"], kwEn: ["transparency", "opacity", "translucent", "rim", "outline"],
+                isModified: s => s.CompactSurfaceTransparency != DefaultSettings.CompactSurfaceTransparency
+                    || s.ExpandedSurfaceTransparency != DefaultSettings.ExpandedSurfaceTransparency
+                    || s.CompactRimTransparency != DefaultSettings.CompactRimTransparency
+                    || s.ExpandedRimTransparency != DefaultSettings.ExpandedRimTransparency,
+                reset: (s, def) =>
+                {
+                    s.CompactSurfaceTransparency = def.CompactSurfaceTransparency;
+                    s.ExpandedSurfaceTransparency = def.ExpandedSurfaceTransparency;
+                    s.CompactRimTransparency = def.CompactRimTransparency;
+                    s.ExpandedRimTransparency = def.ExpandedRimTransparency;
+                }),
+
+            GroupEntry("general.appearance.contentTransparency", PageGeneral, "文字与图标透明度", "Text and icon transparency",
+                [nameof(DeckSettings.CompactContentTransparency), nameof(DeckSettings.ExpandedContentTransparency)],
+                kind: SettingControlKind.Slider, level: SettingLevel.Advanced,
+                descZh: "分别调节收起与展开时的文字、图标和图片透明度",
+                descEn: "Adjust collapsed and expanded text, icon, and image transparency",
+                kwZh: ["文字透明", "图标透明", "内容透明", "淡化"], kwEn: ["content transparency", "text opacity", "icon opacity"],
+                isModified: s => s.CompactContentTransparency != DefaultSettings.CompactContentTransparency
+                    || s.ExpandedContentTransparency != DefaultSettings.ExpandedContentTransparency,
+                reset: (s, def) =>
+                {
+                    s.CompactContentTransparency = def.CompactContentTransparency;
+                    s.ExpandedContentTransparency = def.ExpandedContentTransparency;
+                }),
 
             Prop("general.appearance.font", PageGeneral, "界面字体", "Interface font",
                 nameof(DeckSettings.UiFont), s => s.UiFont, (s, v) => s.UiFont = v,
@@ -221,6 +249,9 @@ public static partial class SettingsCatalog
             Prop("hotkeys.panel.notices", PageHotkeys, "打开/静音通知快捷键", "Notices shortcut",
                 nameof(DeckSettings.NoticeHotkey), s => s.NoticeHotkey, (s, v) => s.NoticeHotkey = v,
                 kind: SettingControlKind.Hotkey, level: SettingLevel.Advanced, kwZh: ["通知快捷键"], kwEn: ["notice hotkey"]),
+            Prop("hotkeys.panel.releaseMemory", PageHotkeys, "回收内存快捷键", "Free memory shortcut",
+                nameof(DeckSettings.ReleaseMemoryHotkey), s => s.ReleaseMemoryHotkey, (s, v) => s.ReleaseMemoryHotkey = v,
+                kind: SettingControlKind.Hotkey, level: SettingLevel.Advanced, kwZh: ["回收内存", "释放内存", "清理内存"], kwEn: ["free memory", "release memory", "gc"]),
             GroupEntry("hotkeys.pages.jump", PageHotkeys, "切换页面快捷键（1–10）", "Page jump shortcuts (1–10)",
                 [
                     nameof(DeckSettings.Page1Hotkey), nameof(DeckSettings.Page2Hotkey), nameof(DeckSettings.Page3Hotkey),
@@ -480,6 +511,12 @@ public static partial class SettingsCatalog
             Prop("appearance.expanded.rightClickSettings", PageExpanded, "右键展开面板打开设置", "Right-click panel to open settings",
                 nameof(DeckSettings.RightClickSettings), s => s.RightClickSettings, (s, v) => s.RightClickSettings = v,
                 level: SettingLevel.Advanced, kwZh: ["右键设置"], kwEn: ["right click"]),
+            Prop("appearance.expanded.panelHandles", PageExpanded, "展开面板调整把手", "Expanded panel handles",
+                nameof(DeckSettings.PanelHandles), s => s.PanelHandles, (s, v) => s.PanelHandles = v,
+                level: SettingLevel.Advanced,
+                descZh: "靠近展开面板边缘或顶部中间时显示拖拽缩放与移动把手",
+                descEn: "Show resize and move handles near the edges of the expanded panel",
+                kwZh: ["面板把手", "拖拽大小", "移动把手"], kwEn: ["panel handles", "resize handles", "drag"]),
             Prop("appearance.expanded.mouseWheel", PageExpanded, "滚轮操作", "Mouse wheel action",
                 nameof(DeckSettings.MouseWheel), s => s.MouseWheel, (s, v) => s.MouseWheel = v,
                 kind: SettingControlKind.Choice, kwZh: ["滚轮切页", "滚轮调音量"], kwEn: ["scroll wheel", "volume", "switch pages"]),
@@ -511,7 +548,23 @@ public static partial class SettingsCatalog
                 level: SettingLevel.Advanced, kwZh: ["剩余额度", "倒扣"], kwEn: ["remaining", "countdown"]),
             Prop("ai.quotas.ringLetters", PageUsage, "配额环内显示首字母", "Show app initial inside quota rings",
                 nameof(DeckSettings.QuotaRingLetters), s => s.QuotaRingLetters, (s, v) => s.QuotaRingLetters = v,
-                level: SettingLevel.Advanced, kwZh: ["首字母", "环内字母"], kwEn: ["letters", "initials"]),
+                level: SettingLevel.Advanced, kwZh: ["首字母", "环内字母"], kwEn: ["letters", "initials"],
+                isReachable: s => s.ShowsQuotaRings, fallbackAnchorId: "ai.quotas.ringStyle"),
+            GroupEntry("ai.quotas.ringDetails", PageUsage, "配额环旁显示文字（名称/说明/数值/重置）", "Quota ring text details (name / label / figure / reset)",
+                [
+                    nameof(DeckSettings.QuotaRingNames), nameof(DeckSettings.QuotaRingLabels),
+                    nameof(DeckSettings.QuotaRingFigures), nameof(DeckSettings.QuotaRingResets)
+                ], kind: SettingControlKind.Composite, level: SettingLevel.Advanced,
+                descZh: "选择收起配额环旁展示应用名、额度说明、百分比数值或重置时间",
+                descEn: "Choose whether to show app name, quota label, figure, or reset time beside collapsed rings",
+                kwZh: ["环旁文字", "配额文字", "重置时间", "额度数值"], kwEn: ["ring text", "quota details", "reset time", "figures"],
+                isModified: s => s.QuotaRingNames != DefaultSettings.QuotaRingNames || s.QuotaRingLabels != DefaultSettings.QuotaRingLabels
+                    || s.QuotaRingFigures != DefaultSettings.QuotaRingFigures || s.QuotaRingResets != DefaultSettings.QuotaRingResets,
+                reset: (s, def) =>
+                {
+                    s.QuotaRingNames = def.QuotaRingNames; s.QuotaRingLabels = def.QuotaRingLabels;
+                    s.QuotaRingFigures = def.QuotaRingFigures; s.QuotaRingResets = def.QuotaRingResets;
+                }),
             GroupEntry("ai.quotas.apps", PageUsage, "AI 应用与数据源管理（API 密钥/脚本/错峰）", "AI apps, credentials & custom scripts",
                 [nameof(DeckSettings.Apps)], kind: SettingControlKind.List, sensitive: true,
                 descZh: "管理 Claude、Codex、Cursor、Antigravity 等配额/统计来源、自定义脚本与错峰时段",
@@ -595,17 +648,18 @@ public static partial class SettingsCatalog
                 kwZh: ["忽略播放器", "屏蔽浏览器", "媒体来源", "SMTC"], kwEn: ["ignored players", "smtc", "exclude media"],
                 resetPolicy: ResetPolicy.UserDataNeverReset, isModified: s => s.IgnoredMediaApps.Count > 0),
 
-            GroupEntry("music.players.fullControl", PageMusicPlayers, "播放器增强控制（网易云 / 酷狗 / Apple Music）", "Enhanced player control (NetEase / KuGou / Apple Music)",
+            GroupEntry("music.players.fullControl", PageMusicPlayers, "播放器增强控制（网易云 / Cloudy / 酷狗 / Apple Music）", "Enhanced player control (NetEase / Cloudy / KuGou / Apple Music)",
                 [
                     nameof(DeckSettings.NeteaseFullControlEntry), nameof(DeckSettings.NeteaseAutoFullControl),
-                    nameof(DeckSettings.NeteaseFullControl), nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl)
+                    nameof(DeckSettings.NeteaseFullControl), nameof(DeckSettings.CloudyFullControl),
+                    nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl)
                 ], kind: SettingControlKind.Composite, level: SettingLevel.Expert,
-                descZh: "启用网易云音乐、酷狗音乐与 Apple Music 的精确进度、收藏与高级控制",
-                descEn: "Enable exact timeline, like, and enhanced controls for NetEase, KuGou, and Apple Music",
-                kwZh: ["网易云", "酷狗", "QQ音乐", "汽水音乐", "Apple Music", "完整控制", "喜欢", "红心"],
-                kwEn: ["netease", "kugou", "apple music", "qq music", "full control"],
+                descZh: "启用网易云音乐、Cloudy、酷狗音乐与 Apple Music 的精确进度、收藏与高级控制",
+                descEn: "Enable exact timeline, like, and enhanced controls for NetEase, Cloudy, KuGou, and Apple Music",
+                kwZh: ["网易云", "Cloudy", "酷狗", "QQ音乐", "汽水音乐", "Apple Music", "完整控制", "喜欢", "红心"],
+                kwEn: ["netease", "cloudy", "kugou", "apple music", "qq music", "full control"],
                 resetPolicy: ResetPolicy.PageConfirmOnly,
-                isModified: s => s.NeteaseFullControlEntry || s.NeteaseAutoFullControl || s.NeteaseFullControl || s.KugouFullControl || s.AppleMusicFullControl),
+                isModified: s => s.NeteaseFullControlEntry || s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl),
 
             GroupEntry("music.gestures.controls", PageMusicGestures, "音乐拖动与触控板手势", "Music drag & touchpad gestures",
                 [
@@ -757,31 +811,28 @@ public static partial class SettingsCatalog
             // =========================================================================
             // 11. NOTICES, APPS/WSL, AGENTS, MAIL (Pages 19, 20, 21, 22)
             // =========================================================================
-            Prop("notices.general.island", PageCollapsed, "灵动岛弹出新通知", "Show island notifications",
-                nameof(DeckSettings.NoticeIsland), s => s.NoticeIsland, (s, v) => s.NoticeIsland = v,
-                descZh: "在顶部灵动岛上以流体光效弹出新通知横幅", descEn: "Display incoming notifications on the top island",
-                kwZh: ["灵动岛通知", "新通知", "弹窗", "提醒"], kwEn: ["island notice", "banner", "popup"]),
             GroupEntry("notices.general.styles", PageNoticesGeneral, "通知分级样式与停留时长", "Notification styles & duration",
                 [nameof(DeckSettings.NoticeStyles), nameof(DeckSettings.NoticeStaySeconds), nameof(DeckSettings.NoticeSoundVolume)],
                 kind: SettingControlKind.Composite,
                 descZh: "配置一闪而过、重要停留通知的光效、液态波纹、颜色、提示音与音量",
                 descEn: "Customize flash/stay notification light, liquid ripple, color, sound, and volume",
-                kwZh: ["提示音", "铃声", "音量", "光效", "液态波纹", "停留时间", "静音"], kwEn: ["sound", "volume", "ringtone", "ripple", "glow", "stay seconds"],
+                kwZh: ["通知", "提示音", "铃声", "音量", "光效", "液态波纹", "停留时间", "静音"], kwEn: ["notice", "notification", "sound", "volume", "ringtone", "ripple", "glow", "stay seconds"],
                 isModified: s => s.NoticeStaySeconds != DefaultSettings.NoticeStaySeconds || s.NoticeSoundVolume != DefaultSettings.NoticeSoundVolume
                     || !ValuesEqual(s.NoticeStyles, DefaultSettings.NoticeStyles),
                 reset: (s, def) => { s.NoticeStyles = def.NoticeStyles.Copy(); s.NoticeStaySeconds = def.NoticeStaySeconds; s.NoticeSoundVolume = def.NoticeSoundVolume; }),
             GroupEntry("notices.general.strip", PageNoticesGeneral, "收起栏通知展示与悬停停留", "Collapsed notice strip & hover stay",
                 [
-                    nameof(DeckSettings.NoticeStripIcons), nameof(DeckSettings.NoticeStripSummary),
+                    nameof(DeckSettings.NoticeStripIcons), nameof(DeckSettings.NoticeStripSummary), nameof(DeckSettings.NoticeLineDot),
                     nameof(DeckSettings.NoticeStripAgents), nameof(DeckSettings.NoticeAgentsMerged), nameof(DeckSettings.NoticeHoverStays)
                 ], kind: SettingControlKind.Composite, level: SettingLevel.Advanced,
-                kwZh: ["未读圆点", "通知摘要", "收起通知", "悬停停留"], kwEn: ["notice strip", "unread", "summary", "hover stay"],
+                kwZh: ["未读圆点", "指示条圆点", "通知摘要", "收起通知", "悬停停留"], kwEn: ["notice strip", "unread", "dot", "summary", "hover stay"],
                 isModified: s => s.NoticeStripIcons != DefaultSettings.NoticeStripIcons || s.NoticeStripSummary != DefaultSettings.NoticeStripSummary
+                    || s.NoticeLineDot != DefaultSettings.NoticeLineDot
                     || s.NoticeStripAgents != DefaultSettings.NoticeStripAgents || s.NoticeAgentsMerged != DefaultSettings.NoticeAgentsMerged
                     || s.NoticeHoverStays != DefaultSettings.NoticeHoverStays,
                 reset: (s, def) =>
                 {
-                    s.NoticeStripIcons = def.NoticeStripIcons; s.NoticeStripSummary = def.NoticeStripSummary;
+                    s.NoticeStripIcons = def.NoticeStripIcons; s.NoticeStripSummary = def.NoticeStripSummary; s.NoticeLineDot = def.NoticeLineDot;
                     s.NoticeStripAgents = def.NoticeStripAgents; s.NoticeAgentsMerged = def.NoticeAgentsMerged; s.NoticeHoverStays = def.NoticeHoverStays;
                 }),
             Prop("notices.quiet.respectFocus", PageNoticesGeneral, "遵循 Windows 专注时段（免打扰）", "Respect Windows Focus Assist",
@@ -900,21 +951,24 @@ public static partial class SettingsCatalog
                 [
                     nameof(DeckSettings.AgendaWeekStart), nameof(DeckSettings.AgendaEventMinutes),
                     nameof(DeckSettings.AgendaRemindTimed), nameof(DeckSettings.AgendaRemindAllDay),
-                    nameof(DeckSettings.AgendaSnoozeMinutes), nameof(DeckSettings.AgendaLeftTodos),
-                    nameof(DeckSettings.AgendaDoneTodos), nameof(DeckSettings.AgendaFromNotices)
+                    nameof(DeckSettings.AgendaSnoozeMinutes), nameof(DeckSettings.AgendaRemindOthers),
+                    nameof(DeckSettings.AgendaLeftTodos), nameof(DeckSettings.AgendaDoneTodos),
+                    nameof(DeckSettings.AgendaFromNotices)
                 ], kind: SettingControlKind.Composite,
-                descZh: "配置月历周起始日、默认日程时长、提前提醒与推迟时间、过期/已完成待办处理及从通知建日程",
-                descEn: "Configure week start, default event length, reminders, snooze, to-do rollover, and notice capture",
-                kwZh: ["日程", "待办", "日历", "提醒", "推迟", "周一开始", "计划"], kwEn: ["agenda", "calendar", "todo", "reminder", "snooze"],
+                descZh: "配置月历周起始日、默认日程时长、提前提醒与推迟时间、其他日历提醒、过期/已完成待办处理及从通知建日程",
+                descEn: "Configure week start, default event length, reminders, other calendars, snooze, to-do rollover, and notice capture",
+                kwZh: ["日程", "待办", "日历", "提醒", "推迟", "周一开始", "计划", "其他日历"], kwEn: ["agenda", "calendar", "todo", "reminder", "snooze"],
                 isModified: s => s.AgendaWeekStart != DefaultSettings.AgendaWeekStart || s.AgendaEventMinutes != DefaultSettings.AgendaEventMinutes
                     || s.AgendaRemindTimed != DefaultSettings.AgendaRemindTimed || s.AgendaRemindAllDay != DefaultSettings.AgendaRemindAllDay
-                    || s.AgendaSnoozeMinutes != DefaultSettings.AgendaSnoozeMinutes || s.AgendaLeftTodos != DefaultSettings.AgendaLeftTodos
+                    || s.AgendaSnoozeMinutes != DefaultSettings.AgendaSnoozeMinutes || s.AgendaRemindOthers != DefaultSettings.AgendaRemindOthers
+                    || s.AgendaLeftTodos != DefaultSettings.AgendaLeftTodos
                     || s.AgendaDoneTodos != DefaultSettings.AgendaDoneTodos || s.AgendaFromNotices != DefaultSettings.AgendaFromNotices,
                 reset: (s, def) =>
                 {
                     s.AgendaWeekStart = def.AgendaWeekStart; s.AgendaEventMinutes = def.AgendaEventMinutes;
                     s.AgendaRemindTimed = def.AgendaRemindTimed; s.AgendaRemindAllDay = def.AgendaRemindAllDay;
-                    s.AgendaSnoozeMinutes = def.AgendaSnoozeMinutes; s.AgendaLeftTodos = def.AgendaLeftTodos;
+                    s.AgendaSnoozeMinutes = def.AgendaSnoozeMinutes; s.AgendaRemindOthers = def.AgendaRemindOthers;
+                    s.AgendaLeftTodos = def.AgendaLeftTodos;
                     s.AgendaDoneTodos = def.AgendaDoneTodos; s.AgendaFromNotices = def.AgendaFromNotices;
                 }),
             GroupEntry("agenda.strip.display", PageAgenda, "收起栏日程与待办显示", "Collapsed agenda strip",

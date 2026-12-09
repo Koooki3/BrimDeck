@@ -46,6 +46,7 @@ public sealed partial class SettingsWindow
                 HotkeyKind.Refresh => "hotkeys.panel.refresh",
                 HotkeyKind.NextProfile => "hotkeys.panel.nextProfile",
                 HotkeyKind.Notices => "hotkeys.panel.notices",
+                HotkeyKind.ReleaseMemory => "hotkeys.panel.releaseMemory",
                 _ => null
             };
             return id is not null ? Anchor(id, row) : row;
@@ -58,7 +59,7 @@ public sealed partial class SettingsWindow
         SectionTitle(Loc.T("位置与大小", "Position and size"));
         Group([.. new[] { HotkeyKind.Move, HotkeyKind.Resize }.Select(AnchoredHotkey)]);
         SectionTitle(Loc.T("其他", "Other"));
-        Group([.. new[] { HotkeyKind.ClickThrough, HotkeyKind.HoldClickThrough, HotkeyKind.OpenSettings, HotkeyKind.Refresh, HotkeyKind.NextProfile, HotkeyKind.Notices }.Select(AnchoredHotkey)]);
+        Group([.. new[] { HotkeyKind.ClickThrough, HotkeyKind.HoldClickThrough, HotkeyKind.OpenSettings, HotkeyKind.Refresh, HotkeyKind.NextProfile, HotkeyKind.Notices, HotkeyKind.ReleaseMemory }.Select(AnchoredHotkey)]);
     }
 
     private static string HotkeyTitle(HotkeyKind kind) => kind switch
@@ -75,6 +76,7 @@ public sealed partial class SettingsWindow
         HotkeyKind.LineStyle => Loc.T("切换指示条与刘海或胶囊", "Switch between bar and notch or capsule"),
         HotkeyKind.NextProfile => Loc.T("切换到下一个配置", "Switch to the next profile"),
         HotkeyKind.Notices => Loc.T("打开通知", "Open notices"),
+        HotkeyKind.ReleaseMemory => Loc.T("回收内存", "Free memory"),
         _ => Loc.T($"展开/收起第 {PagePlace(kind) + 1} 个页面", $"Expand/collapse page {PagePlace(kind) + 1}")
     };
 
@@ -94,6 +96,8 @@ public sealed partial class SettingsWindow
         HotkeyKind.NextProfile => Loc.T("按“显示器与配置”页的列表顺序，切换到下一个配置。", "Switches to the next profile, in the order of the Displays and profiles page."),
         HotkeyKind.Notices => Loc.T("有提示时打开它的详情并可用键盘操作（Tab 切换、Enter 确认、Esc 关闭）；没有提示时打开通知页。默认不设置，避免与其他程序冲突。",
             "With a notice on screen, opens its details for the keyboard (Tab to move, Enter to choose, Esc to close); otherwise opens the Notices page. Unset by default, to avoid clashing with other programs."),
+        HotkeyKind.ReleaseMemory => Loc.T("立即释放缓存，降低任务管理器中显示的内存。面板展开或设置窗口打开时，等它们关闭后再执行。之后再打开页面时，部分内容需要重新加载，内存会回升一部分。托盘菜单和展开面板上的时间（连续点击三次）也可以回收内存。",
+            "Frees caches now, lowering the memory Task Manager shows. While a panel is open or the settings window is showing, it waits until they close. Pages opened afterwards load some content again, so the figure rises somewhat. The tray menu and the open panel's clock (three clicks) free memory too."),
         _ => null
     };
 
