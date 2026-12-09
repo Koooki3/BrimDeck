@@ -279,7 +279,7 @@ internal sealed partial class PlannerPage
         text.Children.Add(AgendaDraw.Words(item.Title, 12.5, 17, past ? Look.Secondary : Look.Primary, past ? null : FontWeights.SemiBold));
         var phase = AgendaQuery.Phase(segment, now);
         string? status = AgendaText.Status(segment, now);
-        string? repeat = item.Repeat == AgendaRepeat.None ? null : AgendaText.Repeat(item.Repeat, item.FirstDay);
+        string? repeat = AgendaText.Repeat(item);
         // The reminder, while it is still to come for this time of the event.
         string? remind = item.RemindAt > now ? AgendaReminders.Text(item.Remind, item.AllDay) : null;
         string? body = item.Detail is { } detail ? NoticeText.Summary(detail) : null;
@@ -527,7 +527,7 @@ internal sealed partial class PlannerPage
         {
             editor.FillEvent(series.Title, series.Detail, series.Start, series.End, series.AllDay, series.Repeat, series.Remind);
             _editorTime = item!.FirstDay;
-            editor.Series = series.Repeat != AgendaRepeat.None;
+            editor.Series = series.Repeats;
             editor.SeriesHasEarlier = series.OccursBefore(_editorTime);
         }
         else

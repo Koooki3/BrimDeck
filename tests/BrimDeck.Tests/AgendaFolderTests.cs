@@ -157,11 +157,15 @@ static class AgendaFolderTests
     {
         var bytes = Bytes(OtherEvent.Replace("\n", "\r\n"));
         var read = AgendaIcsItems.Read(bytes, China, "file")!.Event!;
-        // 09:00 in New York on 10 December is 22:00 in China; an every-other-week rule the planner cannot say shows once.
-        bool understood = read is { Id: "other-1@example.com", Title: "双周会", Repeat: AgendaRepeat.None, Remind: 10, AllDay: false }
-            && read.Start == T("2026-12-10 22:00") && read.End == T("2026-12-10 23:00");
+        // 09:00 in New York on 10 December is 22:00 in China; the every-other-week rule is shown though the editor does not offer it,
+        // and the time of 24 December changed alone shows at 02:00 on the 25th.
+        bool understood = read is { Id: "other-1@example.com", Title: "双周会", Repeat: AgendaRepeat.None, Rule.Interval: 2, Remind: 10, AllDay: false }
+            && read.Start == T("2026-12-10 22:00") && read.End == T("2026-12-10 23:00")
+            && read.Changes.Single() is { Title: "双周会（改到下午）", Remind: 10 } change && change.Day == D("2026-12-24") && change.Start == T("2026-12-25 02:00")
+            && read.Occurrences(D("2026-12-01"), D("2026-12-31")).Select(time => time.Start).SequenceEqual([T("2026-12-10 22:00"), T("2026-12-25 02:00")]);
 
-        var edited = AgendaBook.Shape(read.Id, "双周例会", read.Start.AddHours(1), read.End.AddHours(1), false, "加了正文", null, read.Created, remind: 30)!;
+        var book = new AgendaBook(new AgendaData { Events = { read } });
+        var edited = book.UpdateEvent(read.Id, "双周例会", read.Start.AddHours(1), read.End.AddHours(1), false, "加了正文", AgendaRepeat.None, 30)!;
         var written = AgendaIcsItems.Write(AgendaFileItem.Of(edited), bytes, China, UtcNow);
         var again = AgendaIcsItems.Read(Bytes(written), China, "file")!.Event!;
         bool kept = written.Contains("RRULE:FREQ=WEEKLY;INTERVAL=2\r\n") && written.Contains("LOCATION:三楼会议室\r\n") && written.Contains("X-OTHER-APP:keep me\r\n")

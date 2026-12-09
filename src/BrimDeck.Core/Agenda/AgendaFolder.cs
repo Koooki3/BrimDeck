@@ -41,7 +41,7 @@ public sealed class AgendaFolder(string dataFolder)
     public const string FolderName = "agenda", Events = "events", Todos = "todos", Notes = "notes", Meta = ".brimdeck";
     private const string IndexName = "index.json", StateName = "state.json";
     // 2: a note's pictures (Key, type, size) are kept with it.
-    private const int IndexFormat = 2;
+    private const int IndexFormat = 3;
     public string DataFolder { get; } = dataFolder;
     public string RootPath => Path.Combine(DataFolder, FolderName);
     private string MetaPath => Path.Combine(RootPath, Meta);

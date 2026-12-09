@@ -153,6 +153,7 @@ try
     AgendaTests.Run(root, Check);
     AgendaReminderTests.Run(root, Check);
     AgendaFolderTests.Run(root, Check);
+    AgendaRuleTests.Run(Check);
     AgendaStripTests.Run(Check);
     SettingsStoreTests.Run(root, Check);
     await ClaudeQuotaTests.Run(root, Check);

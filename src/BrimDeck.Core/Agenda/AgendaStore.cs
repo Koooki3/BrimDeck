@@ -111,8 +111,8 @@ public sealed class AgendaStore(string directory)
         return data;
     }
 
-    // "repeat", "until" and "skipped" stay last: an unknown rule keeps them (EventKeys[..^3]).
-    private static readonly string[] EventKeys = ["id", "title", "start", "end", "allDay", "detail", "source", "created", "remind", "repeat", "until", "skipped"];
+    // "rule", "changes", "repeat", "until" and "skipped" stay last: an unknown rule keeps them (EventKeys[..^5]).
+    private static readonly string[] EventKeys = ["id", "title", "start", "end", "allDay", "detail", "source", "created", "remind", "rule", "changes", "repeat", "until", "skipped"];
     // How "repeat" is written; an event that does not repeat has no "repeat", "until" or "skipped".
     private static readonly Dictionary<AgendaRepeat, string> RepeatNames = new()
     {
@@ -130,12 +130,25 @@ public sealed class AgendaStore(string directory)
         node["allDay"] = item.AllDay; node["detail"] = item.Detail; node["source"] = Node(item.Source); node["created"] = AgendaTime.Text(item.Created);
         // Only an event with a reminder has "remind": minutes before its start.
         if (item.Remind is { } remind) node["remind"] = remind; else node.Remove("remind");
-        if (RepeatNames.TryGetValue(item.Repeat, out var repeat))
+        // A rule of another calendar application: "repeat" is "rule" and "rule" has its RRULE parts (AgendaRule.Text).
+        if (RepeatNames.TryGetValue(item.Repeat, out var repeat) || item.Rule is not null)
         {
-            node["repeat"] = repeat;
+            node["repeat"] = item.Rule is { } rule ? "rule" : repeat;
+            if (item.Rule is not null) node["rule"] = item.Rule.Text;
+            if (item.Changes.Count > 0) node["changes"] = new JsonArray([.. item.Changes.OrderBy(change => change.Day).Select(change => (JsonNode)Node(change))]);
             node["until"] = item.Until is { } until ? AgendaTime.Text(until) : null;
             node["skipped"] = new JsonArray([.. item.Skipped.Order().Select(day => (JsonNode)AgendaTime.Text(day))]);
         }
+        return node;
+    }
+
+    private static JsonObject Node(AgendaChange change)
+    {
+        var node = new JsonObject { ["day"] = AgendaTime.Text(change.Day), ["title"] = change.Title, ["detail"] = change.Detail };
+        node["start"] = change.AllDay ? AgendaTime.Text(DateOnly.FromDateTime(change.Start)) : AgendaTime.Text(change.Start);
+        node["end"] = change.AllDay ? AgendaTime.Text(DateOnly.FromDateTime(change.End)) : AgendaTime.Text(change.End);
+        node["allDay"] = change.AllDay;
+        if (change.Remind is { } remind) node["remind"] = remind;
         return node;
     }
 
@@ -170,12 +183,27 @@ public sealed class AgendaStore(string directory)
         // A rule this version does not know leaves the event shown once, at its first time, and the rule is written back as it was
         // read. Skipped days that cannot be read are left out.
         var repeat = RepeatNames.FirstOrDefault(pair => pair.Value == Text(node["repeat"])).Key;
-        bool unknown = repeat == AgendaRepeat.None && node["repeat"] is not null;
+        var rule = Text(node["repeat"]) == "rule" && Text(node["rule"]) is { } ruleText && AgendaRule.Parse(ruleText) is { } parsed ? parsed.Rule : null;
+        bool unknown = repeat == AgendaRepeat.None && rule is null && node["repeat"] is not null;
+        var changes = new List<AgendaChange>();
+        foreach (var each in node["changes"] as JsonArray ?? [])
+            if (each is JsonObject change && Change(change) is { } one) changes.Add(one);
         var skipped = (node["skipped"] as JsonArray ?? []).Select(day => AgendaTime.ParseDay(Text(day))).OfType<DateOnly>().Distinct().ToList();
         // A reminder that cannot be read, or one out of range (AgendaReminders.Normalize), is dropped: the event stays, without one.
         int? remind = node["remind"] is System.Text.Json.Nodes.JsonValue minutes && minutes.TryGetValue<int>(out var read) ? read : null;
-        var item = AgendaBook.Shape(Id(node), title, start, end, allDay, Text(node["detail"]), Source(node["source"]), created, repeat, AgendaTime.ParseDay(Text(node["until"])), skipped, remind);
-        return item is null ? null : item with { Extra = Rest(node, unknown ? EventKeys[..^3] : EventKeys) };
+        var item = AgendaBook.Shape(Id(node), title, start, end, allDay, Text(node["detail"]), Source(node["source"]), created, repeat, AgendaTime.ParseDay(Text(node["until"])), skipped, remind,
+            rule, changes);
+        return item is null ? null : item with { Extra = Rest(node, unknown ? EventKeys[..^5] : EventKeys) };
+    }
+
+    private static AgendaChange? Change(JsonObject node)
+    {
+        if (AgendaTime.ParseDay(Text(node["day"])) is not { } day || Text(node["title"]) is not { } title || AgendaTime.Parse(Text(node["start"])) is not { } start
+            || AgendaTime.Parse(Text(node["end"])) is not { } end) return null;
+        bool allDay = node["allDay"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+        int? remind = node["remind"] is System.Text.Json.Nodes.JsonValue minutes && minutes.TryGetValue<int>(out var read) ? read : null;
+        if (AgendaBook.Shape("change", title, start, end, allDay, Text(node["detail"]), null, start, remind: remind) is not { } shaped) return null;
+        return new AgendaChange { Day = day, Title = shaped.Title, Detail = shaped.Detail, Start = shaped.Start, End = shaped.End, AllDay = shaped.AllDay, Remind = shaped.Remind };
     }
 
     internal static AgendaTodo? Todo(JsonObject node)

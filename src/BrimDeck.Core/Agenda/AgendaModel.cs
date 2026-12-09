@@ -44,7 +44,9 @@ public enum AgendaRepeat { None, Daily, Weekdays, Weekly, Monthly, Yearly }
 // from Start's date to End's date, both included; both are kept at 00:00. Detail is the event's body ("正文"), any number of lines.
 // A repeating one (Repeat) is a series: Start and End are its first time; it occurs on its first day and on every later day the
 // rule gives, up to Until when there is one, except the days in Skipped (a time deleted alone). The planner shows each time as
-// a copy of the series moved to its day (Occurrence), with the series' Id.
+// a copy of the series moved to its day (Occurrence), with the series' Id. A series from another calendar application may repeat
+// by a rule the editor does not offer (Rule, with Repeat None), and may have times changed alone there (Changes): those show
+// as they were changed. The planner reads both and writes them back, and changes neither.
 public sealed record AgendaEvent
 {
     public required string Id { get; init; }
@@ -58,6 +60,10 @@ public sealed record AgendaEvent
     public AgendaRepeat Repeat { get; init; }
     public DateOnly? Until { get; init; }
     public IReadOnlyList<DateOnly> Skipped { get; init; } = [];
+    // How the series repeats when the rule is not one of Repeat's (Repeat is None then); null for the others.
+    public AgendaRule? Rule { get; init; }
+    // Times of the series changed alone in another calendar application, by the day each was due on (iCalendar RECURRENCE-ID).
+    public IReadOnlyList<AgendaChange> Changes { get; init; } = [];
     // How many minutes before its start BrimDeck reminds of each time of the event; null: no reminder. 0 is at the start. An
     // all-day event's start is 00:00 of its first day, so its reminder may be later than that, a negative number: -540 is 09:00 of
     // the day itself, 900 is 09:00 of the day before (AgendaReminders).
@@ -75,12 +81,16 @@ public sealed record AgendaEvent
     // Whether this event (one time of it, for a series) shows on day.
     public bool Covers(DateOnly day) => day >= FirstDay && day <= LastDay;
 
-    // Whether a time of the event starts on day.
+    // Whether the event repeats, by one of Repeat's rules or by Rule.
+    public bool Repeats => Repeat != AgendaRepeat.None || Rule is not null;
+
+    // Whether a time of the event is due on day by its rule (a time changed alone may show on another day, Occurrences).
     public bool Occurs(DateOnly day)
     {
-        if (Repeat == AgendaRepeat.None) return day == FirstDay;
+        if (!Repeats) return day == FirstDay;
         if (day < FirstDay || Until is { } until && day > until || Skipped.Contains(day)) return false;
         if (day == FirstDay) return true;
+        if (Rule is { } rule) return rule.Matches(FirstDay, day);
         return Repeat switch
         {
             AgendaRepeat.Daily => true,
@@ -92,26 +102,55 @@ public sealed record AgendaEvent
         };
     }
 
-    // The time of the event that starts on day: the series moved there whole (call it for a day it Occurs on).
+    // The time of the event due on day (call it for a day it Occurs on): the series moved there whole, or the time as it was
+    // changed alone.
     public AgendaEvent Occurrence(DateOnly day)
     {
+        if (Changes.Count > 0 && Change(day) is { } change)
+            return this with { Title = change.Title, Detail = change.Detail, Start = change.Start, End = change.End, AllDay = change.AllDay, Remind = change.Remind };
         int days = day.DayNumber - FirstDay.DayNumber;
         return days == 0 ? this : this with { Start = Start.AddDays(days), End = End.AddDays(days) };
+    }
+
+    private AgendaChange? Change(DateOnly day)
+    {
+        foreach (var change in Changes) if (change.Day == day) return change;
+        return null;
     }
 
     // The times of the event that show on any day from first to last, in order of their start.
     public IEnumerable<AgendaEvent> Occurrences(DateOnly first, DateOnly last)
     {
-        if (Repeat == AgendaRepeat.None)
+        if (!Repeats)
         {
             if (FirstDay <= last && LastDay >= first) yield return this;
             yield break;
         }
         var from = first.AddDays(-(DayCount - 1));
         if (from < FirstDay) from = FirstDay;
-        if (Until is { } until && last > until) last = until;
-        for (var day = from; day <= last; day = day.AddDays(1))
-            if (Occurs(day)) yield return Occurrence(day);
+        var to = Until is { } until && last > until ? until : last;
+        if (Changes.Count == 0)
+        {
+            for (var day = from; day <= to; day = day.AddDays(1))
+                if (Occurs(day)) yield return Occurrence(day);
+            yield break;
+        }
+        // A changed time shows where it was moved to, which may be outside the days its rule gives in the range.
+        var times = new List<AgendaEvent>();
+        for (var day = from; day <= to; day = day.AddDays(1))
+            if (Change(day) is null && Occurs(day)) times.Add(Occurrence(day));
+        foreach (var change in Changes)
+            if (Occurs(change.Day) && Occurrence(change.Day) is var time && time.FirstDay <= last && time.LastDay >= first) times.Add(time);
+        foreach (var time in times.OrderBy(each => each.Start)) yield return time;
+    }
+
+    // The day by its rule of the time that starts on day: day itself, or the day a time changed alone was due on. Null when no time
+    // starts on day.
+    public DateOnly? DueDay(DateOnly day)
+    {
+        if (Occurs(day) && (Change(day) is not { } change || DateOnly.FromDateTime(change.Start) == day)) return day;
+        foreach (var each in Changes) if (DateOnly.FromDateTime(each.Start) == day && Occurs(each.Day)) return each.Day;
+        return null;
     }
 
     // Whether the series has a time before day (to tell whether deleting the times from a day on leaves any).
@@ -120,6 +159,19 @@ public sealed record AgendaEvent
         for (var at = FirstDay; at < day; at = at.AddDays(1)) if (Occurs(at)) return true;
         return false;
     }
+}
+
+// One time of a series as another calendar application changed it alone: the time due on Day (by the series' rule) has these
+// title, body, times and reminder instead of the series'.
+public sealed record AgendaChange
+{
+    public required DateOnly Day { get; init; }
+    public required string Title { get; init; }
+    public string? Detail { get; init; }
+    public required DateTime Start { get; init; }
+    public required DateTime End { get; init; }
+    public bool AllDay { get; init; }
+    public int? Remind { get; init; }
 }
 
 // A to-do. Day: the day it belongs to, or null for "长期" (no day); one not done by its day stays on it. DoneAt: when it was
