@@ -1030,7 +1030,7 @@ internal sealed partial class PlannerPage
             box.GotKeyboardFocus += (_, _) => { if (_layout == AgendaLayout.Narrow && !_noteTyping) { _noteTyping = true; ShowHeads(); } };
             box.LostKeyboardFocus += (_, _) => { if (_noteTyping && !_rebuilding) { _noteTyping = false; ShowHeads(); } };
             // A picture pasted or dropped joins the note's pictures (PlannerPage.NotePictures).
-            DataObject.AddPastingHandler(box, PasteIntoNote);
+            PictureCommands(box);
             var words = new Grid { Children = { box, hint }, Background = Brushes.Transparent, Cursor = Cursors.IBeam };
             _noteHost = new Grid { Margin = new Thickness(0, 2, 0, 0), Children = { words, PictureRow() }, AllowDrop = true };
             _noteHost.RowDefinitions.Add(new RowDefinition());

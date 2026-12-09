@@ -113,15 +113,35 @@ internal sealed partial class PlannerPage
         return button;
     }
 
-    // Pasting into the note: a picture without words becomes one of the note's pictures; words paste as words.
-    private void PasteIntoNote(object sender, DataObjectPastingEventArgs e)
+    // Pasting into the note (Ctrl+V, Shift+Insert, the menu): a picture or picture files without words become the note's pictures;
+    // words paste as words. A plain text box takes pasting only when the clipboard has words (WPF TextEditorCopyPaste
+    // .GetPasteApplyFormat), so the command is answered before the box: with a picture and no words it can paste, and pastes here.
+    private void PictureCommands(TextBox box)
     {
-        var data = e.SourceDataObject;
-        if (data.GetDataPresent(DataFormats.UnicodeText, true) && (data.GetData(DataFormats.UnicodeText, true) as string)?.Trim().Length > 0) return;
-        var pictures = AgendaPictures.From(data);
-        if (pictures.Count == 0) return;
-        e.CancelCommand();
-        AddPictures(pictures);
+        CommandManager.AddPreviewCanExecuteHandler(box, (_, e) =>
+        {
+            if (e.Command != ApplicationCommands.Paste || box.IsReadOnly || PastedPictures() is null) return;
+            e.CanExecute = true;
+            e.Handled = true;
+        });
+        CommandManager.AddPreviewExecutedHandler(box, (_, e) =>
+        {
+            if (e.Command != ApplicationCommands.Paste || box.IsReadOnly || PastedPictures() is not { } data) return;
+            e.Handled = true;
+            AddPictures(AgendaPictures.From(data));
+        });
+    }
+
+    // The clipboard when it holds a picture or files and no words, else null.
+    private static IDataObject? PastedPictures()
+    {
+        try
+        {
+            if (Clipboard.GetDataObject() is not { } data || !AgendaPictures.Offered(data)) return null;
+            bool words = data.GetDataPresent(DataFormats.UnicodeText, true) && (data.GetData(DataFormats.UnicodeText, true) as string)?.Trim().Length > 0;
+            return words ? null : data;
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.ExternalException) { return null; }
     }
 
     // Pictures and picture files dragged over the note are taken as its pictures; dragged words go into the words as before.
