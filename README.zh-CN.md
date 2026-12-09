@@ -286,5 +286,6 @@ BrimDeck 交流群：1132738200
 BrimDeck 采用 [Apache License 2.0](LICENSE)。第三方组件的许可证见 [ThirdPartyNotices.txt](src/BrimDeck/ThirdPartyNotices.txt)。
 
 - 系统监控页参考并改编自 Nongfsq 的 [ftop](https://github.com/Nongfsq/ftop)，ftop 采用 MIT 许可证，感谢原作者。
+- 天气页点阵天空样式与 7×7 点阵图标移植自 jiuyang5354 的 [bilibili-margin](https://github.com/jiuyang5354/bilibili-margin)（MIT 许可证），其本身改编自 vijayksingh 在 21st.dev 发布的 [Weather Widget](https://21st.dev/@vijayksingh/components/weather)（MIT 许可证），感谢各位作者。
 - 设备电量的部分协议移植自多个开源项目，名单见[设备电量支持](docs/zh-CN/devices.md#致谢)，感谢各位作者。
 - BrimDeck 内置的第三方应用、邮箱服务与 AI 编程工具图标（如微信、QQ、Gmail、Outlook、Claude、Cursor）是各自所有者的商标，只用于标明所属的应用或服务，不在 Apache License 2.0 的许可范围内。
