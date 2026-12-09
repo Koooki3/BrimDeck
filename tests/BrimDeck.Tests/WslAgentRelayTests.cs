@@ -222,6 +222,36 @@ internal static class WslAgentRelayTests
             NoticeIntake.RefusalFromAgent(notice, false, false) == "notices-off" && NoticeIntake.RefusalFromAgent(notice, true, false) == "distro-off");
         check("WSL agent: a refused report is answered, so brim hears why at once instead of waiting for the agent's no-reply",
             NoticeIntake.AnswersFromAgent(report) && NoticeIntake.AnswersFromAgent(notice) && !NoticeIntake.AnswersFromAgent(new NoticeMessage { Type = NoticeTypes.Agent, Origin = "dbus", EventId = "x" }));
+        // Bridge-layer frame reader (ReadAgentFramesAsync) must answer malformed CLI agent messages with bad-agent immediately
+        // instead of dropping silently and letting the Linux relay wait 8s for no-reply, while still forwarding subsequent valid frames.
+        using (var bridgeStream = new MemoryStream())
+        {
+            var badAgent = new NoticeMessage { Type = NoticeTypes.Agent, Origin = "cli", EventId = "bad-1", AppId = "claude" };
+            NoticeFrames.WriteAsync(bridgeStream, badAgent).GetAwaiter().GetResult();
+            NoticeFrames.WriteAsync(bridgeStream, report).GetAwaiter().GetResult();
+            bridgeStream.Position = 0;
+            var sent = new List<NoticeMessage>();
+            var received = new List<NoticeMessage>();
+            NoticeIntake.ReadAgentFramesAsync(bridgeStream, new IntakeGate(30, TimeSpan.FromSeconds(10)), sent.Add, _ => { }, received.Add, _ => { }).GetAwaiter().GetResult();
+            check("WSL agent: bridge ReadAgentFramesAsync replies bad-agent for malformed CLI agent frames and forwards valid frames",
+                sent is [{ Result: NoticeResults.Rejected, Detail: "bad-agent", EventId: "bad-1" }]
+                && received is [{ Type: NoticeTypes.Agent, EventId: "a1", Session: "s" }]);
+        }
+        // Forwarding from a WSL link restores the authoritative connection distro (even after the Linux agent cleared message.Distro)
+        // so downstream attribution (e.g. Ubuntu vs Windows) only updates the Ubuntu entry.
+        var clearedReport = new NoticeMessage { Type = NoticeTypes.Agent, Origin = "cli", EventId = "a3", AppId = "claude", Session = "s-u", State = "working", Distro = null };
+        NoticeMessage? delivered = null;
+        var seenEntries = new HashSet<string>(StringComparer.Ordinal);
+        var dispatchReply = NoticeIntake.DispatchAgentReport(clearedReport, "Ubuntu", admitted: true, msg =>
+        {
+            delivered = msg;
+            seenEntries.Add(string.IsNullOrWhiteSpace(msg.Distro) ? msg.AppId! : $"wsl:{msg.Distro}:{msg.AppId}");
+            return NoticeProtocol.Reply(NoticeResults.Accepted, null, msg.EventId);
+        });
+        check("WSL agent: DispatchAgentReport restores connection distro so Ubuntu reports update only the Ubuntu entry, never Windows",
+            dispatchReply is { Result: NoticeResults.Accepted, EventId: "a3" }
+            && delivered is { Distro: "Ubuntu", AppId: "claude" }
+            && seenEntries.Contains("wsl:Ubuntu:claude") && !seenEntries.Contains("claude"));
         var gate = new IntakeGate(1, TimeSpan.FromSeconds(10));
         bool first = NoticeIntake.AdmitFromAgent(gate, report, 0, out _);
         bool second = NoticeIntake.AdmitFromAgent(gate, report, 1, out var refusal);

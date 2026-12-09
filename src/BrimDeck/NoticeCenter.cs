@@ -668,8 +668,7 @@ internal sealed partial class NoticeCenter : IDisposable
             // as one from the pipe is, and answered through the agent by the message's id. Its own count, as the pipe's.
             case NoticeTypes.Agent:
             {
-                var reply = AgentReport is not { } report ? NoticeProtocol.Reply(NoticeResults.Rejected, "unknown-type", message.EventId)
-                    : Admit("agent:wsl:" + distro) ? report(message) : NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", message.EventId);
+                var reply = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
                 if (message.Origin == "cli" && message.EventId is not null) _wsl.Send(distro, reply);
                 break;
             }

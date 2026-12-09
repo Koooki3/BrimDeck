@@ -8,6 +8,8 @@ public sealed class WslTranscriptWatcher
     public static readonly TimeSpan WorkingSilence = TimeSpan.FromMinutes(30);
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
 
+    public readonly record struct InterruptNotice(string Key, long Generation, NoticeMessage Message);
+
     private sealed class SessionEntry
     {
         public string AppId = "";
@@ -16,6 +18,7 @@ public sealed class WslTranscriptWatcher
         public string? Context;
         public string? Transcript;
         public bool Busy;
+        public long Generation;
         public DateTimeOffset UpdatedAt;
         public TranscriptTail? Tail;
     }
@@ -32,10 +35,12 @@ public sealed class WslTranscriptWatcher
         get { lock (_gate) return _sessions.Values.Any(e => e.Busy && (e.Tail is not null || (e.Transcript is { Length: > 0 } file && _acceptPath(file)))); }
     }
 
-    public void Observe(NoticeMessage message, DateTimeOffset now)
+    public void Observe(NoticeMessage message, DateTimeOffset now) => _ = ObserveTracked(message, now);
+
+    public (string Key, long Generation)? ObserveTracked(NoticeMessage message, DateTimeOffset now)
     {
         if (message.Type != NoticeTypes.Agent || string.IsNullOrWhiteSpace(message.AppId) || string.IsNullOrWhiteSpace(message.Session) || message.State is null)
-            return;
+            return null;
 
         string harness = message.AppId.Trim(), id = message.Session.Trim(), key = harness + "\u0001" + id;
         lock (_gate)
@@ -43,7 +48,7 @@ public sealed class WslTranscriptWatcher
             if (message.State == AgentSessionStates.Ended)
             {
                 _sessions.Remove(key);
-                return;
+                return null;
             }
 
             bool wasPresent = _sessions.TryGetValue(key, out var entry);
@@ -55,6 +60,7 @@ public sealed class WslTranscriptWatcher
             if (!string.IsNullOrWhiteSpace(message.Context)) entry.Context = message.Context;
             if (!string.IsNullOrWhiteSpace(message.Transcript)) entry.Transcript = message.Transcript;
             entry.UpdatedAt = now;
+            entry.Generation++;
 
             bool busy = message.State is AgentSessionStates.Working or AgentSessionStates.Approval or AgentSessionStates.Question
                 || (message.State == AgentSessionStates.Started && wasBusy);
@@ -79,14 +85,35 @@ public sealed class WslTranscriptWatcher
                 }
             }
 
+            long gen = entry.Generation;
             if (!wasPresent) _sessions[key] = entry;
             if (_sessions.Count > MaxSessions)
                 foreach (var oldKey in _sessions.OrderBy(p => p.Value.UpdatedAt).Take(_sessions.Count - MaxSessions).Select(p => p.Key).ToList())
                     _sessions.Remove(oldKey);
+            return (key, gen);
+        }
+    }
+
+    public bool IsCurrent(string key, long generation)
+    {
+        lock (_gate) return _sessions.TryGetValue(key, out var entry) && entry.Generation == generation;
+    }
+
+    public void RollbackIfCurrent(string key, long generation)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(key, out var entry) || entry.Generation != generation) return;
+            entry.Busy = false;
+            entry.Tail = null;
+            entry.Generation++;
         }
     }
 
     public List<NoticeMessage> Poll(DateTimeOffset now)
+        => PollInterrupts(now).Select(item => item.Message).ToList();
+
+    public List<InterruptNotice> PollInterrupts(DateTimeOffset now)
     {
         List<(string Key, TranscriptTail Tail)> active;
         List<(string Key, string File)> pending;
@@ -143,7 +170,7 @@ public sealed class WslTranscriptWatcher
 
         if (interrupted.Count == 0) return [];
 
-        var emitted = new List<NoticeMessage>();
+        var emitted = new List<InterruptNotice>();
         lock (_gate)
         {
             foreach (var (key, tail) in interrupted)
@@ -152,7 +179,7 @@ public sealed class WslTranscriptWatcher
                 entry.Tail = null;
                 entry.Busy = false;
                 entry.UpdatedAt = now;
-                emitted.Add(new NoticeMessage
+                emitted.Add(new InterruptNotice(key, entry.Generation, new NoticeMessage
                 {
                     Type = NoticeTypes.Agent,
                     AppId = entry.AppId,
@@ -161,7 +188,7 @@ public sealed class WslTranscriptWatcher
                     Context = entry.Context,
                     State = AgentSessionStates.Idle,
                     Transcript = entry.Transcript
-                });
+                }));
             }
         }
         return emitted;

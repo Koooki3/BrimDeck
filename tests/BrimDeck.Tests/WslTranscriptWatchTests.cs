@@ -84,6 +84,43 @@ internal static class WslTranscriptWatchTests
             check("WSL transcript: fresh prompt resets tail to EOF and discards prior unpolled interrupt",
                 watcher.HasActive && watcher.Poll(T0.AddSeconds(34)).Count == 0);
 
+            // 5a. Even if PollInterrupts already read turn-1's interrupt before turn-2's Working was sent,
+            // generation guarding drops the stale Idle when Working advances the generation first, and
+            // ordered [Idle, Working] keeps turn 2 Running when Idle wins the send lock first.
+            string raceFile = Path.Combine(temp, "race.jsonl");
+            File.WriteAllText(raceFile, "");
+            var raceWatcher = new WslTranscriptWatcher(Path.IsPathFullyQualified);
+            var raceSessions = new AgentSessions();
+            var t1Start = Agent(AgentSessionStates.Working, raceFile, title: "turn 1", session: "s3-race");
+            raceWatcher.Observe(t1Start, T0.AddSeconds(31));
+            raceSessions.Apply(t1Start, T0.AddSeconds(31));
+            File.AppendAllText(raceFile, InterruptLine() + "\n");
+            var pendingInterrupts = raceWatcher.PollInterrupts(T0.AddSeconds(32));
+            var t2Start = Agent(AgentSessionStates.Working, raceFile, title: "turn 2", session: "s3-race");
+            // Case A: Working wins the send lock before pending Idle is written -> stale Idle is dropped by IsCurrent.
+            var t2Obs = raceWatcher.ObserveTracked(t2Start, T0.AddSeconds(32));
+            bool staleDropped = pendingInterrupts.Count == 1 && t2Obs is not null && !raceWatcher.IsCurrent(pendingInterrupts[0].Key, pendingInterrupts[0].Generation);
+            raceSessions.Apply(t2Start, T0.AddSeconds(32));
+            if (pendingInterrupts.Count == 1 && raceWatcher.IsCurrent(pendingInterrupts[0].Key, pendingInterrupts[0].Generation))
+                raceSessions.Apply(pendingInterrupts[0].Message, T0.AddSeconds(32));
+            var raceAfterDrop = raceSessions.Find("claude", "s3-race");
+            // Case B: Idle wins the send lock before Working -> [Idle(turn 1), Working(turn 2)] ends turn 1 and keeps turn 2 Running.
+            var orderedSessions = new AgentSessions();
+            orderedSessions.Apply(t1Start, T0.AddSeconds(31));
+            orderedSessions.Apply(pendingInterrupts[0].Message, T0.AddSeconds(32));
+            orderedSessions.Apply(t2Start, T0.AddSeconds(32));
+            var raceAfterOrder = orderedSessions.Find("claude", "s3-race");
+            // Case C: Rejected Working rolls back watcher cleanly if no newer report superseded it.
+            var rejStart = Agent(AgentSessionStates.Working, raceFile, title: "rejected", session: "s3-rej");
+            var rejObs = raceWatcher.ObserveTracked(rejStart, T0.AddSeconds(32));
+            if (rejObs is { } ro) raceWatcher.RollbackIfCurrent(ro.Key, ro.Generation);
+            check("WSL transcript: stale turn-1 interrupt cannot overwrite turn-2 Working under either send-lock order",
+                staleDropped
+                && raceAfterDrop is { State: AgentState.Working } && raceAfterDrop.Turns[^1].End == AgentTurnEnd.Running
+                && raceAfterOrder is { State: AgentState.Working } && raceAfterOrder.Turns.Count == 2
+                && raceAfterOrder.Turns[0].End == AgentTurnEnd.Stopped && raceAfterOrder.Turns[1].End == AgentTurnEnd.Running
+                && rejObs is not null && !raceWatcher.IsCurrent(rejObs.Value.Key, rejObs.Value.Generation));
+
             // 5b. Started mid-turn (e.g. context compaction) keeps busy session and existing tail active.
             watcher.Observe(Agent(AgentSessionStates.Started, file, session: "s3"), T0.AddSeconds(35));
             File.AppendAllText(file, InterruptLine() + "\n");
