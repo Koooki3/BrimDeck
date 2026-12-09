@@ -117,12 +117,6 @@ internal sealed class WeChatSource : IDisposable
     // several WeChats were read (account 0) goes to the only WeChat read.
     public bool Reads(int account) => account > 0 ? _reading.Contains(account) : _reading.Count == 1;
 
-    // The main window of the WeChat a notice came from, when more than one WeChat runs and it is shown on the desktop: WeChat's
-    // own address (ChatRestore) brings some WeChat forward, not a chosen one, so this window is brought forward instead.
-    public nint OwnWindow(int account)
-        => account > 0 && _windows.Count > 1 && _windows.FirstOrDefault(window => window.Pid == account) is { Handle: not 0 } own
-            && WeChatReader.Validate(own) is { Visible: true } valid ? valid.Handle : 0;
-
     // One reading, off the UI thread; what it found is handed over on the UI thread before this returns.
     private async Task ReadAsync()
     {
