@@ -154,7 +154,7 @@ public partial class MainWindow
     private MusicBackdrop MusicWashMode => MusicBackdropRules.ActiveMode(
         _preview, Look.HighContrast, _expanded, IsMusicPage, EffectiveStyle, Settings.MusicBackdrop, Settings.MusicCompactBackdrop);
     // Modulate the wash with the surface transparency so a translucent panel stays transparent on music too.
-    private double MusicWashTargetOpacity(MusicBackdrop mode) => MusicBackdropRules.TargetOpacity(mode, Settings.SurfaceTransparency);
+    private double MusicWashTargetOpacity(MusicBackdrop mode) => MusicBackdropRules.TargetOpacity(mode, Settings.SurfaceTransparencyOf(_expanded));
     private bool MusicWashWanted
     {
         get

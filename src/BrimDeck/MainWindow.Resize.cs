@@ -86,6 +86,8 @@ public partial class MainWindow
     // Which form the grips take now: the open monitor page, the collapsed surface, or none (another page, a preview, hidden,
     // powering off).
     private bool PanelResizable => _expanded && !_preview && IsVisible && !IsSuppressed && !_poweringOff;
+    // The open panel's grips, its sides and bottom and the handle above the clock, unless the settings turn them off ("面板把手").
+    private bool PanelGrips => PanelResizable && Settings.PanelHandles;
     private bool CompactResizable => !_expanded && !_preview && IsVisible && !IsSuppressed && !_poweringOff && !IslandFromLine;
 
     // The island's box in the window's coordinates, where the grip layer draws.
@@ -104,9 +106,9 @@ public partial class MainWindow
     {
         if (_grips is null) return;
         if (_moveArmed) { ShowMoveGrips(); return; }
-        // Under mouse pass-through the grips are not offered, nor the collapsed ones when the settings turn them off; the resize
-        // shortcut still works.
-        var form = PanelResizable && !PanelIgnoresPointer ? ResizeGripLayer.Form.Panel
+        // Under mouse pass-through the grips are not offered, nor the open panel's or the collapsed ones when the settings turn
+        // them off; the resize shortcut still works.
+        var form = PanelGrips && !PanelIgnoresPointer ? ResizeGripLayer.Form.Panel
             : CompactResizable && !ClickThrough && Settings.GripDoubleClick != GripDoubleClick.Off || Resizing && _resizeCompact ? ResizeGripLayer.Form.Compact : ResizeGripLayer.Form.None;
         if (Resizing && !_resizeCompact) form = ResizeGripLayer.Form.Panel;
         _grips.Show(form, IslandBox(), GripHeaderHeight, PanelRadius, EffectiveStyle == CompactStyle.Line);
@@ -156,7 +158,7 @@ public partial class MainWindow
 
     private bool NearGrips(Point screen)
     {
-        if (!PanelResizable || PresentationSource.FromVisual(Stage) is null) return false;
+        if (!PanelGrips || PresentationSource.FromVisual(Stage) is null) return false;
         var area = ResizeGrips.PanelArea(IslandBox());
         var point = Stage.PointFromScreen(screen);
         return point.X >= area.X - GripSlack && point.X <= area.Right + GripSlack && point.Y >= area.Y + GripHeaderHeight && point.Y <= area.Bottom + GripSlack;

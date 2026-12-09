@@ -78,7 +78,7 @@ internal static class ThemeInteractionChecks
         var look = new PanelLook(null);
         bool animations = true, highContrast = false, expanded = true;
         var surface = new FxSurface(layout, layout, () => expanded,
-            () => MotionConditions.Allowed(animations, true, highContrast), () => look);
+            () => MotionConditions.Allowed(animations, highContrast), () => look);
         layout.Children.Add(surface);
         using var source = new HwndSource(new HwndSourceParameters("Theme interaction check")
             { Width = Width, Height = Height, WindowStyle = unchecked((int)0x80000000) })

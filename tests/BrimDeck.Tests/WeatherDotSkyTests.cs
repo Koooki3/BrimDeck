@@ -214,5 +214,71 @@ internal static class WeatherDotSkyTests
             }
         }
         check("DotSky: all built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
+
+        // 10. Theme-derived WeatherDotThemeColors preserves theme hue and contrast across every built-in theme (day & night)
+        bool allDotPalettesValid = PanelThemes.BuiltIns.Count >= 10;
+        foreach (var entry in PanelThemes.BuiltIns)
+        {
+            foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
+            {
+                var pal = PanelThemes.Resolve(entry, dl);
+                var c = WeatherDotThemeColors.From(pal);
+                var surfaceStops = pal.SurfaceStops;
+                var wellStops = surfaceStops.Select(s => c.WellBg.Over(s)).Distinct().ToArray();
+                bool skyOk =
+                    c.Sun.MinimumContrast(wellStops) >= 3.0
+                    && c.Rain.MinimumContrast(wellStops) >= 3.0
+                    && c.Snow.MinimumContrast(wellStops) >= 3.0
+                    && c.Moon.MinimumContrast(wellStops) >= 4.4
+                    && c.Star.MinimumContrast(wellStops) >= 3.0
+                    && c.Cloud.MinimumContrast(wellStops) >= 3.0;
+                bool surfaceOk =
+                    c.Glyphs.Sun.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Rain.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Snow.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Moon.MinimumContrast(surfaceStops) >= 4.4
+                    && c.Glyphs.Star.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Cloud.MinimumContrast(surfaceStops) >= 3.0
+                    && c.BarSun.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarRain.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarCloud.MinimumContrast(surfaceStops) >= 2.7;
+                bool distinctOk =
+                    ThemeColor.Difference(c.Cloud, c.CloudDark) >= 0.04
+                    && ThemeColor.Difference(c.Cloud, c.Off.Over(c.WellRef)) >= 0.12
+                    && ThemeColor.Difference(c.Hill, c.Off.Over(c.WellRef)) >= 0.06
+                    && ThemeColor.Difference(c.BarRain, c.BarOff) >= 0.10
+                    && ThemeColor.Difference(c.BarCloud, c.BarOff) >= 0.10;
+                if (!skyOk || !surfaceOk || !distinctOk) allDotPalettesValid = false;
+            }
+        }
+        check("DotSky: WeatherDotThemeColors meets contrast and layer separation across all built-in themes", allDotPalettesValid);
+
+        // Adversarial custom theme: bright input well (#FFFFFF) over a mid-gray surfaceGradient (#6D6D6D) with dark surface (#000000).
+        // Sky canvas layers calibrate against composited well stops, while 7x7 glyphs & range bars calibrate independently against SurfaceStops.
+        var clashPalette = PanelThemes.Build("clash-gradient", new PanelThemeFile
+        {
+            Base = "dark",
+            Colors = new() { ["surface"] = "#000000", ["popup"] = "#000000", ["input"] = "#FFFFFF", ["accent"] = "#FFFFFF" },
+            Effects = new() { SurfaceGradient = ["#6D6D6D", "#6D6D6D"] }
+        });
+        var clashDot = WeatherDotThemeColors.From(clashPalette);
+        var clashWellStops = clashPalette.SurfaceStops.Select(s => clashDot.WellBg.Over(s)).Distinct().ToArray();
+        check("DotSky: WeatherDotThemeColors keeps sky and surface glyphs legible separately when input well clashes with surfaceGradient",
+            clashDot.Rain.MinimumContrast(clashWellStops) >= 3.0
+            && clashDot.Glyphs.Rain.MinimumContrast(clashPalette.SurfaceStops) >= 3.0
+            && clashDot.BarRain.MinimumContrast(clashPalette.SurfaceStops) >= 3.0
+            && clashDot.Cloud.MinimumContrast(clashWellStops) >= 3.0
+            && clashDot.Glyphs.Cloud.MinimumContrast(clashPalette.SurfaceStops) >= 3.0);
+
+        var cyber = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.Demo, true, []), DaylightLook.Night));
+        var dracula = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find("dracula", true, []), DaylightLook.Night));
+        var holiday = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.IslandHoliday, false, []), DaylightLook.Day));
+        var pixel = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.PixelBlocks, true, []), DaylightLook.Night));
+        check("DotSky: WeatherDotThemeColors adapts well, clouds, rain, and sun hues to each theme identity",
+            cyber.WellRef.B > cyber.WellRef.R && cyber.Cloud.B > cyber.Cloud.R && cyber.Rain.G > 200 && cyber.Rain.B > 200 && cyber.Rain.R < 80
+            && cyber.Sun.R > 200 && cyber.Sun.G > 200 && cyber.WellBg.A < 255
+            && dracula.WellRef.B > dracula.WellRef.G && dracula.Rain.B > dracula.Rain.G
+            && holiday.IsLight && holiday.WellRef.R > holiday.WellRef.B && holiday.Rain.G > holiday.Rain.R
+            && !pixel.IsLight && pixel.Rain.G > 200 && pixel.Rain.G > pixel.Rain.R && pixel.Rain.G > pixel.Rain.B);
     }
 }

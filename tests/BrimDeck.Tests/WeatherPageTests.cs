@@ -163,6 +163,19 @@ static class WeatherPageTests
         check("Background plan: QWeather daily requests stay under monthly quota and scale Saver < Balanced < Smooth",
             smooth * 31 < 50_000 && saver < balanced && balanced < smooth && WeatherPlan.Interval(MemoryMode.Saver, "hefeng") == TimeSpan.FromMinutes(30));
 
+        // #496: a second locating of the same place (a position some hundred metres off, a name looked up offline) is not a move.
+        var here = new City("余杭区 · 杭州市 · 浙江省 · 中国", 30.4210, 120.2990);
+        check("Background plan: two locatings of one place are the same place, a town away is not",
+            WeatherPlan.SamePlace(here, here with { Latitude = 30.4250, Longitude = 120.3030 })
+            && WeatherPlan.SamePlace(here, new City("当前位置", 30.4200, 120.2980))
+            && !WeatherPlan.SamePlace(here, here with { Latitude = 30.2741, Longitude = 120.1551 })
+            && !WeatherPlan.SamePlace(here, null) && !WeatherPlan.SamePlace(null, null));
+        var interval = WeatherPlan.Interval(MemoryMode.Balanced, "hefeng");
+        var retries = Enumerable.Range(1, 6).Select(n => WeatherPlan.Retry(n, interval).TotalMinutes).ToArray();
+        check("Background plan: a pass without new data is retried after 2, 4, 8 minutes, then at the interval",
+            retries.SequenceEqual([2, 4, 8, 15, 15, 15]) && WeatherPlan.Retry(1000, interval) == interval
+            && WeatherPlan.Retry(3, WeatherPlan.Interval(MemoryMode.Saver, "hefeng")) == TimeSpan.FromMinutes(8));
+
         var one = SettingsMigrations.Read("""{"AppVersion":"1.4.0-alpha.1","WeatherWidth":660,"WeatherHeight":360,"Weather":{"CitySources":{"auto":"hefeng","city/x":"hefeng"},"MutedWarningCities":["auto"],"CompactGlyph":false,"HeFengDailyLimit":10}}""");
         var openMeteo = SettingsMigrations.Read("""{"Weather":{"Source":"openmeteo"}}""");
         var openMeteoCities = SettingsMigrations.Read("""{"AppVersion":"1.4.0-alpha.1","Weather":{"CitySources":{"auto":"openmeteo","city/x":"openmeteo"}}}""");

@@ -36,6 +36,13 @@ internal static class WeatherPreviewChecks
             if (WeatherLive.ForPreview(key with { City = new City("Another city", 31, 121) }) is not null ||
                 WeatherLive.ForPreview(key with { Source = "hefeng" }) is not null)
                 throw new InvalidOperationException("Preview used weather for a different city or source.");
+            // #496: the current location found again a few hundred metres off, or named while offline, still has its reading.
+            WeatherLive.Located(new City("当前位置", 30.003, 120.002));
+            if (WeatherLive.ForPreview(key with { City = null }) is not { Temperature: 17 })
+                throw new InvalidOperationException("A second locating of the same place lost the reading.");
+            WeatherLive.Located(new City("Another city", 31, 121));
+            if (WeatherLive.ForPreview(key with { City = null }) is not null)
+                throw new InvalidOperationException("The current location moved to another city but kept the old city's reading.");
 
             CheckForecast();
             Console.WriteLine("PASS: stale observations use only a matching cached hour and fresh observations take priority.");
