@@ -524,6 +524,8 @@ public readonly record struct WeatherSceneParams(
     bool IsDay,
     double MoonPhase)
 {
+    public WeatherTerrainProfile Terrain { get; init; } = WeatherTerrainProfile.Default;
+
     public static WeatherSceneParams FromSnapshot(WeatherSnapshot s, DateTimeOffset cityNow)
     {
         double localHour = cityNow.Hour + cityNow.Minute / 60.0;

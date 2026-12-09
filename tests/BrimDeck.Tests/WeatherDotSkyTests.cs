@@ -388,5 +388,117 @@ internal static class WeatherDotSkyTests
             && gTwilightNight.Contains(WeatherDotLayer.Glow) && gTwilightNight.Contains(WeatherDotLayer.Moon) && !gTwilightNight.Contains(WeatherDotLayer.Sun)
             && solarOk
             && (allocAfter - allocBefore) == 0);
+
+        // 8. Global location-aware dot-matrix terrain inference, DEM fusion, weather synergy, and full-theme contrast
+        var guiyang = WeatherTerrainAnalyzer.InferOffline("观山湖区 · 贵阳市 · 贵州省 · 中国", 26.618, 106.623);
+        var shanghai = WeatherTerrainAnalyzer.InferOffline("浦东新区 · 上海市 · 中国", 31.230, 121.474);
+        var qingdao = WeatherTerrainAnalyzer.InferOffline("青岛市 · 山东省 · 中国", 36.067, 120.383);
+        var sanya = WeatherTerrainAnalyzer.InferOffline("三亚市 · 海南省 · 中国", 18.252, 109.512);
+        var lhasa = WeatherTerrainAnalyzer.InferOffline("拉萨市 · 西藏自治区 · 中国", 29.652, 91.172);
+        var fuji = WeatherTerrainAnalyzer.InferOffline("Shizuoka · Fuji · Japan", 35.18, 138.68);
+        var kyoto = WeatherTerrainAnalyzer.InferOffline("Kyoto · Japan", 35.01, 135.77);
+        var zhangye = WeatherTerrainAnalyzer.InferOffline("张掖市 · 甘肃省 · 中国", 38.93, 100.45);
+        var dunhuang = WeatherTerrainAnalyzer.InferOffline("敦煌市 · 酒泉市 · 甘肃省 · 中国", 40.142, 94.662);
+        var wuhan = WeatherTerrainAnalyzer.InferOffline("洪山区 · 武汉市 · 湖北省 · 中国", 30.593, 114.305);
+        var harbin = WeatherTerrainAnalyzer.InferOffline("哈尔滨市 · 黑龙江省 · 中国", 45.803, 126.535);
+        var nairobi = WeatherTerrainAnalyzer.InferOffline("Nairobi · Kenya", -1.292, 36.822);
+        var svalbard = WeatherTerrainAnalyzer.InferOffline("Svalbard · Norway", 78.22, 15.65);
+        var zhengzhou = WeatherTerrainAnalyzer.InferOffline("郑州市 · 河南省 · 中国", 34.747, 113.625);
+
+        check("Terrain: global offline inference maps 14 worldwide geography & biome archetypes accurately",
+            guiyang.Kind == WeatherTerrainKind.KarstHills && guiyang.HasWater && guiyang.HasUrbanLights
+            && shanghai.Kind == WeatherTerrainKind.Skyline && shanghai.HasWater && shanghai.HasUrbanLights
+            && qingdao.Kind == WeatherTerrainKind.Coastal && qingdao.HasWater
+            && sanya.Kind == WeatherTerrainKind.TropicalIsland && sanya.HasWater
+            && lhasa.Kind == WeatherTerrainKind.Alpine && lhasa.PermanentSnowCap
+            && fuji.Kind == WeatherTerrainKind.Volcanic
+            && kyoto.Kind == WeatherTerrainKind.OldTown && kyoto.HasUrbanLights
+            && zhangye.Kind == WeatherTerrainKind.CanyonMesa
+            && dunhuang.Kind == WeatherTerrainKind.Desert
+            && wuhan.Kind == WeatherTerrainKind.LakeRiver && wuhan.HasWater
+            && harbin.Kind == WeatherTerrainKind.Forest
+            && nairobi.Kind == WeatherTerrainKind.Savanna
+            && svalbard.Kind == WeatherTerrainKind.PolarTundra && svalbard.PermanentSnowCap
+            && zhengzhou.Kind == WeatherTerrainKind.Plain);
+
+        // DEM parsing, CityKey coordinate extraction, and DEM fusion for arbitrary unknown coordinates
+        var demJson = "{\"elevation\":[12,0,0,0,80,140,120,0,0,0,0,220,310,250,0,0,0]}";
+        var demCoast = WeatherTerrainService.ParseElevationJson(demJson);
+        var unknownTropical = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Small Town", 16.5, 108.2, demCoast);
+        var unknownTemperate = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Small Town", 42.5, 140.2, demCoast);
+        var demHighJson = "{\"elevation\":[3650,3700,3900,4500,5020,4600,3800,3720,3680,3800,4100,4800,5100,4900,4000,3900,3750]}";
+        var demAlpine = WeatherTerrainService.ParseElevationJson(demHighJson);
+        var unknownAlpine = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Remote Valley", 30.1, 92.3, demAlpine);
+        bool coordsOk = WeatherTerrainAnalyzer.TryParseCoordsFromCityKey("city/%E8%B4%B5%E9%98%B3/26.618/106.623/101260101|auto", out double pLat, out double pLon)
+            && Math.Abs(pLat - 26.618) < 1e-6 && Math.Abs(pLon - 106.623) < 1e-6;
+        string elevUrl = WeatherTerrainService.BuildElevationUrl(26.618, 106.623);
+
+        check("Terrain: DEM parsing, CityKey coord parsing, and DEM fusion promote arbitrary coordinates accurately",
+            demCoast is { SeaPoints: >= 6 }
+            && unknownTropical.Kind == WeatherTerrainKind.TropicalIsland && unknownTropical.HasWater && unknownTropical.HasDem
+            && unknownTemperate.Kind == WeatherTerrainKind.Coastal && unknownTemperate.HasWater
+            && demAlpine is { ReliefMeters: >= 1000 }
+            && unknownAlpine.Kind == WeatherTerrainKind.Alpine && unknownAlpine.PermanentSnowCap && unknownAlpine.RidgePacked != 0
+            && coordsOk
+            && elevUrl.StartsWith("https://api.open-meteo.com/v1/elevation?latitude=", StringComparison.Ordinal)
+            && elevUrl.Split(',').Length == 33); // 17 lats + 17 lons -> 32 commas across 2 params
+
+        // Render all 15 terrain kinds: height ceiling respected, 0B allocation, weather/night/fog/snow synergy
+        bool allTerrainsOk = true;
+        var tBuf = new WeatherDotLayer[36 * 22];
+        const int tCols = 36, tRows = 22, tHz = 16;
+        int maxH = Math.Clamp((tHz - 3) / 3, 2, 5);
+        foreach (WeatherDotBackdropMode mode in Enum.GetValues<WeatherDotBackdropMode>())
+        {
+            if (mode == WeatherDotBackdropMode.Auto) continue;
+            var prof = WeatherTerrainProfile.ForPreset(mode, seed: 42);
+            var clearScene = new WeatherSceneParams(WeatherPhenomenon.Unknown, 22.0, 6.0, 18.0, false, 0.5) { Terrain = prof };
+            WeatherDotSky.RenderScene(tCols, tRows, tHz, in clearScene, tick: 0, tBuf.AsSpan());
+            // Upper sky above terrain height ceiling must remain completely untouched (Off) under Unknown weather.
+            for (int y = 0; y < tHz - maxH; y++)
+                for (int x = 0; x < tCols; x++)
+                    if (tBuf[y * tCols + x] != WeatherDotLayer.Off) allTerrainsOk = false;
+            bool hasTerrainDot = false;
+            for (int y = tHz - maxH; y <= tHz; y++)
+                for (int x = 0; x < tCols; x++)
+                    if (tBuf[y * tCols + x] != WeatherDotLayer.Off) hasTerrainDot = true;
+            if (!hasTerrainDot) allTerrainsOk = false;
+        }
+
+        // Skyline night lights ON at night, OFF at midday; Coastal lighthouse ON in daytime fog; Zero-alloc proof with terrain
+        var skyProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Skyline);
+        var skyDay = WeatherDotSky.RenderScene(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 13.0, 6.0, 18.0, true, 0.5) { Terrain = skyProfile }, 0);
+        var skyNight = WeatherDotSky.RenderScene(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 22.0, 6.0, 18.0, false, 0.5) { Terrain = skyProfile }, 0);
+        var coastProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Coastal);
+        var coastFog = WeatherDotSky.RenderScene(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(45), 11.0, 6.0, 18.0, true, 0.5) { Terrain = coastProfile }, 0);
+        var snowKarst = WeatherDotSky.RenderScene(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(73), 10.0, 6.0, 18.0, true, 0.5) { Terrain = guiyang }, 0);
+
+        var tAllocScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(63), 21.0, 6.0, 18.0, false, 0.5) { Terrain = skyProfile };
+        WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, 0, tBuf.AsSpan());
+        long tAlloc0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 60; i++) WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, i, tBuf.AsSpan());
+        long tAlloc1 = GC.GetAllocatedBytesForCurrentThread();
+
+        // Full built-in theme + 90% high-transparency contrast check for Water & AccentLit
+        bool terrainThemeOk = true;
+        foreach (var builtIn in PanelThemes.BuiltIns)
+        {
+            var pal = PanelThemes.Resolve(builtIn);
+            foreach (double op in new[] { 1.0, 0.10 })
+            {
+                var tc = WeatherDotThemeColors.From(pal, op);
+                double waterC = ThemeColor.Contrast(tc.Water.Over(tc.WellRef), tc.WellRef);
+                double litC = ThemeColor.Contrast(tc.AccentLit.Over(tc.WellRef), tc.WellRef);
+                if (waterC < 2.0 || litC < 3.0) terrainThemeOk = false;
+            }
+        }
+
+        check("Terrain: all 15 backdrops obey height ceiling, 0B alloc, weather/night/fog/snow synergy, and full-theme contrast",
+            allTerrainsOk
+            && !skyDay.Contains(WeatherDotLayer.AccentLit) && skyNight.Contains(WeatherDotLayer.AccentLit) && skyNight.Contains(WeatherDotLayer.Water)
+            && coastFog.Contains(WeatherDotLayer.AccentLit) && coastFog.Contains(WeatherDotLayer.Water)
+            && snowKarst.Contains(WeatherDotLayer.Snow) && snowKarst.Contains(WeatherDotLayer.Water)
+            && (tAlloc1 - tAlloc0) == 0
+            && terrainThemeOk);
     }
 }

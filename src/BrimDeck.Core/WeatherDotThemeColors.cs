@@ -22,7 +22,11 @@ public sealed record WeatherDotGlyphColors(
     ThemeColor Wind,
     ThemeColor Hill,
     ThemeColor Horizon,
-    ThemeColor Dust);
+    ThemeColor Dust)
+{
+    public ThemeColor Water { get; init; }
+    public ThemeColor AccentLit { get; init; }
+}
 
 // Theme-derived color roles for the dot-matrix weather style (sky canvas, 7x7 mini glyphs, and segmented range bars).
 // Every role is computed from the active PanelPalette's semantic tokens (matching WeatherInks' conventions: caution for sun/bolt,
@@ -81,6 +85,8 @@ public sealed record WeatherDotThemeColors(
     public ThemeColor Divider { get; init; }
     public ThemeColor TimeInk { get; init; }
     public ThemeColor SecondaryInk { get; init; }
+    public ThemeColor Water { get; init; }
+    public ThemeColor AccentLit { get; init; }
 
     private static readonly ThemeColor MoonIndigo = ThemeColor.Parse("#9B9DF4");
     private static readonly ThemeColor WarnBlueAnchor = ThemeColor.Parse("#4DA3FF");
@@ -198,6 +204,13 @@ public sealed record WeatherDotThemeColors(
         ThemeColor bird = FitWell(ThemeColor.Mix(primary, secondary, 0.35), 3.5);
         ThemeColor dustBase = ThemeColor.Mix(caution, secondary, 0.35);
         ThemeColor dust = FitWell(dustBase, 3.0);
+        // Calm terrain water (softer than rain drops, clearly separated from hill mass) & subtle warm night window / lighthouse pinpoint accent.
+        ThemeColor waterBase = ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.34 : 0.40);
+        ThemeColor water = FitWell(waterBase, 2.2);
+        if (ThemeColor.Difference(water, hill) < 0.04)
+            water = FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.20 : 0.24), 2.5);
+        ThemeColor accentLitBase = ThemeColor.Mix(caution, primary, wellIsLight ? 0.16 : 0.32);
+        ThemeColor accentLit = FitWell(accentLitBase, 3.4);
 
         // 7x7 mini glyph layers (drawn directly on the panel surface against surfaceStops; lifted on translucent panels
         // so icons never collapse into desktop wallpaper at high transparency).
@@ -239,6 +252,8 @@ public sealed record WeatherDotThemeColors(
         ThemeColor gHorizon = FitSurface(ThemeColor.Mix(gHill, gHillAnchor, 0.34), 1.65 + 1.35 * translucent);
         ThemeColor gBird = FitSurface(ThemeColor.Mix(primary, secondary, 0.35), 3.5 + 0.8 * translucent);
         ThemeColor gDust = FitSurface(dustBase, 3.0 + 1.2 * translucent);
+        ThemeColor gWater = FitSurface(ThemeColor.Mix(accent, surface, isLight ? 0.32 : 0.38), 2.2 + 1.1 * translucent);
+        ThemeColor gAccentLit = FitSurface(accentLitBase, 3.4 + 0.8 * translucent);
 
         var glyphs = new WeatherDotGlyphColors(
             Off: gOff,
@@ -259,7 +274,11 @@ public sealed record WeatherDotThemeColors(
             Wind: gWind,
             Hill: gHill,
             Horizon: gHorizon,
-            Dust: gDust);
+            Dust: gDust)
+        {
+            Water = gWater,
+            AccentLit = gAccentLit
+        };
 
         ThemeColor barOff = translucent > 0.005
             ? primary.WithAlpha((byte)Math.Round((isLight ? 52 : 58) + 26 * translucent))
@@ -357,7 +376,9 @@ public sealed record WeatherDotThemeColors(
         {
             Divider = divider,
             TimeInk = timeInk,
-            SecondaryInk = secondaryInk
+            SecondaryInk = secondaryInk,
+            Water = water,
+            AccentLit = accentLit
         };
     }
 }

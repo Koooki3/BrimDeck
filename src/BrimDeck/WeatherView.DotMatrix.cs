@@ -18,11 +18,14 @@ internal sealed partial class WeatherView
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
 
     private WeatherDotSkyCanvas? _dotSkyCanvas;
+    private Border? _dotSkyCard;
     private TextBlock? _dotClockText;
     private TextBlock? _dotLiveLabel;
     private DispatcherTimer? _dotClockTimer;
     private WeatherDotPalette? _dotPalette;
     private DotRightMode _dotMode = DotRightMode.Forecast;
+    private CancellationTokenSource? _dotTerrainCts;
+    private string _dotTerrainRequestedKey = "";
 
     private bool IsDotMatrixStyle => Prefs.Style == WeatherViewStyle.DotMatrix;
 
@@ -80,6 +83,14 @@ internal sealed partial class WeatherView
     {
         _dotSkyCanvas?.Stop();
         _dotSkyCanvas = null;
+        _dotSkyCard = null;
+        if (_dotTerrainCts is not null)
+        {
+            _dotTerrainCts.Cancel();
+            _dotTerrainCts.Dispose();
+            _dotTerrainCts = null;
+        }
+        _dotTerrainRequestedKey = "";
         if (_dotClockTimer is not null)
         {
             _dotClockTimer.Stop();
@@ -102,18 +113,75 @@ internal sealed partial class WeatherView
         if (_dotSkyCanvas is not null) SetDotSky(snap, now, _dotPalette ??= CurrentDotPalette());
     }
 
-    // The parametric sky scene for the city's hour now: real meteorological phenomenon, sunrise/sunset arc, and moon age.
-    private void SetDotSky(WeatherSnapshot s, DateTimeOffset now, WeatherDotPalette palette)
+    private (double? Lat, double? Lon) ResolveDotCoords(WeatherSnapshot s)
+    {
+        if (WeatherTerrainAnalyzer.TryParseCoordsFromCityKey(s.CityKey, out double lat, out double lon))
+            return (lat, lon);
+        var city = ChosenCity ?? state.LocatedCity;
+        if (city is not null && double.IsFinite(city.Latitude) && double.IsFinite(city.Longitude)
+            && !(city.Latitude == 0 && city.Longitude == 0))
+            return (city.Latitude, city.Longitude);
+        return (null, null);
+    }
+
+    private WeatherTerrainProfile ResolveDotTerrain(WeatherSnapshot s, bool triggerDemFetch)
+    {
+        var (lat, lon) = ResolveDotCoords(s);
+        WeatherTerrainDem? dem = null;
+        if (lat is { } la && lon is { } lo)
+        {
+            WeatherTerrainService.TryGetCached(la, lo, out dem);
+            if (dem is null && triggerDemFetch && !Frozen && !WeatherData.Offline && Prefs.DotBackdrop != WeatherDotBackdropMode.Classic)
+            {
+                string gridKey = WeatherTerrainService.GridKey(la, lo);
+                if (!string.Equals(_dotTerrainRequestedKey, gridKey, StringComparison.Ordinal))
+                {
+                    _dotTerrainRequestedKey = gridKey;
+                    _dotTerrainCts?.Cancel();
+                    _dotTerrainCts?.Dispose();
+                    _dotTerrainCts = new CancellationTokenSource();
+                    var token = _dotTerrainCts.Token;
+                    _ = FetchDotTerrainDemAsync(s, la, lo, token);
+                }
+            }
+        }
+        return WeatherTerrainAnalyzer.Resolve(Prefs.DotBackdrop, s.Name, lat, lon, dem, s.Temperature, s.HumidityPercent);
+    }
+
+    private async Task FetchDotTerrainDemAsync(WeatherSnapshot snapshot, double lat, double lon, CancellationToken token)
+    {
+        var dem = await WeatherTerrainService.FetchDemAsync(lat, lon, token).ConfigureAwait(false);
+        if (dem is null || token.IsCancellationRequested) return;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (token.IsCancellationRequested || !IsDotMatrixStyle || _dotSkyCanvas is null || !ReferenceEquals(_snapshot, snapshot))
+                return;
+            var terrain = SetDotSky(snapshot, Now(snapshot), _dotPalette ??= CurrentDotPalette(), triggerDemFetch: false);
+            if (_dotSkyCard is not null)
+                _dotSkyCard.ToolTip = DotSkyTooltip(terrain);
+        });
+    }
+
+    private static string DotSkyTooltip(in WeatherTerrainProfile terrain)
+        => Loc.T("点击切换预报与详情", "Click to toggle forecast and details") + " · " + terrain.Label(Loc.IsEnglish);
+
+    // The parametric sky scene for the city's hour now: real meteorological phenomenon, sunrise/sunset arc, moon age, and local terrain.
+    private WeatherTerrainProfile SetDotSky(WeatherSnapshot s, DateTimeOffset now, WeatherDotPalette palette, bool triggerDemFetch = true)
     {
         var (rise, set, day) = DotSun(s, now);
+        var terrain = ResolveDotTerrain(s, triggerDemFetch);
         var scene = new WeatherSceneParams(
             Sky: WeatherPhenomenon.Resolve(s),
             LocalHour: now.Hour + now.Minute / 60.0,
             Sunrise: rise,
             Sunset: set,
             IsDay: day,
-            MoonPhase: WeatherDotSky.MoonAge(DateTimeOffset.UtcNow));
+            MoonPhase: WeatherDotSky.MoonAge(DateTimeOffset.UtcNow))
+        {
+            Terrain = terrain
+        };
         _dotSkyCanvas!.SetState(scene, palette);
+        return terrain;
     }
 
     // Today's sunrise and sunset in hours of the city's day, and whether the sun is up now: between the two when the source gave
@@ -154,7 +222,7 @@ internal sealed partial class WeatherView
         if (_dotSkyCanvas.Parent is Panel oldParent) oldParent.Children.Remove(_dotSkyCanvas);
         // Set paused state BEFORE SetState so hidden/frozen views never briefly register with MotionTicker.
         _dotSkyCanvas.SetPaused(!IsVisible || Frozen);
-        SetDotSky(s, now, palette);
+        var resolvedTerrain = SetDotSky(s, now, palette);
         skyLayer.Children.Add(_dotSkyCanvas);
 
         // Interactive weather warning chip at top-left of the sky card (opens unified WarningPane on click/Enter/Space).
@@ -286,8 +354,9 @@ internal sealed partial class WeatherView
             BorderThickness = new Thickness(borderThick),
             ClipToBounds = true,
             Cursor = Cursors.Hand,
-            ToolTip = Loc.T("点击切换预报与详情", "Click to toggle forecast and details")
+            ToolTip = DotSkyTooltip(resolvedTerrain)
         };
+        _dotSkyCard = skyCard;
         skyCard.Focusable = true;
         System.Windows.Automation.AutomationProperties.SetName(skyCard, Loc.T("点阵天空天气视图", "Dot-matrix weather sky"));
         void ToggleSkyCard()

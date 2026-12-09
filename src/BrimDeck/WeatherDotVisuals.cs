@@ -122,6 +122,8 @@ internal sealed class WeatherDotPalette
             _layers[(int)WeatherDotLayer.Hill] = Freeze(hcGray);
             _layers[(int)WeatherDotLayer.Horizon] = Freeze(hcText);
             _layers[(int)WeatherDotLayer.Dust] = Freeze(hcHighlight);
+            _layers[(int)WeatherDotLayer.Water] = Freeze(WithAlpha(hcHighlight, 185));
+            _layers[(int)WeatherDotLayer.AccentLit] = Freeze(hcHighlight);
 
             BarOff = Freeze(WithAlpha(hcGray, 72));
             BarNow = Primary;
@@ -165,6 +167,8 @@ internal sealed class WeatherDotPalette
             _layers[(int)WeatherDotLayer.Hill] = Freeze(c.Hill);
             _layers[(int)WeatherDotLayer.Horizon] = Freeze(c.Horizon);
             _layers[(int)WeatherDotLayer.Dust] = Freeze(c.Dust);
+            _layers[(int)WeatherDotLayer.Water] = Freeze(c.Water);
+            _layers[(int)WeatherDotLayer.AccentLit] = Freeze(c.AccentLit);
 
             // On opaque wells, pre-composite semi-transparent sky layers onto WellRef so drawing over the
             // static full Off background grid has zero double-alpha darkening or brightening.
@@ -202,6 +206,8 @@ internal sealed class WeatherDotPalette
             _glyphLayers[(int)WeatherDotLayer.Hill] = Freeze(g.Hill);
             _glyphLayers[(int)WeatherDotLayer.Horizon] = Freeze(g.Horizon);
             _glyphLayers[(int)WeatherDotLayer.Dust] = Freeze(g.Dust);
+            _glyphLayers[(int)WeatherDotLayer.Water] = Freeze(g.Water);
+            _glyphLayers[(int)WeatherDotLayer.AccentLit] = Freeze(g.AccentLit);
 
             BarOff = Freeze(c.BarOff);
             BarNow = Freeze(c.BarNow);
