@@ -86,6 +86,8 @@ public sealed partial class SettingsWindow
             Toggle(Loc.T("显示最新一条通知", "Show the newest notice"), S.NoticeStripSummary, value => Change(s => s.NoticeStripSummary = value),
                 help: Loc.T("显示最新一条未读通知的发送者和内容。关闭后只显示未读数量。",
                     "Shows the sender and words of the newest unread notice. Off, only the unread count shows.")),
+            Toggle(Loc.T("指示条显示未读圆点", "Unread dot on the indicator"), S.NoticeLineDot, value => Change(s => s.NoticeLineDot = value),
+                help: Loc.T("有未读通知时，在指示条末端显示一个小圆点。", "Shows a small dot at the end of the indicator while a notice is unread.")),
             Toggle(Loc.T("显示 Agent 会话", "Show agent sessions"), S.NoticeStripAgents, value => { Change(s => s.NoticeStripAgents = value); ShowPage(NoticesSettingsPage); },
                 help: Loc.T("显示 Agent 正在运行、等待处理和刚完成的会话。", "Shows the agents' sessions that are working, waiting for you or just finished.")),
             Toggle(Loc.T("合并为一组", "Stack as one group"), S.NoticeAgentsMerged, value => Change(s => s.NoticeAgentsMerged = value), enabled: S.NoticeStripAgents,

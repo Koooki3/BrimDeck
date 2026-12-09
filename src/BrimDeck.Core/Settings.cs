@@ -1137,6 +1137,8 @@ public sealed class DeckSettings
     // The collapsed count of unread notices shows the newest unread notice after its icons, its sender and its words on one line
     // (MainWindow.NoticeStrip.cs); off, only the icons and the number.
     public bool NoticeStripSummary { get; set; }
+    // The indicator shows a dot past its end while a notice is unread (MainWindow.LineDot.cs). On by default.
+    public bool NoticeLineDot { get; set; } = true;
     // The notices' part shows the coding agents' sessions too, before the unread notices. On by default.
     public bool NoticeStripAgents { get; set; } = true;
     // The sessions' icons and the applications' icons stack in one group, the one that most needs the user in front, with one

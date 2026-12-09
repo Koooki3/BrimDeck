@@ -497,6 +497,7 @@ public partial class MainWindow : Window
         Place(bounds, scale);
         UpdateClock();
         if (!pageOnly || newEdge) RenderCompact();
+        UpdateLineDot();
         // Hiding and showing again (the tray, a full-screen rule) are immediate. The boot plays only when the panel first
         // appears (Loaded); the power-off only when BrimDeck exits (App.ExitApplication).
         // The window's own opacity is no longer animated; a build that faded it may have left it lowered.

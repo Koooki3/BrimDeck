@@ -124,6 +124,10 @@ internal sealed partial class Renderer
         _settings.LineThickness = 8;
         await Shot("line-dot-8");
         _settings.LineThickness = CollapsedLimits.LineThicknessDefault;
+        // Switched off (DeckSettings.NoticeLineDot), no dot with notices unread.
+        _settings.NoticeLineDot = false;
+        await Shot("line-dot-off");
+        _settings.NoticeLineDot = true;
         Clear();
         await Shot("line-read");
         _settings.Style = CompactStyle.Capsule;
