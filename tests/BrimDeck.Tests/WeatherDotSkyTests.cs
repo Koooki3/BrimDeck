@@ -430,5 +430,37 @@ internal static class WeatherDotSkyTests
             && sleetOutlook is { Sleet: true, Snow: false }
             && (sleetAlert.Contains("雨夹雪", StringComparison.Ordinal) || sleetAlert.Contains("Sleet", StringComparison.Ordinal))
             && (sleetSentence.Contains("雨夹雪", StringComparison.Ordinal) || sleetSentence.Contains("Sleet", StringComparison.Ordinal)));
+
+        // Xiaomi supplemental Open-Meteo budget: when prior fetch took >10s (e.g. 12s of 15s source budget),
+        // supplement times out inside remaining budget with headroom for embedded fallback, while user cancellation propagates.
+        var bFast = XiaomiSource.ComputeHourlyFallbackBudget(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(1));
+        var bLate = XiaomiSource.ComputeHourlyFallbackBudget(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(12));
+        var bExhausted = XiaomiSource.ComputeHourlyFallbackBudget(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(14));
+        using var outerSourceTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var timedOutSupplement = XiaomiSource.TrySupplementHourlyAsync(
+            async ct => { await Task.Delay(TimeSpan.FromSeconds(10), ct); return new WeatherPart(); },
+            sourceTimeout: TimeSpan.FromSeconds(15),
+            elapsed: TimeSpan.FromSeconds(13.2),
+            token: outerSourceTimeout.Token).GetAwaiter().GetResult();
+        bool userCancelPropagated = false;
+        using (var userCts = new CancellationTokenSource())
+        {
+            userCts.Cancel();
+            try
+            {
+                _ = XiaomiSource.TrySupplementHourlyAsync(
+                    async ct => { await Task.Delay(TimeSpan.FromSeconds(10), ct); return new WeatherPart(); },
+                    sourceTimeout: TimeSpan.FromSeconds(15),
+                    elapsed: TimeSpan.FromSeconds(1),
+                    token: userCts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) { userCancelPropagated = true; }
+        }
+        check("Xiaomi: supplemental Open-Meteo respects remaining source budget (>10s prior fetch falls back cleanly; user cancel propagates)",
+            bFast == TimeSpan.FromSeconds(5)
+            && bLate > TimeSpan.Zero && bLate <= TimeSpan.FromSeconds(1.5)
+            && bExhausted == TimeSpan.Zero
+            && timedOutSupplement is null && !outerSourceTimeout.IsCancellationRequested
+            && userCancelPropagated);
     }
 }
