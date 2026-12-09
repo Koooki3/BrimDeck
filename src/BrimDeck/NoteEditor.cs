@@ -81,7 +81,7 @@ internal sealed class NoteEditor : Grid
             Box.Document.PagePadding = new Thickness(0);
             if (_scroll is not null) return;
             _scroll = Box.Template.FindName("PART_ContentHost", Box) as ScrollViewer;
-            if (_scroll is not null) _scroll.ScrollChanged += (_, e) => { if (e.ViewportWidthChange != 0 || e.ViewportHeightChange != 0) Fit(); };
+            _scroll?.ApplyTemplate();
             Fit();
         };
         DataObject.AddPastingHandler(Box, Pasting);
@@ -242,10 +242,16 @@ internal sealed class NoteEditor : Grid
 
     // ---- Sizes ----
 
-    // The width of the note's lines.
-    public double NoteWidth => _scroll is { ViewportWidth: > 0 } scroll ? scroll.ViewportWidth : Math.Max(0, Box.ActualWidth);
+    // The width pictures are sized by: the note's, less the room of its scroll bar whether the bar shows or not. Were it the lines'
+    // width now, a picture would narrow when the bar came, the words might then fit without it, the bar would go, the picture
+    // widen, and the bar come again, without end: typing a line that took the note just past its height hung the panel.
+    public double NoteWidth => Math.Max(0, Box.ActualWidth - BarRoom);
     // The most a picture may be high: what shows of the note at once, less its gaps.
-    public double MostHeight => Math.Max(Least, (_scroll is { ViewportHeight: > 0 } scroll ? scroll.ViewportHeight : Box.ActualHeight) - 2 * Gap);
+    public double MostHeight => Math.Max(Least, Box.ActualHeight - 2 * Gap);
+
+    private double BarRoom => _scroll?.Template?.FindName("PART_VerticalScrollBar", _scroll) is FrameworkElement bar
+        ? (double.IsNaN(bar.Width) ? 0 : bar.Width) + bar.Margin.Left + bar.Margin.Right
+        : 0;
 
     private void Fit()
     {
@@ -547,8 +553,10 @@ internal sealed class NotePictureView : Grid
         {
             Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = UI.Brush("#99000000"), Cursor = Cursors.SizeNWSE,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 4, 4),
-            Child = AgendaDraw.CentredIcon("M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6", 11, "#FFFFFFFF"), ToolTip = Loc.T("拖动调整大小", "Drag to resize")
+            // A corner grip (two short slanted lines), as a window's resizing corner has: it is dragged, not clicked to enlarge.
+            Child = AgendaDraw.CentredIcon("M15 6l-9 9M18 9l-9 9", 10, "#FFFFFFFF")
         };
+        AutomationProperties.SetName(_handle, Loc.T("调整大小", "Resize"));
         Children.Add(_face); Children.Add(_mark); Children.Add(_remove); Children.Add(_handle);
         Show(false);
         AutomationProperties.SetName(this, Loc.T("图片", "Picture"));
@@ -613,9 +621,7 @@ internal sealed class NotePictureView : Grid
     private static Button Round(string glyph, double size, string name, Action click)
     {
         var face = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = UI.Brush("#99000000"), Child = AgendaDraw.CentredIcon(glyph, size, "#FFFFFFFF") };
-        var button = AgendaDraw.Bare(face, name, click, (over, down) => face.Background = UI.Brush(down ? "#E6000000" : over ? "#CC000000" : "#99000000"));
-        button.ToolTip = name;
-        return button;
+        return AgendaDraw.Bare(face, name, click, (over, down) => face.Background = UI.Brush(down ? "#E6000000" : over ? "#CC000000" : "#99000000"));
     }
 
     private void Show(bool shown)

@@ -104,6 +104,40 @@ internal sealed partial class Renderer
         _deck.SetExpanded(true, true);
         await Settle();
         View(AgendaView.Note);
+        {
+            // Typing between two pictures, line after line: the note must keep answering (a picture's width once followed the
+            // scroll bar coming and going, and the two chased each other without end).
+            var between = today.AddDays(5);
+            book.SetNote(between, Loc.T("上面一行\n\n下面一行", "A line above\n\nA line below"));
+            book.AddNotePictures(between, [screenshot, round]);
+            var two = book.NotePictures(between);
+            book.SetNoteContent(between, book.Note(between), [two[0] with { Line = 1 }, two[1] with { Line = 2 }], new Dictionary<string, byte[]>());
+            // Tall panels a pixel apart, so that a line typed takes the note just past what shows of it at once in one of them.
+            for (int height = 556; height <= 578; height++)
+            {
+                await Resize(760, height);
+                Choose(today); await Settle();
+                Program.SetField(Page(), "_noteDirty", false);
+                Choose(between); await Settle();
+                var box = Box();
+                box.Focus();
+                box.CaretPosition = box.Document.Blocks.ElementAt(2).ContentStart;
+                var scroll = (ScrollViewer)box.Template.FindName("PART_ContentHost", box);
+                for (int step = 0; step < 6; step++)
+                {
+                    Console.WriteLine($"height {height} step {step}: typing");
+                    var started = DateTime.UtcNow;
+                    box.Selection.Text = Loc.T("在两张图片之间写的字", "Words typed between the pictures");
+                    box.CaretPosition = box.Selection.End;
+                    box.CaretPosition = box.CaretPosition.InsertParagraphBreak();
+                    await Settle();
+                    Console.WriteLine($"  settled in {(DateTime.UtcNow - started).TotalMilliseconds:0} ms, extent {scroll.ExtentHeight:0} of {scroll.ViewportHeight:0}, width {scroll.ViewportWidth:0}");
+                }
+                Program.SetField(Page(), "_noteDirty", false);
+            }
+            await Save("note-pictures-760-between-typed", scale);
+            await Resize(760, 330);
+        }
         Choose(today); await Shot("760-words");
         HoverPicture(0); await Settle(); await Save("note-pictures-760-hover", scale);
         {
