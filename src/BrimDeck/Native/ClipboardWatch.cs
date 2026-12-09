@@ -100,6 +100,7 @@ internal sealed class ClipboardWatch : IDisposable
                 if (GetClipboardSequenceNumber() != sequence) { Retry(); return; }
                 _seen = sequence;
                 if (copy is null) return;
+                RecentCopies.Remember(copy);
                 foreach (var sub in active)
                 {
                     if (sub._disposed || sub._ignored == sequence) continue;

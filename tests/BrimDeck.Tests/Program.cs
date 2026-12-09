@@ -9,6 +9,7 @@ Directory.CreateDirectory(root);
 try
 {
     ClipboardSyncTests.Run(Check);
+    LocalCopiesTests.Run(Check);
     await WeatherCacheTests.Run(Check);
     WeatherPageTests.Run(Check);
     WeatherDotSkyTests.Run(Check);

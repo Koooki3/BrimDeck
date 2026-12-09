@@ -427,9 +427,9 @@ internal sealed partial class ClipboardSyncService : IDisposable
                     {
                         Log((doubao ? "doubao" : "wetype") + " received " + (remote.Image is { } bytes ? "image " + bytes.Length + " bytes" : "text " + remote.Text.Length + " chars") + " id=" + remote.Id);
                         lastId = remote.Id;
-                        // Another device's copy is now the latest there: what was sent before may be sent again.
-                        _lastSent.TryRemove(doubao, out _);
-                        await AcceptAsync(remote, source, doubao, sequence, stop.Token).ConfigureAwait(false);
+                        // Another device's copy is now the latest there: what was sent before may be sent again. Not when
+                        // it is a copy made here, which the input method's own client sent as well.
+                        if (!await AcceptAsync(remote, source, doubao, sequence, stop.Token).ConfigureAwait(false)) _lastSent.TryRemove(doubao, out _);
                     }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
@@ -530,14 +530,23 @@ internal sealed partial class ClipboardSyncService : IDisposable
         }
     }
 
-    private async Task AcceptAsync(RemoteClip remote, string source, bool doubao, uint sequence, CancellationToken ct)
+    // True when what came is a copy made on this computer: the input method's own client here sent it as well as BrimDeck,
+    // and the service handed back the client's. It is on the clipboard already and is not written there again.
+    private async Task<bool> AcceptAsync(RemoteClip remote, string source, bool doubao, uint sequence, CancellationToken ct)
     {
+        string name = doubao ? "doubao" : "wetype";
         try
         {
             if (remote.Image is { } encoded)
             {
                 var (png, image) = ShelfService.DecodeRemotePicture(encoded);
                 ct.ThrowIfCancellationRequested();
+                if (RecentCopies.Store.HasPicture(png.Width, png.Height) && RecentCopies.Print(image) is { } print
+                    && RecentCopies.Store.FindPicture(print, out _) is var match and not ImageMatch.None)
+                {
+                    Log(name + " not accepted: copied on this computer (" + (match == ImageMatch.Exact ? "same pixels" : "close pixels") + ")");
+                    return true;
+                }
                 // A copy made here while the picture was on its way stays on the clipboard.
                 bool accepted = await _app.Dispatcher.InvokeAsync(() =>
                     !_disposed && sequence == ClipboardWatch.GetClipboardSequenceNumber() && !_pending.ContainsKey(doubao) && AcceptImage(png, image, source)).Task.ConfigureAwait(false);
@@ -545,6 +554,11 @@ internal sealed partial class ClipboardSyncService : IDisposable
             }
             else
             {
+                if (RecentCopies.Store.FindText(remote.Text, out _))
+                {
+                    Log(name + " not accepted: copied on this computer (same text)");
+                    return true;
+                }
                 bool accepted = await _app.Dispatcher.InvokeAsync(() =>
                 {
                     if (_disposed || sequence != ClipboardWatch.GetClipboardSequenceNumber() || _pending.ContainsKey(doubao)) return false;
@@ -556,7 +570,8 @@ internal sealed partial class ClipboardSyncService : IDisposable
         }
         // The clipboard is held by another application, or the picture cannot be read: this one copy is skipped.
         catch (Exception ex) when (ex is ExternalException or IOException or InvalidDataException or FormatException or NotSupportedException
-            or ArgumentException or InvalidOperationException or OverflowException) { Log((doubao ? "doubao" : "wetype") + " not accepted: " + Describe(ex)); }
+            or ArgumentException or InvalidOperationException or OverflowException) { Log(name + " not accepted: " + Describe(ex)); }
+        return false;
     }
 
     public void Dispose()

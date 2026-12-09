@@ -84,6 +84,7 @@ internal sealed class ShelfService : IDisposable
         ClipEntry entry;
         if (copy.Png is { } png)
         {
+            if (CameBack(copy, png, now)) return;
             entry = new ClipEntry { Kind = ClipKind.Image, PixelWidth = copy.PixelWidth, PixelHeight = copy.PixelHeight, Copied = now, Source = copy.Source };
             if (!WritePicture(entry.Id, png)) return;
             Data.Clips.Insert(0, entry);
@@ -94,6 +95,7 @@ internal sealed class ShelfService : IDisposable
             // The same text copied again keeps the rich forms it had, unless this copy brings its own.
             if (copy.Html.Length > 0 || copy.Rtf.Length > 0) WriteRich(entry.Id, copy.Html, copy.Rtf);
         }
+        RecentCopies.Store.Link(copy, entry.Id);
         // The categories whose rules it meets take it, the same text copied again too.
         ShelfRules.Apply(Data, entry);
         Changed?.Invoke();
@@ -103,6 +105,24 @@ internal sealed class ShelfService : IDisposable
         // is saved all the same: its file is deleted with its entry, and a start after a forced end finds that entry only in the
         // saved list.
         if (_settings().ClipboardKeepHistory || entry.Kind == ClipKind.Image || Data.Kept(entry)) QueueSave();
+    }
+
+    // A picture an input method's own client wrote to the clipboard that is one copied here lately: with that client syncing
+    // as well as BrimDeck, the service handed it back the copy BrimDeck sent. It is not a new copy: the entry it was stays,
+    // brought back to the top. (The same text is one entry already: Shelf.Add.)
+    private bool CameBack(ClipCopy copy, byte[] png, DateTimeOffset now)
+    {
+        if (!RecentCopies.FromInputMethod(copy.SourcePath) || !RecentCopies.Store.HasPicture(copy.PixelWidth, copy.PixelHeight)) return false;
+        if (RecentCopies.Print(png) is not { } print || RecentCopies.Store.FindPicture(print, out var id) == BrimDeck.Core.ClipboardSync.ImageMatch.None) return false;
+        if (Data.Clips.FirstOrDefault(clip => clip.Id == id) is { } same && Data.Clips.IndexOf(same) > 0)
+        {
+            Data.Clips.Remove(same);
+            same.Copied = now;
+            Data.Clips.Insert(0, same);
+            Changed?.Invoke();
+            QueueSave();
+        }
+        return true;
     }
 
     // html: the text's formatting in the clipboard's HTML form, when the other device sent it.
