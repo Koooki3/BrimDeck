@@ -503,17 +503,16 @@ public static class PinyinIndex
         int i = 0;
         while (i < text.Length)
         {
-            if (TryMatchPhrase(text, i, out int len, out string pFull, out string pInit))
-            {
-                full.Append(pFull);
-                initials.Append(pInit);
-                i += len;
-                continue;
-            }
-
             char c = text[i];
             if (c >= '\u4e00' && c <= '\u9fff')
             {
+                if (TryMatchPhrase(text, i, c, out int len, out string pFull, out string pInit))
+                {
+                    full.Append(pFull);
+                    initials.Append(pInit);
+                    i += len;
+                    continue;
+                }
                 if (CharMap.TryGetValue(c, out string? py) && py.Length > 0)
                 {
                     full.Append(py);
@@ -524,7 +523,8 @@ public static class PinyinIndex
             {
                 char lower = char.ToLowerInvariant(c);
                 full.Append(lower);
-                if (i == 0 || !char.IsLetterOrDigit(text[i - 1]))
+                bool prevIsWord = i > 0 && char.IsLetterOrDigit(text[i - 1]) && text[i - 1] is < '\u4e00' or > '\u9fff';
+                if (!prevIsWord)
                     initials.Append(lower);
             }
             i++;
@@ -533,17 +533,35 @@ public static class PinyinIndex
         return new(full.ToString(), initials.ToString());
     }
 
-    private static bool TryMatchPhrase(string text, int index, out int length, out string full, out string initials)
+    private static readonly Dictionary<char, (string Phrase, string Full, string Initials)[]> PhrasesByFirstChar = BuildPhraseIndex();
+
+    private static Dictionary<char, (string Phrase, string Full, string Initials)[]> BuildPhraseIndex()
     {
-        foreach (var (phrase, pFull, pInit) in PolyphonePhrases)
+        var groups = new Dictionary<char, List<(string, string, string)>>();
+        foreach (var entry in PolyphonePhrases)
         {
-            if (index + phrase.Length <= text.Length &&
-                string.CompareOrdinal(text, index, phrase, 0, phrase.Length) == 0)
+            char first = entry.Phrase[0];
+            if (!groups.TryGetValue(first, out var list)) groups[first] = list = [];
+            list.Add(entry);
+        }
+        return groups.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
+    }
+
+    private static bool TryMatchPhrase(string text, int index, char firstChar, out int length, out string full, out string initials)
+    {
+        if (PhrasesByFirstChar.TryGetValue(firstChar, out var candidates))
+        {
+            for (int k = 0; k < candidates.Length; k++)
             {
-                length = phrase.Length;
-                full = pFull;
-                initials = pInit;
-                return true;
+                var (phrase, pFull, pInit) = candidates[k];
+                if (index + phrase.Length <= text.Length &&
+                    string.CompareOrdinal(text, index, phrase, 0, phrase.Length) == 0)
+                {
+                    length = phrase.Length;
+                    full = pFull;
+                    initials = pInit;
+                    return true;
+                }
             }
         }
         length = 0;

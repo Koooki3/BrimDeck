@@ -75,10 +75,15 @@ static partial class SettingsRegistryTests
         check($"All Setting deep links roundtrip ({string.Join(", ", badDeepLinks)})", badDeepLinks.Count == 0);
         check($"All catalog Hanzi have Pinyin mappings (missing: {new string([.. missingHanziPinyin])})", missingHanziPinyin.Count == 0);
 
-        // Deep link category/section & invalid input checks.
+        // Deep link category/section, bare/trailing-slash & invalid input checks.
         check("Deep link parses category/section",
             SettingsCatalog.TryParseDeepLink("brimdeck://settings/life/weather", out var wRoute, out var wId) &&
             wId is null && wRoute.LegacyPage == SettingsCatalog.PageWeather);
+        check("Deep link parses bare/trailing-slash home route",
+            SettingsCatalog.TryParseDeepLink("brimdeck://settings/", out var homeRoute, out var homeId) &&
+            homeId is null && homeRoute == SettingsRoute.Home &&
+            SettingsCatalog.TryParseDeepLink("brimdeck://settings", out var homeRoute2, out var homeId2) &&
+            homeId2 is null && homeRoute2 == SettingsRoute.Home);
         check("Deep link rejects unknown scheme",
             !SettingsCatalog.TryParseDeepLink("https://example.com/settings/general.appearance.language", out _, out _));
 
@@ -397,12 +402,11 @@ static partial class SettingsRegistryTests
         string[] canaries = [canaryApiKey, canaryHost, canaryEmail, canaryScript];
         foreach (string c in canaries)
         {
-            // Canary API key doesn't contain @/\, so also verify our API key isn't sourced from secrets/weather/mail.
-            if (c == canaryApiKey) continue;
             bool leakedInDyn = dyn.Items.Any(i => i.Title.Contains(c, StringComparison.OrdinalIgnoreCase));
             var hits = SettingsSearchEngine.Search(c, settings, null, dyn);
             check($"S4 Canary never indexed or matched ({c[..Math.Min(16, c.Length)]})", !leakedInDyn && hits.Count == 0);
         }
+        check("S4 Legitimate theme name retained after sanitization", dyn.Items.Any(i => i.Title == "正常主题"));
 
         // State store must NEVER persist raw values or unknown dynamic strings.
         var storeDir = Path.Combine(root, "settings-center-s4");
@@ -447,7 +451,24 @@ static partial class SettingsRegistryTests
         check("S6 DetectChangedIds finds SurfaceTransparency and Weather.Style",
             changed.Contains("appearance.transparency.panel") && changed.Contains("weather.display.style") && changed.Count == 2);
 
-        // SettingsPresets: PreviewDiff + Apply + Scoped Undo for all 4 presets.
+        // M01 + Invariant 1.13: Pin cap never silently evicts, and whitespace IDs canonicalize cleanly.
+        var capState = new SettingsCenterState();
+        foreach (var d in SettingsCatalog.All.Take(SettingsCenterState.MaxPinned))
+            capState.TryTogglePin(d.Id);
+        var extraId = SettingsCatalog.All[SettingsCenterState.MaxPinned].Id;
+        var capBefore = capState.PinnedIds.ToArray();
+        var capRes = capState.TryTogglePin(extraId);
+        check("S6 TryTogglePin returns Full at MaxPinned without evicting existing pins",
+            capRes == TogglePinResult.Full && capState.PinnedIds.SequenceEqual(capBefore));
+
+        var trimState = new SettingsCenterState();
+        trimState.TryTogglePin(" general.startup.launch ");
+        trimState.PinnedIds.Add("general.startup.launch");
+        trimState.Normalize();
+        check("S6 SettingsCenterState canonicalizes trimmed IDs without duplicates",
+            trimState.PinnedIds.SequenceEqual(["general.startup.launch"]) && trimState.IsPinned("general.startup.launch"));
+
+        // SettingsPresets: PreviewDiff + Apply + Delta Scoped Undo (Major #1 + M05) for all 4 presets.
         check("S6 SettingsPresets defines 4 presets", SettingsPresets.All.Count == 4);
         foreach (var preset in SettingsPresets.All)
         {
@@ -456,6 +477,7 @@ static partial class SettingsRegistryTests
             s.MemoryMode = MemoryMode.Smooth;
             s.Animations = false;
             s.Style = CompactStyle.Line;
+            s.ShapeStyle = CompactStyle.Capsule;
             s.ClickToExpand = true;
             s.Exclusive = WindowBehavior.Normal;
             s.Weather.Style = WeatherViewStyle.Standard;
@@ -465,7 +487,7 @@ static partial class SettingsRegistryTests
             check($"S6 Preset '{preset.Id}' PreviewDiff IDs are all registered",
                 diffs.All(df => SettingsCatalog.TryGet(df.SettingId, out _)));
 
-            var undo = SettingsPresets.CaptureUndo(s);
+            var undo = SettingsPresets.CaptureUndo(s, preset);
             preset.Apply(s);
             s.Normalize();
 
@@ -473,9 +495,23 @@ static partial class SettingsRegistryTests
 
             undo.Restore(s);
             s.Normalize();
-            check($"S6 Preset '{preset.Id}' Undo restores MemoryMode, Animations, Style, Exclusive",
-                s.MemoryMode == MemoryMode.Smooth && !s.Animations && s.Style == CompactStyle.Line && s.Exclusive == WindowBehavior.Normal);
+            check($"S6 Preset '{preset.Id}' Undo restores MemoryMode, Animations, Style, ShapeStyle, Exclusive",
+                s.MemoryMode == MemoryMode.Smooth && !s.Animations && s.Style == CompactStyle.Line && s.ShapeStyle == CompactStyle.Capsule && s.Exclusive == WindowBehavior.Normal);
         }
+
+        // Major #1 regression: applying 'saver' + manually changing Weather.Style to DotMatrix + Undo must preserve DotMatrix.
+        var deltaTest = new DeckSettings();
+        deltaTest.Normalize();
+        deltaTest.Weather.Style = WeatherViewStyle.Standard;
+        var saverPreset = SettingsPresets.All.First(p => p.Id == "saver");
+        var saverUndo = SettingsPresets.CaptureUndo(deltaTest, saverPreset);
+        saverPreset.Apply(deltaTest);
+        deltaTest.Normalize();
+        deltaTest.Weather.Style = WeatherViewStyle.DotMatrix;
+        saverUndo.Restore(deltaTest);
+        deltaTest.Normalize();
+        check("S6 Delta preset undo preserves subsequent user edits to untouched fields",
+            deltaTest.Weather.Style == WeatherViewStyle.DotMatrix && deltaTest.Animations == SettingsCatalog.Defaults.Animations);
     }
 
     private static HashSet<string> GetSerializableProps(Type type)

@@ -45,10 +45,13 @@ public partial class App
             try { if (File.Exists(file)) secrets = File.ReadAllBytes(file); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+        var centerState = EnsureSettingsCenterStateLoaded();
+        centerState.Normalize();
+        string centerJson = JsonSerializer.Serialize(centerState, new JsonSerializerOptions { WriteIndented = true });
         return new BackupContent(manifest, ConfigBackup.SettingsText(Settings),
             themes ? ConfigBackup.ReadThemes(PanelTheme.Folder) : new Dictionary<string, byte[]>(),
             prices ? Prices.ManualModels : null, keys ? ReadKeys() : null, secrets)
-            { Sounds = sounds ? ConfigBackup.ReadSounds(SoundFolder, Settings) : new Dictionary<string, byte[]>() };
+            { Sounds = sounds ? ConfigBackup.ReadSounds(SoundFolder, Settings) : new Dictionary<string, byte[]>(), SettingsCenter = centerJson };
     }
 
     internal static void WritePackage(string path, BackupContent content)
@@ -133,8 +136,28 @@ public partial class App
         _suppressModifiedTracking = true;
         try { UpdateSettings(prepared); }
         finally { _suppressModifiedTracking = false; }
-        SettingsCenterState.ClearRecentModified();
-        SaveSettingsCenterState();
+        if (ReferenceEquals(Settings, prepared))
+        {
+            if (!string.IsNullOrWhiteSpace(package.SettingsCenter))
+            {
+                try
+                {
+                    var restored = JsonSerializer.Deserialize<BrimDeck.Core.SettingsCenter.SettingsCenterState>(package.SettingsCenter);
+                    if (restored is not null)
+                    {
+                        restored.Normalize();
+                        restored.ClearRecentModified();
+                        _settingsCenterState = restored;
+                    }
+                }
+                catch (JsonException) { SettingsCenterState.ClearRecentModified(); }
+            }
+            else
+            {
+                SettingsCenterState.ClearRecentModified();
+            }
+            SaveSettingsCenterState();
+        }
         foreach (var (id, key) in package.Keys)
             if (Settings.Entry(id) is not null)
             {

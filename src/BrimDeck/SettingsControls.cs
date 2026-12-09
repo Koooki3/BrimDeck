@@ -208,16 +208,31 @@ public sealed partial class SettingsWindow
     // buttons' styles are found; done: true for the action, false for Cancel.
     private Border ConfirmFrame(FrameworkElement styles, string title, string message, string action, bool danger, FrameworkElement? subject, Action<bool> done, out Button cancel)
     {
-        var panel = new StackPanel { Margin = new Thickness(Space.S24, 20, Space.S24, 20) };
-        var heading = TextLine(title, TextSize.Title, TextPrimary, FontWeights.SemiBold); heading.Margin = new Thickness(0, 0, 0, 10); panel.Children.Add(heading);
-        if (subject is not null) { subject.Margin = new Thickness(0, 4, 0, 14); panel.Children.Add(subject); }
-        var text = TextLine(message, TextSize.Body, TextSecondary); text.TextWrapping = TextWrapping.Wrap; panel.Children.Add(text);
+        var panel = new Grid { Margin = new Thickness(Space.S24, 20, Space.S24, 20) };
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var heading = TextLine(title, TextSize.Title, TextPrimary, FontWeights.SemiBold); heading.Margin = new Thickness(0, 0, 0, 10);
+        Grid.SetRow(heading, 0); panel.Children.Add(heading);
+        var bodyStack = new StackPanel();
+        if (subject is not null) { subject.Margin = new Thickness(0, 4, 0, 14); bodyStack.Children.Add(subject); }
+        var text = TextLine(message, TextSize.Body, TextSecondary); text.TextWrapping = TextWrapping.Wrap; bodyStack.Children.Add(text);
+        var bodyScroll = new ScrollViewer
+        {
+            Content = bodyStack,
+            MaxHeight = 420,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false,
+        };
+        Grid.SetRow(bodyScroll, 1); panel.Children.Add(bodyScroll);
         cancel = ActionButton(Loc.T("取消", "Cancel"), () => done(false)); cancel.Style = (Style)styles.FindResource("SettingsOutlineButton"); cancel.IsCancel = true;
         var confirm = ActionButton(action, () => done(true)); confirm.Style = (Style)styles.FindResource(danger ? "SettingsDangerButton" : "SettingsPrimaryButton");
         foreach (var button in new[] { cancel, confirm }) { button.MinWidth = 84; button.Padding = new Thickness(14, Space.Tight, 14, Space.Tight); }
         confirm.Margin = new Thickness(Space.S8, 0, 0, 0);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
-        buttons.Children.Add(cancel); buttons.Children.Add(confirm); panel.Children.Add(buttons);
+        buttons.Children.Add(cancel); buttons.Children.Add(confirm);
+        Grid.SetRow(buttons, 2); panel.Children.Add(buttons);
         var frame = new Border { BorderThickness = new Thickness(1), Child = panel };
         frame.SetResourceReference(Border.BorderBrushProperty, "SettingsBorder");
         frame.SetResourceReference(Border.BackgroundProperty, "SettingsSurface");

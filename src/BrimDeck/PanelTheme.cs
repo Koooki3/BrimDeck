@@ -14,8 +14,11 @@ namespace BrimDeck;
 // the settings window and anything not on a panel; a panel's code asks its own look.
 internal static class PanelTheme
 {
-    internal static bool GlassAvailable => !SystemParameters.HighContrast && GetSystemMetrics(0x1000) == 0
-        && Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) is not 0;
+    private static bool? _transparencyEnabled;
+    internal static void InvalidateGlassAvailability() => _transparencyEnabled = null;
+    private static bool TransparencyEnabled => _transparencyEnabled ??=
+        Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) is not 0;
+    internal static bool GlassAvailable => !SystemParameters.HighContrast && GetSystemMetrics(0x1000) == 0 && TransparencyEnabled;
     [DllImport("user32")] private static extern int GetSystemMetrics(int index);
 
     public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "themes");

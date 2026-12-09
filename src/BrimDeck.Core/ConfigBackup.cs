@@ -24,7 +24,7 @@ public static class ConfigBackup
 {
     public const string Extension = ".brimbackup";
     public const int Format = 1;
-    private const string ManifestEntry = "manifest.json", SettingsEntry = "settings.json", PricesEntry = "prices.json", KeysEntry = "keys.json",
+    private const string ManifestEntry = "manifest.json", SettingsEntry = "settings.json", SettingsCenterEntry = "settings-center.json", PricesEntry = "prices.json", KeysEntry = "keys.json",
         ProtectedEntry = "secrets.dat", ThemesFolder = "themes/", SoundsFolder = "sounds/";
     // What a package may hold, so that a damaged or hostile file cannot fill the memory. A sound file may be as large as an import
     // allows (NoticeSounds.MaxFileBytes), and the sounds of one package together MaximumSoundBytes.
@@ -50,6 +50,7 @@ public static class ConfigBackup
         void Text(string name, string text) => Add(name, Encoding.UTF8.GetBytes(text));
         Text(ManifestEntry, JsonSerializer.Serialize(content.Manifest, Indented));
         Text(SettingsEntry, content.Settings);
+        if (!string.IsNullOrWhiteSpace(content.SettingsCenter)) Text(SettingsCenterEntry, content.SettingsCenter);
         foreach (var (path, bytes) in content.Themes.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)) Add(ThemesFolder + path, bytes);
         foreach (var (path, bytes) in content.Sounds.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)) Add(SoundsFolder + path, bytes);
         if (content.Prices is { Count: > 0 } prices) Text(PricesEntry, JsonSerializer.Serialize(prices, Indented));
@@ -117,7 +118,8 @@ public static class ConfigBackup
                 foreach (var (id, key) in JsonSerializer.Deserialize<Dictionary<string, string>>(keyText) ?? [])
                     if (Guid.TryParse(id, out var guid) && !string.IsNullOrEmpty(key)) keys[guid] = key;
             var secrets = zip.GetEntry(ProtectedEntry) is { } protectedEntry ? Bytes(protectedEntry, MaximumEntryBytes) : null;
-            return new BackupPackage(manifest, settings, themes, prices, keys, secrets) { Sounds = sounds };
+            var settingsCenter = Text(SettingsCenterEntry);
+            return new BackupPackage(manifest, settings, themes, prices, keys, secrets) { Sounds = sounds, SettingsCenter = settingsCenter };
         }
         catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or NotSupportedException or ArgumentException or FormatException)
         { throw Damaged(); }
@@ -401,12 +403,15 @@ public sealed record BackupContent(BackupManifest Manifest, string Settings, IRe
 {
     // The imported sound files the settings name, by their path in the sounds folder (ConfigBackup.ReadSounds).
     public IReadOnlyDictionary<string, byte[]> Sounds { get; init; } = new Dictionary<string, byte[]>();
+    // Optional Settings Center V2 user metadata (pinned/recent settings, JSON text).
+    public string? SettingsCenter { get; init; }
 }
 
 public sealed record BackupPackage(BackupManifest Manifest, DeckSettings Settings, IReadOnlyDictionary<string, byte[]> Themes,
     IReadOnlyList<ModelPrice> Prices, IReadOnlyDictionary<Guid, string> Keys, byte[]? ProtectedSecrets)
 {
     public IReadOnlyDictionary<string, byte[]> Sounds { get; init; } = new Dictionary<string, byte[]>();
+    public string? SettingsCenter { get; init; }
 
     // The keys it carries, once the encrypted key file of a backup made before an import has been opened (ConfigBackup.Read leaves
     // it as it is).

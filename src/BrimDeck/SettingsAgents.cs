@@ -106,7 +106,9 @@ public sealed partial class SettingsWindow
             $"Supported: {SupportedAgents()}.\nNot supported: {UnsupportedAgents()}.\nOn adds hooks to the tool’s settings file; off removes them."));
         WatchAgents(targets);
         var toolsBlock = Collect(() => AgentToolsGroup(targets, states, brim));
-        Target.Children.Add(Anchor("notices.agents.tools", toolsBlock));
+        var toolsAnchor = Anchor("notices.agents.tools", toolsBlock);
+        Panel.SetZIndex(toolsAnchor, 1);
+        Target.Children.Add(toolsAnchor);
 
         if (AgentWslDistros().Count > 0 || wslTargets.Count > 0)
         {

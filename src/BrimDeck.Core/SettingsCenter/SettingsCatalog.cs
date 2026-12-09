@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+using System.Reflection;
 using BrimDeck.Core.Activity;
 using BrimDeck.Core.Agenda;
 using BrimDeck.Core.Notices;
@@ -241,7 +243,11 @@ public static partial class SettingsCatalog
         .SelectMany(c => c.Sections).Where(s => s.LegacyPage.HasValue).ToDictionary(s => s.LegacyPage!.Value);
 
     private static readonly Lazy<IReadOnlyList<SettingDescriptor>> AllLazy = new(BuildAllEntries);
-    private static readonly Lazy<Dictionary<string, SettingDescriptor>> ByIdLazy = new(() => AllLazy.Value.ToDictionary(e => e.Id, StringComparer.Ordinal));
+    private static readonly Lazy<Dictionary<string, SettingDescriptor>> ByIdLazy = new(() => AllLazy.Value.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase));
+    private static readonly Lazy<Dictionary<(string Cat, string Sec), IReadOnlyList<SettingDescriptor>>> BySectionLazy = new(() =>
+        AllLazy.Value.GroupBy(e => (e.CategoryId, e.SectionId)).ToDictionary(g => g.Key, g => (IReadOnlyList<SettingDescriptor>)g.ToArray()));
+    private static readonly Lazy<Dictionary<int, IReadOnlyList<SettingDescriptor>>> ByLegacyLazy = new(() =>
+        AllLazy.Value.Where(e => e.LegacyPage.HasValue).GroupBy(e => e.LegacyPage!.Value).ToDictionary(g => g.Key, g => (IReadOnlyList<SettingDescriptor>)g.ToArray()));
 
     public static IReadOnlyList<SettingDescriptor> All => AllLazy.Value;
 
@@ -277,10 +283,34 @@ public static partial class SettingsCatalog
     public static string Breadcrumb(SettingDescriptor descriptor) => Breadcrumb(descriptor.Route);
 
     public static IReadOnlyList<SettingDescriptor> ForSection(string categoryId, string sectionId)
-        => All.Where(e => e.CategoryId == categoryId && e.SectionId == sectionId).ToList();
+        => BySectionLazy.Value.TryGetValue((categoryId, sectionId), out var list) ? list : [];
 
     public static IReadOnlyList<SettingDescriptor> ForLegacyPage(int legacyPage)
-        => All.Where(e => e.LegacyPage == legacyPage).ToList();
+        => ByLegacyLazy.Value.TryGetValue(legacyPage, out var list) ? list : [];
+
+    public sealed record ModifiedSummary(int Total, IReadOnlyDictionary<string, int> ByCategory, IReadOnlyDictionary<(string Cat, string Sec), int> BySection)
+    {
+        public int ForCategory(string categoryId) => ByCategory.TryGetValue(categoryId, out int n) ? n : 0;
+        public int ForSection(string categoryId, string sectionId) => BySection.TryGetValue((categoryId, sectionId), out int n) ? n : 0;
+    }
+
+    public static ModifiedSummary SummarizeModified(DeckSettings settings)
+    {
+        int total = 0;
+        var byCat = new Dictionary<string, int>(StringComparer.Ordinal);
+        var bySec = new Dictionary<(string Cat, string Sec), int>();
+        var list = All;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var e = list[i];
+            if (e.IsModified is null || !e.IsModified(settings)) continue;
+            total++;
+            byCat[e.CategoryId] = byCat.GetValueOrDefault(e.CategoryId) + 1;
+            var secKey = (e.CategoryId, e.SectionId);
+            bySec[secKey] = bySec.GetValueOrDefault(secKey) + 1;
+        }
+        return new(total, byCat, bySec);
+    }
 
     public static int CountModified(DeckSettings settings, string? categoryId = null, string? sectionId = null)
     {
@@ -296,25 +326,65 @@ public static partial class SettingsCatalog
         return count;
     }
 
-    private static readonly Dictionary<string, Func<DeckSettings, object?>> BackingGetters = BuildBackingGetters();
+    // Compiled typed equality comparers per backing property: zero reflection GetValue, zero scalar boxing,
+    // fast structural comparison for collections/records without per-edit JsonSerializer.Serialize overhead.
+    private static readonly Dictionary<string, Func<DeckSettings, DeckSettings, bool>> BackingComparers = BuildBackingComparers();
 
-    private static Dictionary<string, Func<DeckSettings, object?>> BuildBackingGetters()
+    private static Dictionary<string, Func<DeckSettings, DeckSettings, bool>> BuildBackingComparers()
     {
-        var map = new Dictionary<string, Func<DeckSettings, object?>>(StringComparer.Ordinal);
-        foreach (var p in typeof(DeckSettings).GetProperties())
-            if (p.CanRead && p.GetIndexParameters().Length == 0)
-                map[p.Name] = s => p.GetValue(s);
-        foreach (var p in typeof(WeatherSettings).GetProperties())
-            if (p.CanRead && p.GetIndexParameters().Length == 0)
-                map[$"{nameof(WeatherSettings)}.{p.Name}"] = s => p.GetValue(s.Weather);
-        foreach (var p in typeof(ActivityViewSettings).GetProperties())
-            if (p.CanRead && p.GetIndexParameters().Length == 0)
-                map[$"{nameof(ActivityViewSettings)}.{p.Name}"] = s => p.GetValue(s.ActivityView);
+        var map = new Dictionary<string, Func<DeckSettings, DeckSettings, bool>>(StringComparer.Ordinal);
+        AddComparers(map, typeof(DeckSettings), "", p => p);
+        AddComparers(map, typeof(WeatherSettings), $"{nameof(WeatherSettings)}.",
+            p => Expression.Property(p, nameof(DeckSettings.Weather)));
+        AddComparers(map, typeof(ActivityViewSettings), $"{nameof(ActivityViewSettings)}.",
+            p => Expression.Property(p, nameof(DeckSettings.ActivityView)));
         return map;
+    }
+
+    private static void AddComparers(
+        Dictionary<string, Func<DeckSettings, DeckSettings, bool>> map,
+        Type ownerType,
+        string prefix,
+        Func<ParameterExpression, Expression> targetSelector)
+    {
+        var pA = Expression.Parameter(typeof(DeckSettings), "a");
+        var pB = Expression.Parameter(typeof(DeckSettings), "b");
+        var tA = targetSelector(pA);
+        var tB = targetSelector(pB);
+
+        foreach (var prop in ownerType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!prop.CanRead || prop.GetIndexParameters().Length != 0) continue;
+            var aExpr = Expression.Property(tA, prop);
+            var bExpr = Expression.Property(tB, prop);
+            Type pt = prop.PropertyType;
+            Expression body;
+            if (IsDirectComparable(pt))
+            {
+                var eqMethod = typeof(EqualityComparer<>).MakeGenericType(pt).GetProperty("Default")!.GetMethod!;
+                var cmpExpr = Expression.Call(eqMethod);
+                var equalsMethod = typeof(EqualityComparer<>).MakeGenericType(pt).GetMethod("Equals", [pt, pt])!;
+                body = Expression.Call(cmpExpr, equalsMethod, aExpr, bExpr);
+            }
+            else
+            {
+                var helper = typeof(SettingsCatalog).GetMethod(nameof(ValuesEqual), BindingFlags.NonPublic | BindingFlags.Static)!;
+                body = Expression.Call(helper, Expression.Convert(aExpr, typeof(object)), Expression.Convert(bExpr, typeof(object)));
+            }
+            map[prefix + prop.Name] = Expression.Lambda<Func<DeckSettings, DeckSettings, bool>>(body, pA, pB).Compile();
+        }
+    }
+
+    private static bool IsDirectComparable(Type t)
+    {
+        if (Nullable.GetUnderlyingType(t) is { } inner) t = inner;
+        return t.IsPrimitive || t.IsEnum || t == typeof(string) || t == typeof(decimal) ||
+               t == typeof(Guid) || t == typeof(DateTime) || t == typeof(DateTimeOffset);
     }
 
     public static List<string> DetectChangedIds(DeckSettings before, DeckSettings after)
     {
+        if (ReferenceEquals(before, after)) return [];
         var changed = new List<string>();
         var list = All;
         for (int i = 0; i < list.Count; i++)
@@ -324,10 +394,8 @@ public static partial class SettingsCatalog
             bool diff = false;
             for (int j = 0; j < e.BackingProperties.Length; j++)
             {
-                if (!BackingGetters.TryGetValue(e.BackingProperties[j], out var getter)) continue;
-                object? a = getter(before);
-                object? b = getter(after);
-                if (!ValuesEqual(a, b)) { diff = true; break; }
+                if (!BackingComparers.TryGetValue(e.BackingProperties[j], out var equals)) continue;
+                if (!equals(before, after)) { diff = true; break; }
             }
             if (diff) changed.Add(e.Id);
         }
@@ -339,21 +407,81 @@ public static partial class SettingsCatalog
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null) return false;
         var t = a.GetType();
-        if (t.IsPrimitive || t.IsEnum || a is string or decimal or Guid or DateTime or DateTimeOffset)
-            return Equals(a, b);
-        return System.Text.Json.JsonSerializer.Serialize(a) == System.Text.Json.JsonSerializer.Serialize(b);
+        if (t != b.GetType()) return false;
+        if (IsDirectComparable(t)) return Equals(a, b);
+        if (a is System.Text.Json.Nodes.JsonNode na && b is System.Text.Json.Nodes.JsonNode nb)
+            return System.Text.Json.Nodes.JsonNode.DeepEquals(na, nb);
+        if (a is System.Collections.IList la && b is System.Collections.IList lb)
+        {
+            if (la.Count != lb.Count) return false;
+            for (int i = 0; i < la.Count; i++)
+                if (!ValuesEqual(la[i], lb[i])) return false;
+            return true;
+        }
+        if (a is System.Collections.IDictionary da && b is System.Collections.IDictionary db)
+        {
+            if (da.Count != db.Count) return false;
+            foreach (System.Collections.DictionaryEntry entry in da)
+                if (!db.Contains(entry.Key) || !ValuesEqual(entry.Value, db[entry.Key])) return false;
+            return true;
+        }
+        // Structural equality for plain record / POCO settings types (avoids JsonSerializer.Serialize per property).
+        var eqMethod = t.GetMethod("Equals", [t]);
+        if (eqMethod is not null && eqMethod.DeclaringType == t && !HasMutableCollectionFields(t))
+            return (bool)eqMethod.Invoke(a, [b])!;
+        var props = GetComparableProps(t);
+        for (int i = 0; i < props.Length; i++)
+            if (!ValuesEqual(props[i](a), props[i](b))) return false;
+        return true;
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> MutableCollectionTypeCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Func<object, object?>[]> ComparablePropsCache = new();
+
+    private static bool HasMutableCollectionFields(Type t) => MutableCollectionTypeCache.GetOrAdd(t, static type =>
+    {
+        foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!p.CanRead || p.GetIndexParameters().Length != 0) continue;
+            if (typeof(System.Collections.IEnumerable).IsAssignableFrom(p.PropertyType) && p.PropertyType != typeof(string))
+                return true;
+            if (typeof(System.Text.Json.Nodes.JsonNode).IsAssignableFrom(p.PropertyType))
+                return true;
+        }
+        return false;
+    });
+
+    private static Func<object, object?>[] GetComparableProps(Type t) => ComparablePropsCache.GetOrAdd(t, static type =>
+    {
+        var list = new List<Func<object, object?>>();
+        var pObj = Expression.Parameter(typeof(object), "o");
+        var cast = Expression.Convert(pObj, type);
+        foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!p.CanRead || !p.CanWrite || p.GetIndexParameters().Length != 0) continue;
+            if (p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() is { Condition: System.Text.Json.Serialization.JsonIgnoreCondition.Always })
+                continue;
+            var body = Expression.Convert(Expression.Property(cast, p), typeof(object));
+            list.Add(Expression.Lambda<Func<object, object?>>(body, pObj).Compile());
+        }
+        return [.. list];
+    });
 
     // Parses brimdeck://settings/<setting-id | category | category/section> or bare id/path.
     public static (SettingsRoute? Route, string? SettingId) ParseDeepLink(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return (null, null);
         string s = raw.Trim();
+        const string barePrefix = "brimdeck://settings";
         const string prefix = "brimdeck://settings/";
+        if (string.Equals(s, barePrefix, StringComparison.OrdinalIgnoreCase))
+            return (SettingsRoute.Home, null);
         if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             s = s[prefix.Length..].Trim('/');
         else if (s.Contains("://", StringComparison.Ordinal))
             return (null, null);
+        else
+            s = s.Trim('/');
         if (s.Length == 0) return (SettingsRoute.Home, null);
         if (TryGet(s, out var desc)) return (desc.Route, desc.Id);
         int slash = s.IndexOf('/');

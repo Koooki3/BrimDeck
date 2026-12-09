@@ -40,6 +40,10 @@ public sealed record DynamicSearchItem(
 {
     public string KindLabel => Loc.T(KindZh, KindEn);
     public SettingsRoute Route => new(CategoryId, SectionId, LegacyPage);
+    internal string TitleLower { get; } = Title.ToLowerInvariant();
+    internal PinyinIndex.PinyinResult TitlePinyin { get; } = PinyinIndex.Convert(Title);
+    internal string KindZhLower { get; } = KindZh.ToLowerInvariant();
+    internal string KindEnLower { get; } = KindEn.ToLowerInvariant();
 }
 
 public sealed class DynamicSearchSnapshot
@@ -120,13 +124,23 @@ public sealed class DynamicSearchSnapshot
         return new DynamicSearchSnapshot(items);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex SecretLikePattern = new(
+        @"(^|[\s:=])(sk-|gh[po]_|AIza|Bearer\s)|(key|token|secret|password)\s*=|([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+|^[A-Za-z]:\S|[a-z0-9.-]+:\d{2,5}\b|\b\d{1,3}(\.\d{1,3}){3}\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private static string SanitizeDisplayName(string raw)
     {
         string trimmed = raw.Trim();
-        if (trimmed.Length == 0) return "";
-        // Guard against accidentally indexing path-like strings, URLs, emails, or token-like strings.
+        if (trimmed.Length == 0 || trimmed.Length > 64) return "";
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            if (c < 0x20 || c == '\uFFFD') return "";
+        }
+        // Guard against indexing path-like strings, URLs, emails, secrets/tokens, host:port, IPs, MACs, or coordinates.
         if (trimmed.Contains('@') || trimmed.Contains("://", StringComparison.Ordinal) ||
-            trimmed.Contains('\\') || trimmed.Contains('/') || trimmed.Length > 64)
+            trimmed.Contains('\\') || trimmed.Contains('/') ||
+            SecretLikePattern.IsMatch(trimmed))
             return "";
         return trimmed;
     }
@@ -176,6 +190,8 @@ public static class SettingsSearchEngine
         public required string SecEnLower { get; init; }
         public required string PathPinyinFull { get; init; }
         public required string PathPinyinInitials { get; init; }
+        public required string BreadcrumbZh { get; init; }
+        public required string BreadcrumbEn { get; init; }
         public required IndexedKeyword[] Keywords { get; init; }
     }
 
@@ -238,6 +254,8 @@ public static class SettingsSearchEngine
                 SecEnLower = secEn.ToLowerInvariant(),
                 PathPinyinFull = pathPy.Full,
                 PathPinyinInitials = pathPy.Initials,
+                BreadcrumbZh = cat is null || sec is null || cat.Sections.Count <= 1 ? catZh : $"{catZh} › {secZh}",
+                BreadcrumbEn = cat is null || sec is null || cat.Sections.Count <= 1 ? catEn : $"{catEn} › {secEn}",
                 Keywords = [.. kws],
             };
         }
@@ -249,7 +267,7 @@ public static class SettingsSearchEngine
         if (string.IsNullOrWhiteSpace(raw))
             return new("", "", [], false, false, false, false, null, null, null, null);
 
-        string trimmed = raw.Trim();
+        string trimmed = NormalizeFullWidthAscii(raw.Trim());
         bool onlyModified = false;
         bool onlyPinned = false;
         bool onlyRecent = false;
@@ -260,9 +278,10 @@ public static class SettingsSearchEngine
         string? idPrefix = null;
         var terms = new List<string>();
 
+        var seenTerms = new HashSet<string>(StringComparer.Ordinal);
         foreach (string token in trimmed.Split([' ', '\t', '\u3000'], StringSplitOptions.RemoveEmptyEntries))
         {
-            if (token.StartsWith('@') && token.Length > 1)
+            if (token[0] == '@' && token.Length > 1)
             {
                 string body = token[1..].ToLowerInvariant();
                 if (body is "modified" or "changed" or "mod" or "已修改" or "修改") { onlyModified = true; continue; }
@@ -299,16 +318,35 @@ public static class SettingsSearchEngine
                     };
                     continue;
                 }
-                if (body.StartsWith("cat:", StringComparison.Ordinal)) { cat = body[4..]; continue; }
-                if (body.StartsWith("page:", StringComparison.Ordinal)) { cat = body[5..]; continue; }
-                if (body.StartsWith("module:", StringComparison.Ordinal)) { cat = body[7..]; continue; }
-                if (body.StartsWith("id:", StringComparison.Ordinal)) { idPrefix = body[3..]; continue; }
+                if (body.StartsWith("cat:", StringComparison.Ordinal)) { string v = body[4..]; if (v.Length > 0) cat = v; continue; }
+                if (body.StartsWith("page:", StringComparison.Ordinal)) { string v = body[5..]; if (v.Length > 0) cat = v; continue; }
+                if (body.StartsWith("module:", StringComparison.Ordinal)) { string v = body[7..]; if (v.Length > 0) cat = v; continue; }
+                if (body.StartsWith("id:", StringComparison.Ordinal)) { string v = body[3..]; if (v.Length > 0) idPrefix = v; continue; }
             }
-            terms.Add(token.ToLowerInvariant());
+            string lowerTerm = token.ToLowerInvariant();
+            if (seenTerms.Add(lowerTerm)) terms.Add(lowerTerm);
         }
 
         string freeText = string.Join(' ', terms);
         return new(trimmed, freeText, [.. terms], onlyModified, onlyPinned, onlyRecent, onlyRestart, level, scope, cat, idPrefix);
+    }
+
+    private static string NormalizeFullWidthAscii(string text)
+    {
+        bool any = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] is >= '\uFF01' and <= '\uFF5E') { any = true; break; }
+        }
+        if (!any) return text;
+        return string.Create(text.Length, text, static (dst, src) =>
+        {
+            for (int i = 0; i < src.Length; i++)
+            {
+                char c = src[i];
+                dst[i] = c is >= '\uFF01' and <= '\uFF5E' ? (char)(c - 0xFEE0) : c;
+            }
+        });
     }
 
     public static IReadOnlyList<SettingsSearchHit> Search(
@@ -318,22 +356,26 @@ public static class SettingsSearchEngine
         DynamicSearchSnapshot? dynamicSnapshot = null,
         int maxResults = 60)
     {
+        if (maxResults <= 0) return [];
         var query = ParseQuery(queryText);
         if (query.IsEmpty) return [];
 
         var index = IndexLazy.Value;
         var hits = new List<(SettingsSearchHit Hit, int Order)>(32);
 
-        // Precompute recent set for O(1) lookup.
+        // Precompute recent set for O(1) lookup, respecting current profile for profile-scoped modifications.
         HashSet<string>? recentSet = null;
         if (state is not null && (state.RecentVisited.Count > 0 || state.RecentModified.Count > 0))
         {
             recentSet = new HashSet<string>(StringComparer.Ordinal);
             foreach (string id in state.RecentVisited) recentSet.Add(id);
-            foreach (var r in state.RecentModified) recentSet.Add(r.SettingId);
+            foreach (var r in state.RecentModified)
+                if (r.ProfileId is null || r.ProfileId == settings.CurrentProfile)
+                    recentSet.Add(r.SettingId);
         }
 
         string joinedCompact = query.Terms.Length > 1 ? string.Concat(query.Terms) : "";
+        bool isEn = Loc.IsEnglish;
 
         foreach (var entry in index)
         {
@@ -350,14 +392,13 @@ public static class SettingsSearchEngine
             bool isRecent = recentSet?.Contains(d.Id) == true;
             if (query.OnlyRecent && !isRecent) continue;
 
-            bool isModified = d.IsModified is not null && d.IsModified(settings);
-            if (query.OnlyModified && !isModified) continue;
-
+            bool isModified;
             int score;
             string? matchHint = null;
             if (query.Terms.Length == 0)
             {
-                // Pure filter query (@modified, @pinned, @recent, @level:expert, @cat:weather...)
+                isModified = d.IsModified is not null && d.IsModified(settings);
+                if (query.OnlyModified && !isModified) continue;
                 score = 500;
                 if (isPinned) score += 30;
                 if (isModified) score += 20;
@@ -365,13 +406,25 @@ public static class SettingsSearchEngine
             }
             else
             {
+                // Defer IsModified until after scoring when !OnlyModified (skips ~90% non-matches).
+                if (query.OnlyModified)
+                {
+                    isModified = d.IsModified is not null && d.IsModified(settings);
+                    if (!isModified) continue;
+                }
+                else
+                {
+                    isModified = false;
+                }
                 score = ScoreEntry(entry, query.Terms, query.FreeText, joinedCompact, out matchHint);
                 if (score <= 0) continue;
+                if (!query.OnlyModified)
+                    isModified = d.IsModified is not null && d.IsModified(settings);
                 if (isPinned) score += 25;
                 if (isRecent) score += 15;
             }
 
-            string breadcrumb = FormatBreadcrumb(d.CategoryId, d.SectionId);
+            string breadcrumb = isEn ? entry.BreadcrumbEn : entry.BreadcrumbZh;
             hits.Add((new SettingsSearchHit(
                 Id: d.Id,
                 Title: d.Title,
@@ -400,8 +453,7 @@ public static class SettingsSearchEngine
             foreach (var item in dynamicSnapshot.Items)
             {
                 if (!string.IsNullOrEmpty(query.CategoryFilter) &&
-                    !item.CategoryId.Contains(query.CategoryFilter, StringComparison.OrdinalIgnoreCase) &&
-                    !item.SectionId.Contains(query.CategoryFilter, StringComparison.OrdinalIgnoreCase))
+                    !MatchesCategoryFilter(item.CategoryId, item.SectionId, query.CategoryFilter))
                     continue;
 
                 int score = query.Terms.Length == 0 ? 400 : ScoreDynamicItem(item, query.Terms);
@@ -453,6 +505,24 @@ public static class SettingsSearchEngine
                e.CatEnLower.Contains(filter, StringComparison.Ordinal) ||
                e.SecZhLower.Contains(filter, StringComparison.Ordinal) ||
                e.SecEnLower.Contains(filter, StringComparison.Ordinal);
+    }
+
+    private static bool MatchesCategoryFilter(string categoryId, string sectionId, string filter)
+    {
+        if (categoryId.Equals(filter, StringComparison.OrdinalIgnoreCase) ||
+            sectionId.Equals(filter, StringComparison.OrdinalIgnoreCase) ||
+            categoryId.StartsWith(filter, StringComparison.OrdinalIgnoreCase) ||
+            sectionId.StartsWith(filter, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var cat = SettingsCatalog.FindCategory(categoryId);
+        if (cat is not null &&
+            (cat.TitleZh.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+             cat.TitleEn.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        var sec = SettingsCatalog.FindSection(categoryId, sectionId);
+        return sec is not null &&
+            (sec.TitleZh.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+             sec.TitleEn.Contains(filter, StringComparison.OrdinalIgnoreCase));
     }
 
     private static int ScoreEntry(IndexedEntry e, string[] terms, string freeText, string joinedCompact, out string? hint)
@@ -616,10 +686,10 @@ public static class SettingsSearchEngine
 
     private static int ScoreDynamicItem(DynamicSearchItem item, string[] terms)
     {
-        string titleLower = item.Title.ToLowerInvariant();
-        var py = PinyinIndex.Convert(item.Title);
-        string kindZhLower = item.KindZh.ToLowerInvariant();
-        string kindEnLower = item.KindEn.ToLowerInvariant();
+        string titleLower = item.TitleLower;
+        var py = item.TitlePinyin;
+        string kindZhLower = item.KindZhLower;
+        string kindEnLower = item.KindEnLower;
 
         int sum = 0;
         foreach (string term in terms)
@@ -720,8 +790,10 @@ public static class SettingsSearchEngine
                 if (v < rowMin) rowMin = v;
             }
             if (rowMin > limit) return limit + 1;
-            prev.CopyTo(prevPrev);
-            curr.CopyTo(prev);
+            var tmp = prevPrev;
+            prevPrev = prev;
+            prev = curr;
+            curr = tmp;
         }
         return prev[n];
     }

@@ -344,7 +344,7 @@ public static class WeatherDotSky
             else
             {
                 double r = big ? 3.2 : 2.3;
-                double age = Math.Clamp(scene.MoonPhase, 0, 1);
+                double age = double.IsFinite(scene.MoonPhase) ? Math.Clamp(scene.MoonPhase, 0, 1) : 0.5;
                 var (qx, qy) = Arc(tn);
                 int mx = (int)Math.Round(qx, MidpointRounding.AwayFromZero);
                 int my = (int)Math.Round(qy, MidpointRounding.AwayFromZero);
@@ -745,7 +745,8 @@ public static class WeatherDotSky
                 // Delicate miniature lighthouse standing cleanly above the cape tip against open sky & sea.
                 int lhOffset = Math.Clamp(capeEnd - 2, 2, Math.Max(2, capeEnd - 1));
                 int lhX = seaRight ? lhOffset : (cols - 1 - lhOffset);
-                int lhTopY = Math.Max(0, hz - Math.Clamp(maxH, 3, 4));
+                int lhH = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
+                int lhTopY = Math.Max(0, hz - lhH);
                 for (int y = lhTopY + 1; y < hz; y++)
                     SetCell(grid, cols, hz, lhX, y, WeatherDotLayer.Hill);
                 bool beaconOn = (litNight || fogDensity >= 0.45) && (WrapInt(tick, 6) < 4);
@@ -869,7 +870,7 @@ public static class WeatherDotSky
                 for (int i = 0; i < count; i++)
                 {
                     int px = Math.Clamp((int)Math.Round(pines[i].Pos * cols), 1, cols - 2);
-                    int th = Math.Clamp(3 + pines[i].ExtraH, 3, maxH);
+                    int th = Math.Min(maxH, Math.Clamp(3 + pines[i].ExtraH, 2, maxH));
                     SetCell(grid, cols, hz, px - 1, hz - 1, WeatherDotLayer.Hill);
                     SetCell(grid, cols, hz, px, hz - 1, WeatherDotLayer.Hill);
                     SetCell(grid, cols, hz, px + 1, hz - 1, WeatherDotLayer.Hill);
@@ -961,14 +962,14 @@ public static class WeatherDotSky
                     int x = seaRight ? i : (cols - 1 - i);
                     FillForeColumn(grid, cols, hz, x, h, snowy && h >= 1);
                 }
-                int palmH = Math.Clamp(maxH, 3, 4);
+                int palmH = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
                 int p1Off = Math.Clamp((int)Math.Round(cols * 0.11), 2, Math.Max(2, isleW - 5));
                 int p2Off = Math.Clamp(p1Off + 6, p1Off + 4, Math.Max(p1Off + 4, isleW - 1));
                 int lean = seaRight ? 1 : -1;
                 void DrawPalm(Span<WeatherDotLayer> g, int baseX, int height, int dirLean)
                 {
                     SetCell(g, cols, hz, baseX, hz - 1, WeatherDotLayer.Hill);
-                    SetCell(g, cols, hz, baseX, hz - 2, WeatherDotLayer.Hill);
+                    if (height >= 3) SetCell(g, cols, hz, baseX, hz - 2, WeatherDotLayer.Hill);
                     int crownX = baseX + dirLean;
                     int crownY = hz - height;
                     if (height >= 4) SetCell(g, cols, hz, crownX, hz - 3, WeatherDotLayer.Hill);
@@ -980,7 +981,7 @@ public static class WeatherDotSky
                     SetCell(g, cols, hz, crownX + 2, crownY + 1, frond);
                 }
                 DrawPalm(grid, seaRight ? p1Off : (cols - 1 - p1Off), palmH, -lean);
-                if (cols >= 26) DrawPalm(grid, seaRight ? p2Off : (cols - 1 - p2Off), Math.Max(3, palmH - 1), lean);
+                if (cols >= 26) DrawPalm(grid, seaRight ? p2Off : (cols - 1 - p2Off), Math.Max(2, palmH - 1), lean);
 
                 if (seaRight) DrawWaterSpan(grid, Math.Max(2, isleW - 3), cols - 1);
                 else DrawWaterSpan(grid, 0, Math.Min(cols - 3, cols - isleW + 2));
@@ -1018,7 +1019,7 @@ public static class WeatherDotSky
                         SetCell(grid, cols, hz, rx, hz - 1, WeatherDotLayer.AccentLit);
                 }
                 // Delicate stepped pagoda / historic bell spire.
-                int ph = Math.Clamp(maxH, 3, 5);
+                int ph = Math.Min(maxH, Math.Clamp(maxH, 2, 5));
                 for (int dx = -2; dx <= 2; dx++) SetCell(grid, cols, hz, pagodaX + dx, hz - 1, WeatherDotLayer.Hill);
                 for (int dx = -1; dx <= 1; dx++) SetCell(grid, cols, hz, pagodaX + dx, hz - 2, WeatherDotLayer.Hill);
                 if (ph >= 4)
@@ -1037,17 +1038,20 @@ public static class WeatherDotSky
             case WeatherTerrainKind.CanyonMesa:
             {
                 // Iconic flat-topped stepped mesa / Danxia tablelands with crisp vertical cliff drops and open canyon floor.
-                int m1Start = Math.Clamp((int)Math.Round(cols * 0.08) + (shift / 2), 1, cols - 8);
-                int m1Len = Math.Clamp((int)Math.Round(cols * 0.22), 4, 8);
-                int m1H = Math.Clamp(maxH - 1, 2, 3);
-                int m2Start = Math.Clamp((int)Math.Round(cols * 0.62) - (shift / 2), m1Start + m1Len + 2, cols - 6);
-                int m2Len = Math.Clamp((int)Math.Round(cols * 0.26), 5, 10);
-                int m2H = Math.Clamp(maxH, 3, 4);
+                int m1MaxStart = Math.Max(1, cols - 8);
+                int m1Start = Math.Clamp((int)Math.Round(cols * 0.08) + (shift / 2), 1, m1MaxStart);
+                int m1Len = Math.Clamp((int)Math.Round(cols * 0.22), Math.Min(4, Math.Max(2, cols / 4)), 8);
+                int m1H = Math.Min(maxH, Math.Clamp(maxH - 1, 2, 3));
+                int m2MaxStart = Math.Max(1, cols - 6);
+                int m2MinStart = Math.Min(m1Start + m1Len + 2, m2MaxStart);
+                int m2Start = Math.Clamp((int)Math.Round(cols * 0.62) - (shift / 2), m2MinStart, m2MaxStart);
+                int m2Len = Math.Clamp((int)Math.Round(cols * 0.26), Math.Min(5, Math.Max(2, cols - m2Start - 1)), 10);
+                int m2H = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
 
                 if (!heavyFog)
                 {
-                    int b0 = Math.Clamp(m1Start + m1Len + 1, 1, cols - 4);
-                    int b1 = Math.Clamp(m2Start - 1, b0, cols - 2);
+                    int b0 = Math.Clamp(m1Start + m1Len + 1, 1, Math.Max(1, cols - 4));
+                    int b1 = Math.Clamp(m2Start - 1, b0, Math.Max(b0, cols - 2));
                     for (int x = b0; x <= b1; x++)
                         if ((x - b0) >= 1 && (b1 - x) >= 1)
                             FillBackRidge(grid, cols, hz, x, Math.Max(1, m1H - 1));
@@ -1085,12 +1089,12 @@ public static class WeatherDotSky
                     for (int dx = -canopyHalfW; dx <= canopyHalfW; dx++)
                         SetCell(g, cols, hz, tx + dx, cy, topLayer);
                 }
-                int a1 = Math.Clamp((int)Math.Round(cols * 0.24) + (shift / 2), 3, cols - 5);
-                DrawAcacia(grid, a1, Math.Clamp(maxH - 1, 2, 3), cols >= 26 ? 2 : 1);
+                int a1 = Math.Clamp((int)Math.Round(cols * 0.24) + (shift / 2), 3, Math.Max(3, cols - 5));
+                DrawAcacia(grid, a1, Math.Clamp(maxH - 1, 1, Math.Max(1, maxH - 1)), cols >= 26 ? 2 : 1);
                 if (cols >= 24)
                 {
-                    int a2 = Math.Clamp((int)Math.Round(cols * 0.58) - (shift / 2), 4, cols - 4);
-                    DrawAcacia(grid, a2, Math.Clamp(maxH - 2, 1, 2), 1);
+                    int a2 = Math.Clamp((int)Math.Round(cols * 0.58) - (shift / 2), 4, Math.Max(4, cols - 4));
+                    DrawAcacia(grid, a2, Math.Clamp(maxH - 2, 1, Math.Max(1, maxH - 1)), 1);
                 }
                 break;
             }
@@ -1099,11 +1103,14 @@ public static class WeatherDotSky
             {
                 // Tabular icebergs / glacier shelves resting on a frigid polar sea with crisp snow caps.
                 DrawWaterSpan(grid, 0, cols - 1);
-                int g1Start = Math.Clamp((int)Math.Round(cols * 0.10), 1, cols - 7);
-                int g1Len = Math.Clamp((int)Math.Round(cols * 0.20), 4, 7);
-                int g2Start = Math.Clamp((int)Math.Round(cols * 0.64) + (shift / 2), g1Start + g1Len + 3, cols - 6);
-                int g2Len = Math.Clamp((int)Math.Round(cols * 0.24), 5, 9);
-                int gH = Math.Clamp(maxH - 1, 2, 3);
+                int g1MaxStart = Math.Max(1, cols - 7);
+                int g1Start = Math.Clamp((int)Math.Round(cols * 0.10), 1, g1MaxStart);
+                int g1Len = Math.Clamp((int)Math.Round(cols * 0.20), Math.Min(4, Math.Max(2, cols / 4)), 7);
+                int g2MaxStart = Math.Max(1, cols - 6);
+                int g2MinStart = Math.Min(g1Start + g1Len + 3, g2MaxStart);
+                int g2Start = Math.Clamp((int)Math.Round(cols * 0.64) + (shift / 2), g2MinStart, g2MaxStart);
+                int g2Len = Math.Clamp((int)Math.Round(cols * 0.24), Math.Min(5, Math.Max(2, cols - g2Start - 1)), 9);
+                int gH = Math.Min(maxH, Math.Clamp(maxH - 1, 2, 3));
                 void DrawIceShelf(Span<WeatherDotLayer> g, int start, int len, int height)
                 {
                     for (int i = 0; i < len; i++)
@@ -1581,14 +1588,18 @@ public static class WeatherDotSky
     {
         int safeSpan = Math.Max(1, span);
         int limit = Math.Max(2, maxCells);
-        int count = Math.Min(safeSpan + 1, limit);
+        int count = (int)Math.Min((long)safeSpan + 1, limit);
         int IndexOf(double temp)
         {
+            if (!double.IsFinite(temp)) return 0;
             double scaled = (temp - scaleLow) / safeSpan * (count - 1);
+            if (!double.IsFinite(scaled)) return temp > scaleLow ? count - 1 : 0;
             return Math.Clamp((int)Math.Round(scaled, MidpointRounding.AwayFromZero), 0, count - 1);
         }
-        int lo = IndexOf(Math.Min(dayLow, dayHigh));
-        int hi = IndexOf(Math.Max(dayLow, dayHigh));
+        double safeLow = double.IsFinite(dayLow) ? dayLow : (double.IsFinite(dayHigh) ? dayHigh : scaleLow);
+        double safeHigh = double.IsFinite(dayHigh) ? dayHigh : safeLow;
+        int lo = IndexOf(Math.Min(safeLow, safeHigh));
+        int hi = IndexOf(Math.Max(safeLow, safeHigh));
         if (hi < lo) hi = lo;
         int? now = currentTemp is { } c && double.IsFinite(c) ? IndexOf(c) : null;
         return new WeatherDotRangeCells(count, lo, hi, now);
@@ -1637,5 +1648,5 @@ public static class WeatherDotSky
     };
 
     private static int WrapInt(int v, int n) => ((v % n) + n) % n;
-    private static double WrapDouble(double v, double n) => ((v % n) + n) % n;
+    private static double WrapDouble(double v, double n) => !double.IsFinite(v) || !double.IsFinite(n) || n <= 0 ? 0.0 : ((v % n) + n) % n;
 }

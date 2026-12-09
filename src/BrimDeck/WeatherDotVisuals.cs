@@ -36,7 +36,7 @@ internal sealed class WeatherDotPalette
     internal bool IsCut { get; }
     internal bool IsGlass { get; }
     internal bool HighContrast { get; }
-    internal bool OpaqueWell => !IsGlass && !HighContrast && _surfaceOpacity >= 0.99;
+    internal bool OpaqueWell => !IsGlass && !HighContrast && _surfaceOpacity >= 0.995;
     internal int FrameMs { get; }
     internal Brush WellBg { get; }
     internal Brush WellBorder { get; }
@@ -484,6 +484,8 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
     private WeatherDotLayer[]? _cells, _spare;
     private int _cols, _rows, _horizon;
     private double _pitch, _top, _dpi = 1.0;
+    private double[] _colLeft = [], _colRight = [], _rowTop = [], _rowBottom = [];
+    private int[] _bucketCells = [];
     private StreamGeometry? _fullOffShape;
     private readonly StreamGeometry?[] _shapes = new StreamGeometry?[LayerCount];
 
@@ -593,6 +595,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
         if (cols == _cols && rows == _rows && horizon == _horizon && pitch == _pitch && top == _top && Math.Abs(dpi - _dpi) < 1e-4)
             return false;
         (_cols, _rows, _horizon, _pitch, _top, _dpi) = (cols, rows, horizon, pitch, top, dpi);
+        RebuildSnappedLuts();
         _cells = null;
         _fullOffShape = BuildFullGridShape();
         return true;
@@ -600,20 +603,46 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
 
     private double Snap(double v) => Math.Round(v * _dpi, MidpointRounding.AwayFromZero) / _dpi;
 
-    private StreamGeometry BuildFullGridShape()
+    private void RebuildSnappedLuts()
     {
         double dot = Math.Max(2.0, _pitch * 0.74);
         double pad = (_pitch - dot) / 2.0;
+        if (_colLeft.Length != _cols)
+        {
+            _colLeft = new double[_cols];
+            _colRight = new double[_cols];
+        }
+        for (int x = 0; x < _cols; x++)
+        {
+            double l = Snap(x * _pitch + pad);
+            _colLeft[x] = l;
+            _colRight[x] = Snap(l + dot);
+        }
+        if (_rowTop.Length != _rows)
+        {
+            _rowTop = new double[_rows];
+            _rowBottom = new double[_rows];
+        }
+        for (int y = 0; y < _rows; y++)
+        {
+            double t = Snap(_top + y * _pitch + pad);
+            _rowTop[y] = t;
+            _rowBottom[y] = Snap(t + dot);
+        }
+    }
+
+    private StreamGeometry BuildFullGridShape()
+    {
         var shape = new StreamGeometry();
         using (var context = shape.Open())
             for (int y = 0; y < _rows; y++)
             {
-                double top = Snap(_top + y * _pitch + pad);
-                double bottom = Snap(top + dot);
+                double top = _rowTop[y];
+                double bottom = _rowBottom[y];
                 for (int x = 0; x < _cols; x++)
                 {
-                    double left = Snap(x * _pitch + pad);
-                    double right = Snap(left + dot);
+                    double left = _colLeft[x];
+                    double right = _colRight[x];
                     context.BeginFigure(new Point(left, top), true, true);
                     context.LineTo(new Point(right, top), false, false);
                     context.LineTo(new Point(right, bottom), false, false);
@@ -625,7 +654,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
     }
 
     // Works out the frame for the current tick and scene. On opaque wells _shapes[0] stays the static full grid
-    // and only active layers (1..LayerCount-1) that changed are rebuilt.
+    // and only active layers (1..LayerCount-1) that changed are rebuilt in a single counting-sort pass.
     private bool Advance()
     {
         if (_cols == 0) return true;
@@ -645,46 +674,68 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement, IMotionClient
             }
         if (!any) return false;
         (_cells, _spare) = (_spare, _cells);
+        int firstLayer = staticOff ? 1 : 0;
         if (staticOff)
-        {
             _shapes[0] = _fullOffShape ??= BuildFullGridShape();
-            for (int layer = 1; layer < LayerCount; layer++)
-                if (changed[layer]) _shapes[layer] = Shape((WeatherDotLayer)layer);
-        }
-        else
+
+        // Single-pass bucketing across all dirty layers (zero per-frame heap allocations).
+        Span<int> counts = stackalloc int[LayerCount];
+        var cells = _cells;
+        for (int i = 0; i < total; i++)
         {
-            for (int layer = 0; layer < LayerCount; layer++)
-                if (changed[layer]) _shapes[layer] = Shape((WeatherDotLayer)layer);
+            int layer = (int)cells[i];
+            if (layer >= firstLayer && changed[layer]) counts[layer]++;
+        }
+
+        Span<int> starts = stackalloc int[LayerCount];
+        Span<int> write = stackalloc int[LayerCount];
+        int packedTotal = 0;
+        for (int layer = firstLayer; layer < LayerCount; layer++)
+        {
+            starts[layer] = packedTotal;
+            write[layer] = packedTotal;
+            packedTotal += counts[layer];
+        }
+
+        if (_bucketCells.Length < packedTotal) _bucketCells = new int[Math.Max(packedTotal, total)];
+        if (packedTotal > 0)
+        {
+            for (int i = 0; i < total; i++)
+            {
+                int layer = (int)cells[i];
+                if (layer >= firstLayer && changed[layer])
+                    _bucketCells[write[layer]++] = i;
+            }
+        }
+
+        for (int layer = firstLayer; layer < LayerCount; layer++)
+        {
+            if (!changed[layer]) continue;
+            int cnt = counts[layer];
+            if (cnt == 0) { _shapes[layer] = null; continue; }
+            _shapes[layer] = BuildBucketShape(_bucketCells.AsSpan(starts[layer], cnt));
         }
         return true;
     }
 
-    private StreamGeometry? Shape(WeatherDotLayer layer)
+    private StreamGeometry BuildBucketShape(ReadOnlySpan<int> indices)
     {
-        var cells = _cells!;
-        double dot = Math.Max(2.0, _pitch * 0.74);
-        double pad = (_pitch - dot) / 2.0;
         var shape = new StreamGeometry();
-        bool any = false;
+        int cols = _cols;
         using (var context = shape.Open())
-            for (int y = 0; y < _rows; y++)
+        {
+            foreach (int idx in indices)
             {
-                double top = Snap(_top + y * _pitch + pad);
-                double bottom = Snap(top + dot);
-                int row = y * _cols;
-                for (int x = 0; x < _cols; x++)
-                {
-                    if (cells[row + x] != layer) continue;
-                    double left = Snap(x * _pitch + pad);
-                    double right = Snap(left + dot);
-                    context.BeginFigure(new Point(left, top), true, true);
-                    context.LineTo(new Point(right, top), false, false);
-                    context.LineTo(new Point(right, bottom), false, false);
-                    context.LineTo(new Point(left, bottom), false, false);
-                    any = true;
-                }
+                int y = idx / cols;
+                int x = idx - y * cols;
+                double left = _colLeft[x], right = _colRight[x];
+                double top = _rowTop[y], bottom = _rowBottom[y];
+                context.BeginFigure(new Point(left, top), true, true);
+                context.LineTo(new Point(right, top), false, false);
+                context.LineTo(new Point(right, bottom), false, false);
+                context.LineTo(new Point(left, bottom), false, false);
             }
-        if (!any) return null;
+        }
         shape.Freeze();
         return shape;
     }

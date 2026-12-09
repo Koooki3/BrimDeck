@@ -155,13 +155,15 @@ public static partial class SettingsCatalog
                 nameof(DeckSettings.ClickThroughPanel), s => s.ClickThroughPanel, (s, v) => s.ClickThroughPanel = v,
                 level: SettingLevel.Advanced,
                 descZh: "通过快捷键展开面板后允许点击其内部控件", descEn: "Accept mouse clicks once expanded via shortcut during pass-through",
-                kwZh: ["穿透展开", "可点击"], kwEn: ["pass-through panel"]),
+                kwZh: ["穿透展开", "可点击"], kwEn: ["pass-through panel"],
+                isReachable: s => s.ClickThrough, fallbackAnchorId: "general.compat.clickThrough"),
 
             Prop("general.compat.clickThroughKeyboard", PageGeneral, "穿透模式下接管键盘与 Esc", "Take keyboard focus in pass-through",
                 nameof(DeckSettings.ClickThroughKeyboard), s => s.ClickThroughKeyboard, (s, v) => s.ClickThroughKeyboard = v,
                 level: SettingLevel.Expert,
                 descZh: "避免穿透时抢走游戏键盘输入，按需开启接管", descEn: "Allow keyboard input and Esc on shortcut-opened panels during pass-through",
-                kwZh: ["穿透键盘", "游戏按键"], kwEn: ["pass-through keyboard"]),
+                kwZh: ["穿透键盘", "游戏按键"], kwEn: ["pass-through keyboard"],
+                isReachable: s => s.ClickThrough && s.ClickThroughPanel, fallbackAnchorId: "general.compat.clickThrough"),
 
             Prop("general.compat.windowCapture", PageGeneral, "允许录屏与截图捕获", "Allow screen capture",
                 nameof(DeckSettings.WindowCapture), s => s.WindowCapture, (s, v) => s.WindowCapture = v,
@@ -623,7 +625,14 @@ public static partial class SettingsCatalog
             Prop("music.style.trackNotice", PageMusicStyle, "切歌提示", "Track change notice",
                 nameof(DeckSettings.MusicTrackNotice), s => s.MusicTrackNotice, (s, v) => s.MusicTrackNotice = v,
                 extraBacking: [nameof(DeckSettings.MusicTrackNoticeInPart)],
-                kwZh: ["切歌提示", "换歌提醒"], kwEn: ["track notice"]),
+                kwZh: ["切歌提示", "换歌提醒"], kwEn: ["track notice"],
+                isModified: s => s.MusicTrackNotice != DefaultSettings.MusicTrackNotice
+                    || s.MusicTrackNoticeInPart != DefaultSettings.MusicTrackNoticeInPart,
+                reset: (s, def) =>
+                {
+                    s.MusicTrackNotice = def.MusicTrackNotice;
+                    s.MusicTrackNoticeInPart = def.MusicTrackNoticeInPart;
+                }),
             Prop("music.style.compactBehavior", PageMusicStyle, "收起音乐显示细节（封面/暂停隐藏/自适应宽）", "Collapsed music details (cover, paused hide & auto-width)",
                 nameof(DeckSettings.MusicPausedHide), s => s.MusicPausedHide, (s, v) => s.MusicPausedHide = v,
                 kind: SettingControlKind.Composite, level: SettingLevel.Advanced,
@@ -844,7 +853,9 @@ public static partial class SettingsCatalog
                 descZh: "配置一闪而过、重要停留通知的光效、液态波纹、颜色、提示音与音量",
                 descEn: "Customize flash/stay notification light, liquid ripple, color, sound, and volume",
                 kwZh: ["提示音", "铃声", "音量", "光效", "液态波纹", "停留时间", "静音"], kwEn: ["sound", "volume", "ringtone", "ripple", "glow", "stay seconds"],
-                isModified: s => s.NoticeStaySeconds != DefaultSettings.NoticeStaySeconds || s.NoticeSoundVolume != DefaultSettings.NoticeSoundVolume,
+                isModified: s => s.NoticeStaySeconds != DefaultSettings.NoticeStaySeconds
+                    || s.NoticeSoundVolume != DefaultSettings.NoticeSoundVolume
+                    || !ValuesEqual(s.NoticeStyles, DefaultSettings.NoticeStyles),
                 reset: (s, def) => { s.NoticeStyles = def.NoticeStyles.Copy(); s.NoticeStaySeconds = def.NoticeStaySeconds; s.NoticeSoundVolume = def.NoticeSoundVolume; }),
             GroupEntry("notices.general.strip", PageNoticesGeneral, "收起栏通知展示与悬停停留", "Collapsed notice strip & hover stay",
                 [

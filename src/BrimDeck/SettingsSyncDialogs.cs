@@ -49,7 +49,7 @@ public sealed partial class SettingsWindow
     {
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         if (heading is null)
         {
             var text = TextLine(title, 16, TextPrimary, FontWeights.SemiBold);
@@ -65,7 +65,14 @@ public sealed partial class SettingsWindow
         WindowChrome.SetIsHitTestVisibleInChrome(button, true); AutomationProperties.SetName(button, Loc.T("关闭", "Close"));
         layout.Children.Add(button);
         body.Margin = new Thickness(24, 16, 24, 24);
-        Grid.SetRow(body, 1); layout.Children.Add(body);
+        var bodyScroll = new ScrollViewer
+        {
+            Content = body,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false,
+        };
+        Grid.SetRow(bodyScroll, 1); layout.Children.Add(bodyScroll);
         var frame = new Border { BorderThickness = new Thickness(1), Child = layout };
         frame.SetResourceReference(Border.BorderBrushProperty, "SettingsBorder");
         frame.SetResourceReference(Border.BackgroundProperty, "SettingsSurface");

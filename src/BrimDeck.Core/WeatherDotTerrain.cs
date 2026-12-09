@@ -60,6 +60,7 @@ public readonly record struct WeatherTerrainProfile(
     ulong RidgePacked)
 {
     public const short UnknownElevation = short.MinValue;
+    public const ulong RidgeValidBit = 1UL << 63;
 
     public static WeatherTerrainProfile Default => new(
         WeatherTerrainKind.Classic,
@@ -368,7 +369,10 @@ public static class WeatherTerrainAnalyzer
         byte seed = ComputeSeed(cityName, latitude, longitude);
         string text = (cityName ?? "").Trim();
         string primary = City.FirstOf(text);
-        bool hasCoords = latitude is { } lat && longitude is { } lon && double.IsFinite(lat) && double.IsFinite(lon) && !(lat == 0 && lon == 0);
+        bool hasCoords = latitude is { } lat && longitude is { } lon
+            && double.IsFinite(lat) && double.IsFinite(lon)
+            && Math.Abs(lat) <= 90 && Math.Abs(lon) <= 180
+            && !(lat == 0 && lon == 0);
         double absLat = hasCoords ? Math.Abs(latitude!.Value) : 30.0;
 
         bool isPolar = ContainsAny(text, PolarPlaces) || (hasCoords && absLat >= 62.5);
@@ -531,6 +535,10 @@ public static class WeatherTerrainAnalyzer
         double? longitude,
         WeatherTerrainDem dem)
     {
+        if (!double.IsFinite(dem.CenterMeters) || dem.CenterMeters is < -500.0 or > 9000.0
+            || !double.IsFinite(dem.MinMeters) || !double.IsFinite(dem.MaxMeters)
+            || !double.IsFinite(dem.ReliefMeters) || dem.ReliefMeters < 0)
+            return offline;
         short elev = ClampElevation(dem.CenterMeters);
         byte reliefLevel = dem.ReliefMeters switch
         {
@@ -638,15 +646,17 @@ public static class WeatherTerrainAnalyzer
     {
         if (samples.Length < 9) return null;
         double center = samples[0];
-        if (!double.IsFinite(center)) return null;
+        if (!IsValidElevation(center)) return null;
 
         double min = center, max = center;
+        int validRing = 0;
         int seaPts = 0;
         double seaCosSum = 0; // +X = East (right side of card), -X = West (left side of card)
         for (int i = 1; i < samples.Length; i++)
         {
             double v = samples[i];
-            if (!double.IsFinite(v)) continue;
+            if (!IsValidElevation(v)) continue;
+            validRing++;
             if (v < min) min = v;
             if (v > max) max = v;
             if (v <= 1.5)
@@ -657,16 +667,18 @@ public static class WeatherTerrainAnalyzer
                 seaCosSum += Math.Cos(ang);
             }
         }
+        if (validRing < 8) return null;
 
-        double relief = Math.Max(0, max - min);
+        double relief = max - min;
+        if (!double.IsFinite(relief) || relief < 0) relief = 0;
         byte seaSide = seaPts == 0 ? (byte)0 : (seaCosSum >= -0.05 ? (byte)2 : (byte)1);
 
-        ulong packed = 0;
+        ulong packed = WeatherTerrainProfile.RidgeValidBit;
         double span = Math.Max(40.0, relief);
         int count = Math.Min(16, samples.Length - 1);
         for (int i = 0; i < count; i++)
         {
-            double v = double.IsFinite(samples[i + 1]) ? samples[i + 1] : center;
+            double v = IsValidElevation(samples[i + 1]) ? samples[i + 1] : center;
             double norm = Math.Clamp((v - min) / span, 0.0, 1.0);
             ulong q = (ulong)Math.Clamp((int)Math.Round(norm * 7.0, MidpointRounding.AwayFromZero), 0, 7);
             packed |= (q << (i * 3));
@@ -674,6 +686,8 @@ public static class WeatherTerrainAnalyzer
 
         return new WeatherTerrainDem(center, min, max, relief, seaPts, seaSide, packed);
     }
+
+    private static bool IsValidElevation(double meters) => double.IsFinite(meters) && meters is >= -500.0 and <= 9000.0;
 
     private static short ClampElevation(double meters)
         => !double.IsFinite(meters)
@@ -717,8 +731,12 @@ public static class WeatherTerrainService
 
     public static string GridKey(double latitude, double longitude)
     {
-        double qlat = Math.Round(latitude * 20.0) / 20.0;
-        double qlon = Math.Round(longitude * 20.0) / 20.0;
+        double safeLat = double.IsFinite(latitude) ? Math.Clamp(latitude, -90.0, 90.0) : 0.0;
+        double safeLon = double.IsFinite(longitude) ? Math.Clamp(longitude, -180.0, 180.0) : 0.0;
+        double qlat = Math.Round(safeLat * 20.0) / 20.0;
+        double qlon = Math.Round(safeLon * 20.0) / 20.0;
+        if (qlat == 0) qlat = 0.0;
+        if (qlon == 0) qlon = 0.0;
         return FormattableString.Invariant($"v1|{qlat:0.00},{qlon:0.00}");
     }
 
@@ -758,8 +776,12 @@ public static class WeatherTerrainService
 
     public static string BuildElevationUrl(double latitude, double longitude)
     {
-        double qlat = Math.Round(latitude * 20.0) / 20.0;
-        double qlon = Math.Round(longitude * 20.0) / 20.0;
+        double safeLat = double.IsFinite(latitude) ? Math.Clamp(latitude, -90.0, 90.0) : 0.0;
+        double safeLon = double.IsFinite(longitude) ? Math.Clamp(longitude, -180.0, 180.0) : 0.0;
+        double qlat = Math.Round(safeLat * 20.0) / 20.0;
+        double qlon = Math.Round(safeLon * 20.0) / 20.0;
+        if (qlat == 0) qlat = 0.0;
+        if (qlon == 0) qlon = 0.0;
         Span<double> lats = stackalloc double[17];
         Span<double> lons = stackalloc double[17];
         lats[0] = qlat;
@@ -793,8 +815,9 @@ public static class WeatherTerrainService
         return $"https://api.open-meteo.com/v1/elevation?latitude={string.Join(',', latParts)}&longitude={string.Join(',', lonParts)}";
     }
 
-    public static WeatherTerrainDem? ParseElevationJson(string body)
+    public static WeatherTerrainDem? ParseElevationJson(string? body)
     {
+        if (string.IsNullOrWhiteSpace(body)) return null;
         try
         {
             using var doc = JsonDocument.Parse(body);

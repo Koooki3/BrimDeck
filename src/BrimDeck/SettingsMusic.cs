@@ -87,11 +87,18 @@ public sealed partial class SettingsWindow
         var rows = new StackPanel();
         _partOptions.Clear();
         foreach (var part in S.CompactOrder(style))
-            rows.Children.Add(part switch
+        {
+            if (part == CompactPart.Clock)
             {
-                CompactPart.Clock => Anchor("appearance.collapsed.clock", ClockRow(style, rows)),
-                _ => PartRow(style, part, rows)
-            });
+                var clockRow = ClockRow(style, rows);
+                RegisterElementAnchor("appearance.collapsed.clock", clockRow);
+                rows.Children.Add(clockRow);
+            }
+            else
+            {
+                rows.Children.Add(PartRow(style, part, rows));
+            }
+        }
         UpdateDividers(rows);
         AnchorGroup("appearance.collapsed.parts", rows);
     }

@@ -329,7 +329,12 @@ public partial class App : Application
     {
         if (_offscreen || Store is null) return;
         var state = EnsureSettingsCenterStateLoaded();
-        _settingsCenterStore?.EnqueueSave(state);
+        _settingsCenterStore?.EnqueueSave(state, ex =>
+        {
+            if (!Dispatcher.HasShutdownStarted)
+                Dispatcher.BeginInvoke(() => _settingsWindow?.SaveStatus(
+                    Loc.T("设置中心偏好保存失败：", "Could not save settings center preferences: ") + ex.Message, true));
+        });
     }
 
     public void OpenSettings() => ShowSettings(false);
@@ -447,7 +452,7 @@ public partial class App : Application
         if (resumed.Count > 0 || DeviceReadStore.Book.Dirty) ThreadPool.QueueUserWorkItem(_ => DeviceReadStore.Save());
         var previousSnapshot = Settings;
         Settings = settings;
-        if (!_suppressModifiedTracking)
+        if (!_suppressModifiedTracking && settings.CurrentProfile == previousSnapshot.CurrentProfile)
         {
             var changedIds = BrimDeck.Core.SettingsCenter.SettingsCatalog.DetectChangedIds(previousSnapshot, settings);
             if (changedIds.Count > 0)
@@ -510,6 +515,7 @@ public partial class App : Application
         Dispatcher.BeginInvoke(() =>
         {
             if (Exiting) return;
+            PanelTheme.InvalidateGlassAvailability();
             // High contrast turned on or off, or its scheme changed, shows the system's colors on the panel (PanelLook.HighContrast).
             if (ShownSettings.Append(Settings).Any(settings => PanelThemes.NormalizeId(settings.PanelTheme) is PanelThemes.SystemId or PanelThemes.GlassAuto || PanelTheme.FollowsWindowsMode(settings))
                 || SystemParameters.HighContrast || Decks.Any(deck => deck.Look.HighContrast)

@@ -6,7 +6,7 @@ using BrimDeck.Core;
 namespace BrimDeck;
 
 // Settings own their palette; the floating usage panel deliberately keeps its existing visual design.
-internal sealed record SettingsPalette(bool Dark, bool HighContrast = false)
+internal sealed record SettingsPalette(bool Dark, bool HighContrast = false, string? HighContrastSignature = null)
 {
     private static string Hex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
     private static bool IsDarkColor(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) < 128;
@@ -14,7 +14,10 @@ internal sealed record SettingsPalette(bool Dark, bool HighContrast = false)
     public static SettingsPalette Resolve(SettingsTheme theme)
     {
         if (SystemParameters.HighContrast)
-            return new SettingsPalette(IsDarkColor(SystemColors.WindowColor), HighContrast: true);
+        {
+            string sig = $"{Hex(SystemColors.WindowColor)}|{Hex(SystemColors.WindowTextColor)}|{Hex(SystemColors.HighlightColor)}|{Hex(SystemColors.HighlightTextColor)}|{Hex(SystemColors.HotTrackColor)}|{Hex(SystemColors.GrayTextColor)}";
+            return new SettingsPalette(IsDarkColor(SystemColors.WindowColor), HighContrast: true, HighContrastSignature: sig);
+        }
         return new SettingsPalette(IsDark(theme), HighContrast: false);
     }
 
@@ -36,6 +39,8 @@ internal sealed record SettingsPalette(bool Dark, bool HighContrast = false)
     // the inset and the input fill (WCAG 1.4.11, SW-07). Frames and dividers keep the lighter Border.
     public string InputBorder => HighContrast ? Hex(SystemColors.WindowTextColor) : Dark ? "#6F6F79" : "#848997";
     public string Accent => HighContrast ? Hex(SystemColors.HighlightColor) : Dark ? "#88B0EE" : "#347BDF";
+    public string HighlightText => HighContrast ? Hex(SystemColors.HighlightTextColor) : "#FFFFFF";
+    public string NavSelectedText => HighContrast ? Hex(SystemColors.HighlightTextColor) : Primary;
     // Text that says something failed or is unavailable.
     public string Negative => HighContrast ? Hex(SystemColors.HotTrackColor) : Dark ? "#F0A6AA" : "#B12E3A";
     // Text and its dot for something to look at that still works, less well.
@@ -57,6 +62,8 @@ internal sealed record SettingsPalette(bool Dark, bool HighContrast = false)
         // The fill of buttons with white text on the accent: at least 4.5:1 for that text, at rest and under the pointer, in both
         // modes (the dark mode's own accent is too light for it).
         Brush("SettingsAccentFill", HighContrast ? Hex(SystemColors.HighlightColor) : "#2374DE");
+        Brush("SettingsHighlightText", HighlightText);
+        Brush("SettingsNavSelectedText", NavSelectedText);
         // A small label that is on (a category kept): the accent's text on a pale wash of it.
         Brush("SettingsAccentText", HighContrast ? Hex(SystemColors.HotTrackColor) : Accent);
         Brush("SettingsAccentTint", HighContrast ? Hex(SystemColors.WindowColor) : Dark ? "#24324A" : "#E4EEFC");

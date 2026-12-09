@@ -27,7 +27,7 @@ public sealed partial class SettingsWindow
     {
         if (!IsLoaded) return;
         if (_preview) EndPreview();
-        ShowPage(_page);
+        ShowRoute(_currentRoute);
     }
 
     private void ProfilesSettings()
@@ -203,7 +203,15 @@ public sealed partial class SettingsWindow
         var displays = Displays.Current();
         bool chosenMode = shared.Display == DisplayPlacement.Chosen;
         var missing = chosenMode ? shared.DisplayMonitors.Where(c => displays.All(d => d.Id != c.Id)).ToList() : [];
-        if (displays.Count < 2 && missing.Count == 0) return;
+        if (displays.Count < 2 && missing.Count == 0)
+        {
+            SectionTitle(Loc.T("显示器", "Displays"));
+            var note = TextLine(Loc.T("当前仅连接一台显示器；接入多台显示器后可在此为每台显示器单独指定配置档。", "Only one display is currently connected. Connect additional displays to assign per-display profiles here."), 12.5, TextSecondary);
+            note.TextWrapping = TextWrapping.Wrap;
+            note.Margin = new Thickness(0, 8, 0, 8);
+            AnchorGroup("profiles.display.placement", note);
+            return;
+        }
         SectionTitle(Loc.T("显示器", "Displays"));
         var modes = new UniformGrid { Columns = 2, Width = 240 };
         foreach (var (placement, name) in new[] { (DisplayPlacement.Primary, Loc.T("仅主显示器", "Primary only")), (DisplayPlacement.Chosen, Loc.T("自选显示器", "Choose displays")) })
