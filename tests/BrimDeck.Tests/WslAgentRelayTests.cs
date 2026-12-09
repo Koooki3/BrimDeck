@@ -189,11 +189,11 @@ internal static class WslAgentRelayTests
             codex.Input.IconRef == "agent:codex" && codex.Input.AppKey == NoticeKeys.Cli("Ubuntu", "Codex") && codex.Input.Distro == "Ubuntu");
         settings.AgentApprovalsHeld.Add("codex");
         var held = AgentAsks.FromAgent(Ask("codex", Permission("cx-2")), "Ubuntu", true, settings, Icon);
-        check("WSL agent: chosen to be answered on the island, Codex's approval waits as long as it is on the island",
-            held.Wait is { Kind: AgentWaitKind.Island } && held.Input.Awaited);
+        check("WSL agent: chosen to be answered on the island, Codex's approval waits until answered",
+            held.Wait is { Kind: AgentWaitKind.Answer } && held.Input.Awaited);
         var claude = AgentAsks.FromAgent(Ask("claude", Permission("cc-1")), "Ubuntu", true, settings, Icon);
         check("WSL agent: Claude Code's approval through the agent waits beside its own prompt, with Claude's icon",
-            claude.Wait is { Kind: AgentWaitKind.Long } && claude.Input.Awaited && claude.Input.IconRef == "agent:claude");
+            claude.Wait is { Kind: AgentWaitKind.Answer } && claude.Input.Awaited && claude.Input.IconRef == "agent:claude");
         // The same ask through the pipe (the helper, without the agent) and through the agent: the same plan.
         var askPipe = Ask("codex", Permission("cx-3"));
         askPipe.Distro = "Ubuntu";

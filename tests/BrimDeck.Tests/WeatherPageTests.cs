@@ -116,6 +116,35 @@ static class WeatherPageTests
             && WeatherAlerted.See(record, first, clock.AddHours(6), clock.AddHours(2)) == WarningSeen.Known
             && WeatherAlerted.See(record, first, clock.AddHours(9), clock.AddHours(3)) == WarningSeen.Extended && record[first] == clock.AddHours(9)
             && WeatherAlerted.See(record, first, clock.AddDays(3).AddHours(6), clock.AddDays(3)) == WarningSeen.New);
+
+        // Xiaomi gives no expiry and puts the issue time in the number: a cold wave issued two days ago and reissued later is
+        // alerted once at the first look, however often it is fetched (every 15 minutes here) and after a deleted notice.
+        static WarningItem Xiaomi(string issued, string level = "blue") => new()
+        {
+            Id = "weathercn:101070101-" + issued + "-寒潮" + level, Type = "寒潮", Level = level, IssuedAt = Now.AddDays(-2)
+        };
+        var cold = new Dictionary<string, DateTimeOffset>();
+        var seen = new List<WarningSeen>();
+        string key = WeatherAlerted.Key("id:1", Xiaomi("1796213820000"));
+        for (int look = 0; look < 4 * 30; look++)
+        {
+            var at = Now.AddMinutes(15 * look);
+            var warning = Xiaomi(look < 60 ? "1796213820000" : "1796299999000");
+            string identity = WeatherAlerted.Key("id:1", warning);
+            seen.Add(WeatherAlerted.See(cold, identity, WeatherAlerted.Until(warning, cold.TryGetValue(identity, out var known) ? known : null, at), at));
+            foreach (var gone in cold.Where(pair => pair.Value < at).Select(pair => pair.Key).ToList()) cold.Remove(gone);
+        }
+        var listedUntil = Now.AddMinutes(15 * (4 * 30 - 1));
+        check("Alerted warnings: a Xiaomi warning without an expiry is alerted once while listed and a day after, a reissue is the same warning, a new level is new",
+            WeatherAlerted.FromXiaomi(Xiaomi("1")) && key == "id:1|xiaomi|寒潮|blue"
+            && key == WeatherAlerted.Key("id:1", Xiaomi("1796299999000"))
+            && key != WeatherAlerted.Key("id:1", Xiaomi("1796299999000", "yellow"))
+            && seen[0] == WarningSeen.New && seen.Skip(1).All(s => s != WarningSeen.New) && seen.Contains(WarningSeen.Extended)
+            && seen.Count(s => s == WarningSeen.Extended) <= 3
+            && cold[key] >= listedUntil.AddDays(1) && cold[key] <= listedUntil.AddHours(36)
+            && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddHours(20)), listedUntil.AddHours(20)) != WarningSeen.New
+            && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddDays(3)), listedUntil.AddDays(3)) == WarningSeen.New
+            && WeatherAlerted.Until(new WarningItem { ExpireTime = Now.AddHours(3) }, Now.AddDays(5), Now) == Now.AddHours(3));
     }
 
     private static void English(Action<string, bool> check)
@@ -133,6 +162,19 @@ static class WeatherPageTests
         Console.WriteLine($"QWeather requests a day: smooth {smooth}, balanced {balanced}, saver {saver}");
         check("Background plan: QWeather daily requests stay under monthly quota and scale Saver < Balanced < Smooth",
             smooth * 31 < 50_000 && saver < balanced && balanced < smooth && WeatherPlan.Interval(MemoryMode.Saver, "hefeng") == TimeSpan.FromMinutes(30));
+
+        // #496: a second locating of the same place (a position some hundred metres off, a name looked up offline) is not a move.
+        var here = new City("余杭区 · 杭州市 · 浙江省 · 中国", 30.4210, 120.2990);
+        check("Background plan: two locatings of one place are the same place, a town away is not",
+            WeatherPlan.SamePlace(here, here with { Latitude = 30.4250, Longitude = 120.3030 })
+            && WeatherPlan.SamePlace(here, new City("当前位置", 30.4200, 120.2980))
+            && !WeatherPlan.SamePlace(here, here with { Latitude = 30.2741, Longitude = 120.1551 })
+            && !WeatherPlan.SamePlace(here, null) && !WeatherPlan.SamePlace(null, null));
+        var interval = WeatherPlan.Interval(MemoryMode.Balanced, "hefeng");
+        var retries = Enumerable.Range(1, 6).Select(n => WeatherPlan.Retry(n, interval).TotalMinutes).ToArray();
+        check("Background plan: a pass without new data is retried after 2, 4, 8 minutes, then at the interval",
+            retries.SequenceEqual([2, 4, 8, 15, 15, 15]) && WeatherPlan.Retry(1000, interval) == interval
+            && WeatherPlan.Retry(3, WeatherPlan.Interval(MemoryMode.Saver, "hefeng")) == TimeSpan.FromMinutes(8));
 
         var one = SettingsMigrations.Read("""{"AppVersion":"1.4.0-alpha.1","WeatherWidth":660,"WeatherHeight":360,"Weather":{"CitySources":{"auto":"hefeng","city/x":"hefeng"},"MutedWarningCities":["auto"],"CompactGlyph":false,"HeFengDailyLimit":10}}""");
         var openMeteo = SettingsMigrations.Read("""{"Weather":{"Source":"openmeteo"}}""");

@@ -22,7 +22,7 @@ namespace BrimDeck;
 //   2: beside a note, the event as its time alone.
 //   3: the one text left (the note's, else the event's title) glides in the room there is (slot), as the title of a song does.
 //   4: no words: the event's time, the to-dos' number, the note's mark alone.
-//   5: the marks alone, with a dot that says there is something.
+//   5: the marks alone, with a dot that says there is something (in the caution color while to-dos are overdue).
 internal static class AgendaStripView
 {
     public const int Levels = 6, ScrollLevel = 3;
@@ -96,6 +96,8 @@ internal static class AgendaStripView
         {
             double from = x > 0 ? x + apart : 0;
             x = from;
+            // The dot of level 5: in the caution color while to-dos are overdue, as their words are; else the accent.
+            string dotColor = look.Accent;
             switch (kind)
             {
                 case AgendaStripKind.Event when content.Event is { } item:
@@ -123,6 +125,7 @@ internal static class AgendaStripView
                 {
                     string caution = look.Hex("caution");
                     bool onlyLate = todos.OverdueDays > 0, worded = todoForm == AgendaStripTodoForm.Text && level == 0;
+                    if (todos.Overdue > 0) dotColor = caution;
                     Mark(Glyph(List, icon, onlyLate && worded ? caution : look.Secondary));
                     if (level >= 5) break;
                     if (worded)
@@ -150,13 +153,13 @@ internal static class AgendaStripView
                 }
                 default: x = from > 0 ? from - apart : 0; continue;
             }
-            // The marks alone: a dot at the mark's corner says the kind has something.
+            // The marks alone: a dot at the mark's corner says the kind has something (dotColor).
             if (level >= 5)
             {
                 double dot = Math.Max(3, CompactMusicLayout.Whole(4 * s));
                 grid.Children.Add(new Ellipse
                 {
-                    Width = dot, Height = dot, Fill = UI.Brush(look.Accent), IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                    Width = dot, Height = dot, Fill = UI.Brush(dotColor), IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
                     UseLayoutRounding = false, Margin = new Thickness(x - dot * .6, middle - icon / 2 - dot * .25, 0, 0)
                 });
                 x += dot * .4;

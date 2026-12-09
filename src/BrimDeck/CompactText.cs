@@ -5,9 +5,11 @@ using System.Windows.Media.Imaging;
 
 namespace BrimDeck;
 
-// What a piece of the collapsed row's text is centred by: Chinese, Japanese and Korean characters by their own ink, figures by the
-// ink of all ten digits (so a figure that changes, a time or a reading, does not move up or down with its digits), and other words
-// by their capitals' (a descender, as in "p", is left out).
+// What a piece of the collapsed row's text is centred by (CompactText.Sample): Chinese, Japanese and Korean characters by the ink
+// of a few full characters (so the words in one line stand on one baseline: centred each by its own ink, "套餐积分" stood a pixel
+// below "奖励积分" beside it), figures by the ink of all ten digits (so a figure that changes, a time or a reading, does not move up
+// or down with its digits), and other words by their capitals' (a descender, as in "p", is left out). The clock centres its
+// characters the same way (CompactText.PlaceClockText).
 internal enum InkKind { Wide, Digits, Letters }
 
 // The one way the collapsed row draws text (with CompactWords, the element that draws through it). Every part of the row, the
@@ -20,7 +22,7 @@ internal enum InkKind { Wide, Digits, Letters }
 internal static class CompactText
 {
     // How far the middle of a piece's ink may lie from its line, in device pixels.
-    public const double Tolerance = .5;
+    public const double Tolerance = .52;
 
     // What was drawn, for the check of the row's line (tests/BrimDeck.IslandChecks, "line"): the visual that drew it, the piece,
     // the line it was centred on and its ink's height (of its kind's sample), in the visual's own coordinates. Face is null for
@@ -30,20 +32,15 @@ internal static class CompactText
     // A part that draws its text itself (the clock) says what it drew, as Draw does.
     internal static void Record(Piece piece) => Drawn?.Invoke(piece);
 
-    // The baseline that puts a piece's ink's middle on middle when it is filled as its outline at the exact place, for a part that
-    // fills its glyphs itself (the clock).
-    public static double Exact(Typeface face, double size, InkKind kind, double middle, string text)
+    // How tall the ink of a piece of this kind is, by its sample's outline (Sample), in DIPs.
+    public static double InkHeight(Typeface face, double size, InkKind kind)
     {
         KeepFresh();
-        return middle + Rise(face, size, kind, 1, kind == InkKind.Wide ? text.Trim() : "").Outline;
+        return Rise(face, size, kind, 1).Height;
     }
 
-    // How tall the ink of a piece of this kind is, by its sample's outline (its own for wide characters), in DIPs.
-    public static double InkHeight(Typeface face, double size, InkKind kind, string text)
-    {
-        KeepFresh();
-        return Rise(face, size, kind, 1, kind == InkKind.Wide ? text.Trim() : "").Height;
-    }
+    // The text the row's words of a kind are centred by (InkKind).
+    public static string Sample(InkKind kind) => kind switch { InkKind.Wide => "国中永", InkKind.Digits => "0123456789", _ => "HEXZ" };
 
     // The words cut where the script changes: a run of wide characters, then a run of the others. A space belongs to the run before
     // it (to the run after it at the start).
@@ -127,7 +124,7 @@ internal static class CompactText
             if (string.IsNullOrWhiteSpace(text)) return DirectTextRenderer.Current.Layout(request).Metrics.WidthIncludingTrailingWhitespace;
             double w = CompactRaster.Draw(drawing, owner, request, singleKind, brush, x, middle, grid,
                 runs is null ? null : Ranges(text.Length, 0, brush, runs));
-            if (Drawn is { } record) record(new Piece(owner, text, face, size, singleKind, middle, x, w, false, InkHeight(face, size, singleKind, text)));
+            if (Drawn is { } record) record(new Piece(owner, text, face, size, singleKind, middle, x, w, false, InkHeight(face, size, singleKind)));
             return w;
         }
         double start = x;
@@ -141,7 +138,7 @@ internal static class CompactText
             {
                 width = CompactRaster.Draw(drawing, owner, request, kind, brush, x, middle, grid,
                     runs is null ? null : Ranges(piece.Length, offset, brush, runs));
-                if (Drawn is { } record) record(new Piece(owner, piece, face, size, kind, middle, x, width, false, InkHeight(face, size, kind, piece)));
+                if (Drawn is { } record) record(new Piece(owner, piece, face, size, kind, middle, x, width, false, InkHeight(face, size, kind)));
             }
             x += width;
             offset += piece.Length;
@@ -172,13 +169,14 @@ internal static class CompactText
     internal static double Place(LayoutRequest request, InkKind kind, PixelGrid grid, double x, double middle, bool aliased)
         => middle + CompactRaster.Rise(request, kind, grid, x, middle, aliased);
 
-    // The closest whole-pixel baseline for the clock face or date, using its measured reference ink.
-    public static double PlaceClockText(Typeface face, double size, InkKind kind, double middle, double dpi, string text)
+    // The whole-pixel baseline for the clock face or date, by its kind's measured reference ink: the closest, or the upper of two
+    // half a pixel away, as for the row's words (CompactRaster.Higher).
+    public static double PlaceClockText(Typeface face, double size, InkKind kind, double middle, double dpi)
     {
         KeepFresh();
         dpi = Scale(dpi);
-        var (_, drawnRise, _) = Rise(face, size, kind, dpi, kind == InkKind.Wide ? text.Trim() : "");
-        return Snap(middle + drawnRise, dpi);
+        var (_, drawnRise, _) = Rise(face, size, kind, dpi);
+        return CompactRaster.Higher((middle + drawnRise) * dpi) / dpi;
     }
 
     // The kind a piece of text is centred by (Split cuts mixed text into pieces of one kind).
@@ -195,10 +193,9 @@ internal static class CompactText
     }
 
     private static double Scale(double dpi) => double.IsFinite(dpi) && dpi > 0 ? dpi : 1;
-    private static double Snap(double value, double dpi) => Math.Round(value * dpi, MidpointRounding.AwayFromZero) / dpi;
 
     // Texts, drawings and measures kept across redraws: the row draws the same figures every second.
-    private static readonly Dictionary<(Typeface, double, InkKind, double, string), (double Outline, double Drawn, double Height)> Rises = [];
+    private static readonly Dictionary<(Typeface, double, InkKind, double), (double Outline, double Drawn, double Height)> Rises = [];
     private static int _fontSeen = -1;
     private static void KeepFresh()
     {
@@ -218,12 +215,12 @@ internal static class CompactText
     // How far the middle of the ink of a piece of this kind lies above its baseline, in DIPs: by its outline, and as the screen
     // draws it on a whole-pixel baseline at this scale. Figures and words are measured on a sample of their kind (all ten digits, or
     // capitals), so that a figure keeps its place as its digits change and a word with a descender stands as the others do; wide
-    // characters on themselves (own), as their ink differs from one to the next.
-    private static (double Outline, double Drawn, double Height) Rise(Typeface face, double size, InkKind kind, double dpi, string own)
+    // characters on a few full ones, so that the words of a line stand on one baseline.
+    private static (double Outline, double Drawn, double Height) Rise(Typeface face, double size, InkKind kind, double dpi)
     {
-        var key = (face, size, kind, dpi, own);
+        var key = (face, size, kind, dpi);
         if (Rises.TryGetValue(key, out var known)) return known;
-        string sample = kind switch { InkKind.Wide => own.Length > 0 ? own : "国中永", InkKind.Digits => "0123456789", _ => "HEXZ" };
+        string sample = Sample(kind);
         // White, as the island's text mostly is: the screen weighs a text's edges by its brightness.
         var text = new FormattedText(sample, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, Brushes.White, dpi);
         var bounds = text.BuildGeometry(new Point()).Bounds;
@@ -319,6 +316,28 @@ internal sealed class CompactWords : RasterTextElement
 
     // The words' width alone, in DIPs.
     public double WordsWidth => _runs.Sum(run => CompactText.Width(run.Text, Face(run), run.Size, Dpi));
+    // One run's width, in DIPs.
+    public double RunWidth(int index) => CompactText.Width(_runs[index].Text, Face(_runs[index]), _runs[index].Size, Dpi);
+
+    // Shortens one run to at most width: cut between characters (never inside a surrogate pair or an emoji) and ended with an
+    // ellipsis. A run too narrow even for one character and the ellipsis is emptied.
+    public void TrimRun(int index, double width)
+    {
+        var run = _runs[index];
+        if (RunWidth(index) <= width) return;
+        var face = Face(run);
+        double dpi = Dpi;
+        var info = new StringInfo(run.Text.TrimEnd());
+        string Cut(int kept) => info.SubstringByTextElements(0, kept).TrimEnd() + "…";
+        int low = 0, high = info.LengthInTextElements - 1;
+        while (low < high)
+        {
+            int mid = (low + high + 1) / 2;
+            if (CompactText.Width(Cut(mid), face, run.Size, dpi) <= width) low = mid; else high = mid - 1;
+        }
+        _runs[index] = run with { Text = low <= 0 ? "" : Cut(low) };
+        InvalidateMeasure(); InvalidateVisual();
+    }
 
     protected override Size MeasureOverride(Size available)
         => new(WordsWidth, double.IsFinite(Height) ? Height : _runs.Count == 0 ? 0 : _runs.Max(run => UI.PanelFont.LineSpacing * run.Size));

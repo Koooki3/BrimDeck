@@ -324,7 +324,7 @@ internal sealed class DevicesView : RasterTextElement
         double cx = r.X + r.Width / 2;
         var center = new Point(cx, r.Y + t.Ring / 2);
         double badge = Math.Round(t.Ring * .28);
-        bool cut = PushBadgeCut(drawing, device.Charging, center, (t.Ring - t.Stroke) / 2, badge, Look);
+        bool cut = PushBadgeCut(drawing, device.Charging, center, (t.Ring - t.Stroke) / 2, badge);
         Ring(drawing, center, t.Ring, t.Stroke, device.Lowest is null ? null : Math.Clamp(card.Fill.At(now), 0, 1), ring, look: Look);
         DeviceGlyphs.Draw(drawing, device.Kind, new Rect(cx - t.Icon / 2, center.Y - t.Icon / 2, t.Icon, t.Icon), device.Lowest is null ? Look.Tertiary : Look.Primary);
         if (cut) drawing.Pop();
@@ -347,7 +347,7 @@ internal sealed class DevicesView : RasterTextElement
         string ring = _inks.Ring(device), accent = _inks.Figure(device);
         var center = new Point(r.X + s.Ring / 2, r.Y + s.Ring / 2);
         double badge = Math.Round(s.Ring * .22);
-        bool cut = PushBadgeCut(drawing, device.Charging, center, (s.Ring - s.Stroke) / 2, badge, Look);
+        bool cut = PushBadgeCut(drawing, device.Charging, center, (s.Ring - s.Stroke) / 2, badge);
         Ring(drawing, center, s.Ring, s.Stroke, device.Lowest is null ? null : Math.Clamp(card.Fill.At(now), 0, 1), ring, look: Look);
         DeviceGlyphs.Draw(drawing, device.Kind, new Rect(center.X - s.Icon / 2, center.Y - s.Icon / 2, s.Icon, s.Icon), device.Lowest is null ? Look.Tertiary : Look.Primary);
         if (cut) drawing.Pop();
@@ -517,11 +517,11 @@ internal sealed class DevicesView : RasterTextElement
     private static double BadgeCut(double size) => Math.Max(1.5, size * .18);
 
     private static readonly Dictionary<(double X, double Y, double Radius, double Size), Geometry> BadgeCuts = [];
-    // Drawn before the ring and the icon of a device that charges: over a see-through surface, keeps them out of the badge and its
-    // outline, as the outline in the page's color covers them over an opaque one. Returns whether a clip was pushed (Pop it after).
-    internal static bool PushBadgeCut(DrawingContext drawing, bool charging, Point center, double radius, double size, PanelLook look)
+    // Drawn before the ring and the icon of a device that charges: keeps them out of the badge and the gap around it, so that
+    // whatever is behind (a see-through surface, the cover's backdrop) shows there. Returns whether a clip was pushed (Pop it after).
+    internal static bool PushBadgeCut(DrawingContext drawing, bool charging, Point center, double radius, double size)
     {
-        if (!charging || !look.Translucent) return false;
+        if (!charging) return false;
         var key = (Math.Round(center.X, 1), Math.Round(center.Y, 1), radius, size);
         if (!BadgeCuts.TryGetValue(key, out var clip))
         {
@@ -536,16 +536,12 @@ internal sealed class DevicesView : RasterTextElement
         return true;
     }
 
-    // The charging mark: a disc in the ring's (charging) color on the ring at its lower right, set off from it by the page's own color, with
-    // a bolt in that color inside.
-    // Over a see-through surface the page's color would show as a dark round: there the outline is left out, and what lies under
-    // the badge is cut away instead (PushBadgeCut).
+    // The charging mark: a disc in the ring's (charging) color on the ring at its lower right, set off from it by a gap cut out of
+    // the ring (PushBadgeCut), with a bolt in the page's own color inside.
     internal static void Badge(DrawingContext drawing, Point center, double radius, double size, string color, PanelLook? look = null)
     {
         var Look = look ?? PanelTheme.Main;
         var at = BadgeAt(center, radius);
-        double cut = BadgeCut(size);
-        if (!Look.Translucent) drawing.DrawEllipse(UI.Brush(Look.Hex("surface")), null, at, size / 2 + cut, size / 2 + cut);
         drawing.DrawEllipse(UI.Brush(color), null, at, size / 2, size / 2);
         double bolt = size * .66;
         DeviceGlyphs.Bolt(drawing, new Rect(at.X - bolt / 2, at.Y - bolt / 2, bolt, bolt), Look.Hex("surface"));

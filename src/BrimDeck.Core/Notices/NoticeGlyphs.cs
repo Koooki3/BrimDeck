@@ -9,7 +9,7 @@ public enum NoticeGlyph
 {
     // Kinds and states.
     Bell, Message, Chat, Mail, Alarm, Timer, Countdown, Calendar, Meeting, Call, Task, Progress, Success, Warning, Error, Info,
-    Download, Upload, Update, Security, System, Battery, Power, Network, Media,
+    Download, Upload, Update, Security, System, Battery, Power, Network, Media, Clipboard,
     // Sources.
     Desktop, Terminal, Linux, Phone, Browser, Assistant, Build,
     // Application types.
@@ -62,6 +62,7 @@ public static class NoticeGlyphs
         [NoticeGlyph.Video] = "M3.75,5 H12.25 Q13.5,5 13.5,6.25 V13.75 Q13.5,15 12.25,15 H3.75 Q2.5,15 2.5,13.75 V6.25 Q2.5,5 3.75,5 Z M13.5,8.5 L17.5,6.25 V13.75 L13.5,11.5",
         [NoticeGlyph.Cloud] = "M6,15.5 Q2.5,15.5 2.5,12.25 Q2.5,9.25 5.5,9 Q6,4.75 10.25,4.75 Q14,4.75 14.75,8.5 Q17.5,8.75 17.5,12 Q17.5,15.5 14,15.5 Z",
         [NoticeGlyph.Code] = "M7,6 L3,10 L7,14 M13,6 L17,10 L13,14 M11.25,4.5 L8.75,15.5",
+        [NoticeGlyph.Clipboard] = "M7.5,4.5 H5.5 Q4,4.5 4,6 V16 Q4,17.5 5.5,17.5 H14.5 Q16,17.5 16,16 V6 Q16,4.5 14.5,4.5 H12.5 M8.5,2.5 H11.5 Q12.5,2.5 12.5,3.5 V5 Q12.5,6 11.5,6 H8.5 Q7.5,6 7.5,5 V3.5 Q7.5,2.5 8.5,2.5 Z M7.25,10 H12.75 M7.25,13.5 H11",
     };
 
     // The bare marks drawn inside a small round badge, where an outline around them would only crowd it. Stroked MarkStroke wide.
@@ -97,6 +98,7 @@ public static class NoticeGlyphs
         ["linux"] = NoticeGlyph.Linux, ["phone"] = NoticeGlyph.Phone, ["browser"] = NoticeGlyph.Browser, ["web"] = NoticeGlyph.Browser,
         ["assistant"] = NoticeGlyph.Assistant, ["agent"] = NoticeGlyph.Assistant, ["ai"] = NoticeGlyph.Assistant,
         ["build"] = NoticeGlyph.Build, ["ci"] = NoticeGlyph.Build, ["game"] = NoticeGlyph.Game, ["cloud"] = NoticeGlyph.Cloud, ["code"] = NoticeGlyph.Code,
+        ["clipboard"] = NoticeGlyph.Clipboard,
     };
     public static NoticeGlyph? Kind(string? name) => name is { Length: > 0 } && Kinds.TryGetValue(name.Trim(), out var glyph) ? glyph : null;
 
@@ -204,7 +206,7 @@ public static class NoticeGlyphs
         NoticeGlyph.Linux => "WSL", NoticeGlyph.Phone => Loc.T("手机", "Phone"), NoticeGlyph.Browser => Loc.T("网页应用", "Web app"),
         NoticeGlyph.Assistant => Loc.T("AI 助手", "AI assistant"), NoticeGlyph.Build => Loc.T("构建", "Build"), NoticeGlyph.Game => Loc.T("游戏", "Game"),
         NoticeGlyph.Music => Loc.T("音乐", "Music"), NoticeGlyph.Video => Loc.T("视频", "Video"), NoticeGlyph.Cloud => Loc.T("云存储", "Cloud storage"),
-        NoticeGlyph.Code => Loc.T("代码", "Code"), _ => glyph.ToString()
+        NoticeGlyph.Code => Loc.T("代码", "Code"), NoticeGlyph.Clipboard => Loc.T("剪贴板", "Clipboard"), _ => glyph.ToString()
     };
 }
 

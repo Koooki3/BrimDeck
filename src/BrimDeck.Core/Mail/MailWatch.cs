@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using MailKit;
 using MailKit.Net.Imap;
+using MailKit.Net.Proxy;
 using MailKit.Search;
 using MailKit.Security;
 
@@ -53,6 +54,7 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
 
     private readonly MailPace _pace = pace ?? new();
     private readonly CancellationTokenSource _stop = new();
+    private readonly SemaphoreSlim _signIn = new(1, 1);
     private readonly object _gate = new();
     private CancellationTokenSource? _round;
     private Task? _run;
@@ -102,8 +104,8 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
         }
     }
 
-    // What breaks a connection without saying anything about the account: the network, the server, a timeout.
-    private static bool Transient(Exception ex) => ex is IOException or SocketException or ImapProtocolException or ImapCommandException or TimeoutException
+    // What breaks a connection without saying anything about the account: the network, the proxy, the server, a timeout.
+    private static bool Transient(Exception ex) => ex is IOException or SocketException or ProxyProtocolException or ImapProtocolException or ImapCommandException or TimeoutException
         or ServiceNotConnectedException or ServiceNotAuthenticatedException or SslHandshakeException or OperationCanceledException or InvalidOperationException or FolderNotFoundException;
 
     // The server's own words where it gave any, on one line.
@@ -121,6 +123,8 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
         // As the app's HTTP requests: the certificate's chain and name are checked, its revocation list is not fetched (a list that
         // cannot be reached would fail the connection).
         client.CheckCertificateRevocation = false;
+        // Every real mailbox (TLS) goes through the system proxy as the app's HTTPS requests do; the tests' local server does not.
+        if (endpoint.Tls) client.ProxyClient = MailProxy.System(endpoint.Host, endpoint.Port);
         await client.ConnectAsync(endpoint.Host, endpoint.Port, endpoint.Tls ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.None, stop).ConfigureAwait(false);
         if (secret.AccessToken is { Length: > 0 } token) await client.AuthenticateAsync(new SaslMechanismOAuth2(endpoint.UserName, token), stop).ConfigureAwait(false);
         else
@@ -152,10 +156,42 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
         catch (Exception ex) when (Transient(ex) || ex is ArgumentException) { return (false, Detail(ex)); }
     }
 
+    // Watching and opening a message may sign in at the same time. Serialize access to a rotating Microsoft refresh token.
+    private async Task<MailSecret> SignInSecretAsync(CancellationToken stop)
+    {
+        await _signIn.WaitAsync(stop).ConfigureAwait(false);
+        try { return await secret(stop).ConfigureAwait(false); }
+        finally { _signIn.Release(); }
+    }
+
+    // Use a separate read-only connection so a long body download does not interrupt IDLE on the watch.
+    // A UID is meaningful only in the inbox generation that assigned it.
+    public async Task<string?> ReadBodyAsync(uint validity, uint uid, CancellationToken cancel)
+    {
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancel, _stop.Token);
+        var stop = request.Token;
+        using var client = new ImapClient();
+        var inbox = await OpenAsync(client, endpoint, await SignInSecretAsync(stop).ConfigureAwait(false), _pace, stop).ConfigureAwait(false);
+        if (inbox.UidValidity != validity) return null;
+        var id = new UniqueId(uid);
+        var items = await inbox.FetchAsync([id], new FetchRequest(MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure), stop).ConfigureAwait(false);
+        var message = items.FirstOrDefault(item => item.UniqueId == id);
+        if (message is null) return null;
+        var part = message.TextBody ?? message.HtmlBody;
+        if (part is null) return "";
+        try
+        {
+            using var entity = await inbox.GetBodyPartAsync(id, part, stop).ConfigureAwait(false);
+            if (entity is not MimeKit.TextPart text) return null;
+            return text.IsHtml ? new MimeKit.Text.HtmlToText().Convert(text.Text) : text.Text;
+        }
+        catch (MessageNotFoundException) { return null; }
+    }
+
     private async Task SessionAsync(Action watching, CancellationToken stop)
     {
         using var client = new ImapClient();
-        var inbox = await OpenAsync(client, endpoint, await secret(stop).ConfigureAwait(false), _pace, stop).ConfigureAwait(false);
+        var inbox = await OpenAsync(client, endpoint, await SignInSecretAsync(stop).ConfigureAwait(false), _pace, stop).ConfigureAwait(false);
         try
         {
             uint validity = inbox.UidValidity;

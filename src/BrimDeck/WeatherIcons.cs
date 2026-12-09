@@ -32,8 +32,10 @@ internal sealed class WeatherInks
 
     private readonly Brush[] _brushes;
     private readonly string[] _colors;
+    internal PanelLook Look { get; }
     public WeatherInks(PanelLook look)
     {
+        Look = look;
         string primary = look.Primary, sun = look.Hex("caution"), accent = look.Accent, secondary = look.Secondary;
         // A see-through theme color (the dark theme's secondary text is #9EEBEBF5) as it shows on the surface: mixing it as it is
         // would drop its transparency and take the bright color under it.
