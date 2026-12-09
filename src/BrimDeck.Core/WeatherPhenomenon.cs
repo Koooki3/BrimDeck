@@ -528,13 +528,17 @@ public readonly record struct WeatherSceneParams(
     {
         double localHour = cityNow.Hour + cityNow.Minute / 60.0;
         double sunrise = 6.0, sunset = 18.0;
+        bool hasSunWindow = false;
         var today = Array.Find(s.Days, d => d.Date == s.Today);
         if (today is not null)
         {
-            if (WeatherText.Local(today.Sunrise) is { } rise) sunrise = rise.Hour + rise.Minute / 60.0;
-            if (WeatherText.Local(today.Sunset) is { } set) sunset = set.Hour + set.Minute / 60.0;
+            var rise = WeatherText.Local(today.Sunrise);
+            var set = WeatherText.Local(today.Sunset);
+            if (rise is not null) sunrise = rise.Value.Hour + rise.Value.Minute / 60.0;
+            if (set is not null) sunset = set.Value.Hour + set.Value.Minute / 60.0;
+            hasSunWindow = rise is not null && set is not null && sunrise < sunset;
         }
-        bool isDay = (sunrise < sunset)
+        bool isDay = hasSunWindow
             ? (localHour >= sunrise && localHour < sunset)
             : s.IsDay;
         double moon = WeatherDotSky.MoonAge(cityNow);

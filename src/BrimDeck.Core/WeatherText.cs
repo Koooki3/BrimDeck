@@ -64,7 +64,7 @@ public static class WeatherText
             string trimmed = raw.Trim();
             if (trimmed is "热" or "Hot") return Loc.T("高温", "Hot");
             if (trimmed is "冷" or "Cold") return Loc.T("严寒", "Cold");
-            if (s.Current.Code is null && (!Loc.IsEnglish || trimmed.All(ch => ch < 128))) return trimmed;
+            if (trimmed.Length > 0 && s.Current.Code is null && (!Loc.IsEnglish || trimmed.All(ch => ch < 128))) return trimmed;
         }
         return Condition(s.Current.Code, s.IsDay);
     }

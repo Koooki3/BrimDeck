@@ -396,5 +396,39 @@ internal static class WeatherDotSkyTests
         check("DotSky: non-finite celestial inputs and int.MaxValue range-bar span stay bounded without overflow",
             nfGrid.Length == 24 * 14
             && hugeBar.Count == 18 && hugeBar.LowIndex >= 0 && hugeBar.HighIndex >= hugeBar.LowIndex && hugeBar.HighIndex < hugeBar.Count && hugeBar.NowIndex is null);
+
+        // CodeRabbit review regression checks: span overflow guard, hail+rain per frame, polar-night IsDay preservation,
+        // whitespace raw Condition fallback, and sleet minute outlook / rain alert.
+        WeatherDotSky.RenderScene(65536, 65536, 16, in pUnknown, 0, Span<WeatherDotLayer>.Empty);
+        var gStormHailT0 = WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, 0);
+        var gStormHailT1 = WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, 1);
+        var polarNightSnap = new WeatherSnapshot
+        {
+            Today = "2026-12-21",
+            Current = new CurrentPart { Code = 0, IsDay = false, Condition = "   " },
+            Days = []
+        };
+        var polarScene = WeatherSceneParams.FromSnapshot(polarNightSnap, new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
+        string blankFallback = WeatherText.Condition(new WeatherSnapshot { Current = new CurrentPart { Code = null, IsDay = true, Condition = "   " } });
+        var sleetNow = new DateTimeOffset(2026, 12, 10, 14, 0, 0, TimeSpan.FromHours(8));
+        var sleetSnap = new WeatherSnapshot
+        {
+            Today = "2026-12-10",
+            UtcOffsetMinutes = 480,
+            Current = new CurrentPart { Code = 68, IsDay = true },
+            Hours = [new HourPoint { Time = "2026-12-10T14:00", Code = 68 }],
+            Minutes = [new MinutePoint { Time = "2026-12-10T14:00", Precip = 0 }, new MinutePoint { Time = "2026-12-10T14:05", Precip = 0.5, PrecipType = null }]
+        };
+        var sleetOutlook = WeatherSummary.Outlook(sleetSnap, sleetNow);
+        string sleetAlert = sleetOutlook is not null ? WeatherSummary.RainAlert(sleetOutlook) : "";
+        string sleetSentence = WeatherSummary.Sentence(sleetSnap, sleetNow, TemperatureUnit.Celsius);
+        check("DotSky: 65536x65536 span overflow guard, hail+rain on adjacent ticks, polar-night IsDay, blank raw Condition, and sleet minute outlook",
+            gStormHailT0.Contains(WeatherDotLayer.Rain) && gStormHailT0.Contains(WeatherDotLayer.Snow)
+            && gStormHailT1.Contains(WeatherDotLayer.Rain) && gStormHailT1.Contains(WeatherDotLayer.Snow)
+            && !polarScene.IsDay
+            && !string.IsNullOrWhiteSpace(blankFallback)
+            && sleetOutlook is { Sleet: true, Snow: false }
+            && (sleetAlert.Contains("雨夹雪", StringComparison.Ordinal) || sleetAlert.Contains("Sleet", StringComparison.Ordinal))
+            && (sleetSentence.Contains("雨夹雪", StringComparison.Ordinal) || sleetSentence.Contains("Sleet", StringComparison.Ordinal)));
     }
 }

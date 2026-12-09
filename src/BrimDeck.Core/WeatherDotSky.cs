@@ -240,8 +240,9 @@ public static class WeatherDotSky
         cols = Math.Max(10, cols);
         rows = Math.Max(8, rows);
         int hz = Math.Clamp(horizon, 4, rows - 1);
-        int total = cols * rows;
-        if (grid.Length < total) return;
+        long required = (long)cols * rows;
+        if (grid.Length < required) return;
+        int total = (int)required;
         grid[..total].Clear();
 
         var sky = scene.Sky;
@@ -435,7 +436,7 @@ public static class WeatherDotSky
                             WeatherDotLayer dropLayer = WeatherDotLayer.Rain;
                             if (sky.PrecipKind == WeatherPrecipKind.FreezingRain && y >= hz - 4 && WrapInt(x + y, 3) == 0)
                                 dropLayer = WeatherDotLayer.Snow;
-                            else if (sky.PrecipKind == WeatherPrecipKind.Hail && WrapInt(x * 5 + y, 4) == 0)
+                            else if (sky.PrecipKind == WeatherPrecipKind.Hail && WrapInt(x * 7 + y * 3 + tick, 3) == 0)
                                 dropLayer = WeatherDotLayer.Snow;
                             PutCell(grid, cols, hz, x + dx, y, dropLayer);
                         }

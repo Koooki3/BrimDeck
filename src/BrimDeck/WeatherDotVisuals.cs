@@ -240,6 +240,7 @@ internal sealed class WeatherDotPalette
 
     internal Brush BarFill(WeatherPhenomenon p)
     {
+        if (p.IsUnknown) return BarCloud;
         if (p.HasThunder || p.PrecipKind is WeatherPrecipKind.Rain or WeatherPrecipKind.Hail) return BarRain;
         if (p.PrecipKind is WeatherPrecipKind.Snow or WeatherPrecipKind.Sleet or WeatherPrecipKind.FreezingRain) return BarSnow;
         if (p.Obscuration == WeatherObscuration.Dust) return BarDust;
@@ -542,7 +543,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
     }
 
     private bool ShouldAnimate()
-        => IsLoaded && IsVisible && !_paused && Soft.At(this);
+        => IsLoaded && IsVisible && !_paused && !_scene.Sky.IsUnknown && Soft.At(this);
 
     private void SyncMotion()
     {
