@@ -41,8 +41,9 @@ public sealed partial class SettingsWindow
         var chosen = PanelThemes.NormalizeId(S.PanelTheme);
         var users = PanelTheme.UserThemes;
         ThemeSection(Loc.T("基础", "Basics"));
-        ThemeCards([(PanelThemes.SystemId, Loc.T("跟随系统", "System"), PanelTheme.Find(PanelThemes.SystemId)),
-            .. PanelThemes.BuiltIns.Where(t => t.Kind == PanelThemeKind.Basic).Select(Card)], chosen);
+        var baseCards = Collect(() => ThemeCards([(PanelThemes.SystemId, Loc.T("跟随系统", "System"), PanelTheme.Find(PanelThemes.SystemId)),
+            .. PanelThemes.BuiltIns.Where(t => t.Kind == PanelThemeKind.Basic).Select(Card)], chosen));
+        Target.Children.Add(Anchor("appearance.theme.panel", baseCards));
         ThemeSection(Loc.T("更多主题", "More themes"));
         ThemeCards([.. PanelThemes.BuiltIns.Where(t => t.Kind == PanelThemeKind.Extension).Select(Card)], chosen);
         CustomSection(users, chosen);
@@ -132,7 +133,12 @@ public sealed partial class SettingsWindow
         rows.Add(Row(Loc.T("名称", "Name"), TextLine(title, 12, TextSecondary)));
         string description = chosen == PanelThemes.SystemId ? Loc.T("跟随 Windows 的应用主题，在深色与浅色之间切换。", "Follows the Windows app theme, switching between dark and light.") : theme.DisplayDescription;
         if (description.Length > 0) rows.Add(Row(Loc.T("说明", "About"), Wrapped(description, false)));
-        if (theme.File.Night is not null) rows.AddRange(DaylightRows(theme.File));
+        if (theme.File.Night is not null)
+        {
+            var dl = DaylightRows(theme.File).ToList();
+            if (dl.Count > 0) dl[0] = Anchor("appearance.theme.daylight", dl[0]);
+            rows.AddRange(dl);
+        }
         // A file that carries the chosen id (or is named after it) but cannot be used is there, with its error listed below.
         bool broken = missing && users.Any(t => !t.Usable && (PanelThemes.NormalizeId(t.File.Id) == chosen || t.Path is { } file && PanelThemes.NormalizeId(PanelThemes.FileName(file)) == chosen));
         if (missing)
@@ -163,6 +169,7 @@ public sealed partial class SettingsWindow
         // A theme shown in place of a missing or broken one is not the one chosen, so it is not offered for editing.
         if (!missing && !kept) ThemeEditor(theme);
     }
+
 
     // A theme with a night look: whether it follows Windows' dark and light mode, and otherwise when its day begins and ends, in
     // half hours. The theme's own choice is saved as no setting, so a later change to the theme's mode or hours still reaches

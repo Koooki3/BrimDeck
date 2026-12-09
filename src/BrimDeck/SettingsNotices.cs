@@ -50,7 +50,9 @@ public sealed partial class SettingsWindow
             var test = ActionButton(sample, () => center.SendTest(level));
             AutomationProperties.SetName(test, sample + " " + LevelTitle(level));
             SectionTitle(LevelHeading(level), test);
-            Group([.. LevelRows(level, S.NoticeStyles.For(level), change => Change(s => change(s.NoticeStyles.For(level))), level.ToString())]);
+            var levelRows = LevelRows(level, S.NoticeStyles.For(level), change => Change(s => change(s.NoticeStyles.For(level))), level.ToString()).ToArray();
+            if (level == Levels[0]) AnchorGroup("notices.general.styles", levelRows);
+            else Group(levelRows);
         }
         NoticeSoundSection(center);
         NoticeQuietSection(center);
@@ -63,9 +65,9 @@ public sealed partial class SettingsWindow
     private void NoticeIslandSection()
     {
         SectionTitle(Loc.T("通知", "Notices"));
-        Group(Toggle(Loc.T("提示新通知", "Show new notices"), S.NoticeIsland, value => Change(s => s.NoticeIsland = value),
+        Group(Anchor("notices.general.island", Toggle(Loc.T("提示新通知", "Show new notices"), S.NoticeIsland, value => Change(s => s.NoticeIsland = value),
             help: Loc.T("收到通知时，在刘海、胶囊或指示条上按“通知 › 通用”中的样式显示。每块屏幕按自己使用的配置决定是否显示。与“展开外观”中的通知页互不影响。",
-                "Shows an arriving notice on the notch, capsule or indicator, with the styles under Notices › General. Each screen follows the profile it uses. Independent of the notices page under Expanded view.")));
+                "Shows an arriving notice on the notch, capsule or indicator, with the styles under Notices › General. Each screen follows the profile it uses. Independent of the notices page under Expanded view."))));
     }
 
     // The profile in use shows no notices on its island: said at the top of the page whose levels decide how they look, with the
@@ -95,7 +97,8 @@ public sealed partial class SettingsWindow
     private void NoticeStripSection()
     {
         SectionTitle(Loc.T("收起外观", "Collapsed view"));
-        Group(Toggle(Loc.T("显示应用图标", "Show app icons"), S.NoticeStripIcons, value => Change(s => s.NoticeStripIcons = value),
+        AnchorGroup("notices.general.strip",
+            Toggle(Loc.T("显示应用图标", "Show app icons"), S.NoticeStripIcons, value => Change(s => s.NoticeStripIcons = value),
                 help: Loc.T("在未读数量前显示应用图标，最多 5 个。关闭后显示铃铛。", "Shows up to 5 app icons before the unread count. Off, a bell shows.")),
             Toggle(Loc.T("显示最新一条通知", "Show the newest notice"), S.NoticeStripSummary, value => Change(s => s.NoticeStripSummary = value),
                 help: Loc.T("显示最新一条未读通知的发送者和内容。关闭后只显示未读数量。",
@@ -334,9 +337,10 @@ public sealed partial class SettingsWindow
         var pauseStatus = StatusLine(() => center.Paused && S.NoticesPausedUntil is { } until
             ? (Loc.T($"已暂停至 {until.ToLocalTime():HH:mm}，期间的通知只进入通知页", $"Paused until {until.ToLocalTime():HH:mm}; notices meanwhile only go to the notices page"), false) : ("", false));
         var focusStatus = StatusLine(() => center.Quiet && !center.Paused ? (Loc.T("Windows 正处于专注、演示或锁定状态，提示暂不显示", "Windows is in focus, presentation or locked state; notices are held back"), false) : ("", false));
-        Group(Row(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), NoticeToggle(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), S.NoticeRespectFocus, value => Change(s => s.NoticeRespectFocus = value)),
+        Group(
+            Anchor("notices.quiet.respectFocus", Row(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), NoticeToggle(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), S.NoticeRespectFocus, value => Change(s => s.NoticeRespectFocus = value)),
                 focusStatus, () => center.FocusSupported ? Loc.T("Windows 专注会话或演示模式期间不在岛上提示，结束后显示一次数量汇总。", "No notices show during a Windows focus session or presentation mode; afterwards one summary says how many arrived.")
-                    : Loc.T("此 Windows 版本不提供专注会话接口，只识别演示模式。", "This version of Windows does not report focus sessions; only presentation mode is recognized.")),
+                    : Loc.T("此 Windows 版本不提供专注会话接口，只识别演示模式。", "This version of Windows does not report focus sessions; only presentation mode is recognized."))),
             Row(Loc.T("暂停提醒", "Pause notices"), pause, pauseStatus));
     }
 
@@ -402,7 +406,7 @@ public sealed partial class SettingsWindow
             }
             rows.Add(Row(title, buttons, reason));
         }
-        Group([.. rows]);
+        AnchorGroup("notices.general.history", [.. rows]);
     }
 
     // ----- Apps (the page itself: SettingsNotices.Apps.cs) -----
@@ -800,9 +804,9 @@ public sealed partial class SettingsWindow
             foreach (var rule in listed) rows.Add(NoticeAppRow(center, rule.Key, SourceName(rule.Key, AppName(center, rule)), windows: false));
         }
         // What brim notify list and remove may reach (NoticeEntries): without this, the notices the command line sent only.
-        rows.Add(Toggle(Loc.T("允许命令行读取和删除所有通知", "Let the command line list and remove all notices"), S.NoticeCommandAccess, value => Change(s => s.NoticeCommandAccess = value),
+        rows.Add(Anchor("notices.apps.cliAccess", Toggle(Loc.T("允许命令行读取和删除所有通知", "Let the command line list and remove all notices"), S.NoticeCommandAccess, value => Change(s => s.NoticeCommandAccess = value),
             help: Loc.T("关闭时，命令行只能读取和删除它自己发来的提示。\n开启后，可以读取和删除 BrimDeck 收到的所有通知，包括微信、QQ 等应用的通知；删除 Windows 应用的通知时，Windows 通知中心里的也会删除。本机的任何程序都可以使用命令行。",
-                "When off, the command line lists and removes only the notices it sent.\nWhen on, it lists and removes every notice BrimDeck receives, WeChat's, QQ's and other apps' included; removing a Windows app's notice also removes it from Windows' notification center. Any program on this PC can use the command line.")));
+                "When off, the command line lists and removes only the notices it sent.\nWhen on, it lists and removes every notice BrimDeck receives, WeChat's, QQ's and other apps' included; removing a Windows app's notice also removes it from Windows' notification center. Any program on this PC can use the command line."))));
         GroupShown([.. rows]);
     }
 
@@ -839,7 +843,7 @@ public sealed partial class SettingsWindow
             var none = TextLine(Loc.T("未检测到 WSL 发行版", "No WSL distribution was found"), 12, TextSecondary);
             rows.Add(new Border { Child = none, MinHeight = 44, Padding = new Thickness(0, 13, 0, 13) });
         }
-        Group([.. rows]);
+        AnchorGroup("notices.apps.wslDistros", [.. rows]);
     }
 
     private static (string, bool) WslStatus(NoticeCenter center, string name)

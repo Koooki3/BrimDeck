@@ -63,7 +63,7 @@ public sealed partial class SettingsWindow
         }
         create.Child = pair;
         SectionTitle(Loc.T("配置", "Profiles"), create);
-        Group([.. shared.Profiles.Select(profile => ProfileRow(shared, profile))]);
+        AnchorGroup("profiles.manage.list", [.. shared.Profiles.Select(profile => ProfileRow(shared, profile))]);
         DisplayProfiles(shared);
         ProfileRules(shared);
         BackupSettings();
@@ -257,7 +257,7 @@ public sealed partial class SettingsWindow
                 rows.Add(DisplayLine(Row(label, RemoveButton(label, () => ChangeShared(s => s.DisplayMonitors.RemoveAll(c => c.Id == gone.Id))))));
             }
         }
-        Group([.. rows]);
+        AnchorGroup("profiles.display.placement", [.. rows]);
     }
 
     // The displays are items under "显示在", so their names are not set as headings.
@@ -289,11 +289,11 @@ public sealed partial class SettingsWindow
         Grid.SetColumn(controls, 1); head.Children.Add(controls);
         var displays = Displays.Current();
         _ruleOptions.Clear();
-        if (n == 0) { Group(head); return; }
+        if (n == 0) { AnchorGroup("profiles.rules.autoSwitch", head); return; }
         var rows = new StackPanel();
         foreach (var rule in shared.ProfileRules) rows.Children.Add(RuleRow(shared, rule, rows, displays));
         UpdateDividers(rows);
-        Group(head, rows);
+        AnchorGroup("profiles.rules.autoSwitch", head, rows);
     }
 
     private const double RuleRowHeight = 44;

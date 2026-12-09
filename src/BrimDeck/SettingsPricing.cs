@@ -26,7 +26,7 @@ public sealed partial class SettingsWindow
     private TextBlock? _priceCount;
     private TextBlock? _priceUpdated;
     // Everything on the page except the table: title, description, toolbar, search and the footer.
-    private const double PriceTableReserve = 358;
+    private const double PriceTableReserve = 410;
     private void ModelPrices()
     {
         // Sits directly under the page title, closer to it than the usual gap below a title.
@@ -46,7 +46,7 @@ public sealed partial class SettingsWindow
         _priceUpdated=TextLine("",11,TextTertiary);_priceUpdated.VerticalAlignment=VerticalAlignment.Center;toolbar.Children.Add(_priceUpdated);_content.Children.Add(toolbar);
         _priceSearch=new TextBox {Style=(Style)FindResource("SettingsField"),MaxLength=200,Margin=new Thickness(0,0,0,16)};
         AutomationProperties.SetName(_priceSearch,Loc.T("搜索模型", "Search models"));_priceSearch.ToolTip=Loc.T("按模型 ID 搜索", "Search by model ID");
-        var search=new DockPanel();var searchLabel=TextLine(Loc.T("搜索模型", "Search models"),12,TextSecondary);searchLabel.Margin=new Thickness(0,8,16,0);DockPanel.SetDock(searchLabel,Dock.Left);search.Children.Add(searchLabel);search.Children.Add(_priceSearch);_content.Children.Add(search);
+        var search=new DockPanel();var searchLabel=TextLine(Loc.T("搜索模型", "Search models"),12,TextSecondary);searchLabel.Margin=new Thickness(0,8,16,0);DockPanel.SetDock(searchLabel,Dock.Left);search.Children.Add(searchLabel);search.Children.Add(_priceSearch);_content.Children.Add(Anchor("ai.prices.catalog", search));
         _priceTable=new DataGrid {Style=(Style)FindResource("SettingsPriceTable"),Height=Math.Max(220,ActualHeight-PriceTableReserve),FontSize=12,FontFamily=SettingsFont(UiFontRole.Panel)};
         _priceTable.Resources[typeof(ScrollViewer)]=new Style(typeof(ScrollViewer));
         AutomationProperties.SetName(_priceTable,Loc.T("模型单价", "Model unit prices"));

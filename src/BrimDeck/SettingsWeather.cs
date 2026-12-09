@@ -128,15 +128,19 @@ public sealed partial class SettingsWindow
         group.Children.Add(useLocation);
         group.Children.Add(cityRows);
         group.Children.Add(addRow);
-        Target.Children.Add(new Border { Child = group, BorderBrush = UI.Brush(Divider), BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 0, 0, 28) });
+        var cityCard = new Border { Child = group, BorderBrush = UI.Brush(Divider), BorderThickness = new Thickness(0, 1, 0, 0) };
+        var anchoredCities = Anchor("weather.location.cities", cityCard);
+        if (anchoredCities is FrameworkElement afe) afe.Margin = new Thickness(afe.Margin.Left, afe.Margin.Top, afe.Margin.Right, 28);
+        Target.Children.Add(anchoredCities);
 
         var preview = new Border { Height = 64, CornerRadius = new CornerRadius(8), Background = UI.Brush(_palette.Inset), Margin = new Thickness(0, 0, 0, 8), IsHitTestVisible = false };
 
         // ---- 显示 ----
         SectionTitle(Loc.T("显示", "Display"));
-        Group(WeatherStyleRow(() => { Notify(); FillPreview(); }),
-            Row(Loc.T("温度单位", "Temperature unit"), ProfileCombo(Loc.T("温度单位", "Temperature unit"), [Loc.T("摄氏度 °C", "Celsius °C"), Loc.T("华氏度 °F", "Fahrenheit °F")],
-                (int)S.Weather.Temperature, index => { Change(s => s.Weather.Temperature = (TemperatureUnit)index); FillPreview(); }, 160)),
+        Group(
+            Anchor("weather.display.style", WeatherStyleRow(() => { Notify(); FillPreview(); })),
+            Anchor("weather.display.units", Row(Loc.T("温度单位", "Temperature unit"), ProfileCombo(Loc.T("温度单位", "Temperature unit"), [Loc.T("摄氏度 °C", "Celsius °C"), Loc.T("华氏度 °F", "Fahrenheit °F")],
+                (int)S.Weather.Temperature, index => { Change(s => s.Weather.Temperature = (TemperatureUnit)index); FillPreview(); }, 160))),
             Row(Loc.T("风速单位", "Wind speed unit"), ProfileCombo(Loc.T("风速单位", "Wind speed unit"), [Loc.T("风力等级", "Beaufort scale"), "km/h", "m/s", "mph"],
                 (int)S.Weather.Wind, index => Change(s => s.Weather.Wind = (WindUnit)index), 160)));
 
@@ -160,15 +164,18 @@ public sealed partial class SettingsWindow
             };
         }
         FillPreview();
+        preview.Loaded += (_, _) => FillPreview();
         Target.Children.Add(preview);
-        Group(Toggle(Loc.T("位置名称", "Place name"), S.Weather.CompactCity, value => { Change(s => s.Weather.CompactCity = value); FillPreview(); }),
+        AnchorGroup("weather.compact.options",
+            Toggle(Loc.T("位置名称", "Place name"), S.Weather.CompactCity, value => { Change(s => s.Weather.CompactCity = value); FillPreview(); }),
             Toggle(Loc.T("天气名称", "Condition"), S.Weather.CompactCondition, value => { Change(s => s.Weather.CompactCondition = value); FillPreview(); }),
             Row(Loc.T("温度", "Temperature"), ProfileCombo(Loc.T("温度", "Temperature"), [Loc.T("实际温度", "Actual"), Loc.T("体感温度", "Feels like")],
                 S.Weather.CompactFeelsLike ? 1 : 0, index => { Change(s => s.Weather.CompactFeelsLike = index == 1); FillPreview(); }, 160)));
 
         // ---- 提醒 ----
         SectionTitle(Loc.T("提醒", "Alerts"));
-        Group(SwitchRow(Loc.T("气象预警", "Weather warnings"), Note(Loc.T("面板上显示的位置发布新的预警时提醒。", "When a new warning is issued for the place the panel shows.")),
+        AnchorGroup("weather.alerts.toggles",
+            SwitchRow(Loc.T("气象预警", "Weather warnings"), Note(Loc.T("面板上显示的位置发布新的预警时提醒。", "When a new warning is issued for the place the panel shows.")),
                 S.Weather.Warnings, value => { Change(s => s.Weather.Warnings = value); Notify(); }),
             SwitchRow(Loc.T("降雨提醒", "Rain alerts"), Note(Loc.T("两小时内将要下雨或下雪时提醒一次。", "Once when rain or snow is to start within two hours.")),
                 S.Weather.RainAlerts, value => { Change(s => s.Weather.RainAlerts = value); Notify(); }));
@@ -205,7 +212,7 @@ public sealed partial class SettingsWindow
         hefengControls.Children.Add(dot); hefengControls.Children.Add(statusText); hefengControls.Children.Add(fill);
         var hefeng = Row(WeatherSources.Name(HeFengSource.Id), hefengControls,
             Note(Loc.T("可选。填写自己的 API Host 与 API Key 后，可在“来源”中选择和风天气。", "Optional. Once your own API host and key are filled in, QWeather can be chosen as the source.")));
-        Group(source, hefeng);
+        AnchorGroup("weather.source.provider", source, hefeng);
 
         // The place found as the page opens: the row under "使用当前位置" says where and how.
         async Task LocateAsync()

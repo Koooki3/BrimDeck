@@ -33,7 +33,7 @@ public partial class SettingsWindow
             clips.Visibility = shown != ShelfShown.Files ? Visibility.Visible : Visibility.Collapsed;
             files.Visibility = shown != ShelfShown.Clipboard ? Visibility.Visible : Visibility.Collapsed;
         }
-        Group(MusicChoice(Loc.T("显示内容", "Show"), S.ShelfShown,
+        AnchorGroup("shelf.layout.arrangement", MusicChoice(Loc.T("显示内容", "Show"), S.ShelfShown,
             [(ShelfShown.Clipboard, Loc.T("剪贴板", "Clipboard")), (ShelfShown.Files, Loc.T("文件中转", "File transfer")), (ShelfShown.Both, Loc.T("都显示", "Both"))],
             value => { Change(s => s.ShelfShown = value); Show(value); }));
         arranging = Collect(Arrangement);

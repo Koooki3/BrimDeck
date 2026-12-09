@@ -55,9 +55,11 @@ public sealed partial class SettingsWindow
             $"支持：{SupportedAgents()}。\n不支持：{UnsupportedAgents()}。\n开启时在工具的设置文件中加入 Hooks，关闭时删除。",
             $"Supported: {SupportedAgents()}.\nNot supported: {UnsupportedAgents()}.\nOn adds hooks to the tool’s settings file; off removes them."));
         WatchAgents(found);
-        AgentToolsGroup(found, states, brim);
+        var toolsBlock = Collect(() => AgentToolsGroup(found, states, brim));
+        Target.Children.Add(Anchor("notices.agents.tools", toolsBlock));
 
-        AgentStylesSection([.. found.Where(h => states[h.Id] is HookState.Installed or HookState.Outdated)]);
+        var stylesBlock = Collect(() => AgentStylesSection([.. found.Where(h => states[h.Id] is HookState.Installed or HookState.Outdated)]));
+        Target.Children.Add(Anchor("notices.agents.styles", stylesBlock));
         OtherToolsSection();
     }
 

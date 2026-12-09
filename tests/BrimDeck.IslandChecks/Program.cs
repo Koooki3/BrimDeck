@@ -21,6 +21,7 @@ internal static class Checks
         // "rings": the round marks' circles and faces at their middles (RoundMarkChecks).
         if (args is ["rings", ..]) return RoundMarkChecks.Run(args.Length > 1 ? args[1] : null);
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
+        if (args is ["settings-v2", ..]) return SettingsCenterChecks.Run(args.Length > 1 ? args[1] : null);
         try
         {
             var shift = new TranslateTransform { X = 4 };

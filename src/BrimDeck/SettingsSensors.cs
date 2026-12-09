@@ -41,7 +41,7 @@ public sealed partial class SettingsWindow
         var reading = TextLine("", 12.5, TextSecondary);
         var readingRow = Row(Loc.T("当前读数", "Reading now"), reading);
         SectionTitle(Loc.T("第一步：PawnIO 驱动", "Step 1: PawnIO driver"));
-        Group(Row("PawnIO", pawnIo.Root, pawnIo.Detail));
+        AnchorGroup("monitor.sensors.enhanced", Row("PawnIO", pawnIo.Root, pawnIo.Detail));
         SectionTitle(Loc.T("第二步：传感器服务", "Step 2: Sensor service"));
         Group(Row(Loc.T("传感器服务", "Sensor service"), service.Root, service.Detail), readingRow);
         var fallback = TextLine(Loc.T("未启用时，也会读取正在运行的 HWiNFO（需打开共享内存）或 LibreHardwareMonitor（需打开远程网页服务）。",

@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BrimDeck.Core;
+using BrimDeck.Core.SettingsCenter;
 using BrimDeck.Native;
 
 namespace BrimDeck;
@@ -42,7 +43,7 @@ public partial class App : Application
     // monitor gets a panel that shows the same data.
     public MainWindow Deck { get; private set; } = null!;
     private readonly Dictionary<string, MainWindow> _otherDecks = [];
-    public IEnumerable<MainWindow> Decks => _otherDecks.Values.Prepend(Deck);
+    public IEnumerable<MainWindow> Decks => Deck is null ? _otherDecks.Values : _otherDecks.Values.Prepend(Deck);
     public IReadOnlyList<DisplayInfo> Displays { get; private set; } = [];
     private bool _arrangePending;
     // Every panel shows the one set of players, and their lyrics are looked up once.
@@ -80,6 +81,9 @@ public partial class App : Application
     private readonly HashSet<MainWindow> _heldStrip = [];
     public CancellationTokenSource Lifetime { get; } = new();
     public bool Exiting { get; private set; }
+    // Offscreen automated checks (tests/BrimDeck.IslandChecks) set this before pumping the dispatcher so OnStartup
+    // and UpdateSettings never acquire the live instance mutex, touch %LOCALAPPDATA%, or spawn panels.
+    internal bool Offscreen { get; set; }
 
     // Tooltip delays are not inherited, so the defaults are replaced for every element before any window exists.
     // The system hover time on some machines is a full second; every tooltip here opens after the same short pause.
@@ -94,6 +98,7 @@ public partial class App : Application
     private WeakReference<DependencyObject>? _toolTipOwner;
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (Offscreen) return;
         base.OnStartup(e);
         // Menus and tooltips take the text rendering of what they open from as they open (PanelTheme.Text). A tooltip opened by
         // the service has no placement target, so its owner is noted as the service raises ToolTipOpening on it.
@@ -261,7 +266,42 @@ public partial class App : Application
         Resources["PinSourceName"] = Loc.T("固定显示", "Pin");
         Resources["UnpinSourceName"] = Loc.T("取消固定", "Unpin");
     }
+    internal SettingsCenterState SettingsCenterState => EnsureSettingsCenterStateLoaded();
+    private SettingsCenterStateStore? _settingsCenterStore;
+    private SettingsCenterState? _settingsCenterState;
+    private bool _suppressModifiedTracking;
+
+    private SettingsCenterState EnsureSettingsCenterStateLoaded()
+    {
+        if (_settingsCenterState is not null) return _settingsCenterState;
+        if (Offscreen || Store is not { } store) { _settingsCenterState = new SettingsCenterState(); return _settingsCenterState; }
+        _settingsCenterStore = new SettingsCenterStateStore(store.DirectoryPath);
+        _settingsCenterState = _settingsCenterStore.Load();
+        return _settingsCenterState;
+    }
+
+    internal void SaveSettingsCenterState()
+    {
+        if (Offscreen || Store is null) return;
+        var state = EnsureSettingsCenterStateLoaded();
+        _settingsCenterStore?.EnqueueSave(state);
+    }
+
     public void OpenSettings() => ShowSettings(false);
+    internal void OpenSettingsRoute(BrimDeck.Core.SettingsCenter.SettingsRoute route)
+    {
+        ShowSettings(false);
+        if (_settingsWindow?.FrontDialog() != true) _settingsWindow?.ShowRoute(route);
+    }
+    internal void OpenSettingsDeepLink(string raw)
+    {
+        var (route, settingId) = BrimDeck.Core.SettingsCenter.SettingsCatalog.ParseDeepLink(raw);
+        if (route is null) { OpenSettings(); return; }
+        ShowSettings(false);
+        if (_settingsWindow?.FrontDialog() == true) return;
+        if (settingId is not null) _settingsWindow?.NavigateToSetting(settingId);
+        else _settingsWindow?.ShowRoute(route.Value);
+    }
     // The clipboard page's menus open the settings at its own pages (SettingsWindow.ClipboardSettingsPage, TransferSettingsPage).
     // A window open over the settings (adding a city) is brought forward with them, and the page under it is left as it is.
     internal void OpenSettingsPage(int page) { ShowSettings(false); if (_settingsWindow?.FrontDialog() != true) _settingsWindow?.ShowPage(page); }
@@ -318,6 +358,13 @@ public partial class App : Application
     }
     public void UpdateSettings(DeckSettings settings)
     {
+        if (Offscreen)
+        {
+            settings.Normalize();
+            Settings = settings;
+            _settingsWindow?.OnSettingsMutated();
+            return;
+        }
         foreach (var previous in Settings.Apps)
         {
             var next = settings.Entry(previous.InstanceId);
@@ -349,7 +396,19 @@ public partial class App : Application
         if (switched) Devices?.Refresh();
         // Kept now, off the UI thread: the worker may not run again before the app ends (the page closed).
         if (resumed.Count > 0 || DeviceReadStore.Book.Dirty) ThreadPool.QueueUserWorkItem(_ => DeviceReadStore.Save());
+        var previousSnapshot = Settings;
         Settings = settings;
+        if (!_suppressModifiedTracking)
+        {
+            var changedIds = BrimDeck.Core.SettingsCenter.SettingsCatalog.DetectChangedIds(previousSnapshot, settings);
+            if (changedIds.Count > 0)
+            {
+                var centerState = EnsureSettingsCenterStateLoaded();
+                var nowUtc = DateTimeOffset.UtcNow;
+                foreach (string id in changedIds) centerState.RecordModified(id, nowUtc, settings.CurrentProfile);
+                SaveSettingsCenterState();
+            }
+        }
         // Every other profile's settings are made again from the new ones as panels ask for them.
         _profileSettings.Clear();
         RefreshHoldingRule();
@@ -387,6 +446,7 @@ public partial class App : Application
         QueueSave();
         CollapsedChanged();
         ApplyProfileRules();
+        _settingsWindow?.OnSettingsMutated();
         if (profileChanged) _settingsWindow?.ProfilesChanged();
         if (dataChanged || syncEnabled || languageChanged) _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true);
     }
@@ -785,7 +845,12 @@ public partial class App : Application
             try { work(); } catch (Exception ex) when (ex is not OutOfMemoryException) { System.Diagnostics.Debug.WriteLine(ex); }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     // Before the process ends, the last writes of the settings and the usage readings must have reached the disk (five seconds for both).
-    private void FinishWriting() { try { Task.WaitAll([_writing, _keepingUsage], TimeSpan.FromSeconds(5)); } catch (AggregateException) { } }
+    private void FinishWriting()
+    {
+        var tasks = new List<Task> { _writing, _keepingUsage };
+        if (_settingsCenterStore is not null) tasks.Add(_settingsCenterStore.FlushAsync());
+        try { Task.WaitAll(tasks.ToArray(), TimeSpan.FromSeconds(5)); } catch (AggregateException) { }
+    }
     // The settings window records its size before the final save; closing it during shutdown would be too late.
     // Every panel powers off first (MainWindow.Lifecycle.cs): the islands draw back into dots that sink down through the floor, then the process ends. The
     // settings window goes at once, so the exit answers immediately. A panel that never reports back cannot hold the exit up:

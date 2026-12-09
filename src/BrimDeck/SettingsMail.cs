@@ -56,23 +56,24 @@ public sealed partial class SettingsWindow
         if (S.MailAccounts.Count == 0)
         {
             SectionTitle(title, help: Help);
-            Group(MailEmpty());
+            AnchorGroup("notices.mail.accounts", MailEmpty());
         }
         else
         {
             SectionTitle(title, MailAddButton(), Help);
             var rows = new List<FrameworkElement> { MailColumns() };
             foreach (var account in S.MailAccounts) rows.Add(MailRow(account));
-            Group([.. rows]);
+            AnchorGroup("notices.mail.accounts", [.. rows]);
         }
 
         // Recognizing codes applies to every notice, not only mail; it sits here, where codes matter most.
         SectionTitle(Loc.T("验证码", "Verification codes"));
-        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value); ShowPage(MailSettingsPage); },
+        Group(
+            Anchor("notices.codes.copy", Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value); ShowPage(MailSettingsPage); },
                 help: Loc.T("识别邮件和应用通知里的验证码，在岛上和通知页提供“复制验证码”按钮。",
-                    "Recognizes a verification code in mail and app notices and offers a \"Copy code\" button on the island and the notices page.")),
-            Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value), enabled: S.NoticeCodeCopy,
-                help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button.")));
+                    "Recognizes a verification code in mail and app notices and offers a \"Copy code\" button on the island and the notices page."))),
+            Anchor("notices.codes.hide", Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value), enabled: S.NoticeCodeCopy,
+                help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button."))));
 
         // The rows follow their connections, and when mail last came, while the page shows.
         var watcher = new Border();

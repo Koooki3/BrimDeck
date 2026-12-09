@@ -233,7 +233,7 @@ public partial class MainWindow : Window
         // The collapsed island opens on hover, so a right click there does nothing, except leave move mode.
         MouseWheel += PanelWheel;
         AttachMusicGestures();
-        MouseRightButtonUp += (_, e) => { if (_moveArmed) { CancelMove(); e.Handled = true; return; } if (!_expanded || !Settings.RightClickSettings) return; _app.OpenSettings(); e.Handled = true; };
+        MouseRightButtonUp += (_, e) => { if (_moveArmed) { CancelMove(); e.Handled = true; return; } if (!_expanded || !Settings.RightClickSettings) return; _app.OpenSettingsPage(ContextualSettingsPage(_page)); e.Handled = true; };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { SetExpanded(false, keyboard: true); e.Handled = true; } };
         // A scale change moves the window to a rectangle Windows suggests; the island is centred again.
         // DpiChanged is a bubbling event: every Image raises it when its own DPI changes. Once the window has moved to a
@@ -1450,10 +1450,23 @@ public partial class MainWindow : Window
         if (_expanded && !_pressedOutside && NearGrips(screenPoint) && Environment.TickCount64 - _leftAt < GripHold) { _leave.Stop(); _leave.Interval = TimeSpan.FromMilliseconds(120); _leave.Start(); return; }
         _leave.Stop(); SetExpanded(false);
     }
+    private static int ContextualSettingsPage(DeckPage page) => page switch
+    {
+        DeckPage.Music => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageMusicStyle,
+        DeckPage.Monitor => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageMonitor,
+        DeckPage.Clipboard => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageShelfLayout,
+        DeckPage.Weather => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageWeather,
+        DeckPage.Devices => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageDevices,
+        DeckPage.Notices => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageNoticesGeneral,
+        DeckPage.Agenda => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageAgenda,
+        _ => BrimDeck.Core.SettingsCenter.SettingsCatalog.PageUsage,
+    };
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
         if (_app.Updates.NoticeVersion is not null) _app.OpenUpdateSettings();
         else if (_app.Updates.UpdatedFrom is not null) _app.OpenReleaseNotes();
+        else if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift && _expanded)
+            _app.OpenSettingsPage(ContextualSettingsPage(_page));
         else _app.OpenSettings();
     }
     // The usage read never waits for the price catalog: the amounts show as soon as the usage is in, and again when prices arrive.

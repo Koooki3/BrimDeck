@@ -28,7 +28,7 @@ public sealed partial class SettingsWindow
     private void MusicGesturesSettings()
     {
         SectionTitle(Loc.T("鼠标拖动", "Mouse drag"));
-        Group(GestureRow(Loc.T("向左拖动", "Drag left"), S.MusicDragLeft, v => Change(s => s.MusicDragLeft = v)),
+        AnchorGroup("music.gestures.controls", GestureRow(Loc.T("向左拖动", "Drag left"), S.MusicDragLeft, v => Change(s => s.MusicDragLeft = v)),
             GestureRow(Loc.T("向右拖动", "Drag right"), S.MusicDragRight, v => Change(s => s.MusicDragRight = v)),
             GestureRow(Loc.T("向上拖动", "Drag up"), S.MusicDragUp, v => Change(s => s.MusicDragUp = v)),
             GestureRow(Loc.T("向下拖动", "Drag down"), S.MusicDragDown, v => Change(s => s.MusicDragDown = v)));

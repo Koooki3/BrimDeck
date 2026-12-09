@@ -33,7 +33,7 @@ public sealed partial class SettingsWindow
         AgendaStripSection();
 
         SectionTitle(Loc.T("月历", "Month"));
-        Group(MusicChoice(Loc.T("每周第一天", "Week starts on"), S.AgendaWeekStart,
+        AnchorGroup("agenda.planner.options", MusicChoice(Loc.T("每周第一天", "Week starts on"), S.AgendaWeekStart,
             [(AgendaWeekStart.Monday, Loc.T("周一", "Monday")), (AgendaWeekStart.Sunday, Loc.T("周日", "Sunday"))],
             value => Change(s => s.AgendaWeekStart = value), width: 216));
 
@@ -74,7 +74,7 @@ public sealed partial class SettingsWindow
         SectionTitle(Loc.T("收起时显示", "On the island"), ActionButton(Loc.T("收起外观", "Collapsed view"), () => ShowPage(1)),
             () => Loc.T("在“收起外观”的显示内容中打开“计划”并排序。", "Turn on and place \"Planner\" in Collapsed view's content."));
         _content.Children.Add(AgendaPreview());
-        Group(MusicChoice(Loc.T("显示方式", "Shows"), S.AgendaStripMode,
+        AnchorGroup("agenda.strip.display", MusicChoice(Loc.T("显示方式", "Shows"), S.AgendaStripMode,
                 [(AgendaStripMode.Auto, Loc.T("自动", "Auto")), (AgendaStripMode.All, Loc.T("全部", "All"))],
                 value => { Change(s => s.AgendaStripMode = value); FillAgendaPreview(); }, width: 216,
                 help: Loc.T("自动：一次只显示一种，依次是进行中或一小时内开始的日程、今日便签、未完成的待办、今天稍后的日程，没有内容的跳过。全部：打开的几种同时显示。",
