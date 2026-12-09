@@ -14,6 +14,8 @@ public partial class App : Application
     public App() => InputInk.Register();
 
     private Mutex? _mutex;
+    // What the GPUs that draw BrimDeck's windows are, as asked at start (RenderAdapterProbe); Unknown when not asked.
+    internal Core.RenderAdapters RenderAdapters { get; private set; } = Core.RenderAdapters.Unknown;
     private EventWaitHandle? _settingsEvent;
     private RegisteredWaitHandle? _listener;
     private TrayIcon? _tray;
@@ -122,8 +124,16 @@ public partial class App : Application
         Secrets = new ProviderSecrets(folder);
         WeatherSecrets.Use(Secrets);
         if (!LoadSettings(folder)) { Shutdown(); return; }
-        // Before the first window: WPF loads d3d9.dll when it first renders.
+        // Before the first window: WPF loads d3d9.dll when it first renders. With the compatibility setting on it never does. Otherwise
+        // a child process asks which GPU will draw while the rest starts (RenderAdapterProbe), and its answer is read when WPF first
+        // loads d3d9.dll: on an integrated GPU, BrimDeck draws in software as well (RenderPath).
         if (Settings.AvoidDirect3D9) Native.Direct3D9Block.Install();
+        else if (Native.RenderAdapterProbe.Start() is { } renderProbe)
+            Native.Direct3D9Block.Install(() =>
+            {
+                RenderAdapters = Native.RenderAdapterProbe.Result(renderProbe);
+                return Core.RenderPath.Software(false, RenderAdapters);
+            });
         ReturnFromRule(); Profiles.Keep(Settings);
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);

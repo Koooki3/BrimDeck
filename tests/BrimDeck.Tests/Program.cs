@@ -133,6 +133,7 @@ try
     SettingsUnavailableTests.Run(root, Check);
     ConfigBackupTests.Run(root, Check);
     MemoryModeTests.Run(Check);
+    RenderPathTests.Run(Check);
     OffPeakTests.Run(root, Check);
     UsageTrendTests.Run(Check);
     FullscreenRuleTests.Run(Check);
