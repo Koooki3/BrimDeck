@@ -263,6 +263,17 @@ internal static class ShelfTests
             normalized.ClipboardExcluded.SequenceEqual(["KeePass", "1Password", @"C:\Apps\Bitwarden.exe"]) && normalized.ClipboardWidth == ShelfSizes.Default.Width
             && ClipboardExclusions.Excludes(normalized.ClipboardExcluded, "bitwarden") && ClipboardExclusions.Excludes(normalized.ClipboardExcluded, "KEEPASS")
             && !ClipboardExclusions.Excludes(normalized.ClipboardExcluded, "Bitwarden.exe") && !ClipboardExclusions.Excludes(normalized.ClipboardExcluded, ""));
+
+        // The Snipping Tool's second write of a screenshot, 0.3 s after the first: the top picture is the one to compare with.
+        var snipped = new DateTimeOffset(2026, 12, 9, 23, 45, 59, TimeSpan.FromHours(8));
+        var shots = new ShelfData();
+        var shot = Shelf.Add(shots, new ClipEntry { Kind = ClipKind.Image, PixelWidth = 373, PixelHeight = 379, Copied = snipped });
+        check("A picture of the same size at the top, copied moments before, is the one a repeated write is compared with",
+            Shelf.RecentPicture(shots, 373, 379, snipped.AddMilliseconds(200)) == shot
+            && Shelf.RecentPicture(shots, 373, 380, snipped.AddMilliseconds(200)) is null
+            && Shelf.RecentPicture(shots, 373, 379, snipped + Shelf.PictureRepeat + TimeSpan.FromSeconds(1)) is null);
+        Shelf.Add(shots, new ClipEntry { Kind = Shelf.Classify("文字"), Text = "文字", Copied = snipped.AddMilliseconds(100) });
+        check("A picture under a newer copy is not compared with", Shelf.RecentPicture(shots, 373, 379, snipped.AddMilliseconds(200)) is null);
     }
 
     // An entry's note: kept to one short line, saved only when there is one, read back by older and newer histories alike, kept

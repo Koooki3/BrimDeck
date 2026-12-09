@@ -84,6 +84,7 @@ internal sealed class ShelfService : IDisposable
         ClipEntry entry;
         if (copy.Png is { } png)
         {
+            if (Shelf.RecentPicture(Data, copy.PixelWidth, copy.PixelHeight, now) is { } recent && PictureBytes(recent.Id) is { } known && known.AsSpan().SequenceEqual(png)) return;
             if (CameBack(copy, png, now)) return;
             entry = new ClipEntry { Kind = ClipKind.Image, PixelWidth = copy.PixelWidth, PixelHeight = copy.PixelHeight, Copied = now, Source = copy.Source };
             if (!WritePicture(entry.Id, png)) return;

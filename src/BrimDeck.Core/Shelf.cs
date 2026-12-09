@@ -310,6 +310,15 @@ public static class Shelf
         return new(first.TrimEnd(), Cut(rest, width - measure(extension)), extension, true);
     }
 
+    // The Snipping Tool (Win+Shift+S included) writes each screenshot to the clipboard twice, the second time about 0.3 s after
+    // the first and with no owner (seen on 2026-12-09); Windows' own clipboard history shows one. The picture at the top of the
+    // history, when one of this size was copied within PictureRepeat: if its bytes are the same too (ShelfService.Copied), the
+    // copy is that one written again, not a new entry.
+    public static readonly TimeSpan PictureRepeat = TimeSpan.FromSeconds(5);
+    public static ClipEntry? RecentPicture(ShelfData data, int width, int height, DateTimeOffset now) =>
+        data.Clips.FirstOrDefault() is { Kind: ClipKind.Image } top && top.PixelWidth == width && top.PixelHeight == height
+        && now - top.Copied is var age && age >= TimeSpan.Zero && age <= PictureRepeat ? top : null;
+
     // A copy is added at the top. The same text copied again moves its entry up instead of adding a second one, keeping its categories
     // (and its rich forms, unless the new copy brings its own: ShelfService.Copied).
     public static ClipEntry Add(ShelfData data, ClipEntry entry)
