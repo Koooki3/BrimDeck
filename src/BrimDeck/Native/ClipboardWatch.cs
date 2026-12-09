@@ -144,7 +144,7 @@ internal sealed class ClipboardWatch : IDisposable
     }
     // The largest picture kept, in pixels and as PNG bytes.
     private const int MaxSide = 8192, MaxPixels = 16_777_216, MaxBytes = 32 * 1024 * 1024;
-    private static (byte[] Png, int Width, int Height)? Picture(IDataObject data)
+    internal static (byte[] Png, int Width, int Height)? Picture(IDataObject data)
     {
         foreach (var format in PngFormats)
         {

@@ -158,6 +158,7 @@ internal sealed partial class PlannerPage
         Detach(_todoBar); Detach(_noteHost);
         _todoBar = null; _todoInput = null; _addChip = null;
         _noteHost = null; _noteBox = null; _noteDay = null;
+        _pictureScroll = null; _pictureRow = null; _picturesDay = null; _picturesDrawn = "";
         if (typed.Length > 0) { TodoBar(); _todoInput!.Text = typed; }
         _eventScroll = _todoScroll = _blockScroll = null;
         _blocksFast = null;
@@ -1015,7 +1016,7 @@ internal sealed partial class PlannerPage
             TextBlock.SetLineHeight(box, 21); TextBlock.SetLineStackingStrategy(box, LineStackingStrategy.BlockLineHeight);
             box.Margin = new Thickness(-2, 0, -2, 0);
             AutomationProperties.SetName(box, Loc.T("便签", "Note"));
-            var hint = AgendaDraw.Words(Loc.T("写点什么", "Write something"), 13, 21, Look.Tertiary);
+            var hint = AgendaDraw.Words(Loc.T("写点什么，或粘贴图片", "Write something, or paste a picture"), 13, 21, Look.Tertiary);
             hint.IsHitTestVisible = false; hint.VerticalAlignment = VerticalAlignment.Top;
             box.TextChanged += (_, _) =>
             {
@@ -1028,7 +1029,16 @@ internal sealed partial class PlannerPage
             // Where the week is over the note, it folds away while the note is typed in, leaving the note the room (ShowHeads).
             box.GotKeyboardFocus += (_, _) => { if (_layout == AgendaLayout.Narrow && !_noteTyping) { _noteTyping = true; ShowHeads(); } };
             box.LostKeyboardFocus += (_, _) => { if (_noteTyping && !_rebuilding) { _noteTyping = false; ShowHeads(); } };
-            _noteHost = new Grid { Margin = new Thickness(0, 2, 0, 0), Children = { box, hint }, Background = Brushes.Transparent, Cursor = Cursors.IBeam };
+            // A picture pasted or dropped joins the note's pictures (PlannerPage.NotePictures).
+            DataObject.AddPastingHandler(box, PasteIntoNote);
+            var words = new Grid { Children = { box, hint }, Background = Brushes.Transparent, Cursor = Cursors.IBeam };
+            _noteHost = new Grid { Margin = new Thickness(0, 2, 0, 0), Children = { words, PictureRow() }, AllowDrop = true };
+            _noteHost.RowDefinitions.Add(new RowDefinition());
+            _noteHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _noteHost.PreviewDragOver += DragOverNote;
+            _noteHost.PreviewDragEnter += DragOverNote;
+            _noteHost.PreviewDrop += DropOnNote;
+            _noteHost.SizeChanged += (_, e) => { if (e.HeightChanged) FitPictures(e.NewSize.Height); };
             _noteBox = box;
         }
         var note = _noteBox!;
@@ -1036,6 +1046,7 @@ internal sealed partial class PlannerPage
         if (_noteDay != _day) { SaveNote(); Load(); }
         // Changed elsewhere (another panel) while not being typed in here: the box shows it.
         else if (!_noteDirty && !note.IsKeyboardFocusWithin && note.Text != kept) Load();
+        ShowPictures(_day);
         return _noteHost;
 
         void Load()

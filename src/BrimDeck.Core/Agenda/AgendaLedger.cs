@@ -11,7 +11,8 @@ namespace BrimDeck.Core.Agenda;
 // write under way or written after the scan was taken, as the file no longer holds what the scan saw.
 //
 // Notes: a day may have notes in several files (other devices); the planner shows them as one, in file order, with a blank line
-// between. A changed note is written to the first of them, and the others are removed (their words are in it).
+// between, and their pictures one after another. A changed note is written to the first of them, and the others are removed
+// (their words and pictures are in it).
 public sealed class AgendaLedger
 {
     private sealed class Known(string path, object item, long? order)
@@ -23,7 +24,7 @@ public sealed class AgendaLedger
 
     private readonly Dictionary<string, Known> _items = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _ids = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<DateOnly, List<(string Path, string Text)>> _notes = [];
+    private readonly Dictionary<DateOnly, List<(string Path, AgendaNote Note)>> _notes = [];
     private readonly Dictionary<string, DateOnly> _noteDays = new(StringComparer.OrdinalIgnoreCase);
     // Files that cannot be read, and files that hold nothing: their names are not given to new items.
     private readonly HashSet<string> _bad = new(StringComparer.OrdinalIgnoreCase), _empty = new(StringComparer.OrdinalIgnoreCase);
@@ -38,7 +39,10 @@ public sealed class AgendaLedger
     // How many files of the folder cannot be read.
     public int Unreadable => _bad.Count;
 
-    public static string Join(IEnumerable<string> texts) => string.Join("\n\n", texts);
+    public static string Join(IEnumerable<string> texts) => string.Join("\n\n", texts.Where(text => !string.IsNullOrWhiteSpace(text)));
+
+    private static AgendaNote Join(IEnumerable<AgendaNote> notes)
+        => new(Join(notes.Select(note => note.Text)), [.. notes.SelectMany(note => note.Pictures).DistinctBy(picture => picture.Key)]);
 
     // What the folder holds, as the planner's data, in the order BrimDeck gave the items (X-BRIMDECK-ORDER; others after them,
     // by file name).
@@ -58,12 +62,17 @@ public sealed class AgendaLedger
             {
                 case AgendaFileKind.Event when Take(entry.Path, item.Event!.Id, item.Event, item.Order): data.Events.Add(item.Event); break;
                 case AgendaFileKind.Todo when Take(entry.Path, item.Todo!.Id, item.Todo, item.Order): data.Todos.Add(item.Todo); break;
-                case AgendaFileKind.Note: TakeNote(entry.Path, item.Day, item.Note!); break;
+                case AgendaFileKind.Note: TakeNote(entry.Path, item); break;
                 // The same Id in a second file (one item kept in two calendars): the first is shown, the other is left alone.
                 default: _empty.Add(entry.Path); break;
             }
         }
-        foreach (var (day, list) in _notes) data.Notes[day] = Join(list.Select(pair => pair.Text));
+        foreach (var day in _notes.Keys)
+        {
+            var note = NoteOf(day)!;
+            if (!string.IsNullOrWhiteSpace(note.Text)) data.Notes[day] = note.Text;
+            if (note.Pictures.Count > 0) data.NotePictures[day] = note.Pictures;
+        }
         return data;
     }
 
@@ -88,14 +97,17 @@ public sealed class AgendaLedger
         return true;
     }
 
-    private void TakeNote(string path, DateOnly day, string text)
+    private void TakeNote(string path, AgendaFileItem item)
     {
-        if (!_notes.TryGetValue(day, out var list)) _notes[day] = list = [];
-        list.Add((path, text));
-        _noteDays[path] = day;
+        if (!_notes.TryGetValue(item.Day, out var list)) _notes[item.Day] = list = [];
+        list.Add((path, new AgendaNote(item.Note ?? "", item.Pictures)));
+        _noteDays[path] = item.Day;
     }
 
-    private string? NoteOf(DateOnly day) => _notes.TryGetValue(day, out var list) && list.Count > 0 ? Join(list.Select(pair => pair.Text)) : null;
+    private AgendaNote? NoteOf(DateOnly day) => _notes.TryGetValue(day, out var list) && list.Count > 0 ? Join(list.Select(pair => pair.Note)) : null;
+
+    // The files of the day's note, in order (its pictures are read from them to be shown).
+    public IReadOnlyList<string> NotePaths(DateOnly day) => _notes.TryGetValue(day, out var list) ? [.. list.Select(pair => pair.Path)] : [];
 
     private bool Taken(string path) => _ids.ContainsKey(path) || _noteDays.ContainsKey(path) || _bad.Contains(path) || _empty.Contains(path) || _pending.ContainsKey(path);
 
@@ -153,15 +165,19 @@ public sealed class AgendaLedger
             _items.Remove(id);
         }
 
-        foreach (var day in data.Notes.Keys.Concat(_notes.Keys).Distinct().ToList())
+        foreach (var day in data.Notes.Keys.Concat(data.NotePictures.Keys).Concat(_notes.Keys).Distinct().ToList())
         {
-            var want = data.Notes.TryGetValue(day, out var text) && !string.IsNullOrWhiteSpace(text) ? text : null;
-            if (want == NoteOf(day)) continue;
+            var want = data.Note(day);
+            if (AgendaNote.Same(want, NoteOf(day))) continue;
             var list = _notes.GetValueOrDefault(day) ?? [];
-            foreach (var (path, _) in list.Skip(want is null ? 0 : 1)) { ops[path] = new(path, null); _noteDays.Remove(path); }
+            var others = list.Skip(want is null ? 0 : 1).Select(pair => pair.Path).ToList();
+            foreach (var path in others) { ops[path] = new(path, null); _noteDays.Remove(path); }
             if (want is null) { _notes.Remove(day); continue; }
             var first = list.Count > 0 ? list[0].Path : NewPath(AgendaFolder.Notes, Guid.NewGuid().ToString("N"));
-            ops[first] = new(first, AgendaFileItem.Of(day, want));
+            // The bytes of pictures added here go with the write; those of the other files are read from them as it is made.
+            var bytes = want.Pictures.Where(picture => data.PictureBytes.ContainsKey(picture.Key)).DistinctBy(picture => picture.Key)
+                .ToDictionary(picture => picture.Key, picture => data.PictureBytes[picture.Key], StringComparer.Ordinal);
+            ops[first] = new(first, AgendaFileItem.Of(day, want) with { Bytes = bytes.Count > 0 ? bytes : null, From = others.Count > 0 ? others : null });
             _notes[day] = [(first, want)];
             _noteDays[first] = day;
         }
@@ -203,11 +219,11 @@ public sealed class AgendaLedger
         var events = new List<AgendaEvent>();
         var todos = new List<AgendaTodo>();
         var drop = new List<string>();
-        var notes = new Dictionary<DateOnly, string?>();
+        var notes = new Dictionary<DateOnly, AgendaNote?>();
         bool Busy(string path) => _pending.ContainsKey(path) || _writtenAt.TryGetValue(path, out var at) && at > scan.Seq;
         // Whether the book still shows the item as the ledger knows it, so nothing changed here waits to be written.
         bool Current(string id, object item) => ReferenceEquals((object?)book.FindEvent(id) ?? book.FindTodo(id), item);
-        bool NoteCurrent(DateOnly day) => book.Note(day) == NoteOf(day);
+        bool NoteCurrent(DateOnly day) => AgendaNote.Same(book.DayNote(day), NoteOf(day));
 
         // What the path held is left; false when it holds a change of this side not written yet.
         bool Leave(string path)
@@ -253,7 +269,7 @@ public sealed class AgendaLedger
                     _items[ev.Id] = new Known(entry.Path, ev, entry.Item.Order); _ids[entry.Path] = ev.Id; events.Add(ev); drop.Remove(ev.Id); break;
                 case { Kind: AgendaFileKind.Todo, Todo: { } todo } when !_items.ContainsKey(todo.Id):
                     _items[todo.Id] = new Known(entry.Path, todo, entry.Item.Order); _ids[entry.Path] = todo.Id; todos.Add(todo); drop.Remove(todo.Id); break;
-                case { Kind: AgendaFileKind.Note } note: TakeNote(entry.Path, note.Day, note.Note!); notes[note.Day] = NoteOf(note.Day); break;
+                case { Kind: AgendaFileKind.Note } note: TakeNote(entry.Path, note); notes[note.Day] = NoteOf(note.Day); break;
                 default: _empty.Add(entry.Path); break;
             }
             if (entry.Item?.Order is { } order && order > _maxOrder) _maxOrder = order;
@@ -274,7 +290,7 @@ public sealed class AgendaLedger
     {
         var entries = new List<AgendaFileEntry>(_items.Count + _noteDays.Count + _bad.Count + _empty.Count);
         foreach (var known in _items.Values) entries.Add(new(known.Path, File(known.Item, known.Order)));
-        foreach (var (day, list) in _notes) foreach (var (path, text) in list) entries.Add(new(path, AgendaFileItem.Of(day, text)));
+        foreach (var (day, list) in _notes) foreach (var (path, note) in list) entries.Add(new(path, AgendaFileItem.Of(day, note)));
         foreach (var path in _bad) entries.Add(new(path, null, Bad: true));
         foreach (var path in _empty) entries.Add(new(path, null));
         return entries;

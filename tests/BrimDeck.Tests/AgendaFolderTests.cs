@@ -25,6 +25,7 @@ static class AgendaFolderTests
             Others(check);
             Folder(Path.Combine(root, "agenda-folder"), check);
             BothSides(Path.Combine(root, "agenda-sides"), check);
+            Pictures(Path.Combine(root, "agenda-pictures"), check);
         }
         finally { Loc.Use(language); }
     }
@@ -292,5 +293,106 @@ static class AgendaFolderTests
 
         check("Agenda folder: own writes are not read back, only changed files are written, other programs' changes join, local changes win",
             quiet && onlyChanged && merged && localWins && noteOps && busy && rewritten);
+    }
+
+    // Stand-ins for pictures: the planner's core keeps and moves the bytes without reading them as pictures.
+    private static readonly byte[] Red = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3], Blue = [0xFF, 0xD8, 0xFF, 4, 5, 6, 7, 8], Green = [0x89, 0x50, 0x4E, 0x47, 9, 9];
+
+    private static void Pictures(string folder, Action<string, bool> check)
+    {
+        // One file: words and pictures in order, a note of pictures only, and attachments that are not the planner's kept.
+        var red = AgendaPicture.Of("image/png", Red);
+        var blue = AgendaPicture.Of("image/jpeg", Blue);
+        var bytes = new Dictionary<string, byte[]> { [red.Key] = Red, [blue.Key] = Blue };
+        var both = AgendaFileItem.Of(D("2026-12-10"), new AgendaNote("有图的便签", [red, blue])) with { Bytes = bytes };
+        var written = AgendaIcsItems.Write(both, null, China, UtcNow);
+        var read = AgendaIcsItems.Read(Bytes(written), China, "x");
+        var only = AgendaIcsItems.Write(AgendaFileItem.Of(D("2026-12-10"), new AgendaNote("", [blue])) with { Bytes = bytes }, null, China, UtcNow);
+        var onlyRead = AgendaIcsItems.Read(Bytes(only), China, "x");
+        const string other = "BEGIN:VCALENDAR\r\nBEGIN:VJOURNAL\r\nUID:j\r\nDTSTART;VALUE=DATE:20261210\r\nDESCRIPTION:别处的\r\nATTACH:https://example.com/a.pdf\r\n"
+            + "ATTACH;FMTTYPE=application/pdf;ENCODING=BASE64;VALUE=BINARY:JVBERg==\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
+        var edited = AgendaIcsItems.Write(AgendaFileItem.Of(D("2026-12-10"), new AgendaNote("别处的（改）", [red])) with { Bytes = bytes }, Bytes(other), China, UtcNow);
+        var dropped = AgendaIcsItems.Write(AgendaFileItem.Of(D("2026-12-10"), new AgendaNote("别处的（改）", [])), Bytes(edited), China, UtcNow);
+        check("Agenda iCalendar: a note's pictures are inline ATTACHes in order, a note may be pictures only, other attachments stay",
+            read is { Kind: AgendaFileKind.Note, Note: "有图的便签", Bytes: null } && read.Pictures.SequenceEqual([red, blue])
+            && written.Contains("ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY:" + Convert.ToBase64String(Red) + "\r\n")
+            && written.IndexOf("image/png", StringComparison.Ordinal) < written.IndexOf("image/jpeg", StringComparison.Ordinal)
+            && onlyRead is { Note: "" } && onlyRead.Pictures.SequenceEqual([blue]) && !only.Contains("DESCRIPTION")
+            && AgendaIcsItems.PictureBytes(Bytes(written)) is { Count: 2 } found && found[red.Key].SequenceEqual(Red) && found[blue.Key].SequenceEqual(Blue)
+            && edited.Contains("ATTACH:https://example.com/a.pdf\r\n") && edited.Contains("FMTTYPE=application/pdf") && edited.Contains("image/png")
+            && dropped.Contains("ATTACH:https://example.com/a.pdf\r\n") && dropped.Contains("FMTTYPE=application/pdf") && !dropped.Contains("image/png"));
+
+        // Export and import carry the pictures; the export reads those not held in memory through the function given.
+        var source = new AgendaBook();
+        source.SetNote(D("2026-12-10"), "导出");
+        source.AddNotePictures(D("2026-12-10"), [("image/png", Red)]);
+        source.AddNotePictures(D("2026-12-11"), [("image/jpeg", Blue)]);
+        source.PicturesWritten([blue.Key]);
+        var export = AgendaIcsItems.Export(source.Snapshot(), China, UtcNow, (day, picture) => picture.Key == blue.Key ? Blue : null);
+        var imported = AgendaIcsItems.Import(Bytes(export), China);
+        var into = new AgendaBook();
+        into.AddNotePictures(D("2026-12-10"), [("image/png", Red)]);
+        var taken = into.Import(imported);
+        check("Agenda iCalendar: export and import carry a note's pictures, and an import adds only the pictures a day does not have",
+            imported.NotePictures[D("2026-12-10")].SequenceEqual([red]) && imported.NotePictures[D("2026-12-11")].SequenceEqual([blue])
+            && imported.PictureBytes[blue.Key].SequenceEqual(Blue) && !imported.Notes.ContainsKey(D("2026-12-11"))
+            && taken.Notes == 2 && into.NotePictures(D("2026-12-10")).SequenceEqual([red]) && into.NotePictures(D("2026-12-11")).SequenceEqual([blue])
+            && into.Note(D("2026-12-10")) == "导出");
+
+        // The folder: pictures added here are written with the note, their bytes let go, kept in the index, and read back.
+        Directory.CreateDirectory(folder);
+        var store = new AgendaFolder(folder);
+        var ledger = new AgendaLedger();
+        var book = new AgendaBook(ledger.Load(store.Open(Now, China, UtcNow)));
+        var day = D("2026-12-10");
+        bool added = book.AddNotePictures(day, [("image/png", Red), ("image/jpeg", Blue), ("image/png", Red)]) && !book.AddNotePictures(day, [("image/png", Red)]);
+        var (ops, state) = ledger.Plan(book.Snapshot());
+        var result = store.Apply(ops, state, China, UtcNow);
+        ledger.Done(ops, result);
+        foreach (var op in ops) if (op.Item?.Bytes is { } held && !result.Failed.Contains(op)) book.PicturesWritten(held.Keys);
+        var path = ledger.NotePaths(day).Single();
+        bool writtenOnce = added && ops.Count == 1 && book.PendingPicture(red.Key) is null && book.Note(day) is null && book.DayNote(day) is { Text: "" }
+            && store.ReadPictures([path]) is { Count: 2 } inFolder && inFolder[blue.Key].SequenceEqual(Blue) && ledger.Plan(book.Snapshot()).Ops.Count == 0
+            && book.Counts(day, day).Note;
+        store.WriteIndex(ledger.Index(), China);
+        var again = new AgendaFolder(folder).Open(Now, China, UtcNow);
+        var fromIndex = new AgendaLedger().Load(again);
+        bool indexed = !again.IndexStale && fromIndex.NotePictures[day].SequenceEqual([red, blue]) && fromIndex.PictureBytes.Count == 0;
+
+        // Words typed later and a picture taken away: the file keeps the other picture without the bytes held here.
+        book.SetNote(day, "后来写的字");
+        book.RemoveNotePicture(day, red.Key);
+        var (edit, _) = ledger.Plan(book.Snapshot());
+        ledger.Done(edit, store.Apply(edit, null, China, UtcNow));
+        var file = File.ReadAllText(store.FullPath(path));
+        bool kept = edit.Count == 1 && file.Contains("DESCRIPTION:后来写的字") && file.Contains("image/jpeg") && !file.Contains("image/png");
+
+        // Another device's note for the same day, with a picture: shown after this one's; on an edit both pictures go to the first
+        // file and the other file is removed.
+        Directory.CreateDirectory(Path.Combine(store.RootPath, "work"));
+        var green = AgendaPicture.Of("image/png", Green);
+        File.WriteAllText(Path.Combine(store.RootPath, "work", "phone.ics"), "BEGIN:VCALENDAR\r\nBEGIN:VJOURNAL\r\nUID:p\r\nDTSTART;VALUE=DATE:20261210\r\n"
+            + "ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY:" + Convert.ToBase64String(Green) + "\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n");
+        ledger.Merge(store.Scan(China), book);
+        bool joined = book.NotePictures(day).SequenceEqual([blue, green]) && book.Note(day) == "后来写的字" && ledger.Plan(book.Snapshot()).Ops.Count == 0;
+        book.SetNote(day, "合在一起");
+        var (gather, _) = ledger.Plan(book.Snapshot());
+        ledger.Done(gather, store.Apply(gather, null, China, UtcNow));
+        var gathered = store.ReadPictures([path]);
+        bool moved = gather.Count == 2 && !File.Exists(Path.Combine(store.RootPath, "work", "phone.ics")) && gathered.Count == 2 && gathered[green.Key].SequenceEqual(Green)
+            && ledger.NotePaths(day).SequenceEqual([path]);
+
+        // Changed on the other device: the picture taken away there goes here too.
+        var full = store.FullPath(path);
+        var lines = File.ReadAllText(full).Split("\r\n").ToList();
+        int at = lines.FindIndex(line => line.StartsWith("ATTACH;FMTTYPE=image/jpeg", StringComparison.Ordinal));
+        lines.RemoveAt(at);
+        while (at < lines.Count && lines[at].StartsWith(' ')) lines.RemoveAt(at);
+        File.WriteAllText(full, string.Join("\r\n", lines));
+        ledger.Merge(store.Scan(China), book);
+        bool followed = book.NotePictures(day).SequenceEqual([green]) && book.Note(day) == "合在一起";
+
+        check("Agenda folder: note pictures are written once, read from the files after, kept in the index, joined across files and followed from outside",
+            writtenOnce && indexed && kept && joined && moved && followed);
     }
 }

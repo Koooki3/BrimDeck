@@ -67,6 +67,26 @@ internal sealed class AgendaCenter : IDisposable
     // How many files of the folder cannot be read (left as they are, not shown).
     public int Unreadable { get; private set; }
     public string FolderPath => _folder.RootPath;
+
+    // The bytes of a picture of the day's note: one not written yet from the book, else read from the note's files. Null when it
+    // cannot be found or read.
+    public byte[]? NotePicture(DateOnly day, AgendaPicture picture)
+        => Book.PendingPicture(picture.Key) ?? _folder.ReadPictures(_ledger.NotePaths(day)).GetValueOrDefault(picture.Key);
+
+    // Every picture of the day's note that can be found, by Key, read at once (to show the note).
+    public Dictionary<string, byte[]> NotePictures(DateOnly day)
+    {
+        var found = _folder.ReadPictures(_ledger.NotePaths(day));
+        foreach (var picture in Book.NotePictures(day)) if (Book.PendingPicture(picture.Key) is { } bytes) found[picture.Key] = bytes;
+        return found;
+    }
+
+    // The pictures of what was written are in the folder now; the book lets their bytes go.
+    private void Written(IReadOnlyList<AgendaFileOp> ops, AgendaFolderWrite result)
+    {
+        var failed = result.Failed.ToHashSet();
+        foreach (var op in ops) if (op.Item?.Bytes is { Count: > 0 } bytes && !failed.Contains(op)) Book.PicturesWritten(bytes.Keys);
+    }
     // Raised after the data changed or was read, and after the reading or saving state changed.
     public event Action? Changed;
 
@@ -318,6 +338,7 @@ internal sealed class AgendaCenter : IDisposable
         }, result =>
         {
             _ledger.Done(ops, result);
+            Written(ops, result);
             bool failed = result.Failed.Count > 0 || result.StateFailed;
             if (failed)
             {
@@ -412,6 +433,7 @@ internal sealed class AgendaCenter : IDisposable
         {
             var result = _folder.Apply(ops, state, zone, DateTime.UtcNow);
             _ledger.Done(ops, result);
+            Written(ops, result);
             _folder.WriteIndex(_ledger.Index(), zone);
             _indexStale = false;
         }

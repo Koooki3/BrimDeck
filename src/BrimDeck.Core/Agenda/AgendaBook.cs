@@ -21,6 +21,8 @@ public sealed class AgendaBook
     private List<AgendaEvent> _events => _items.Events;
     private List<AgendaTodo> _todos => _items.Todos;
     private Dictionary<DateOnly, string> _notes => _items.Notes;
+    private Dictionary<DateOnly, IReadOnlyList<AgendaPicture>> _pictures => _items.NotePictures;
+    private Dictionary<string, byte[]> _pictureBytes => _items.PictureBytes;
     private System.Text.Json.Nodes.JsonObject? _extra;
 
     public AgendaBook() { }
@@ -37,12 +39,16 @@ public sealed class AgendaBook
     public event Action? Changed;
 
     // A copy of the data to save; the items themselves are shared, as they never change.
-    public AgendaData Snapshot() => new() { Events = [.. _events], Todos = [.. _todos], Notes = new(_notes), RemindedTo = RemindedTo, Extra = _extra };
+    public AgendaData Snapshot() => new()
+    {
+        Events = [.. _events], Todos = [.. _todos], Notes = new(_notes), NotePictures = new(_pictures), PictureBytes = new(_pictureBytes, StringComparer.Ordinal),
+        RemindedTo = RemindedTo, Extra = _extra
+    };
 
     // Replaces everything with what was read.
     public void Load(AgendaData data)
     {
-        _events.Clear(); _todos.Clear(); _notes.Clear();
+        _events.Clear(); _todos.Clear(); _notes.Clear(); _pictures.Clear(); _pictureBytes.Clear();
         Merge(data, mine: false);
     }
 
@@ -63,7 +69,11 @@ public sealed class AgendaBook
         var todos = _todos.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var item in data.Events) if (events.Add(item.Id) && !todos.Contains(item.Id)) _events.Add(item);
         foreach (var item in data.Todos) if (todos.Add(item.Id) && !events.Contains(item.Id)) _todos.Add(item);
-        foreach (var (day, text) in data.Notes) if (!string.IsNullOrWhiteSpace(text) && !(mine && _notes.ContainsKey(day))) _notes[day] = text;
+        // A note made here is kept whole, its words and pictures together.
+        HashSet<DateOnly> made = mine ? [.. _notes.Keys, .. _pictures.Keys] : [];
+        foreach (var (day, text) in data.Notes) if (!string.IsNullOrWhiteSpace(text) && !made.Contains(day)) _notes[day] = text;
+        foreach (var (day, pictures) in data.NotePictures) if (pictures.Count > 0 && !made.Contains(day)) _pictures[day] = pictures;
+        foreach (var (key, bytes) in data.PictureBytes) _pictureBytes.TryAdd(key, bytes);
     }
 
     // Takes in the data of another file (an export, a copy of agenda.json from another PC): the events and to-dos whose Id is not
@@ -75,13 +85,24 @@ public sealed class AgendaBook
         int events = 0, todos = 0, notes = 0;
         foreach (var item in other.Events) if (ids.Add(item.Id)) { _events.Add(item); events++; }
         foreach (var item in other.Todos) if (ids.Add(item.Id)) { _todos.Add(item); todos++; }
-        foreach (var (day, text) in other.Notes)
+        foreach (var day in other.Notes.Keys.Concat(other.NotePictures.Keys).Distinct().ToList())
         {
-            if (string.IsNullOrWhiteSpace(text)) continue;
-            if (!_notes.TryGetValue(day, out var mine)) _notes[day] = text;
-            else if (mine.Contains(text.Trim(), StringComparison.Ordinal)) continue;
-            else _notes[day] = mine.TrimEnd() + "\n" + text.Trim();
-            notes++;
+            bool added = false;
+            if (other.Notes.GetValueOrDefault(day) is { } text && !string.IsNullOrWhiteSpace(text))
+            {
+                if (!_notes.TryGetValue(day, out var mine)) { _notes[day] = text; added = true; }
+                else if (!mine.Contains(text.Trim(), StringComparison.Ordinal)) { _notes[day] = mine.TrimEnd() + "\n" + text.Trim(); added = true; }
+            }
+            // The pictures the day does not have yet, when the file carries them.
+            var have = NotePictures(day);
+            var fresh = (other.NotePictures.GetValueOrDefault(day) ?? []).Where(each => other.PictureBytes.ContainsKey(each.Key) && have.All(kept => kept.Key != each.Key)).ToList();
+            if (fresh.Count > 0)
+            {
+                foreach (var each in fresh) _pictureBytes[each.Key] = other.PictureBytes[each.Key];
+                _pictures[day] = [.. have, .. fresh];
+                added = true;
+            }
+            if (added) notes++;
         }
         var taken = new AgendaImport(events, todos, notes);
         if (taken.Any) Raise();
@@ -91,7 +112,7 @@ public sealed class AgendaBook
     // Takes in what changed in the planner's folder (AgendaLedger.Merge), in one change: the items given replace those with their
     // Id (an event may replace a to-do, or the other way) or are added at the end; the items of drop go; a day's note becomes the
     // text given, or goes with null. Whether anything changed.
-    public bool MergeExternal(IReadOnlyList<AgendaEvent> events, IReadOnlyList<AgendaTodo> todos, IReadOnlyCollection<string> drop, IReadOnlyDictionary<DateOnly, string?> notes)
+    public bool MergeExternal(IReadOnlyList<AgendaEvent> events, IReadOnlyList<AgendaTodo> todos, IReadOnlyCollection<string> drop, IReadOnlyDictionary<DateOnly, AgendaNote?> notes)
     {
         bool changed = false;
         foreach (var id in drop) changed |= _events.RemoveAll(item => item.Id == id) + _todos.RemoveAll(item => item.Id == id) > 0;
@@ -109,10 +130,12 @@ public sealed class AgendaBook
             else { _events.RemoveAll(each => each.Id == item.Id); _todos.Add(item); }
             changed = true;
         }
-        foreach (var (day, text) in notes)
+        foreach (var (day, note) in notes)
         {
-            if (string.IsNullOrWhiteSpace(text)) changed |= _notes.Remove(day);
-            else if (!(_notes.TryGetValue(day, out var old) && old == text)) { _notes[day] = text; changed = true; }
+            var wanted = note is { Blank: false } ? note : null;
+            if (AgendaNote.Same(DayNote(day), wanted)) continue;
+            PutNote(day, wanted);
+            changed = true;
         }
         if (changed) Raise();
         return changed;
@@ -124,7 +147,13 @@ public sealed class AgendaBook
 
     public AgendaEvent? FindEvent(string id) => _events.Find(item => item.Id == id);
     public AgendaTodo? FindTodo(string id) => _todos.Find(item => item.Id == id);
+    // The day's words.
     public string? Note(DateOnly day) => _notes.GetValueOrDefault(day);
+    // The day's note, words and pictures; null when it has neither.
+    public AgendaNote? DayNote(DateOnly day) => _items.Note(day);
+    public IReadOnlyList<AgendaPicture> NotePictures(DateOnly day) => _pictures.GetValueOrDefault(day) ?? [];
+    // The bytes of a picture added and not written yet; null for one that is in the folder (read from there).
+    public byte[]? PendingPicture(string key) => _pictureBytes.GetValueOrDefault(key);
 
     // ---- Events ----
 
@@ -285,7 +314,49 @@ public sealed class AgendaBook
 
     // ---- Notes ----
 
-    // Sets a day's note; blank text removes it. Whether anything changed.
+    // Sets a day's note to note (its words and pictures), or removes it (null).
+    private void PutNote(DateOnly day, AgendaNote? note)
+    {
+        if (note is null || string.IsNullOrWhiteSpace(note.Text)) _notes.Remove(day); else _notes[day] = note.Text;
+        if (note is null || note.Pictures.Count == 0) _pictures.Remove(day); else _pictures[day] = note.Pictures;
+    }
+
+    // Adds pictures (MIME type and bytes) to the end of the day's note; one the note has already is left out. Whether any was added.
+    public bool AddNotePictures(DateOnly day, IEnumerable<(string Type, byte[] Bytes)> pictures)
+    {
+        var have = NotePictures(day);
+        var added = new List<AgendaPicture>();
+        foreach (var (type, bytes) in pictures)
+        {
+            var picture = AgendaPicture.Of(type, bytes);
+            if (have.Concat(added).Any(each => each.Key == picture.Key)) continue;
+            _pictureBytes[picture.Key] = bytes;
+            added.Add(picture);
+        }
+        if (added.Count == 0) return false;
+        _pictures[day] = [.. have, .. added];
+        Raise();
+        return true;
+    }
+
+    public bool RemoveNotePicture(DateOnly day, string key)
+    {
+        var have = NotePictures(day);
+        if (have.All(each => each.Key != key)) return false;
+        var left = have.Where(each => each.Key != key).ToList();
+        if (left.Count == 0) _pictures.Remove(day); else _pictures[day] = left;
+        if (!_pictures.Values.Any(list => list.Any(each => each.Key == key))) _pictureBytes.Remove(key);
+        Raise();
+        return true;
+    }
+
+    // The pictures of keys are in the folder now: their bytes are let go and read from the files from here on. Changes nothing shown.
+    public void PicturesWritten(IEnumerable<string> keys)
+    {
+        foreach (var key in keys) _pictureBytes.Remove(key);
+    }
+
+    // Sets a day's words; blank text removes them (its pictures stay). Whether anything changed.
     public bool SetNote(DateOnly day, string? text)
     {
         if (string.IsNullOrWhiteSpace(text))

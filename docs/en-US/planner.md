@@ -31,6 +31,8 @@ The planner page is on by default. Turn it off or resize it under Settings › E
 
 One note per day, for whatever you want to jot down that day. Type in the note; it is saved a moment after you stop typing. On days with a note, "Note" at the top right has a dot.
 
+A note can hold pictures: press Ctrl+V in the note to paste a picture, or drag picture files onto it. The pictures sit under the words; click one to open it in the Windows photo viewer, or point at it and click the × in its corner to delete it. Larger pictures are scaled down to 1600 pixels on the long side when saved.
+
 ## Adding from notices
 
 On the notices page, a notice in which a time is found shows a strip under it with the time and an "Add event" button. Nothing is added until you click it; when several times are found, add each from the "+N" menu. Once added, the strip says the event was added, with "View" to open it on the planner page and "Undo" to delete it.

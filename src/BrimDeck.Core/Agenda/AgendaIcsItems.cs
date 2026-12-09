@@ -15,11 +15,19 @@ public sealed record AgendaFileItem
     public AgendaTodo? Todo { get; init; }
     public DateOnly Day { get; init; }
     public string? Note { get; init; }
+    // A note's pictures, in order (AgendaPicture: what the planner keeps of each).
+    public IReadOnlyList<AgendaPicture> Pictures { get; init; } = [];
+    // For writing a note: the bytes of its pictures that its file does not hold yet (added here, or read from an import), and the
+    // other files of the day (From) whose pictures are taken into this one as they are removed (AgendaLedger.Plan).
+    // For reading an import: the bytes of its pictures.
+    public IReadOnlyDictionary<string, byte[]>? Bytes { get; init; }
+    public IReadOnlyList<string>? From { get; init; }
     public long? Order { get; init; }
 
     public static AgendaFileItem Of(AgendaEvent item, long? order = null) => new() { Kind = AgendaFileKind.Event, Event = item, Order = order };
     public static AgendaFileItem Of(AgendaTodo item, long? order = null) => new() { Kind = AgendaFileKind.Todo, Todo = item, Order = order };
     public static AgendaFileItem Of(DateOnly day, string note) => new() { Kind = AgendaFileKind.Note, Day = day, Note = note };
+    public static AgendaFileItem Of(DateOnly day, AgendaNote note) => new() { Kind = AgendaFileKind.Note, Day = day, Note = note.Text, Pictures = note.Pictures };
 }
 
 // The planner's items as iCalendar (RFC 5545), one item a file as the vdir layout has it (dev-docs/planner-storage.md §4).
@@ -49,7 +57,40 @@ public static class AgendaIcsItems
         return ReadCalendar(calendar, local, fallbackId);
     }
 
-    private static AgendaFileItem? ReadCalendar(IcsComponent calendar, TimeZoneInfo local, string fallbackId)
+    // The bytes of the note pictures a file holds, by Key; none when the file cannot be read.
+    public static Dictionary<string, byte[]> PictureBytes(byte[] file)
+    {
+        var found = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var calendar in Ics.Parse(file).Where(each => each.Name == "VCALENDAR"))
+                foreach (var note in calendar.Components.Where(each => each.Name == "VJOURNAL"))
+                    foreach (var (_, bytes) in Pictures(note)) found.TryAdd(AgendaPicture.KeyOf(bytes), bytes);
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException or System.Text.DecoderFallbackException) { }
+        return found;
+    }
+
+    // The pictures of a note the planner shows and keeps: an ATTACH of an image type with its bytes inline (BASE64, BINARY). Other
+    // attachments (a link, a document) are not the planner's and stay in the file as they are.
+    private static bool IsPicture(IcsProperty property)
+        => property.Name == "ATTACH" && property.Param("FMTTYPE")?.Trim().StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true
+            && string.Equals(property.Param("ENCODING")?.Trim(), "BASE64", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(property.Param("VALUE")?.Trim(), "BINARY", StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<(string Type, byte[] Bytes)> Pictures(IcsComponent note)
+    {
+        foreach (var property in note.Properties)
+        {
+            if (!IsPicture(property)) continue;
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(property.Value.Trim()); }
+            catch (FormatException) { continue; }
+            if (bytes.Length > 0) yield return (property.Param("FMTTYPE")!.Trim().ToLowerInvariant(), bytes);
+        }
+    }
+
+    private static AgendaFileItem? ReadCalendar(IcsComponent calendar, TimeZoneInfo local, string fallbackId, bool keepBytes = false)
     {
         var items = calendar.Components.Where(each => Kinds.Contains(each.Name)).ToList();
         if (items.Count == 0) return null;
@@ -62,7 +103,7 @@ public static class AgendaIcsItems
         {
             "VEVENT" => AgendaFileItem.Of(ReadEvent(main, id, zones), order),
             "VTODO" => AgendaFileItem.Of(ReadTodo(main, id, zones), order),
-            _ => ReadNote(main, zones)
+            _ => ReadNote(main, zones, keepBytes)
         };
     }
 
@@ -111,13 +152,28 @@ public static class AgendaIcsItems
         };
     }
 
-    private static AgendaFileItem? ReadNote(IcsComponent main, IcsZones zones)
+    // A note's words and pictures. The pictures' bytes are kept with it only when asked (an import): the planner reads them from
+    // the file when it shows them.
+    private static AgendaFileItem? ReadNote(IcsComponent main, IcsZones zones, bool keepBytes)
     {
         if (IcsWhen.Of(main.Get("DTSTART")) is not { } when) return null;
         var text = string.Join("\n", main.All("DESCRIPTION").Select(each => Ics.Unescape(each.Value)));
         if (string.IsNullOrWhiteSpace(text)) text = main.Text("SUMMARY") ?? "";
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        return AgendaFileItem.Of(DateOnly.FromDateTime(zones.ToLocal(when)), text);
+        var pictures = new List<AgendaPicture>();
+        var bytes = keepBytes ? new Dictionary<string, byte[]>(StringComparer.Ordinal) : null;
+        foreach (var (type, data) in Pictures(main))
+        {
+            var picture = AgendaPicture.Of(type, data);
+            if (pictures.Any(each => each.Key == picture.Key)) continue;
+            pictures.Add(picture);
+            if (bytes is not null) bytes[picture.Key] = data;
+        }
+        if (string.IsNullOrWhiteSpace(text) && pictures.Count == 0) return null;
+        return new AgendaFileItem
+        {
+            Kind = AgendaFileKind.Note, Day = DateOnly.FromDateTime(zones.ToLocal(when)), Note = string.IsNullOrWhiteSpace(text) ? "" : text,
+            Pictures = pictures, Bytes = bytes
+        };
     }
 
     private static DateTime? Created(IcsComponent main, IcsZones zones)
@@ -238,11 +294,12 @@ public static class AgendaIcsItems
     // ---- Writing ----
 
     // The file for item. original: the file's bytes as they are now, or null for a new file; everything of it the planner does not
-    // keep is written back as it was. utcNow stamps the file (DTSTAMP, LAST-MODIFIED).
-    public static string Write(AgendaFileItem item, byte[]? original, TimeZoneInfo local, DateTime utcNow)
-        => Ics.Write(Build(item, original, local, utcNow));
+    // keep is written back as it was. utcNow stamps the file (DTSTAMP, LAST-MODIFIED). carried: the bytes of a note's pictures
+    // that neither the file nor the item holds (taken from the day's other files, which are removed).
+    public static string Write(AgendaFileItem item, byte[]? original, TimeZoneInfo local, DateTime utcNow, IReadOnlyDictionary<string, byte[]>? carried = null)
+        => Ics.Write(Build(item, original, local, utcNow, carried));
 
-    private static IcsComponent Build(AgendaFileItem item, byte[]? original, TimeZoneInfo local, DateTime utcNow)
+    private static IcsComponent Build(AgendaFileItem item, byte[]? original, TimeZoneInfo local, DateTime utcNow, IReadOnlyDictionary<string, byte[]>? carried = null)
     {
         string name = item.Kind switch { AgendaFileKind.Event => "VEVENT", AgendaFileKind.Todo => "VTODO", _ => "VJOURNAL" };
         IcsComponent? calendar = null, main = null;
@@ -272,7 +329,7 @@ public static class AgendaIcsItems
         {
             case AgendaFileKind.Event: FillEvent(main, item.Event!, zones); break;
             case AgendaFileKind.Todo: FillTodo(main, item.Todo!, zones); break;
-            default: FillNote(main, item.Day, item.Note ?? "", zones); break;
+            default: FillNote(main, item, zones, carried); break;
         }
         if (item.Order is { } order) main.Set(XOrder, order.ToString(CultureInfo.InvariantCulture));
         main.Set("LAST-MODIFIED", Utc(utcNow));
@@ -398,14 +455,29 @@ public static class AgendaIcsItems
         Common(main, item.Created, item.Source, item.Extra, zones);
     }
 
-    private static void FillNote(IcsComponent main, DateOnly day, string text, IcsZones zones)
+    private static void FillNote(IcsComponent main, AgendaFileItem item, IcsZones zones, IReadOnlyDictionary<string, byte[]>? carried)
     {
+        var day = item.Day;
+        var text = item.Note ?? "";
         var old = IcsWhen.Of(main.Get("DTSTART"));
         var when = old is { Form: not IcsForm.Date } timed
             ? zones.FromLocal(day.ToDateTime(TimeOnly.FromDateTime(zones.ToLocal(timed))), timed)
             : new IcsWhen(AgendaTime.Midnight(day), IcsForm.Date);
         Put(main, when.Property("DTSTART"));
-        main.SetText("DESCRIPTION", text);
+        main.SetText("DESCRIPTION", string.IsNullOrWhiteSpace(text) ? null : text);
+        // The pictures in the note's order, after the file's other properties; each from the file itself, the item or carried.
+        // A picture whose bytes are nowhere is left out (it cannot be written).
+        var kept = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var (_, bytes) in Pictures(main)) kept.TryAdd(AgendaPicture.KeyOf(bytes), bytes);
+        main.Properties.RemoveAll(IsPicture);
+        foreach (var picture in item.Pictures)
+        {
+            byte[]? bytes = kept.GetValueOrDefault(picture.Key) ?? item.Bytes?.GetValueOrDefault(picture.Key) ?? carried?.GetValueOrDefault(picture.Key);
+            if (bytes is null) continue;
+            var attach = new IcsProperty("ATTACH", Convert.ToBase64String(bytes));
+            attach.SetParam("FMTTYPE", picture.Type).SetParam("ENCODING", "BASE64").SetParam("VALUE", "BINARY");
+            main.Properties.Add(attach);
+        }
     }
 
     private static void Common(IcsComponent main, DateTime created, AgendaSource? source, JsonObject? extra, IcsZones zones)
@@ -425,17 +497,27 @@ public static class AgendaIcsItems
 
     // ---- One file of everything: export and import ----
 
-    // Every event, to-do and note in one VCALENDAR, for "导出" and for other calendar applications to import.
-    public static string Export(AgendaData data, TimeZoneInfo local, DateTime utcNow)
+    // Every event, to-do and note in one VCALENDAR, for "导出" and for other calendar applications to import. picture gives the bytes
+    // of a note's picture that is in the folder (read from its file); a picture whose bytes are not found is left out.
+    public static string Export(AgendaData data, TimeZoneInfo local, DateTime utcNow, Func<DateOnly, AgendaPicture, byte[]?>? picture = null)
     {
         var all = new IcsComponent("VCALENDAR");
         all.Set("VERSION", "2.0");
         all.Set("PRODID", ProductId);
         long order = 0;
         IEnumerable<AgendaFileItem> items = [.. data.Events.Select(item => AgendaFileItem.Of(item, ++order)), .. data.Todos.Select(item => AgendaFileItem.Of(item, ++order)),
-            .. data.Notes.OrderBy(pair => pair.Key).Select(pair => AgendaFileItem.Of(pair.Key, pair.Value))];
+            .. data.Notes.Keys.Concat(data.NotePictures.Keys).Distinct().Order().Select(day => (Day: day, Note: data.Note(day)))
+                .Where(pair => pair.Note is not null).Select(pair => AgendaFileItem.Of(pair.Day, pair.Note!) with { Bytes = ExportBytes(data, pair.Day, pair.Note!, picture) })];
         foreach (var item in items) all.Components.AddRange(Build(item, null, local, utcNow).Components);
         return Ics.Write(all);
+    }
+
+    private static Dictionary<string, byte[]> ExportBytes(AgendaData data, DateOnly day, AgendaNote note, Func<DateOnly, AgendaPicture, byte[]?>? picture)
+    {
+        var bytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var each in note.Pictures)
+            if ((data.PictureBytes.GetValueOrDefault(each.Key) ?? picture?.Invoke(day, each)) is { } found) bytes.TryAdd(each.Key, found);
+        return bytes;
     }
 
     // The events, to-dos and notes of an iCalendar file of any number of items (an export, a calendar saved by another
@@ -458,7 +540,7 @@ public static class AgendaIcsItems
                 one.Components.AddRange(timezones);
                 one.Components.AddRange(group);
                 AgendaFileItem? item;
-                try { item = ReadCalendar(one, local, group.Key); }
+                try { item = ReadCalendar(one, local, group.Key, keepBytes: true); }
                 catch (FormatException) { continue; }
                 if (item is null) continue;
                 switch (item.Kind)
@@ -466,7 +548,14 @@ public static class AgendaIcsItems
                     case AgendaFileKind.Event when ids.Add(item.Event!.Id): data.Events.Add(item.Event); break;
                     case AgendaFileKind.Todo when ids.Add(item.Todo!.Id): data.Todos.Add(item.Todo); break;
                     case AgendaFileKind.Note:
-                        data.Notes[item.Day] = data.Notes.TryGetValue(item.Day, out var before) ? before.TrimEnd() + "\n" + item.Note!.Trim() : item.Note!;
+                        if (!string.IsNullOrWhiteSpace(item.Note))
+                            data.Notes[item.Day] = data.Notes.TryGetValue(item.Day, out var before) ? before.TrimEnd() + "\n" + item.Note.Trim() : item.Note;
+                        if (item.Pictures.Count > 0)
+                        {
+                            var have = data.NotePictures.GetValueOrDefault(item.Day) ?? [];
+                            data.NotePictures[item.Day] = [.. have, .. item.Pictures.Where(each => have.All(kept => kept.Key != each.Key))];
+                            foreach (var (key, picture) in item.Bytes ?? new Dictionary<string, byte[]>()) data.PictureBytes.TryAdd(key, picture);
+                        }
                         break;
                 }
             }

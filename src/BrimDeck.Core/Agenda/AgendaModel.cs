@@ -139,13 +139,44 @@ public sealed record AgendaTodo
     public DateOnly? DoneDay => Done && DoneAt is { } at ? DateOnly.FromDateTime(at) : null;
 }
 
+// A picture of a day's note. Key tells it from the others (the first 32 hex digits of its bytes' SHA-256), Type is its MIME type
+// and Length its size in bytes. The picture itself is kept only in the note's file (an ATTACH of it), and read from there to be
+// shown; one added and not written yet is in AgendaData.PictureBytes.
+public sealed record AgendaPicture(string Key, string Type, int Length)
+{
+    public static string KeyOf(ReadOnlySpan<byte> bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..32].ToLowerInvariant();
+    public static AgendaPicture Of(string type, byte[] bytes) => new(KeyOf(bytes), type, bytes.Length);
+}
+
+// A day's note: its words and its pictures, in order. Same: the same words and the same pictures in the same order.
+public sealed record AgendaNote(string Text, IReadOnlyList<AgendaPicture> Pictures)
+{
+    public bool Blank => string.IsNullOrWhiteSpace(Text) && Pictures.Count == 0;
+    public static bool Same(AgendaNote? a, AgendaNote? b)
+        => a is null || b is null ? a is null && b is null : a.Text == b.Text && a.Pictures.Select(each => each.Key).SequenceEqual(b.Pictures.Select(each => each.Key));
+}
+
 // Everything kept: what AgendaStore reads and writes and AgendaBook holds. Notes are one text a day; a blank one is not kept.
-// Extra keeps what a later version wrote that this one does not know, so saving here does not drop it.
+// A day's note may have pictures too (NotePictures; a day may have pictures and no words). Extra keeps what a later version
+// wrote that this one does not know, so saving here does not drop it.
 public sealed class AgendaData
 {
     public List<AgendaEvent> Events { get; init; } = [];
     public List<AgendaTodo> Todos { get; init; } = [];
     public Dictionary<DateOnly, string> Notes { get; init; } = [];
+    public Dictionary<DateOnly, IReadOnlyList<AgendaPicture>> NotePictures { get; init; } = [];
+    // The bytes of the pictures added and not written to the folder yet, by Key (and of the pictures of an imported file).
+    public Dictionary<string, byte[]> PictureBytes { get; init; } = new(StringComparer.Ordinal);
+
+    // The day's note, words and pictures; null when it has neither.
+    public AgendaNote? Note(DateOnly day)
+    {
+        var text = Notes.GetValueOrDefault(day) ?? "";
+        var pictures = NotePictures.GetValueOrDefault(day) ?? [];
+        return string.IsNullOrWhiteSpace(text) && pictures.Count == 0 ? null : new AgendaNote(text, pictures);
+    }
+
+    public bool HasNote(DateOnly day) => Notes.ContainsKey(day) || NotePictures.ContainsKey(day);
     // The reminders up to this time were given (or BrimDeck was running and passed them): a later start gives only those after
     // it, the ones missed while BrimDeck was not running among them. Null before the first start that reminds.
     public DateTime? RemindedTo { get; init; }

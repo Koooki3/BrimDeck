@@ -40,7 +40,8 @@ public sealed class AgendaFolder(string dataFolder)
 {
     public const string FolderName = "agenda", Events = "events", Todos = "todos", Notes = "notes", Meta = ".brimdeck";
     private const string IndexName = "index.json", StateName = "state.json";
-    private const int IndexFormat = 1;
+    // 2: a note's pictures (Key, type, size) are kept with it.
+    private const int IndexFormat = 2;
     public string DataFolder { get; } = dataFolder;
     public string RootPath => Path.Combine(DataFolder, FolderName);
     private string MetaPath => Path.Combine(RootPath, Meta);
@@ -211,6 +212,23 @@ public sealed class AgendaFolder(string dataFolder)
             bool stateFailed = false;
             try { Ensure(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new(ops, state is not null, seq); }
+            // The pictures of the files a note is gathered from, read before any of them is removed.
+            var carried = new Dictionary<AgendaFileOp, Dictionary<string, byte[]>>();
+            foreach (var op in ops)
+            {
+                if (op.Item?.From is not { Count: > 0 } from) continue;
+                var bytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                foreach (var path in from)
+                {
+                    try
+                    {
+                        var full = FullPath(path);
+                        if (File.Exists(full)) foreach (var (key, picture) in AgendaIcsItems.PictureBytes(File.ReadAllBytes(full))) bytes.TryAdd(key, picture);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+                carried[op] = bytes;
+            }
             foreach (var op in ops)
             {
                 var full = FullPath(op.Path);
@@ -224,7 +242,7 @@ public sealed class AgendaFolder(string dataFolder)
                     }
                     byte[]? original = File.Exists(full) ? File.ReadAllBytes(full) : null;
                     Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                    WriteAtomic(full, AgendaIcsItems.Write(op.Item, original, zone, utcNow));
+                    WriteAtomic(full, AgendaIcsItems.Write(op.Item, original, zone, utcNow, carried.GetValueOrDefault(op)));
                     var info = new FileInfo(full);
                     _stamps[op.Path] = (info.Length, info.LastWriteTimeUtc.Ticks);
                 }
@@ -296,7 +314,11 @@ public sealed class AgendaFolder(string dataFolder)
                     {
                         case AgendaFileKind.Event: node["event"] = AgendaStore.Node(item.Event!); break;
                         case AgendaFileKind.Todo: node["todo"] = AgendaStore.Node(item.Todo!); break;
-                        default: node["day"] = AgendaTime.Text(item.Day); node["note"] = item.Note; break;
+                        default:
+                            node["day"] = AgendaTime.Text(item.Day); node["note"] = item.Note;
+                            if (item.Pictures.Count > 0)
+                                node["pictures"] = new JsonArray([.. item.Pictures.Select(each => (JsonNode)new JsonObject { ["key"] = each.Key, ["type"] = each.Type, ["length"] = each.Length })]);
+                            break;
                     }
                 }
                 files.Add(node);
@@ -328,13 +350,43 @@ public sealed class AgendaFolder(string dataFolder)
                 AgendaFileItem? item = null;
                 if (node["event"] is JsonObject ev && AgendaStore.Event(ev) is { } readEvent) item = AgendaFileItem.Of(readEvent, order);
                 else if (node["todo"] is JsonObject todo && AgendaStore.Todo(todo) is { } readTodo) item = AgendaFileItem.Of(readTodo, order);
-                else if (AgendaTime.ParseDay(Str(node["day"])) is { } day && Str(node["note"]) is { } note) item = AgendaFileItem.Of(day, note);
+                else if (AgendaTime.ParseDay(Str(node["day"])) is { } day && Str(node["note"]) is { } note)
+                    item = AgendaFileItem.Of(day, note) with { Pictures = IndexPictures(node["pictures"]) };
                 bool bad = node["bad"] is System.Text.Json.Nodes.JsonValue flag && flag.TryGetValue<bool>(out var isBad) && isBad;
                 read[file] = ((length, ticks), new AgendaFileEntry(file, item, bad));
             }
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException) { read.Clear(); }
         return read;
+    }
+
+    private static List<AgendaPicture> IndexPictures(JsonNode? node)
+    {
+        var pictures = new List<AgendaPicture>();
+        foreach (var each in node as JsonArray ?? [])
+            if (each is JsonObject picture && Str(picture["key"]) is { } key && Str(picture["type"]) is { } type && Int(picture["length"]) is { } length)
+                pictures.Add(new AgendaPicture(key, type, length));
+        return pictures;
+    }
+
+    // The bytes of the pictures in the files of paths, by Key (AgendaCenter reads a note's pictures with it to show them).
+    public Dictionary<string, byte[]> ReadPictures(IEnumerable<string> paths)
+    {
+        var found = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            try
+            {
+                var full = FullPath(path);
+                if (!File.Exists(full)) continue;
+                using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var bytes = new byte[stream.Length];
+                stream.ReadExactly(bytes);
+                foreach (var (key, picture) in AgendaIcsItems.PictureBytes(bytes)) found.TryAdd(key, picture);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return found;
     }
 
     private static string? Str(JsonNode? node) => node is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
