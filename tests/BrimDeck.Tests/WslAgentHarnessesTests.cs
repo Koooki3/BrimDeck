@@ -76,16 +76,27 @@ internal static class WslAgentHarnessesTests
         string[] enabled = ["debian", "Kali"];
 
         var all = WslAgentHarnesses.TargetDistributions(installed, enabled, enabledOnly: false);
-        check("WSL hooks: default scope (enabledOnly=false) returns all distinct installed distros",
+        check("WSL hooks: enabledOnly=false returns all distinct installed distros",
             all.SequenceEqual(["Ubuntu-26.04", "Debian", "Arch"]));
 
         var filtered = WslAgentHarnesses.TargetDistributions(installed, enabled, enabledOnly: true);
-        check("WSL hooks: enabledOnly=true filters to NoticeWslDistros case-insensitively",
+        check("WSL hooks: default scope (enabledOnly=true) filters to NoticeWslDistros case-insensitively",
             filtered.SequenceEqual(["Debian"]));
 
         var emptyFiltered = WslAgentHarnesses.TargetDistributions(installed, [], enabledOnly: true);
         check("WSL hooks: enabledOnly=true with no enabled distros returns empty",
             emptyFiltered.Count == 0);
+
+        var entries = new List<WslAgentEntry>
+        {
+            new("claude", "Ubuntu-26.04", "/home/alice"),
+            new("codex", "Debian", "/home/bob"),
+            new("claude", "Arch", "/home/carol")
+        };
+        var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "debian" };
+        var probed = WslAgentHarnesses.RunningEntries(entries, running);
+        check("WSL hooks: RunningEntries selects only currently running distros so stopped distros are never woken on page open",
+            probed.Count == 1 && probed[0].Distro == "Debian");
     }
 
     private static void DiscoveryAndRoundTrip(Action<string, bool> check)
@@ -187,10 +198,10 @@ internal static class WslAgentHarnessesTests
     private static void SettingsAndBackup(Action<string, bool> check)
     {
         var defaults = new DeckSettings();
-        check("WSL hooks: AgentWslEnabledOnly defaults to false and AgentWslFound defaults to empty",
-            !defaults.AgentWslEnabledOnly && defaults.AgentWslFound.Count == 0);
+        check("WSL hooks: AgentWslEnabledOnly defaults to true and AgentWslFound defaults to empty",
+            defaults.AgentWslEnabledOnly && defaults.AgentWslFound.Count == 0);
 
-        defaults.AgentWslEnabledOnly = true;
+        defaults.AgentWslEnabledOnly = false;
         defaults.AgentWslFound =
         [
             new("claude", "Ubuntu-26.04", "/home/alice"),
@@ -202,7 +213,7 @@ internal static class WslAgentHarnessesTests
         var copy = defaults.Copy();
         copy.Normalize();
         check("WSL hooks: Copy & Normalize keep AgentWslEnabledOnly and deduplicate/validate AgentWslFound",
-            copy.AgentWslEnabledOnly && copy.AgentWslFound.Count == 1 && copy.AgentWslFound[0].Key == "wsl:Ubuntu-26.04:/home/alice:claude");
+            !copy.AgentWslEnabledOnly && copy.AgentWslFound.Count == 1 && copy.AgentWslFound[0].Key == "wsl:Ubuntu-26.04:/home/alice:claude");
 
         check("WSL hooks: AgentWslEnabledOnly and AgentWslFound are global (not per-profile) keys",
             !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslEnabledOnly))

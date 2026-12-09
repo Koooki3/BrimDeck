@@ -980,7 +980,7 @@ public sealed class DeckSettings
     // The coding agents found inside WSL distributions the last time the settings looked.
     public List<BrimDeck.Core.Agents.WslAgentEntry> AgentWslFound { get; set; } = [];
     // When true, looking for WSL coding agents only scans distributions enabled under Notices > WSL (default: scan all installed).
-    public bool AgentWslEnabledOnly { get; set; }
+    public bool AgentWslEnabledOnly { get; set; } = true;
     // The coding agents (AgentHarnesses ids) whose approvals, and whose questions, are answered on the island although the tool
     // then shows no prompt of its own while the island waits (AgentHarness.HoldsApprovals, HoldsQuestions). A tool not listed
     // asks in its own window as it always does, and the island only tells that it waits.

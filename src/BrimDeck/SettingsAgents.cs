@@ -22,9 +22,13 @@ public sealed partial class SettingsWindow
     private bool _agentsLooked;
     // Set while a background lookup runs (so WSL distros never block the UI thread).
     private bool _agentsLooking;
-    // Cached hook states and brim-binary presence for discovered WSL tools, keyed by WslAgentEntry.Key.
-    private readonly Dictionary<string, HookState> _agentWslStates = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> _agentWslHasBrim = new(StringComparer.Ordinal);
+    // Process-level cache of last-known WSL hook states and brim-runtime presence (keyed by WslAgentEntry.Key),
+    // so reopening Settings shows the last result without waking stopped WSL distributions.
+    private static readonly Dictionary<string, HookState> s_agentWslStates = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, bool> s_agentWslHasBrim = new(StringComparer.Ordinal);
+    // Per-window keys already probed (or confirmed stopped) so rebuilding the page never loops on stopped distros.
+    private readonly HashSet<string> _agentWslChecked = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _agentWslStopped = new(StringComparer.Ordinal);
     // Per-target mutation versions and in-flight keys so stale background reads never overwrite user toggles and WSL I/O stays off the UI thread.
     private readonly Dictionary<string, int> _agentWslVersions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _agentWslBusy = new(StringComparer.Ordinal);
@@ -51,6 +55,7 @@ public sealed partial class SettingsWindow
     internal Func<AgentHarness, bool, string?> AgentHookChange = (harness, on)
         => on ? AgentHookFiles.Install(harness, AgentPaths.Current(), BrimFile) : AgentHookFiles.Uninstall(harness, AgentPaths.Current());
     internal Func<IReadOnlyList<string>> AgentWslDistros = WslLocations.Distributions;
+    internal Func<Task<HashSet<string>>> AgentWslRunningDistros = () => WslNoticeBridge.RunningDistributionsAsync(CancellationToken.None, anyWsl1: true);
     internal Func<IReadOnlyList<string>, List<WslAgentEntry>> AgentWslDiscover = distros => WslAgentHarnesses.Discover(distros);
     internal Func<WslAgentEntry, AgentHarness, HookState> AgentWslHookState = (entry, harness) => WslAgentHarnesses.State(entry, harness);
     internal Func<WslAgentEntry, bool> AgentWslBrimPresent = entry => entry.HasBrimRuntime();
@@ -77,21 +82,13 @@ public sealed partial class SettingsWindow
 
         var states = new Dictionary<string, HookState>(StringComparer.Ordinal);
         foreach (var t in winTargets) states[t.Key] = AgentHookState(t.Harness);
-        var missingWslStates = new List<AgentTarget>();
+        var toProbe = new List<AgentTarget>();
         foreach (var t in wslTargets)
         {
-            if (_agentWslStates.TryGetValue(t.Key, out var cached))
-            {
-                states[t.Key] = cached;
-                if (!_agentWslHasBrim.ContainsKey(t.Key) && !_agentWslBusy.Contains(t.Key)) missingWslStates.Add(t);
-            }
-            else
-            {
-                states[t.Key] = HookState.Missing;
-                if (!_agentWslBusy.Contains(t.Key)) missingWslStates.Add(t);
-            }
+            states[t.Key] = s_agentWslStates.TryGetValue(t.Key, out var cached) ? cached : HookState.Missing;
+            if (!_agentWslChecked.Contains(t.Key) && !_agentWslBusy.Contains(t.Key)) toProbe.Add(t);
         }
-        if (missingWslStates.Count > 0 && !_agentWslStatesLoading) LoadWslAgentStates(missingWslStates);
+        if (toProbe.Count > 0 && !_agentWslStatesLoading) LoadWslAgentStates(toProbe);
 
         // "重新查找" once there is a list to look again for; until then the empty table holds the button that looks.
         Button? again = null;
@@ -110,8 +107,8 @@ public sealed partial class SettingsWindow
         if (AgentWslDistros().Count > 0 || wslTargets.Count > 0)
         {
             string title = Loc.T("仅扫描已启用通知的 WSL 发行版", "Only scan WSL distributions with notices enabled");
-            var sub = TextLine(Loc.T("默认扫描全部已安装的 WSL 发行版；开启后，查找工具时仅检查“通知 › WSL”中已开启的发行版。",
-                "Scans all installed WSL distributions by default. When on, only distributions enabled under Notices › WSL are scanned."), 11.5, TextSecondary);
+            var sub = TextLine(Loc.T("默认开启，避免查找时启动未使用的 WSL 发行版；关闭后会扫描全部已安装的 WSL 发行版（扫描已停止的发行版会将其启动）。",
+                "On by default so unused WSL distributions stay stopped. Turn off to scan all installed WSL distributions (scanning a stopped distribution starts it)."), 11.5, TextSecondary);
             sub.TextWrapping = TextWrapping.Wrap;
             var toggle = NoticeToggle(title, S.AgentWslEnabledOnly, v => Change(s => s.AgentWslEnabledOnly = v));
             Group(Row(title, toggle, sub));
@@ -121,23 +118,49 @@ public sealed partial class SettingsWindow
         OtherToolsSection();
     }
 
+    // Probes only currently running WSL distributions on page open so stopped distributions are never woken by
+    // \\wsl.localhost access; stopped distributions keep their last cached state until the user clicks Look again or toggles them.
     private void LoadWslAgentStates(List<AgentTarget> targets)
     {
         _agentWslStatesLoading = true;
+        var getRunning = AgentWslRunningDistros;
         var checkState = AgentWslHookState;
         var checkBrim = AgentWslBrimPresent;
         var versions = targets.ToDictionary(t => t.Key, t => _agentWslVersions.GetValueOrDefault(t.Key), StringComparer.Ordinal);
-        Task.Run(() => targets.Select(t => (t.Key, State: checkState(t.Wsl!, t.Harness), HasBrim: checkBrim(t.Wsl!))).ToList())
+        Task.Run(async () =>
+        {
+            var running = await getRunning();
+            var runningKeys = WslAgentHarnesses.RunningEntries(targets.Select(t => t.Wsl!), running)
+                .Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+            var results = new List<(string Key, bool Running, HookState State, bool HasBrim)>(targets.Count);
+            foreach (var t in targets)
+            {
+                if (!runningKeys.Contains(t.Key))
+                {
+                    results.Add((t.Key, false, default, default));
+                    continue;
+                }
+                results.Add((t.Key, true, checkState(t.Wsl!, t.Harness), checkBrim(t.Wsl!)));
+            }
+            return results;
+        })
             .ContinueWith(task => Dispatcher.BeginInvoke(() =>
             {
                 _agentWslStatesLoading = false;
                 if (!task.IsCompletedSuccessfully) return;
                 bool changed = false;
-                foreach (var (key, state, hasBrim) in task.Result)
+                foreach (var (key, isRunning, state, hasBrim) in task.Result)
                 {
+                    _agentWslChecked.Add(key);
                     if (_agentWslBusy.Contains(key) || _agentWslVersions.GetValueOrDefault(key) != versions[key]) continue;
-                    if (!_agentWslStates.TryGetValue(key, out var prev) || prev != state) { _agentWslStates[key] = state; changed = true; }
-                    if (!_agentWslHasBrim.TryGetValue(key, out var prevBrim) || prevBrim != hasBrim) { _agentWslHasBrim[key] = hasBrim; changed = true; }
+                    if (!isRunning)
+                    {
+                        if (_agentWslStopped.Add(key) && !s_agentWslStates.ContainsKey(key)) changed = true;
+                        continue;
+                    }
+                    if (_agentWslStopped.Remove(key)) changed = true;
+                    if (!s_agentWslStates.TryGetValue(key, out var prev) || prev != state) { s_agentWslStates[key] = state; changed = true; }
+                    if (!s_agentWslHasBrim.TryGetValue(key, out var prevBrim) || prevBrim != hasBrim) { s_agentWslHasBrim[key] = hasBrim; changed = true; }
                 }
                 if (changed && _page == AgentsSettingsPage && _shownPopups.Count == 0) ShowPage(AgentsSettingsPage);
             }), TaskScheduler.Default);
@@ -193,13 +216,16 @@ public sealed partial class SettingsWindow
             var (winFound, wslFound, wslStates, wslBrims) = task.Result;
             _agentsLooked = true;
             var keptKeys = wslFound.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
-            foreach (var oldKey in _agentWslStates.Keys.Where(k => !keptKeys.Contains(k)).ToList())
-            { _agentWslStates.Remove(oldKey); _agentWslHasBrim.Remove(oldKey); }
+            foreach (var oldKey in s_agentWslStates.Keys.Where(k => !keptKeys.Contains(k)).ToList())
+            { s_agentWslStates.Remove(oldKey); s_agentWslHasBrim.Remove(oldKey); }
+            _agentWslChecked.Clear();
+            _agentWslStopped.Clear();
             foreach (var (key, state) in wslStates)
             {
+                _agentWslChecked.Add(key);
                 if (_agentWslBusy.Contains(key) || _agentWslVersions.GetValueOrDefault(key) != startVersions.GetValueOrDefault(key)) continue;
-                _agentWslStates[key] = state;
-                _agentWslHasBrim[key] = wslBrims.GetValueOrDefault(key);
+                s_agentWslStates[key] = state;
+                s_agentWslHasBrim[key] = wslBrims.GetValueOrDefault(key);
                 _agentProblems.Remove(key);
             }
             foreach (var winId in winFound) _agentProblems.Remove(winId);
@@ -270,8 +296,10 @@ public sealed partial class SettingsWindow
                 foreach (var (target, failed, state, hasBrim) in task.Result)
                 {
                     if (failed is not null) { _agentProblems[target.Key] = (on, failed); continue; }
-                    _agentWslStates[target.Key] = state;
-                    _agentWslHasBrim[target.Key] = hasBrim;
+                    s_agentWslStates[target.Key] = state;
+                    s_agentWslHasBrim[target.Key] = hasBrim;
+                    _agentWslChecked.Add(target.Key);
+                    _agentWslStopped.Remove(target.Key);
                     wslChanged.Add(target.SeenKey);
                     if (one && on && (target.NeedsWslNotices(S) || !hasBrim || target.Harness.Steps.Count > 0)) _agentFlyout = target.Key;
                 }
@@ -285,7 +313,10 @@ public sealed partial class SettingsWindow
     {
         _agentFlyout = null;
         foreach (var entry in S.AgentWslFound.Where(e => string.Equals(e.Distro, distro, StringComparison.OrdinalIgnoreCase)))
-            _agentWslHasBrim.Remove(entry.Key);
+        {
+            s_agentWslHasBrim.Remove(entry.Key);
+            _agentWslChecked.Remove(entry.Key);
+        }
         Change(s =>
         {
             if (!s.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase))
