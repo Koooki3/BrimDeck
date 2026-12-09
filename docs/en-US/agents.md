@@ -95,7 +95,7 @@ This covers the approvals of Codex, WorkBuddy, WorkBuddy AI and the Qoder and Qo
 
 - By default the island only tells, without buttons or options; the tool shows its own prompt as usual, and the reminder closes once you answered there.
 - With the tool's "Approvals" or "Questions" item changed from "Notice only" to "Island only" in the table of Settings › Notices › Agents, you answer on the island instead, and the tool shows no prompt of its own meanwhile. The tool asks as it always does when:
-  - The notice leaves the island: a flashing notice's time is over (3 seconds in the "Default" style), or a staying notice's longest stay is over (with the general style, "Stays at most" under "Stay" in Settings › Notices › General, 60 seconds by default; with settings of its own, that moment's own longest stay). To leave time to answer on the island, set the moment to stay. If the panel is open at that time, the tool asks once the panel has closed.
+  - It is not answered within 30 minutes. The notice leaving the island (a flash that ended, or a staying notice that reached its longest stay) does not hand it back: the tool keeps waiting, the collapsed bar shows the session waiting, and you answer it on the notices page of the open panel.
   - The moment is set to "None" in the notice styles. The tool then shows its own prompt at once.
   - You close the notice, or choose "Handle in <tool>" or "Answer in <tool>", such as "Handle in Codex". Codex's "Allow similar commands" and Command Code's "Allow in this session / project" cannot be chosen by a hook; use this button to pick them in the tool.
   - BrimDeck is not running. The hook then ends at once, and the tool does not wait.
