@@ -11,13 +11,13 @@ public partial class MainWindow
     // does; otherwise it is set in place. A switch whose buttons are not laid out yet places it once they are.
     private void PlacePageCapsule()
     {
-        var button = SwitchButton(CurrentPage);
+        var button = PageButton(CurrentPage);
         _capsuleOn = button;
         if (!CapsuleReady(button))
         {
             // Retried after a layout pass, never by posting itself again: the switch is collapsed while the usage details show, its
             // buttons then keep an invalid measure and their old width, and a retry that posted itself spun the UI thread at 90%.
-            if (!_capsulePending) { _capsulePending = true; LayoutRetry.WhenReady(this, () => CapsuleReady(SwitchButton(CurrentPage)), () => { _capsulePending = false; PlacePageCapsule(); }); }
+            if (!_capsulePending) { _capsulePending = true; LayoutRetry.WhenReady(this, () => CapsuleReady(PageButton(CurrentPage)), () => { _capsulePending = false; PlacePageCapsule(); }); }
             return;
         }
         // The button's set height, not ActualHeight: a height ApplyHeader just set shows in ActualHeight only after the next layout pass.
@@ -53,26 +53,20 @@ public partial class MainWindow
     // which RefreshStatus runs before ApplyHeader, would otherwise leave it at the size tier left behind until the next refresh.
     private void FitPageButtons(PanelHeader header)
     {
-        foreach (var button in new[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, PageMoreButton }) button.Height = header.ButtonHeight;
+        foreach (var button in new[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton }) button.Height = header.ButtonHeight;
         PageCapsule.Height = header.ButtonHeight;
     }
-    // The buttons stand in the order chosen in the settings, the more button after them; FitPageSwitch shows those that fit.
+    // The buttons stand in the order chosen in the settings; FitPageSwitch shows those that are switched on.
     private void OrderPageButtons()
     {
         if (AIUsageButton.Parent is not Panel buttons) return;
-        var order = Settings.PageOrder.Select(PageButton).Append(PageMoreButton).ToList();
+        var order = Settings.PageOrder.Select(PageButton).ToList();
         if (!buttons.Children.Cast<UIElement>().SequenceEqual(order))
         {
             buttons.Children.Clear();
             foreach (var button in order) buttons.Children.Add(button);
         }
     }
-
-    // The shown pages that do not fit in the switch, in switch order; the more button lists them (MainWindow.PageMore.cs).
-    private readonly List<DeckPage> _pagesInMenu = [];
-
-    // The button that stands for a page: its own button, or the more button while the page is in the more button's list.
-    private Button SwitchButton(DeckPage page) => _pagesInMenu.Contains(page) ? PageMoreButton : PageButton(page);
 
     private Button PageButton(DeckPage page) => page switch { DeckPage.Music => MusicPageButton, DeckPage.Monitor => MonitorPageButton, DeckPage.Clipboard => ShelfPageButton, DeckPage.Weather => WeatherPageButton, DeckPage.Devices => DevicesPageButton, DeckPage.Notices => NoticesPageButton, DeckPage.Agenda => AgendaPageButton, _ => AIUsageButton };
 }

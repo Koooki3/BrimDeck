@@ -36,7 +36,9 @@ public partial class MainWindow
     {
         // A capsule docked with the bottom bridges to the line it is docked with (MainWindow.Edge.cs), the frame's edge.
         var zone = CollapsedHover.Zone(Collapsed.Style, Collapsed.Surface, Collapsed.Style == CompactStyle.Capsule && _frame.Edge != ScreenEdge.Top ? 0 : WorkDip.Y);
-        return new Rect(zone.X - _windowOffset, zone.Y, Math.Max(0, zone.Width), Math.Max(0, zone.Height));
+        // The indicator's unread dot is part of it for the pointer (MainWindow.LineDot.cs).
+        double dot = Math.Max(0, LineDotReach - CollapsedHover.LinePadX);
+        return new Rect(zone.X - _windowOffset, zone.Y, Math.Max(0, zone.Width + dot), Math.Max(0, zone.Height));
     }
 
     // ---- The part under the pointer (DefaultDeckPage.Hover) ----

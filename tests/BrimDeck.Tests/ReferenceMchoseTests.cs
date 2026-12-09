@@ -1,7 +1,7 @@
 using BrimDeck.Core;
 
 // MCHOSE protocols & safety guards: 0x3837 RealTek allowlist & A5 V2 (100C), firmware-update PID exclusions, 0x4D (16B & V3 14B),
-// Qhw sequence, 3033 Config (#291) & K99 V3 Battery03, BY flags & 41E4 (#387 G98 V2), Gmouse/G3 V2/G7 MAX,
+// Qhw sequence, 3033 Config (#291, K99 V3 included), BY flags & 41E4 (#387 G98 V2), Gmouse/G3 V2/G7 MAX,
 // V9 PRO/G9 PRO/V9 Turbo+/X9 headsets, and report 0x55 input-only safety guards.
 static class ReferenceMchoseTests
 {
@@ -119,11 +119,11 @@ static class ReferenceMchoseTests
     private static void KeyboardsAndBy(Action<string, bool> check)
     {
         var none = new HashSet<byte>();
-        // Regression (#291): 3033 Config (K87S/G87 V2 & cables) + K99 V3 Battery03.
+        // Regression (#291): 3033 Config (K87S/G87 V2/K99 V3 & cables); command 03 (getInfo, firmware) is never asked.
         var k87sBat = Bytes("AA 05 00 88 38 00 00 00 50 00 AA BB 01 01 00 E1 0E 50 00 00 00 00 B6 4D 4D 00 00 00 FF 00 00 00 00 0A 00 01 01 FF 00 00 35 00 02 0A 00 01 01 00 FF FF FF 00 10 10 10 10 10 10 10 10 10 10 10 10");
         var k87sChg = Bytes("AA 05 00 08 38 00 00 00 50 00 AA BB 01 01 00 E1 0E 50 00 00 00 00 B6 4D 4D 00 00 00 FF 00 00 00 00 0A 00 01 01 FF 00 00 B5 00 02 0A 00 01 01 00 FF FF FF 00 10 10 10 10 10 10 10 10 10 10 10 10");
         var k87sProf1 = Bytes("AA 05 00 08 38 40 00 00 50 00 AA BB 01 01 00 01 06 64 00 00 01 00 FF 00 00 00 00 00 FF 00 00 00 03 64 00 01 01 FF 00 00 35 00 01 06 00 01 01 00 FF FF FF 00 11 11 11 11 11 11 11 11 11 11 11 11");
-        check("MCHOSE 3033 Config (#291) & K99 V3 Battery03: 1:0 collection, profile 0/1 & checksum validation, cable IDs",
+        check("MCHOSE 3033 Config (#291, K99 V3 included): 1:0 collection, profile 0/1 & checksum validation, cable IDs",
             Dongles.MchoseConfigRequest().SequenceEqual(Bytes("00 55 05 00 38 38 00 00 00").Concat(new byte[56]))
             && Dongles.MchoseReads(0x3033, "MCHOSE K87S 2.4G", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config])
             && Dongles.MchoseReads(0x200E, "MCHOSE K87S", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config])
@@ -131,9 +131,8 @@ static class ReferenceMchoseTests
             && Dongles.MchoseConfig(k87sBat) == new BatteryRead(53) && Dongles.MchoseConfig(k87sChg) == new BatteryRead(53, true)
             && Dongles.MchoseConfig(k87sProf1) is null && Dongles.MchoseConfig([.. k87sBat[..3], 0x89, .. k87sBat[4..]]) is null
             && Dongles.MchoseConfig(Dongles.MchoseConfigRequest()[1..]) is null
-            && Dongles.MchoseReads(0x3033, "MCHOSE K99 V3 2.4G", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Battery03])
-            && Dongles.MchoseBattery03(Padded(64, "AA 03 00 00 00 00 00 00 28")) == new BatteryRead(40)
-            && Dongles.MchoseBattery03(Padded(64, "AA 05 00 00 00 00 00 00 28")) is null && Dongles.MchoseBattery03(Padded(64, "AA 03")) is null);
+            && Dongles.MchoseReads(0x3033, "MCHOSE K99 V3 2.4G", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config])
+            && Dongles.MchoseReads(0x2020, "MCHOSE K99 V3", 0x0001, 0x0000, 0, 65, new HashSet<byte> { 0x00 }, none).SequenceEqual([Dongles.MchoseRead.Config]));
 
         // BY flags, 41E4:2001/2004 (#387 G98 V2), 3837:201B, and 41E4 identity.
         check("MCHOSE BY flags, 41E4 keyboards (#387 G98 V2), 3837:201B & identity",

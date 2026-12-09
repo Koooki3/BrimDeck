@@ -17,6 +17,7 @@ internal static class MailTests
         Notices(check);
         Microsoft(check);
         await Watching(check);
+        await FullBodies(check);
         await Failures(check);
     }
 
@@ -245,6 +246,26 @@ internal static class MailTests
         }
     }
 
+    private static async Task FullBodies(Action<string, bool> check)
+    {
+        using var server = new FakeImap { RequiresId = true };
+        using var watch = new Seen().Watch(server);
+        string longText = new string('中', 5000) + "\r\n最后一行";
+        server.Add("Reader", "a@example.com", "Long", longText);
+        server.Add("Reader", "a@example.com", "HTML", Encoding.UTF8.GetBytes("<p>第一段</p><p>Second &amp; last</p>"), "UTF-8", htmlWithAttachment: true);
+        string? plain = await watch.ReadBodyAsync(FakeImap.Validity, 1, default);
+        string? html = await watch.ReadBodyAsync(FakeImap.Validity, 2, default);
+        check("Mail details: reads past both preview and notification limits, decodes HTML as text",
+            plain?.ReplaceLineEndings("\n") == longText.ReplaceLineEndings("\n") && html is not null
+            && html.Contains("第一段") && html.Contains("Second & last") && !html.Contains("<p>"));
+        check("Mail details: missing message and changed UIDVALIDITY never return another message",
+            await watch.ReadBodyAsync(FakeImap.Validity, 3, default) is null
+            && await watch.ReadBodyAsync(FakeImap.Validity + 1, 1, default) is null);
+        check("Mail details: fetches only the HTML part of a message with an attachment, without marking it read",
+            server.Log.Any(command => command.StartsWith("EXAMINE")) && server.Log.Any(command => command.Contains("BODY.PEEK[1]"))
+            && !server.Log.Any(command => command.Contains("STORE") || command.Contains("BODY.PEEK[2") || command.StartsWith("UID FETCH 2 (BODY.PEEK[]")));
+    }
+
     private static async Task Failures(Action<string, bool> check)
     {
         using (var server = new FakeImap())
@@ -287,7 +308,7 @@ internal static class MailTests
     {
         public const uint Validity = 7;
         // Text is the body's bytes as the server holds them, in Charset.
-        private sealed record Message(uint Uid, string FromName, string FromAddress, string Subject, byte[] Text, string Charset, bool Seen);
+        private sealed record Message(uint Uid, string FromName, string FromAddress, string Subject, byte[] Text, string Charset, bool Seen, bool Html);
 
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
@@ -316,9 +337,9 @@ internal static class MailTests
             => Add(fromName, fromAddress, subject, Encoding.UTF8.GetBytes(text), "UTF-8", push, seen);
 
         // A message whose body is in another charset: its bytes and the charset's name.
-        public void Add(string fromName, string fromAddress, string subject, byte[] text, string charset, bool push = false, bool seen = false)
+        public void Add(string fromName, string fromAddress, string subject, byte[] text, string charset, bool push = false, bool seen = false, bool htmlWithAttachment = false)
         {
-            lock (_gate) _messages.Add(new(_nextUid++, fromName, fromAddress, subject, text, charset, seen));
+            lock (_gate) _messages.Add(new(_nextUid++, fromName, fromAddress, subject, text, charset, seen, htmlWithAttachment));
             if (push) Push();
         }
 
@@ -419,10 +440,23 @@ internal static class MailTests
                                     items.Add($"ENVELOPE (\"{DateTimeOffset.UtcNow:r}\" \"{message.Subject}\" {from} NIL NIL ((NIL NIL \"me\" \"example.com\")) NIL NIL NIL \"<{message.Uid}@example.com>\")");
                                 }
                                 byte[] text = message.Text;
-                                if (command.Contains("BODYSTRUCTURE")) items.Add($"BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"{message.Charset}\") NIL NIL \"8BIT\" {text.Length} 1)");
+                                string subtype = message.Html ? "HTML" : "PLAIN";
+                                if (command.Contains("BODYSTRUCTURE"))
+                                {
+                                    string structure = $"(\"TEXT\" \"{subtype}\" (\"CHARSET\" \"{message.Charset}\") NIL NIL \"8BIT\" {text.Length} 1)";
+                                    if (message.Html) structure = $"({structure}(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 100) \"MIXED\")";
+                                    items.Add("BODYSTRUCTURE " + structure);
+                                }
                                 Put($"* {index + 1} FETCH ({string.Join(' ', items)}");
                                 var body = Regex.Match(command, @"BODY\.PEEK\[([^\]]*)\]<(\d+)\.(\d+)>");
                                 if (body.Success) { Put($" BODY[{body.Groups[1].Value}]<{body.Groups[2].Value}> {{{text.Length}}}\r\n"); reply.Write(text); }
+                                foreach (Match part in Regex.Matches(command, @"BODY\.PEEK\[(1\.MIME|1|)\](?!<)"))
+                                {
+                                    string section = part.Groups[1].Value;
+                                    byte[] headers = Encoding.ASCII.GetBytes($"Content-Type: text/{subtype}; charset={message.Charset}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+                                    byte[] data = section switch { "1" => text, "1.MIME" => headers, _ => [.. headers, .. text] };
+                                    Put($" BODY[{section}] {{{data.Length}}}\r\n"); reply.Write(data);
+                                }
                                 Put(")\r\n");
                             }
                             Put($"{tag} OK done\r\n");

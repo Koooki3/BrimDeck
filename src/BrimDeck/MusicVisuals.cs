@@ -1224,7 +1224,7 @@ internal sealed class QuotaCarousel : GlideCarousel
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
     private readonly Canvas _strip;
-    // For screen readers: its name, every ring's tooltip line, rotating or not.
+    // Screen readers can read every quota, rotating or not.
     protected override AutomationPeer OnCreateAutomationPeer() => new DrawnPeer(this, AutomationControlType.Text, () => AutomationProperties.GetName(this).Replace("\n", Loc.T("；", "; ")));
     // One ring with its application's letter inside, at the size the system readings' dials carry theirs for this height, in the secondary text color.
     // With more shares (QuotaRing.Shares) the rings stand one inside the other about one centre, and the letter goes inside the
@@ -1281,8 +1281,7 @@ internal sealed class QuotaCarousel : GlideCarousel
         // layout-clipped to the visible width, and that clip moves with the translation,
         // so rings scrolled in from the right would render blank.
         var host = new Canvas(); host.Children.Add(_strip); Children.Add(host);
-        ToolTip = string.Join("\n", items.Select(i => i.Tip));
-        AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + ToolTip);
+        AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + string.Join("\n", items.Select(i => i.Tip)));
         if (!Rotates && !cutting) return;
         Margin = new Thickness(-edge, 0, -edge, 0);
         OpacityMask = Rotates ? EdgeFades(Width, edge) : CutFades(Width, edge, window, Math.Min(Snap(cut), Snap(gap)));

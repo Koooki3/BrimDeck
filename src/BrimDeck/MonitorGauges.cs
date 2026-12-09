@@ -896,8 +896,8 @@ internal sealed class NetworkBlock : RasterTextElement
 // an arrow on a line centred in a dial's room; a bar of its space in use (or free, DeckSettings.MonitorShowFree), a part for each
 // volume as large as the volume; that share; and, where the page shows temperatures, the drive's temperature at the end. Shares and
 // the temperature take their level's color at the warning and critical levels. The parts line up from entry to entry. A narrow cell
-// leaves out, in turn, the temperature, the bar, the wide spacing of the rates, the rates' long units ("110 MB/s" becomes "110M")
-// and the share; a cell too narrow for the rates even then (a grid tile a quarter of a small page wide) shows the share in their
+// leaves out, in turn, the wide spacing of the rates, the bar, the rates' long units ("110 MB/s" becomes "110M"), the temperature
+// and the share: the temperature, a reading of its own, outlasts the bar, which only draws the share again; a cell too narrow for the rates even then (a grid tile a quarter of a small page wide) shows the share in their
 // place, or the boxes alone. With more drives than places the last entry holds the others ("+2"), the busiest
 // one's share and their rates summed, its bar a part for each drive. The tooltip lists each drive's space, temperature, rates and
 // busy share (StorageTip). The bars ease to each reading, and the entries fade in when the first reading arrives; a rate not read
@@ -1042,10 +1042,10 @@ internal sealed class StorageBlock : RasterTextElement
             + (layout.Share ? after + share : 0) + (layout.Heat ? Math.Round(_body) + heat : 0);
         double cell = Math.Floor((w - ColumnGap * (_columns - 1)) / _columns);
         var shown = new LineParts(true, false, true, true, anyHeat);
-        if (Need(shown) > cell) shown = shown with { Heat = false };
-        if (Need(shown) > cell) shown = shown with { Bar = false };
         if (Need(shown) > cell) shown = shown with { Loose = false };
+        if (Need(shown) > cell) shown = shown with { Bar = false };
         if (Need(shown) > cell) shown = shown with { Short = true };
+        if (Need(shown) > cell) shown = shown with { Heat = false };
         if (Need(shown) > cell) shown = shown with { Share = false };
         if (Need(shown) > cell) shown = shown with { Rates = false, Share = true };
         if (Need(shown) > cell) shown = shown with { Share = false };
@@ -1053,8 +1053,9 @@ internal sealed class StorageBlock : RasterTextElement
         {
             var row = _rows[i];
             double left = i % _columns * (cell + ColumnGap), top = i / _columns * _row, baseline = Math.Round(top + _row / 2 + _baselineOffset), middle = top + _row / 2;
-            // The boxes: one in the middle of a dial's room, several from its left.
-            double boxes = BoxesWidth(row), x = left + (boxes < badge ? (badge - boxes) / 2 : 0);
+            // The boxes: in the middle of a dial's room while every line has one box narrower than it; else every line's from its left,
+            // so a line's first box stands under the line above's.
+            double boxes = BoxesWidth(row), x = left + (maxBoxes <= badge ? (badge - boxes) / 2 : 0);
             var busy = row.Activity?.Busy;
             string busyColor = busy is { } b ? _colors.Level(ReadingLevels.OfShare(b), _colors.Storage) : Look.Tertiary;
             if (row.Others)

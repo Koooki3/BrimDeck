@@ -113,6 +113,24 @@ internal static class QqLyricsTests
             offlineFallback = (await lookup.FindAsync(track with { SongId = "qq:" + Mid }, true, default)).Lines.Count == 0 && offline.Urls.Count == 4 && AskedOthers(offline);
         check("QQ misses and endpoint failures fall through to other providers without retrying QQ", noMatchFallback && offlineFallback);
 
+        // c.y.qq.com's search answers 500 (as on 2026-12-05); the same search at shc.y.qq.com answers.
+        using (var hosts = new HostHandler(uri => uri.Host switch
+        {
+            "c.y.qq.com" => (HttpStatusCode.InternalServerError, "{}"),
+            "shc.y.qq.com" => (HttpStatusCode.OK, Search(Song())),
+            "u.y.qq.com" => (HttpStatusCode.OK, Rpc()),
+            _ => (HttpStatusCode.NotFound, ""),
+        }))
+        using (var client = new HttpClient(hosts)) using (var lookup = new LyricsService(client))
+        {
+            var result = await lookup.FindAsync(track, true, default);
+            check("QQ's search is asked at both its addresses at once, and the one that answers is used",
+                result.Source == "QQ 音乐" && result.Lines.Count == 4
+                && hosts.Seen.Any(u => u.Host == "c.y.qq.com" && u.AbsolutePath.EndsWith("search_for_qq_cp"))
+                && hosts.Seen.Any(u => u.Host == "shc.y.qq.com" && u.AbsolutePath.EndsWith("search_for_qq_cp"))
+                && hosts.Referrers.All(r => r == "https://y.qq.com/"));
+        }
+
         using (var empty = new Handler(_ => "{\"code\":0,\"lyric\":{\"code\":0,\"data\":{\"lyric\":\"\"}}}"))
         using (var client = new HttpClient(empty)) using (var lookup = new LyricsService(client))
         {
@@ -127,6 +145,22 @@ internal static class QqLyricsTests
     }
 
     private static bool AskedOthers(Handler handler) => new[] { "mobiles.kugou.com", "music.163.com", "lrclib.net" }.All(host => handler.Others.Any(u => u.Host == host));
+
+    private sealed class HostHandler(Func<Uri, (HttpStatusCode Status, string Body)> reply) : HttpMessageHandler
+    {
+        private readonly List<Uri> _seen = [];
+        private readonly List<string> _referrers = [];
+        public Uri[] Seen { get { lock (_seen) return [.. _seen]; } }
+        // The Referer each QQ request was sent with.
+        public string[] Referrers { get { lock (_seen) return [.. _referrers]; } }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            lock (_seen) { _seen.Add(uri); if (uri.Host.EndsWith(".y.qq.com")) _referrers.Add(request.Headers.Referrer?.AbsoluteUri ?? ""); }
+            var (status, body) = reply(uri);
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        }
+    }
 
     private sealed class Handler(Func<HttpRequestMessage, string> response, HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
     {

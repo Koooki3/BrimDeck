@@ -501,7 +501,8 @@ public sealed partial class SettingsWindow
 
     // The menu of what CPU, GPU or the drives show after their glyph (CompactFigures.Offered): the share in use, the temperature or
     // both, at least one, and whether they show one above the other (the default) or side by side. The drives choose first what their
-    // boxes trace (DriveGauge), then their rates and that share as a figure, and which lettered volumes, at least one; with their figure
+    // boxes trace (DriveGauge), then their rates, that share as a figure and their temperature, and which lettered volumes, at least
+    // one, all or only the one whose box traces the most (CompactReading.OnlyHighest); with their figure
     // switch off the figures and their arrangement are dimmed, and the boxes and the letters stay to choose. A chosen letter not found now (a drive taken
     // out) is listed as not connected. The drives come from the sampler's last reading, or, when it has none, are read once as the
     // menu opens. The menu is as wide as its button.
@@ -524,9 +525,10 @@ public sealed partial class SettingsWindow
 
         // The drives' share is named after what their boxes trace.
         static string GaugeName(DriveGauge gauge) => gauge == DriveGauge.Activity ? Loc.T("利用率", "Active time") : Loc.T("占用", "Usage");
+        static string HighestName(DriveGauge gauge) => gauge == DriveGauge.Activity ? Loc.T("利用率最高", "Most active") : Loc.T("占用最高", "Fullest");
         string FigureName(string figure) => figure switch
         {
-            CompactFigures.Usage => drives ? GaugeName(Reading(S, item).Gauge ?? DriveGauge.Space) : Loc.T("占用", "Usage"), CompactFigures.Vram => Loc.T("显存", "VRAM"),
+            CompactFigures.Usage or CompactFigures.Space => Loc.T("占用", "Usage"), CompactFigures.Activity => Loc.T("利用率", "Active time"), CompactFigures.Vram => Loc.T("显存", "VRAM"),
             CompactFigures.Speed => Loc.T("读写速度", "Read/write"),
             _ => Loc.T("温度", "Temperature")
         };
@@ -534,7 +536,7 @@ public sealed partial class SettingsWindow
         {
             var reading = Reading(S, item);
             var figures = string.Join(Loc.T("、", ", "), CompactFigures.Of(reading).Select(FigureName));
-            summary.Text = drives ? string.Join(" ", CompactSources.Of(reading)) + " · " + figures : figures;
+            summary.Text = drives ? (reading.OnlyHighest ? HighestName(reading.Gauge ?? DriveGauge.Space) : string.Join(" ", CompactSources.Of(reading))) + " · " + figures : figures;
             // A ring set to show no figure shows none of these either.
             select.IsEnabled = drives || reading.ShowValue;
             select.ToolTip = select.IsEnabled ? role + Loc.T("：", ": ") + summary.Text : Loc.T("先打开“显示数值”。", "Switch Value on first.");
@@ -614,11 +616,16 @@ public sealed partial class SettingsWindow
                 bool on = figures.Contains(figure);
                 string? help = figure switch
                 {
+                    CompactFigures.Temperature when drives => Loc.T("固态硬盘的温度，同一块硬盘上的几个盘符只显示一次；机械硬盘不显示。",
+                        "A solid-state drive's temperature, shown once for the letters on one drive; not shown for hard disks."),
                     CompactFigures.Temperature => Loc.T("显示在占用下方；读不到温度的电脑上不显示。", "Shown under the usage; not shown on a PC whose temperature cannot be read."),
                     CompactFigures.Vram => Loc.T("专用显存已用的比例，与其他数值排在同一行；读不到显存的显卡上不显示。", "The share of dedicated video memory in use, on the same line as the other figures; not shown for a GPU whose memory cannot be read."),
                     CompactFigures.Speed => Loc.T("硬盘每秒读取和写入的数据量，分两行时读取在上、写入在下。同一块硬盘上的几个盘符只显示一次。",
                         "The data the drive reads and writes each second; in two lines, reads above writes. Shown once for the letters on one drive."),
-                    CompactFigures.Usage when drives => Loc.T("方框表示的比例，以数字显示。", "The share the boxes show, as a figure."),
+                    CompactFigures.Space => Loc.T("每个盘符已用空间的比例，按“内存与硬盘”的设置显示已用或剩余。与方框表示的内容无关。",
+                        "Each letter's share of space, used or free as set under Memory and drives, whatever the boxes show."),
+                    CompactFigures.Activity => Loc.T("硬盘忙于读写的时间比例，与任务管理器的“活动时间”相同。同一块硬盘上的几个盘符只显示一次。与方框表示的内容无关。",
+                        "The share of time the drive is busy, as Task Manager's active time. Shown once for the letters on one drive, whatever the boxes show."),
                     _ => null
                 };
                 Entry(FigureName(figure), on, on && figures.Count == 1, help, () =>
@@ -643,6 +650,13 @@ public sealed partial class SettingsWindow
             if (!drives) return;
             Header(Loc.T("盘符", "Letters"));
             var chosen = CompactSources.Of(reading);
+            // One letter alone, picked from those ticked below as the boxes trace.
+            Entry(Loc.T("只显示最高的一个", "Only the highest"), reading.OnlyHighest, false,
+                reading.Gauge == DriveGauge.Activity
+                    ? Loc.T("在下面选中的盘符中只显示利用率最高的一个，随读数切换。", "Shows only the most active of the letters chosen below; it changes with the readings.")
+                    : Loc.T("在下面选中的盘符中只显示已用空间比例最高的一个。", "Shows only the letter with the highest share of space in use among those chosen below."),
+                () => edit(s => Reading(s, item).OnlyHighest = !Reading(s, item).OnlyHighest),
+                chosen.Count < 2 && !reading.OnlyHighest ? Loc.T("选择两个以上盘符后可用。", "Available with two letters or more chosen.") : null);
             foreach (var (letter, label) in Letters())
             {
                 bool on = chosen.Contains(letter);

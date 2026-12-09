@@ -238,5 +238,9 @@ static class PowerTests
             estimate.Sum && estimate.Rows[0].Cells.SequenceEqual(["17.0 W", "9.1 W", "7.9 W"])
             && !measured.Sum && measured.Rows[0].Cells.SequenceEqual(["23.4 W", "9.1 W"])
             && PowerText.Table(Reading<PowerSample>.Unavailable("missing"), null, PowerTrack.None, PowerTrack.None) is null);
+        check("Power format: device estimates in hours of use, never days",
+            PowerFormat.UseHours(TimeSpan.FromMinutes(192)) == "3 小时 12 分" && PowerFormat.UseHours(TimeSpan.FromMinutes(12)) == "12 分钟"
+            && PowerFormat.UseHours(TimeSpan.FromHours(81.2)) == "81 小时" && PowerFormat.UseHours(TimeSpan.FromHours(36.5)) == "37 小时"
+            && PowerFormat.UseHours(TimeSpan.FromDays(1)) == "24 小时" && PowerFormat.Duration(TimeSpan.FromHours(36)) == "36 小时");
     }
 }

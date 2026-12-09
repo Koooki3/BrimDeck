@@ -11,6 +11,7 @@ try
     ClipboardSyncTests.Run(Check);
     await WeatherCacheTests.Run(Check);
     WeatherPageTests.Run(Check);
+    WeatherDotSkyTests.Run(Check);
     await PlaceSearchTests.Run(Check);
     await PiUsageTests.Run(root, Check);
     await HermesUsageTests.Run(root, Check);
@@ -57,10 +58,12 @@ try
     await NeteaseSongDetailsTests.Run(Check);
     await AppleMusicLyricsTests.Run(root, Check);
     await QueMusicLyricsTests.Run(root, Check);
+    await SodaMusicLyricsTests.Run(root, Check);
     await KugouTests.Run(Check);
     EqualizerModeTests.Run(root, Check);
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
+    ClipboardNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
     QuotaRingTests.Run(root, Check);
     PanelThemeTests.Run(root, Check);
@@ -96,6 +99,7 @@ try
     OwnerModalTests.Run(Check);
     DeviceReadTests.Run(Check);
     BrandFamilyTests.Run(Check);
+    AjazzDeviceTests.Run(Check);
     BrandsControllerTests.Run(Check);
     BrandsKeyboardTests.Run(Check);
     BrandsHeadsetTests.Run(Check);

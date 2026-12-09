@@ -78,6 +78,8 @@ public static class MediaAppTarget
         if (lower.Contains("qiyi")) return "爱奇艺";
         // QueMusic's lyrics are read from its local files, which needs its name whether or not Windows lists it.
         if (lower == "bronekox.quemusic") return "QueMusic";
+        // Soda Music's lyrics are found through its own queue file, which needs its name whatever its session id is.
+        if (appId == "汽水音乐" || lower.Contains("sodamusic")) return "汽水音乐";
         string id = appId.Split('!')[0];
         if (lower.EndsWith(".exe", StringComparison.Ordinal)) return Path.GetFileNameWithoutExtension(id);
         return registered(appId) is { Length: > 0 } name ? name : id;

@@ -78,7 +78,8 @@ public enum DefaultDeckPage { Last, Usage, Music, Monitor, Clipboard, Devices, H
 // What the mouse wheel does over the expanded panel. Saved as numbers, so new members go at the end.
 public enum MouseWheelAction { None, Pages, Volume }
 // What a double click on an end of the collapsed notch or capsule does: turn its auto width on or off, or start moving it
-// (MainWindow.Move.cs); moving is the default. Off shows no handle at its ends at all. Saved as numbers, so new members go at the end.
+// (MainWindow.Move.cs); the auto width is the default. Moving was the default before 1.4.0; settings files write every member, so
+// one saved then keeps moving. Off shows no handle at its ends at all. Saved as numbers, so new members go at the end.
 public enum GripDoubleClick { AutoWidth, Move, Off }
 public enum CompactMusicText { None, Title, Lyrics }
 // What the collapsed music hides while the song is paused: the title or lyric, the cover, or both. Saved as numbers, so new
@@ -149,6 +150,8 @@ public enum WeatherPane { Hours, Days, Details }
 public enum TemperatureUnit { Celsius, Fahrenheit }
 // How wind speed is written: the Beaufort scale ("东北 3 级"), or a speed.
 public enum WindUnit { Scale, Kmh, Ms, Mph }
+// Expanded weather page visual style. Stored as int so new styles append at the end.
+public enum WeatherViewStyle { Standard = 0, DotMatrix = 1 }
 
 // The weather settings (the settings page "天气"): the source, the units, the collapsed part and the two alerts.
 // Source: "auto" (by the place: Xiaomi Weather in China, else Open-Meteo), or "hefeng". Open-Meteo is no longer offered on its
@@ -164,6 +167,7 @@ public sealed class WeatherSettings
     public TemperatureUnit Temperature { get; set; }
     public WindUnit Wind { get; set; }
     public WeatherPane Pane { get; set; }
+    public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
     public bool Warnings { get; set; } = true;
     public bool RainAlerts { get; set; } = true;
     // The collapsed part: the icon and the temperature always; the place (its last level) and the condition when switched on;
@@ -188,6 +192,7 @@ public sealed class WeatherSettings
         if (!Enum.IsDefined(Temperature)) Temperature = TemperatureUnit.Celsius;
         if (!Enum.IsDefined(Wind)) Wind = WindUnit.Scale;
         if (!Enum.IsDefined(Pane)) Pane = WeatherPane.Hours;
+        if (!Enum.IsDefined(Style)) Style = WeatherViewStyle.Standard;
         HeFengHost = (HeFengHost ?? "").Trim();
     }
 }
@@ -821,6 +826,8 @@ public sealed class DeckSettings
     public double ClipboardWidth { get; set; } = ShelfSizes.Default.Width;
     public double ClipboardHeight { get; set; } = ShelfSizes.Default.Height;
     public bool ClipboardRecord { get; set; } = true;
+    // A level-1 notice on the collapsed island after a copy is recorded (ClipboardNotices), not kept in the notice history.
+    public bool ClipboardCopyNotice { get; set; } = true;
     // On, a click on a clipboard entry only puts it on the clipboard, as "只复制，不粘贴" in its menu does; off, it pastes it.
     public bool ClipboardClickCopyOnly { get; set; }
     public bool WeTypeClipboardSync { get; set; }
@@ -904,6 +911,9 @@ public sealed class DeckSettings
     public bool WeatherPage { get; set; } = true;
     public double WeatherWidth { get; set; } = 760;
     public double WeatherHeight { get; set; } = 350;
+    // Dot-matrix weather style keeps its own compact horizontal card size so switching styles never squishes or stretches the other.
+    public double WeatherDotWidth { get; set; } = 650;
+    public double WeatherDotHeight { get; set; } = 250;
     // The weather page's default size the saved one was taken under: 2 is 760 x 350. A file without it was written by a build whose
     // default was 660 x 360 or 760 x 330 (SettingsMigrations.WeatherDefaultSize).
     public int WeatherLayout { get; set; } = 2;
@@ -1032,7 +1042,7 @@ public sealed class DeckSettings
     // The on/off switch MemoryMode replaced (SettingsMigrations.MemoryModeFromSwitch). Written to match the mode, for older versions.
     public bool TrimMemoryWhenIdle => MemoryMode == MemoryMode.Saver;
     public bool CapsuleAutoWidth { get; set; } = true;
-    public GripDoubleClick GripDoubleClick { get; set; } = GripDoubleClick.Move;
+    public GripDoubleClick GripDoubleClick { get; set; } = GripDoubleClick.AutoWidth;
     // What the collapsed readings showed before their table (CompactReadings). Kept to read older files and, written to match the
     // table (the preset it matches and the readings shown), for older versions.
     public CompactMonitorMode CompactMonitor { get; set; }
@@ -1079,6 +1089,9 @@ public sealed class DeckSettings
     // The collapsed count of unread notices (CompactPart.Notices) shows the icons of the applications they came from before the
     // number; off, a bell.
     public bool NoticeStripIcons { get; set; } = true;
+    // The collapsed count of unread notices shows the newest unread notice after its icons, its sender and its words on one line
+    // (MainWindow.NoticeStrip.cs); off, only the icons and the number.
+    public bool NoticeStripSummary { get; set; }
     // The notices' part shows the coding agents' sessions too, before the unread notices. On by default.
     public bool NoticeStripAgents { get; set; } = true;
     // The sessions' icons and the applications' icons stack in one group, the one that most needs the user in front, with one
@@ -1334,6 +1347,8 @@ public sealed class DeckSettings
         ClipboardHeight = double.IsFinite(ClipboardHeight) ? Math.Clamp(ClipboardHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : ShelfSizes.Default.Height;
         WeatherWidth = double.IsFinite(WeatherWidth) ? Math.Clamp(WeatherWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 760;
         WeatherHeight = double.IsFinite(WeatherHeight) ? Math.Clamp(WeatherHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 350;
+        WeatherDotWidth = double.IsFinite(WeatherDotWidth) ? Math.Clamp(WeatherDotWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : 650;
+        WeatherDotHeight = double.IsFinite(WeatherDotHeight) ? Math.Clamp(WeatherDotHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : 250;
         if (!Enum.IsDefined(TransferDragOut)) TransferDragOut = TransferDragOut.Copy;
         if (!Enum.IsDefined(ShelfShown)) ShelfShown = ShelfShown.Both;
         if (!Enum.IsDefined(ShelfArrangement)) ShelfArrangement = ShelfArrangement.Split;
@@ -1421,7 +1436,7 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(LineOpens)) LineOpens = IndicatorOpens.Panel;
         if (NotchAnchor is { } notchAnchor && !Enum.IsDefined(notchAnchor)) NotchAnchor = null;
         if (LineAnchor is { } lineAnchor && !Enum.IsDefined(lineAnchor)) LineAnchor = null;
-        if (!Enum.IsDefined(GripDoubleClick)) GripDoubleClick = GripDoubleClick.Move;
+        if (!Enum.IsDefined(GripDoubleClick)) GripDoubleClick = GripDoubleClick.AutoWidth;
         CapsuleWidth = Fit(CapsuleWidth, CollapsedLimits.CapsuleWidthMin, CollapsedLimits.CapsuleWidthMax, CollapsedLimits.CapsuleWidthDefault);
         CapsuleHeight = Fit(CapsuleHeight, CollapsedLimits.CapsuleHeightMin, CollapsedLimits.CapsuleHeightMax, CollapsedLimits.CapsuleHeightDefault);
         CapsuleOffsetX = Offset(CapsuleOffsetX);

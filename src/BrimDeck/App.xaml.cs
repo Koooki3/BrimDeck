@@ -69,6 +69,9 @@ public partial class App : Application
     internal DeviceBatteries? Devices { get; private set; }
     // Recent charge readings, collected while DeviceBatteryEstimates is on, for time-left / time-to-full on the devices page.
     internal DeviceBatteryPace DevicePace { get; } = new();
+    // Observes the devices between roster changes while estimates are on, so a gap is told apart from a stable percent
+    // (DeviceBatteryPace.TickEvery).
+    private DispatcherTimer? _devicePaceTick;
     internal event Action? DevicesChanged;
     private readonly HashSet<MainWindow> _devicePages = [], _deviceStrips = [];
     // The panels whose collapsed row shows readings or is only hidden for now (the panel open, PresentMonitor; a notice over the
@@ -130,7 +133,7 @@ public partial class App : Application
         // Recent charge readings for time estimates, kept across runs and shared by every profile (DeviceBatteryPaceStore). Loaded
         // lazily when estimates or devices are actually used so startup stays free of disk I/O while the setting is off.
         DeviceBatteryPaceStore.Start(folder);
-        if (Settings.DeviceBatteryEstimates) EnsureDevicePaceLoaded();
+        if (Settings.DeviceBatteryEstimates) { EnsureDevicePaceLoaded(); SyncDevicePaceTick(); }
         UseLanguage(); UseFont();
         PanelTheme.Use(Settings);
         ScheduleDaylight();
@@ -167,6 +170,8 @@ public partial class App : Application
         LastSeen = new UsageLastSeen(Path.Combine(folder, UsageLastSeen.FileName));
         WindowDrags = new WindowDrags();
         Shelf = new ShelfService(folder, Dispatcher); Shelf.Apply(Settings);
+        _clipboardNotices = new ClipboardNotices(this);
+        Shelf.CopyCaptured += _clipboardNotices.Observe;
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();
         Deck = new MainWindow(this); MainWindow = Deck;
         Displays = Native.Displays.Current(); AssignDisplays();
@@ -353,6 +358,7 @@ public partial class App : Application
         // or the island's notices switched on their code (PageWarm).
         else if (MemoryPlan.WarmAtStart) { WarmMonitor(); WarmPowerIfNeeded(); PageWarm.Start(Dispatcher, Settings); }
         if (Settings.DeviceBatteryEstimates) EnsureDevicePaceLoaded();
+        SyncDevicePaceTick();
         // What a page switched off leaves behind is let go once the settings have rested a while.
         RequestRelease();
         // A different interface font is published at once and reaches every window already made (Fonts.Use); the panels below lay out again with it.
@@ -368,6 +374,7 @@ public partial class App : Application
         AssignDisplays();
         // What is read for the panels depends on every panel's profile, so it follows the displays.
         Shelf.Apply(ShelfSettings());
+        _clipboardNotices?.ApplySettings();
         ClipboardSync.Apply();
         // A panel whose collapsed row changes asks again as it is built (PresentMonitor).
         UpdateMonitorExtras();
@@ -458,7 +465,7 @@ public partial class App : Application
             var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
             Displays = Native.Displays.Current(); AssignDisplays();
             ApplyToDecks(styles);
-            StartMedia(); UpdateMonitorExtras(); Shelf.Apply(ShelfSettings());
+            StartMedia(); UpdateMonitorExtras(); Shelf.Apply(ShelfSettings()); _clipboardNotices?.ApplySettings();
             _settingsWindow?.DisplaysChanged();
         });
     }
@@ -612,6 +619,7 @@ public partial class App : Application
     // The settings' devices page lists what is connected, so it reads the devices while it is open.
     private bool _deviceSettings;
     private DeviceNotices? _deviceNotices;
+    private ClipboardNotices? _clipboardNotices;
     internal void WatchDevicesForSettings(bool open) { _deviceSettings = open; UpdateDeviceDemand(); }
     private void DeviceBatteriesChanged()
     {
@@ -629,6 +637,25 @@ public partial class App : Application
         }
         if (Devices is { } read) _deviceNotices?.Observe(read);
         DevicesChanged?.Invoke();
+    }
+    // Starts the pace tick while estimates are on; stops it when they are off.
+    internal void SyncDevicePaceTick()
+    {
+        if (!Settings.DeviceBatteryEstimates) { _devicePaceTick?.Stop(); DevicePace.Pause(); return; }
+        if (_devicePaceTick is null)
+        {
+            _devicePaceTick = new DispatcherTimer(DispatcherPriority.Background) { Interval = DeviceBatteryPace.TickEvery };
+            _devicePaceTick.Tick += DevicePaceTick;
+        }
+        if (!_devicePaceTick.IsEnabled) _devicePaceTick.Start();
+    }
+    private void DevicePaceTick(object? sender, EventArgs e)
+    {
+        if (!Settings.DeviceBatteryEstimates || Devices is not { } devices) return;
+        // Nothing is read while there is no demand, so the devices on the roster are not being seen: that time is a gap.
+        if (devices.Demand != DeviceDemand.Watch) { DevicePace.Pause(); return; }
+        DevicePace.Observe(devices.Showing, DateTimeOffset.UtcNow);
+        if (DevicePace.Dirty) ThreadPool.QueueUserWorkItem(_ => DeviceBatteryPaceStore.Save(DevicePace));
     }
     // Clear readings in the settings: the only way the kept readings go, for every profile at once.
     internal void ClearDevicePace()
@@ -679,7 +706,7 @@ public partial class App : Application
         bool stripDrives = (shown & CompactMonitorItems.Storage) != 0;
         // The drives' activity for a row that shows their rates or whose boxes trace their busy share.
         bool stripActivity = _stripMonitor.Any(deck => deck.PanelSettings.CompactReadings.Any(reading => reading.Item == CompactMonitorItems.Storage && reading.Visible
-            && (reading.ShowValue && CompactFigures.Shows(reading, CompactFigures.Speed) || reading.Gauge == DriveGauge.Activity)));
+            && (reading.ShowValue && (CompactFigures.Shows(reading, CompactFigures.Speed) || CompactFigures.Shows(reading, CompactFigures.Activity)) || reading.Gauge == DriveGauge.Activity)));
         if (Monitor is not null) { Monitor.GpuUsage = Settings.MonitorGpuUsage; Monitor.TrafficPeriod = Settings.MonitorTrafficPeriod; }
         var pageDemand = PageDemand();
         bool Page(ExpandedDemand what) => page && (pageDemand & what) != 0;
@@ -689,7 +716,7 @@ public partial class App : Application
             (held & (CompactMonitorItems.Download | CompactMonitorItems.Upload | CompactMonitorItems.DownloadTotal | CompactMonitorItems.UploadTotal)) != 0 || Page(ExpandedDemand.Network));
         Monitor?.SetExtras(Page(ExpandedDemand.Temperatures) || Heat(CompactMonitorItems.Cpu, held) || Heat(CompactMonitorItems.Gpu, held),
             Page(ExpandedDemand.Storage) || stripDrives || FindDrivesForLayout,
-            Page(ExpandedDemand.Storage) && Page(ExpandedDemand.Temperatures),
+            Page(ExpandedDemand.Storage) && Page(ExpandedDemand.Temperatures) || Heat(CompactMonitorItems.Storage, shown),
             // The watts (the counters, NVIDIA's helper) only for a page that shows the power line or a row that chose the reading; the battery
             // alone also for the row's charge reading.
             (_presentingPower.Count > 0 || _pageExtras && _pagePower) && Page(ExpandedDemand.Power) && PowerKnownToExist || (shown & CompactMonitorItems.Power) != 0,
@@ -798,7 +825,7 @@ public partial class App : Application
 #endif
         DisplayPower.Uninstall(); UninstallMemorySessionWatch(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
-        if (Shelf is not null) { Shelf.Exit(); Shelf.Dispose(); }
+        if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
         DeviceBatteryPaceStore.Finish(DevicePace);
         Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);

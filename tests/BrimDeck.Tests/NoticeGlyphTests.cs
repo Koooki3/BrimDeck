@@ -8,6 +8,7 @@ internal static class NoticeGlyphTests
     {
         check("Notice glyphs: all glyphs have screen-reader names, kind overrides category, and source badges map non-native origins",
             NoticeGlyphs.All.All(glyph => NoticeGlyphs.Name(glyph) is { Length: > 0 } name && name != glyph.ToString() || glyph == NoticeGlyph.Linux)
+            && NoticeGlyphs.Kind("clipboard") == NoticeGlyph.Clipboard
             && NoticeGlyphs.Kind("frobnicate") is null && NoticeGlyphs.Kind(null) is null
             && NoticeGlyphs.Status(NoticeCategory.Message, "alarm") == NoticeGlyph.Alarm
             && NoticeGlyphs.Status(NoticeCategory.Error, "unknown-kind") == NoticeGlyph.Error
@@ -82,6 +83,24 @@ internal static class NoticeGlyphTests
         });
         check("Notice glow: secondary and tertiary text stay readable (>= 4.5:1) over Dark and Light glow", glowReadable);
 
+        // On a light surface no glow differs from it by more than LightDifference, a blue one makes it no bluer than LightBlue and is
+        // held well below the others; on a dark one nothing is held.
+        var lightPalette = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Light)!);
+        var lightSurface = lightPalette.SurfaceStops[0].Over(ThemeColor.Black);
+        var blue = lightPalette.Readable(ThemeColor.Parse("#3B82F6"));
+        byte blueCenter = NoticeGlow.Center(blue, lightPalette);
+        bool blueHeld = blueCenter < NoticeGlow.Faint && NoticeGlow.Bluer(blue.WithAlpha(blueCenter).Over(lightSurface), lightSurface) <= NoticeGlow.LightBlue + .0005;
+        bool othersHeld = new[] { "#E5484D", "#2EAD5B", "#F5B400", "#888888" }.All(text =>
+        {
+            var color = lightPalette.Readable(ThemeColor.Parse(text));
+            byte center = NoticeGlow.Center(color, lightPalette);
+            return center > blueCenter + 6 && ThemeColor.Difference(color.WithAlpha(center).Over(lightSurface), lightSurface) <= NoticeGlow.LightDifference + .001;
+        });
+        var darkPalette = PanelThemes.Resolve(PanelThemes.BuiltIn(PanelThemes.Dark)!);
+        bool darkKept = NoticeGlow.Center(darkPalette.Readable(ThemeColor.Parse("#3B82F6")), darkPalette) >= NoticeGlow.Faint
+            && NoticeGlow.Share(ThemeColor.Parse("#1C1C1E")) == 0;
+        check("Notice glow: held on a light surface, blue the most; a dark surface keeps its strength", blueHeld && othersHeld && darkKept);
+
         // Merged from IslandLiquidTests.cs: ripple reaches middle of long forms, settles cleanly, respects liquid:false, and sheds no drops after settle.
         bool ripplesOk = new[] { IslandForm.Capsule, IslandForm.Notch }.All(form =>
         {
@@ -97,5 +116,44 @@ internal static class NoticeGlyphTests
         line.LineDrops(line.Settled, circles, necks);
         check("IslandLiquid: ripples reach center and settle on Capsule/Notch, stay still when disabled, and shed no drops after settling on Line",
             ripplesOk && still.Settled == 0 && still.Outline.All(p => still.EdgeOut(p.S, .3) == 0) && circles.Count == 0 && necks.Count == 0);
+
+        // The capsule and the notch move symmetrically about the island's vertical middle line (the user's 1.4.0 video, 2026-12-07):
+        // the outline itself, how far each point stands out, and the beads in mirrored pairs. Widths up to twice RelayMost (200),
+        // between twice and three times it (swells coming in) and beyond (the swells alone carry the motion).
+        var lopsided = new List<string>();
+        bool moved = true, beaded = true;
+        foreach (var form in new[] { IslandForm.Notch, IslandForm.Capsule })
+            foreach (double width in new[] { 120.0, 196, 380, 500, 700, 1340 })
+            {
+                var model = new IslandLiquid(form, width, 32);
+                var outline = model.Outline;
+                int count = outline.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var (a, b) = (outline[i], outline[count - 1 - i]);
+                    if (Math.Abs(a.X + b.X - width) > 1e-9 || Math.Abs(a.Y - b.Y) > 1e-9 || Math.Abs(a.Nx + b.Nx) > 1e-9 || Math.Abs(a.Ny - b.Ny) > 1e-9
+                        || Math.Abs(a.S + b.S - model.OutlineLength) > 1e-6) { lopsided.Add($"{form} {width} outline {i}"); break; }
+                }
+                var edge = new double[count];
+                var beads = new List<IslandLiquid.Circle>();
+                bool anyEdge = false, anyBead = false;
+                for (int k = 1; k < 80; k++)
+                {
+                    double t = model.Settled * k / 80;
+                    model.EdgeOuts(t, edge);
+                    for (int i = 0; i < count; i++)
+                    {
+                        anyEdge |= edge[i] > .5;
+                        if (Math.Abs(edge[i] - edge[count - 1 - i]) > 1e-6) { lopsided.Add($"{form} {width} edge t={t:F3} at {i}"); break; }
+                    }
+                    model.Beads(t, beads);
+                    anyBead |= beads.Count > 0;
+                    if (beads.Count % 2 != 0 || beads.Any(b => !beads.Any(m => Math.Abs(m.X - (width - b.X)) < 1e-6 && Math.Abs(m.Y - b.Y) < 1e-6 && Math.Abs(m.R - b.R) < 1e-9)))
+                        lopsided.Add($"{form} {width} beads t={t:F3}");
+                }
+                moved &= anyEdge; beaded &= anyBead;
+            }
+        check("IslandLiquid: Notch and Capsule ripples, swells and beads mirror each other about the vertical middle (" + string.Join(", ", lopsided.Take(4)) + ")",
+            lopsided.Count == 0 && moved && beaded);
     }
 }

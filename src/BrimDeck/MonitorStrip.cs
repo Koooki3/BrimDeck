@@ -42,9 +42,11 @@ internal sealed class MonitorStrip : RasterTextElement
     // The rings showing their share in use, the graphics memory's share (_vram) and their temperature after them. _inline: the
     // readings showing their figures side by side rather than one above the other.
     private readonly CompactMonitorItems _usage, _heat, _vram, _inline;
-    // The drive letters showing, by physical drive: each group's letters in order, whether its drive's rates show after them and how
-    // many shares follow (one per letter for the space, one for the drive's busy share, none when not chosen). What the boxes trace.
-    private sealed record DriveGroup(string[] Letters, bool Rates, int Shares, double FiguresWidth);
+    // The drive letters showing, by physical drive: each group's letters in order, whether its drive's rates show after them, how
+    // many letters' space shares follow (one per letter, none when not chosen), and whether its drive's busy share and temperature
+    // follow them. Highest: the row shows one letter alone (CompactReading.OnlyHighest), the one group holding every letter it picks
+    // from; its room is the widest letter's. What the boxes trace.
+    private sealed record DriveGroup(string[] Letters, bool Rates, int Spaces, bool Busy, bool Heat, double FiguresWidth, bool Highest = false);
     private readonly DriveGroup[] _driveGroups;
     private readonly DriveGauge _gauge;
     // Whether the frame rate shows its program's icon in place of the glyph (CompactFrames).
@@ -91,15 +93,22 @@ internal sealed class MonitorStrip : RasterTextElement
         var drives = readings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Storage) ?? new CompactReading { Item = CompactMonitorItems.Storage };
         _gauge = drives.Gauge ?? DriveGauge.Space;
         // Switched off, "显示数值" leaves the boxes alone.
-        bool driveRates = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Speed), driveShares = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Usage);
+        bool driveRates = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Speed), driveSpaces = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Space),
+            driveBusy = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Activity), driveHeat = drives.ShowValue && CompactFigures.Shows(drives, CompactFigures.Temperature);
         if (drives.FiguresInLine) _inline |= CompactMonitorItems.Storage;
-        var groups = admission?.LetterGroups(drives) ?? CompactSources.Of(drives).Select(letter => new[] { letter });
-        _driveGroups = [.. groups.Select(letters =>
+        var groups = (admission?.LetterGroups(drives) ?? CompactSources.Of(drives).Select(letter => new[] { letter })).ToList();
+        DriveGroup Group(string[] letters, bool highest)
         {
-            bool rates = driveRates && letters.Any(letter => shows(CompactMonitorItems.Storage, letter + StripAdmission.Rates));
-            int shares = !driveShares ? 0 : _gauge == DriveGauge.Space ? letters.Length : 1;
-            return new DriveGroup(letters, rates, shares, ComputeDriveFiguresWidth(rates, shares));
-        })];
+            bool activity = letters.Any(letter => shows(CompactMonitorItems.Storage, letter + StripAdmission.Rates));
+            bool rates = driveRates && activity, busy = driveBusy && activity;
+            bool heat = driveHeat && letters.Any(letter => shows(CompactMonitorItems.Storage, letter + StripAdmission.Heat));
+            int spaces = !driveSpaces ? 0 : highest ? 1 : letters.Length;
+            return new DriveGroup(letters, rates, spaces, busy, heat, ComputeDriveFiguresWidth(rates, spaces + (busy ? 1 : 0), heat), highest);
+        }
+        // One letter alone: picked from all those showing, so with a single letter showing it is that letter's group as usual.
+        _driveGroups = drives.OnlyHighest && groups.Sum(group => group.Length) > 1
+            ? [Group([.. groups.SelectMany(group => group)], true)]
+            : [.. groups.Select(letters => Group(letters, false))];
         if (_driveGroups.Length == 0) unavailable |= CompactMonitorItems.Storage;
         var frames = readings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Frames) ?? new CompactReading { Item = CompactMonitorItems.Frames };
         _framesIcon = CompactFrames.Shows(frames, CompactFrames.Icon);
@@ -162,26 +171,29 @@ internal sealed class MonitorStrip : RasterTextElement
     private double GroupWidth(DriveGroup group)
     {
         double width = 0;
-        for (int i = 0; i < group.Letters.Length; i++) width += (i > 0 ? BoxGap : 0) + BoxWidth(group.Letters[i]);
+        if (group.Highest) width = group.Letters.Max(BoxWidth);
+        else for (int i = 0; i < group.Letters.Length; i++) width += (i > 0 ? BoxGap : 0) + BoxWidth(group.Letters[i]);
         double figures = group.FiguresWidth;
         return width + (figures > 0 ? FiguresGap + figures : 0);
     }
 
     // A group's figures, left to right: its drive's rates, read above write in the smaller type or side by side in the row's type,
-    // each after its arrow; then the shares its boxes trace. In two lines two shares stand one above the other in the smaller type and
-    // one left over in the row's type; in one line each stands in the row's type. Each keeps the room of its widest figure.
+    // each after its arrow; then its letters' space shares, its drive's busy share and its temperature. In two lines these stand two by two, one
+    // above the other in the smaller type (a share above the temperature, as the rings have them), one left over in the row's type;
+    // in one line each stands in the row's type. Each keeps the room of its widest figure.
     private bool DrivesInLine => (_inline & CompactMonitorItems.Storage) != 0;
     private double RateWidth(double size) => Math.Ceiling(Math.Max(MonitorDraw.Text("99.9M", size, Look.Primary, 1).WidthIncludingTrailingWhitespace, MonitorDraw.Text("99.9G", size, Look.Primary, 1).WidthIncludingTrailingWhitespace));
     // The room of a rate's arrow and the space after it: 7 and 2 in the smaller type, 9 and 2 in the row's.
     private double RateSlot(bool inLine) => Math.Round((inLine ? 11 : 9) * _scale);
-    private double ComputeDriveFiguresWidth(bool rates, int shares)
+    private double ComputeDriveFiguresWidth(bool rates, int shares, bool heat)
     {
         bool inLine = DrivesInLine;
         double sum = 0;
-        int count = 0;
+        int count = 0, figures = shares + (heat ? 1 : 0);
+        string Widest(int k) => k < shares ? WidestPercent : WidestDegrees;
         if (rates) { sum += inLine ? 2 * (RateSlot(true) + RateWidth(_font)) + InlineGap : RateSlot(false) + RateWidth(_small); count++; }
-        if (inLine) { sum += shares * FigureWidth(WidestPercent); count += shares; }
-        else for (int k = 0; k < shares; k += 2) { sum += k + 1 < shares ? SmallWidth(WidestPercent) : FigureWidth(WidestPercent); count++; }
+        if (inLine) for (int k = 0; k < figures; k++) { sum += FigureWidth(Widest(k)); count++; }
+        else for (int k = 0; k < figures; k += 2) { sum += k + 1 < figures ? Math.Max(SmallWidth(Widest(k)), SmallWidth(Widest(k + 1))) : FigureWidth(Widest(k)); count++; }
         return count == 0 ? 0 : sum + (count - 1) * InlineGap;
     }
 
@@ -632,28 +644,45 @@ internal sealed class MonitorStrip : RasterTextElement
         {
             var group = _driveGroups[i];
             if (i > 0) at += GroupGap;
-            for (int k = 0; k < group.Letters.Length; k++)
+            double end = group.Highest ? at + group.Letters.Max(BoxWidth) : 0;
+            string[] letters = group.Highest ? [Highest(group, s)] : group.Letters;
+            for (int k = 0; k < letters.Length; k++)
             {
                 if (k > 0) at += BoxGap;
-                string letter = group.Letters[k];
+                string letter = letters[k];
                 double width = BoxWidth(letter);
                 var gauge = CompactSources.Gauge(letter, s, _gauge, _free);
                 string color = gauge is { } traced ? _colors.At(CompactMonitorItems.Storage, traced.Level) : Look.Tertiary;
                 MonitorDraw.DriveBox(drawing, new Rect(at, top, width, _dial), BoxStroke, BoxLetter, gauge?.Share, color, CompactSources.Tag(letter), ppd, Look);
                 at += width;
             }
+            if (group.Highest) at = end;
             double figures = group.FiguresWidth;
             if (figures <= 0) continue;
             at += FiguresGap;
-            DriveFigures(drawing, at, center, group, s, ppd);
+            DriveFigures(drawing, at, center, group, letters, s, ppd);
             at += figures;
         }
     }
 
-    // A group's figures at x, as DriveFiguresWidth lays them out: the read arrow in the upload's color and the write arrow in the
-    // download's, as their directions go, the rates in the text color; the shares in the text color while normal and in their level's
-    // color at the warning and critical levels.
-    private void DriveFigures(DrawingContext drawing, double x, double center, DriveGroup group, MonitorSnapshot? s, double ppd)
+    // The letter a group showing one letter alone shows: the one whose box traces the most, the space in use (whether the figures
+    // show what is used or free) or the busy share; on a tie the one shown before stays (two letters on one drive share its busy
+    // share), else the first. Before any reading, the first.
+    private string? _highest;
+    private string Highest(DriveGroup group, MonitorSnapshot? s)
+    {
+        string best = _highest is not null && group.Letters.Contains(_highest, StringComparer.OrdinalIgnoreCase) ? _highest : group.Letters[0];
+        double most = CompactSources.Gauge(best, s, _gauge)?.Share ?? -1;
+        foreach (var letter in group.Letters)
+            if (CompactSources.Gauge(letter, s, _gauge)?.Share is { } share && share > most) (best, most) = (letter, share);
+        return _highest = best;
+    }
+
+    // A group's figures at x for the letters it shows, as DriveFiguresWidth lays them out: the read arrow in the upload's color and
+    // the write arrow in the download's, as their directions go, the rates in the text color; the shares and the temperature in the
+    // text color while normal and in their level's color at the warning and critical levels. A letter shown alone whose drive gives no
+    // temperature (a hard disk) leaves its room empty.
+    private void DriveFigures(DrawingContext drawing, double x, double center, DriveGroup group, string[] letters, MonitorSnapshot? s, double ppd)
     {
         bool inLine = DrivesInLine;
         // The two lines stand as far above the midline as below it, as the rings' share and temperature do (Figures).
@@ -661,7 +690,7 @@ internal sealed class MonitorStrip : RasterTextElement
         double at = x;
         if (group.Rates)
         {
-            var activity = CompactSources.Activity(group.Letters[0], s);
+            var activity = CompactSources.Activity(letters[0], s);
             string read = RateFigure(activity?.ReadBytesPerSecond), written = RateFigure(activity?.WriteBytesPerSecond), ink = activity is null ? Look.Tertiary : Look.Primary;
             string readColor = _colors.Normal(CompactMonitorItems.Upload), writeColor = _colors.Normal(CompactMonitorItems.Download);
             if (inLine)
@@ -685,29 +714,38 @@ internal sealed class MonitorStrip : RasterTextElement
                 at += slot + RateWidth(_small) + InlineGap;
             }
         }
-        if (group.Shares == 0) return;
-        for (int k = 0; k < group.Shares; k++)
+        int shares = group.Spaces + (group.Busy ? 1 : 0), figures = shares + (group.Heat ? 1 : 0);
+        string Widest(int k) => k < shares ? WidestPercent : WidestDegrees;
+        (string Text, string Color)? Figure(int k) => k < group.Spaces ? DriveShareText(CompactSources.Share(letters[k], s, _free))
+            : k < shares ? DriveShareText(CompactSources.Gauge(letters[0], s, DriveGauge.Activity)) : DriveHeatText(letters[0], s, group.Highest);
+        for (int k = 0; k < figures; k++)
         {
-            var (text, color) = DriveShareText(group, s, k);
-            if (inLine || k + 1 >= group.Shares)
+            var one = Figure(k);
+            if (inLine || k + 1 >= figures)
             {
-                Words(drawing, text, _font, color, at, center);
-                at += FigureWidth(WidestPercent) + InlineGap;
+                if (one is (var text, var color)) Words(drawing, text, _font, color, at, center);
+                at += FigureWidth(Widest(k)) + InlineGap;
                 continue;
             }
-            var (below, belowColor) = DriveShareText(group, s, k + 1);
-            Words(drawing, text, _small, color, at, upper);
-            Words(drawing, below, _small, belowColor, at, lower);
-            at += SmallWidth(WidestPercent) + InlineGap;
+            if (one is (var above, var aboveColor)) Words(drawing, above, _small, aboveColor, at, upper);
+            if (Figure(k + 1) is (var below, var belowColor)) Words(drawing, below, _small, belowColor, at, lower);
+            at += Math.Max(SmallWidth(Widest(k)), SmallWidth(Widest(k + 1))) + InlineGap;
             k++;
         }
     }
 
-    private (string Text, string Color) DriveShareText(DriveGroup group, MonitorSnapshot? s, int k)
+    // A letter's space share or its drive's busy share; a dash while there is none.
+    private (string Text, string Color) DriveShareText((double Share, MemoryLevel Level)? share)
     {
-        var share = _gauge == DriveGauge.Space ? CompactSources.Share(group.Letters[k], s, _free) : CompactSources.Gauge(group.Letters[0], s, DriveGauge.Activity);
         if (share is not { } value) return (GaugeFigure(null), Look.Tertiary);
         return (GaugeFigure(value.Share), FigureColor(value.Level, _colors.At(CompactMonitorItems.Storage, value.Level)));
+    }
+
+    // The drive's temperature, a dash while it has none for the moment; nothing for a letter shown alone whose drive has none.
+    private (string Text, string Color)? DriveHeatText(string letter, MonitorSnapshot? s, bool alone)
+    {
+        if (CompactSources.Heat(letter, s) is not { } heat) return alone ? null : (TemperatureFigure(null), Look.Tertiary);
+        return (TemperatureFigure(heat.Celsius), FigureColor(heat.Level, _colors.At(CompactMonitorItems.Storage, heat.Level)));
     }
 
     // The figure of a reading that is a share: "83%", one size and weight for every reading that has one (the dials' figures,
@@ -796,18 +834,21 @@ internal sealed class MonitorStrip : RasterTextElement
         }
         return string.Join(Loc.T("；", "; "), parts);
     }
-    // "硬盘 C D，占用 34%、52%，读取 2.8 MB/s，写入 1.0 MB/s", or with the busy share: "利用率 12%".
+    // "硬盘 C D，占用 34%、52%，利用率 12%，读取 2.8 MB/s，写入 1.0 MB/s，温度 41°C": the figures the row shows.
     private string SpokenDrive(DriveGroup group, MonitorSnapshot? s)
     {
-        string said = Loc.T("硬盘 ", "Drive ") + string.Join(" ", group.Letters.Select(CompactSources.Tag));
-        var shares = _gauge == DriveGauge.Space
-            ? group.Letters.Select(letter => CompactSources.Share(letter, s, _free)).ToList()
-            : [CompactSources.Gauge(group.Letters[0], s, DriveGauge.Activity)];
+        string[] letters = group.Highest ? [Highest(group, s)] : group.Letters;
+        string said = Loc.T("硬盘 ", "Drive ") + string.Join(" ", letters.Select(CompactSources.Tag));
+        var shares = letters.Take(group.Spaces).Select(letter => CompactSources.Share(letter, s, _free)).ToList();
         if (shares.Any(share => share is not null))
-            said += Loc.T("，", ", ") + (_gauge == DriveGauge.Activity ? Loc.T("利用率 ", "active ") : _free ? Loc.T("剩余 ", "free ") : Loc.T("占用 ", "used "))
+            said += Loc.T("，", ", ") + (_free ? Loc.T("剩余 ", "free ") : Loc.T("占用 ", "used "))
                 + string.Join(Loc.T("、", ", "), shares.Select(share => share is { } value ? MonitorFormat.Percent(value.Share) + "%" : "—"));
-        if (group.Rates && CompactSources.Activity(group.Letters[0], s) is { } activity)
+        if (group.Busy && CompactSources.Gauge(letters[0], s, DriveGauge.Activity) is { } busy)
+            said += Loc.T("，利用率 ", ", active ") + MonitorFormat.Percent(busy.Share) + "%";
+        if (group.Rates && CompactSources.Activity(letters[0], s) is { } activity)
             said += Loc.T("，读取 ", ", read ") + MonitorFormat.Rate(activity.ReadBytesPerSecond).Text + Loc.T("，写入 ", ", write ") + MonitorFormat.Rate(activity.WriteBytesPerSecond).Text;
+        if (group.Heat && CompactSources.Heat(letters[0], s) is { } heat)
+            said += Loc.T("，温度 ", ", ") + Temperatures.Detail(heat.Celsius);
         return said;
     }
     private static string LevelWords(MemoryLevel level) => level switch

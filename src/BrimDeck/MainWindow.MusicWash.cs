@@ -80,13 +80,38 @@ public partial class MainWindow
         if (w <= 0 || h <= 0) return;
         // Size to the island and clip to its drawn outline. After collapse SettledClip switches the island's layout clip to a
         // rectangle so scrolling text stays cheap; without this the wash would spill into the corners a moment later.
+        var clip = Island.SurfaceClip();
+        // The island is measured and drawn in the edge's frame, and the wash lies in the content, which is turned back upright
+        // (MainWindow.Edge.cs): on another edge than the top the island's size and outline are turned the same way. Left as they
+        // were, the wash kept the shape of a notch hanging from the top: on the bottom edge it filled the corners the island
+        // leaves clear, and on a side edge it lay across the column's top end.
+        var turn = IslandContent.LayoutTransform.Value;
+        if (!turn.IsIdentity)
+        {
+            turn.Invert();
+            var box = Rect.Transform(new Rect(0, 0, w, h), turn);
+            turn.Translate(-box.X, -box.Y);
+            (w, h) = (box.Width, box.Height);
+            clip = TurnedMusicWashClip(clip, turn);
+        }
         if (_musicWash.Width != w) _musicWash.Width = w;
         if (_musicWash.Height != h) _musicWash.Height = h;
-        var clip = Island.SurfaceClip();
         if (!ReferenceEquals(_musicWash.Clip, clip)) _musicWash.Clip = clip.IsEmpty() ? null : clip;
         // The outline lies within the wash, which is the island's size. Clipped to its bounds as well, WPF intersected the two in a
         // CombinedGeometry that it combined afresh on every frame in which the wash changed.
         _musicWash.ClipToBounds = _musicWash.Clip is null;
+    }
+    // The island's outline in the upright content's coordinates; kept for as long as the outline and the edge stay the same.
+    private (Geometry Outline, Matrix Turn, Geometry Clip)? _musicWashClip;
+    private Geometry TurnedMusicWashClip(Geometry outline, Matrix turn)
+    {
+        if (_musicWashClip is { } made && ReferenceEquals(made.Outline, outline) && made.Turn == turn) return made.Clip;
+        if (outline.IsEmpty()) return outline;
+        var clip = outline.Clone();
+        clip.Transform = new MatrixTransform(outline.Transform is { } own ? own.Value * turn : turn);
+        clip.Freeze();
+        _musicWashClip = (outline, turn, clip);
+        return clip;
     }
     // The cover's colour field (MusicVisuals.CoverField) scaled from its centre to fill the panel. The field is already blurred,
     // so the layer has no effect and no bitmap cache.
@@ -280,7 +305,7 @@ public partial class MainWindow
         Island.SizeChanged -= OnMusicWashSizeChanged;
         IslandContent.Children.Remove(_musicWash);
         _musicWash = null; _musicWashA = _musicWashB = default; _musicWashFront = null;
-        _musicWashScrim = _musicWashGlow = null;
+        _musicWashScrim = _musicWashGlow = null; _musicWashClip = null;
         _musicWashTrack = null; _musicWashCover = null; _musicWashCoverReady = false; _musicWashColor = null; _musicWashScrimColor = null;
         return true;
     }

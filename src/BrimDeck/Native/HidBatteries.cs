@@ -770,7 +770,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             {
                 var battery = RazerQuery(device, model, Razer.Battery);
                 if (battery is null) continue;
-                bool charging = RazerQuery(device, model, Razer.ChargingState) is { } state && state != 0;
+                bool charging = !Razer.NoCharging.Contains(model.Product) && RazerQuery(device, model, Razer.ChargingState) is { } state && state != 0;
                 foreach (var each in collections) claimed.Add(each.Path);
                 yield return new DeviceBattery(Key("razer", info), model.Name, model.Kind, DeviceSource.Razer, Razer.Percent(battery.Value))
                 { Charging = charging, Hardware = Devices.Hardware(info.Vendor, info.Product), Address = AddressOf(info) };
@@ -1493,7 +1493,6 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                     Dongles.MchoseRead.Status => (Fixed(Dongles.MchoseStatusRequest(), status), 2, 400),
                     Dongles.MchoseRead.Audio => (Fixed(Dongles.MchoseAudioRequest(), Dongles.MchoseAudio), 2, 400),
                     Dongles.MchoseRead.Config => (Fixed(Dongles.MchoseConfigRequest(), Dongles.MchoseConfig), 2, 400),
-                    Dongles.MchoseRead.Battery03 => (Fixed(Dongles.MchoseBattery03Request(), Dongles.MchoseBattery03), 2, 400),
                     Dongles.MchoseRead.Qhw => ((Func<(byte[], Func<byte[], BatteryRead?>)>)(() =>
                     {
                         byte sequence = (byte)Interlocked.Increment(ref _qhwSequence);
@@ -1506,7 +1505,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
                     // that answer before it came.
                     _ => (Fixed(Dongles.MchoseRequest(), Dongles.MchoseBattery), 1, 1500)
                 };
-                using var device = new HidDevice(info) { StripZero = read is Dongles.MchoseRead.Config or Dongles.MchoseRead.Battery03 };
+                using var device = new HidDevice(info) { StripZero = read is Dongles.MchoseRead.Config };
                 for (int attempt = 0; attempt < attempts; attempt++)
                 {
                     if (attempt > 0) Thread.Sleep(30);
@@ -1543,7 +1542,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     private static IEnumerable<DeviceBattery> CompxFramed(HidInfo info, HashSet<string> claimed)
     {
         using var device = new HidDevice(info);
-        var read = Hid.Transact<object>([device], () => device.Write(Dongles.CompxRequest(0x04)), r => Dongles.CompxFrame(r) is { } b ? b : null, 600);
+        var read = Hid.Transact<object>([device], () => device.Write(Dongles.CompxRequest(0x04)), r => Dongles.CompxFrame(r, info.Vendor == Dongles.PulsarVendor) is { } b ? b : null, 600);
         if (read is not BatteryRead battery) return [];
         claimed.Add(info.Path);
         // An ATK mouse listed from ATK HUB was read with BitMouse on its 0xFF05 collection before (key "atk:"); it keeps that key
@@ -1784,19 +1783,21 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
 
     private static IEnumerable<DeviceBattery> Gmouse(HidInfo info, HashSet<string> claimed)
     {
-        // The VGN N87's collection on the same receiver (report 0xF0, Dongles.N87Request).
+        // The 2255 receiver can answer for a VGN keyboard, an AJAZZ mouse or a MCHOSE G7.
         if (info.OutputIds.Contains(0xF0) && Dongles.N87Ids.Contains((info.Vendor, info.Product)))
         {
-            using var keyboard = new HidDevice(info);
-            var answer = Hid.Transact<object>([keyboard], () => keyboard.Write(Dongles.N87Request()), r => Dongles.N87Battery(r) is { } b ? b : null, 600);
-            if (answer is not BatteryRead level) return [];
+            var ways = AjazzDevices.GmouseWays(Shape(info)).ToDictionary(way => way.Name);
+            if (Family(info, [.. ways.Keys], name => Run(info, ways[name]) is { } read ? (read, null) : null) is not { } found) return [];
             claimed.Add(info.Path);
-            return [Mouse("vgn", info, "VGN N87", level, DeviceKind.Keyboard)];
+            if (found.Way == AjazzDevices.N87Way.Name) return [Mouse("vgn", info, "VGN N87", found.Read, DeviceKind.Keyboard)];
+            if (found.Way == AjazzDevices.G7Way.Name) return [Mouse("mchose", info, "MCHOSE", found.Read)];
+            return [Mouse("ajazz", info, "AJAZZ", found.Read)];
         }
         using var device = new HidDevice(info) { StripZero = true };
         var read = Hid.Transact<object>([device], () => device.Write(Dongles.GmouseRequest()), r => Dongles.GmouseBattery(r) is { } b ? b : null, 800);
         if (read is not BatteryRead battery) return [];
         claimed.Add(info.Path);
+        if (Dongles.IsAjazzGmouse(info.Vendor, info.Product)) return [Mouse("ajazz", info, "AJAZZ", battery)];
         return [Mouse("mchose", info, "MCHOSE", battery)];
     }
 
