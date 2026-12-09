@@ -24,8 +24,8 @@ public sealed partial class SettingsWindow
 
     private FrameworkElement BackgroundTransparencyRow() => TransparencyRow("background", Loc.T("背景透明度", "Background transparency"),
         DeckSettings.MaxSurfaceTransparency,
-        () => Loc.T("面板底色和边框的透明程度；100% 时只显示文字和图标。点击右侧箭头，可以分别设置收起和展开时的底色与边框。",
-            "How see-through the panel's background and outline are; at 100% only the text and icons show. Click the arrow on the right to set the background and the outline apart, collapsed and expanded."),
+        () => Loc.T("面板底色和边框的透明程度。点击右侧箭头，可以分别设置收起和展开时的底色与边框。",
+            "How see-through the panel's background and outline are. Click the arrow on the right to set the background and the outline apart, collapsed and expanded."),
         [
             new(Loc.T("收起时的底色", "Collapsed background"), false, s => s.CompactSurfaceTransparency, (s, value) => s.CompactSurfaceTransparency = value),
             new(Loc.T("收起时的边框", "Collapsed outline"), false, s => s.CompactRimTransparency, (s, value) => s.CompactRimTransparency = value),
@@ -35,8 +35,8 @@ public sealed partial class SettingsWindow
 
     private FrameworkElement ContentTransparencyRow() => TransparencyRow("content", Loc.T("文字与图标透明度", "Text and icon transparency"),
         DeckSettings.MaxContentTransparency,
-        () => Loc.T("面板上的文字、图标和图片一起变淡，最高 70%，再高就看不清了。点击右侧箭头，可以分别设置收起和展开时的透明度。",
-            "The text, icons and pictures on the panel fade together, up to 70%; beyond that they cannot be read. Click the arrow on the right to set them apart, collapsed and expanded."),
+        () => Loc.T("面板上的文字、图标和图片一起变淡。点击右侧箭头，可以分别设置收起和展开时的透明度。",
+            "The text, icons and pictures on the panel fade together. Click the arrow on the right to set them apart, collapsed and expanded."),
         [
             new(Loc.T("收起时", "Collapsed"), false, s => s.CompactContentTransparency, (s, value) => s.CompactContentTransparency = value),
             new(Loc.T("展开时", "Expanded"), true, s => s.ExpandedContentTransparency, (s, value) => s.ExpandedContentTransparency = value),
