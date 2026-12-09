@@ -168,6 +168,25 @@ internal static partial class AgentHookTests
                 first.SequenceEqual([use]) && second.SequenceEqual(["{\"type\":\"x\"}", stop]) && rangeOk
                 && tail.Read().Count == 0 && tail.Position == 6 && new TranscriptTail(missing, 0).Read().Count == 0 && AgentTranscripts.Length(missing) == -1);
 
+            // Codex: the last turn's reviewer, read from the end past long lines and across blocks; an approval of an
+            // automatically reviewed turn is left to Codex at once.
+            static string Turn(string reviewer) => """{"timestamp":"t","type":"turn_context","payload":{"approval_policy":"on-request","approvals_reviewer":"R","sandbox_policy":{"type":"workspace-write"}}}""".Replace("R", reviewer);
+            string rollout = Path.Combine(folder, "rollout.jsonl"), quoted = """{"type":"response_item","payload":{"output":"\"type\":\"turn_context\" \"approvals_reviewer\":\"user\""}}""";
+            string longLine = """{"type":"response_item","payload":{"output":"X"}}""".Replace("X", new string('x', 3 << 20));
+            File.WriteAllText(rollout, Turn("user") + "\n" + longLine + "\n" + Turn("auto_review") + "\n" + longLine + "\n" + quoted + "\n" + longLine + "\n");
+            string? auto = CodexTranscripts.Reviewer(rollout);
+            string codexAsk = "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"t\",\"permission_mode\":\"default\",\"transcript_path\":" + JsonSerializer.Serialize(rollout)
+                + ",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push\"}}";
+            var reviewed = AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", Input(codexAsk), true);
+            File.AppendAllText(rollout, Turn("user") + "\n" + "{\"type\":\"event_msg\"}\n");
+            string? user = CodexTranscripts.Reviewer(rollout);
+            var asked = AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", Input(codexAsk), true);
+            File.WriteAllText(rollout, Turn("guardian_subagent") + "\n" + longLine);
+            check("Codex transcript: reads the last turn's approvals reviewer, and leaves automatically reviewed approvals to Codex",
+                auto == "auto_review" && reviewed is { Ask: null, Report: null, Notice: null } && user == "user" && asked.Ask is { Wait: true, Holds: true }
+                && CodexTranscripts.AutoReviewed(rollout) && CodexTranscripts.Reviewer(missing) is null && CodexTranscripts.Reviewer(null) is null
+                && AgentHook.Plan(AgentHookFormats.Claude, "claude", "Claude Code", Input(codexAsk), true).Ask is { Wait: true });
+
             (int Code, List<NoticeMessage> Sent, string Printed) Wait(string added)
             {
                 string transcript = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".jsonl");

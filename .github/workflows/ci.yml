@@ -65,6 +65,13 @@ jobs:
         run: |
           dotnet run --project tests/BrimDeck.IslandChecks -c Release -p:Platform=x64 --no-build -- line
           if ($LASTEXITCODE -ne 0) { throw 'The collapsed row line check failed.' }
+      # A text drawn with DirectWrite is drawn again when a parent moves it to a new device-pixel phase, also after being hidden
+      # (tests/BrimDeck.IslandChecks/TextPlacementChecks.cs).
+      - name: Text placement
+        timeout-minutes: 5
+        run: |
+          dotnet run --project tests/BrimDeck.IslandChecks -c Release -p:Platform=x64 --no-build -- placement
+          if ($LASTEXITCODE -ne 0) { throw 'The text placement check failed.' }
       # Started by hand from the Actions tab: every Windows check, to see which of the left-out ones this runner can answer.
       # It never fails the run; the log is the result.
       - name: Windows tests (everything, for information)

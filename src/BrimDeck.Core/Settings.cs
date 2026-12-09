@@ -90,9 +90,10 @@ public enum PausedMusicHide { None, Text, Cover, Both }
 // on the right. Saved as numbers, so new members go at the end; a file without it, or with a number not listed, is Flow.
 public enum EqualizerMode { Flow = 0, Spectrum = 1 }
 // How the collapsed quota rings are drawn (QuotaRing). Nested: up to three rings about one centre, at least 16 DIP across, each quota in
-// a ring of its own. Single: one 12 DIP ring per application with its highest share, as before there were nested rings. Saved
-// as numbers, so new members go at the end; a file without it, or with a number not listed, is Single.
-public enum QuotaRingStyle { Nested = 0, Single = 1 }
+// a ring of its own. Single: one 12 DIP ring per application with its highest share, as before there were nested rings. None: no
+// ring at all, only the words chosen beside where the rings would be (DeckSettings.ShowsQuotaRings). Saved as numbers, so new
+// members go at the end; a file without it, or with a number not listed, is Single.
+public enum QuotaRingStyle { Nested = 0, Single = 1, None = 2 }
 
 // Weather configuration lives with every other setting in settings.json. City is a saved value, so it belongs here rather
 // than in the UI project: the settings store serializes it as part of DeckSettings.
@@ -337,6 +338,10 @@ public sealed class AppEntry
     // notices all follow it (DashboardUsage.Quota).
     public string SingleRingQuota { get; set; } = "";
     public List<string> RingQuotas { get; set; } = [];
+    // The quotas written beside the collapsed ring (UsageMetric.Id); empty writes the ones the ring shows (QuotaRing.DetailMetrics).
+    public List<string> CompactQuotas { get; set; } = [];
+    // Display priority for quota groups in the expanded panel (group names in preferred order).
+    public List<string> QuotaGroupOrder { get; set; } = [];
     public Dictionary<string, decimal> QuotaTargets { get; set; } = [];
     public bool IsOffPeak(DateTime local) => OffPeak?.Any(period => period.Contains(local)) == true;
     // The next minute at which this row enters or leaves its off-peak time; null without periods, or when they cover the
@@ -356,6 +361,8 @@ public sealed class AppEntry
         copy.UsageSource = UsageSource;
         copy.OffPeak = [.. (OffPeak ?? []).Select(period => period.Copy())];
         copy.RingQuotas = [.. RingQuotas ?? []];
+        copy.CompactQuotas = [.. CompactQuotas ?? []];
+        copy.QuotaGroupOrder = [.. QuotaGroupOrder ?? []];
         copy.QuotaTargets = new(QuotaTargets ?? []);
         return copy;
     }
@@ -379,6 +386,8 @@ public sealed class AppEntry
         SingleRingQuota = (SingleRingQuota ?? "").Trim();
         if (SingleRingQuota.Length > 500) SingleRingQuota = "";
         RingQuotas = QuotaRing.Slots(RingQuotas);
+        CompactQuotas = (CompactQuotas ?? []).Select(id => id?.Trim() ?? "").Where(id => id.Length is > 0 and <= 500).Distinct(StringComparer.Ordinal).Take(100).ToList();
+        QuotaGroupOrder = (QuotaGroupOrder ?? []).Select(group => group?.Trim() ?? "").Where(group => group.Length is > 0 and <= 100).Distinct(StringComparer.Ordinal).Take(32).ToList();
         QuotaTargets = (QuotaTargets ?? []).Where(pair => pair.Key.Length is > 0 and <= 500 && pair.Value > 0 && pair.Value <= AppPresets.MaximumBalanceTarget).Take(32)
             .ToDictionary(pair => pair.Key, pair => decimal.Round(pair.Value, 2, MidpointRounding.AwayFromZero));
     }
@@ -595,6 +604,8 @@ public sealed class DeckSettings
     public string NextProfileHotkey { get; set; } = "";
     // Held: clicks pass through only while it is down (App.HoldPassThrough). It may be a single key such as Esc or CapsLock.
     public string HoldClickThroughHotkey { get; set; } = "";
+    // Frees memory now, as the tray menu's entry does (App.ReleaseMemoryNow).
+    public string ReleaseMemoryHotkey { get; set; } = "";
     public string Hotkey(HotkeyKind kind) => (kind switch
     {
         HotkeyKind.Hide => HideHotkey, HotkeyKind.Expand => ExpandHotkey, HotkeyKind.Resize => ResizeHotkey, HotkeyKind.Move => MoveHotkey,
@@ -604,7 +615,7 @@ public sealed class DeckSettings
         HotkeyKind.Page9 => Page9Hotkey, HotkeyKind.Page10 => Page10Hotkey, HotkeyKind.Refresh => RefreshHotkey,
         HotkeyKind.CycleStyle => CycleStyleHotkey, HotkeyKind.LineStyle => LineStyleHotkey, HotkeyKind.NextProfile => NextProfileHotkey,
         HotkeyKind.HoldClickThrough => HoldClickThroughHotkey,
-        HotkeyKind.Notices => NoticeHotkey, _ => ""
+        HotkeyKind.Notices => NoticeHotkey, HotkeyKind.ReleaseMemory => ReleaseMemoryHotkey, _ => ""
     }) ?? "";
     public void SetHotkey(HotkeyKind kind, string value)
     {
@@ -632,6 +643,7 @@ public sealed class DeckSettings
             case HotkeyKind.NextProfile: NextProfileHotkey = value; break;
             case HotkeyKind.HoldClickThrough: HoldClickThroughHotkey = value; break;
             case HotkeyKind.Notices: NoticeHotkey = value; break;
+            case HotkeyKind.ReleaseMemory: ReleaseMemoryHotkey = value; break;
         }
     }
     // Mouse pass-through: hovering does not open the panel and every click goes to the window beneath; only the shortcuts open
@@ -653,6 +665,19 @@ public sealed class DeckSettings
     // Writes each application's first letter (or digit) of its name inside its collapsed quota ring, in the notch, the capsule and
     // the side column. Off by default; a file without it reads as off.
     public bool QuotaRingLetters { get; set; }
+    // Shows each application's name, quota label, quota figure (a share, or an amount for a balance or a spend) or reset countdown
+    // beside its collapsed quota ring. Off by default.
+    public bool QuotaRingNames { get; set; }
+    public bool QuotaRingLabels { get; set; }
+    public bool QuotaRingFigures { get; set; }
+    public bool QuotaRingResets { get; set; }
+    // Without rings the words are all that shows: they are always written, and with none chosen (a file edited by hand) the name
+    // and the figure are (WritesQuotaName, WritesQuotaFigure).
+    [JsonIgnore] public bool ShowsQuotaRings => QuotaRingStyle != QuotaRingStyle.None;
+    [JsonIgnore] private bool ChoosesQuotaDetails => QuotaRingNames || QuotaRingLabels || QuotaRingFigures || QuotaRingResets;
+    [JsonIgnore] public bool ShowsQuotaDetails => !ShowsQuotaRings || ChoosesQuotaDetails;
+    [JsonIgnore] public bool WritesQuotaName => QuotaRingNames || !ShowsQuotaRings && !ChoosesQuotaDetails;
+    [JsonIgnore] public bool WritesQuotaFigure => QuotaRingFigures || !ShowsQuotaRings && !ChoosesQuotaDetails;
     // The quota rings' style (QuotaRingStyle), in every style and in the side column; each application's choice of quotas for it is
     // its own (AppEntry.SingleRingQuota, AppEntry.RingQuotas).
     public QuotaRingStyle QuotaRingStyle { get => _quotaRingStyle; set => _quotaRingStyle = Enum.IsDefined(value) ? value : QuotaRingStyle.Single; }
@@ -752,11 +777,15 @@ public sealed class DeckSettings
     public bool KugouFullControl { get; set; }
     // Enables Apple Music's full control when BrimDeck starts, without the entry and its explanation.
     public bool AppleMusicFullControl { get; set; }
+    public bool CloudyFullControl { get; set; }
     // Applications whose playback is not shown: their songs stay off the panel and out of the source menu.
     public List<IgnoredMediaApp> IgnoredMediaApps { get; set; } = [];
     public DefaultDeckPage DefaultPage { get; set; }
     // A right click on the expanded panel opens the settings window.
     public bool RightClickSettings { get; set; } = true;
+    // The expanded panel's handles (ResizeGripLayer): its edges resize it and the handle above its clock moves it. Turned off,
+    // none of them shows or works; the resize shortcut still does.
+    public bool PanelHandles { get; set; } = true;
     // A notch or capsule wider than every page opens its panel under the pointer when hovered, instead of at its middle.
     public bool ExpandAtPointer { get; set; }
     // What the mouse wheel does while the panel is expanded; scrolling parts of a page keep their wheel.
@@ -773,11 +802,28 @@ public sealed class DeckSettings
     // BrimDeck drawn larger, in percent (PanelScales): the collapsed surface and the expanded panel, its pages, header and menus
     // grow together, as Windows' display scaling would for BrimDeck alone. Sizes stay saved before the scale.
     public int PanelScale { get; set; } = PanelScales.Default;
-    // How much of what lies behind shows through the panel's surface, collapsed and expanded, in percent: 0 is opaque. Only the
-    // surface and its theme layers are see-through; text, icons and the rim are drawn as before.
-    public int SurfaceTransparency { get; set; }
-    public const int MaxSurfaceTransparency = 90;
+    // How see-through the panel is, in percent (0 is opaque), the collapsed panel (notch, capsule, indicator) and the expanded one
+    // each on its own: the surface (the base color and the theme's layers), the rim (the outline) and the content (the text, icons
+    // and pictures on the panel). A file saved before they were apart had one SurfaceTransparency for both surfaces
+    // (SettingsMigrations.SurfaceTransparencyApart); its rims and content were drawn opaque.
+    public int CompactSurfaceTransparency { get; set; }
+    public int ExpandedSurfaceTransparency { get; set; }
+    public int CompactRimTransparency { get; set; }
+    public int ExpandedRimTransparency { get; set; }
+    public int CompactContentTransparency { get; set; }
+    public int ExpandedContentTransparency { get; set; }
     public int GlassTransparency { get; set; } = GlassMaterial.DefaultTransparency;
+    public const int MaxSurfaceTransparency = 100;
+    // Fainter content cannot be read.
+    public const int MaxContentTransparency = 70;
+    // Menus, tooltips and pop-ups take the expanded surface's transparency up to this much, so they stay seen and can be clicked.
+    public const int MaxGlassTransparency = 90;
+    public int SurfaceTransparencyOf(bool expanded) => expanded ? ExpandedSurfaceTransparency : CompactSurfaceTransparency;
+    public int RimTransparencyOf(bool expanded) => expanded ? ExpandedRimTransparency : CompactRimTransparency;
+    public int ContentTransparencyOf(bool expanded) => expanded ? ExpandedContentTransparency : CompactContentTransparency;
+    // Whether text is drawn over or through anything see-through in either form, which changes how it is smoothed (PanelTheme.Use).
+    [JsonIgnore] public bool SeeThrough => CompactSurfaceTransparency > 0 || ExpandedSurfaceTransparency > 0
+        || CompactContentTransparency > 0 || ExpandedContentTransparency > 0;
     public int OpenDelay { get; set; } = 0;
     // The collapsed panel opens on a click instead of on hover; OpenDelay then does not apply.
     public bool ClickToExpand { get; set; }
@@ -951,7 +997,8 @@ public sealed class DeckSettings
     // as AgendaEvent.Remind counts them, null for none (AgendaReminders). AgendaSnoozeMinutes: how long the island's button puts a
     // reminder off (AgendaReminders.SnoozeChoices). AgendaLeftTodos: what becomes of unfinished to-dos of earlier days.
     // AgendaDoneTodos: where a day's ticked to-dos show. AgendaFromNotices: a notice that names a time offers to add it as an
-    // event; off, the time is not looked for, and the notice can still be added by hand.
+    // event; off, the time is not looked for, and the notice can still be added by hand. AgendaRemindOthers: the events of
+    // calendars another program keeps in the planner's folder (a sync tool) remind too; off, only BrimDeck's own events remind.
     public AgendaWeekStart AgendaWeekStart { get; set; }
     public int AgendaEventMinutes { get; set; } = AgendaCalendar.DefaultEventLength;
     public int? AgendaRemindTimed { get; set; } = AgendaReminders.DefaultTimed;
@@ -960,6 +1007,7 @@ public sealed class DeckSettings
     public AgendaLeftTodos AgendaLeftTodos { get; set; }
     public AgendaDoneTodos AgendaDoneTodos { get; set; }
     public bool AgendaFromNotices { get; set; } = true;
+    public bool AgendaRemindOthers { get; set; }
     // A new event's reminder as the settings have it: for a timed event or for an all-day one.
     public int? AgendaRemind(bool allDay) => allDay ? AgendaRemindAllDay : AgendaRemindTimed;
     // The devices' order, names and where each shows (DeviceLists), by their key (DeviceBattery.Key). Empty until the user changes
@@ -1064,13 +1112,11 @@ public sealed class DeckSettings
     public bool QuotaAlerts { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
-    // Dynamic notices (see Notices/). Each profile has two switches of its own, both on by default: arriving notices show on its
-    // collapsed island (NoticeIsland, "提示新通知" under 收起外观), and the expanded panel has the notices page (NoticesPage, under
-    // 展开外观). Each screen's panel follows the switches of the profile it shows. Notices are received while
-    // any switch of any profile is on (NoticesEnabled); each source has its own switch besides.
-    public bool NoticeIsland { get; set; } = true;
-    [JsonIgnore] public bool NoticesEnabled => NoticeIsland || NoticesPage || (Profiles ?? []).Any(profile => profile.Id != CurrentProfile && profile.Values is { } values
-        && (Switched(values, nameof(NoticeIsland)) || Switched(values, nameof(NoticesPage))));
+    // Dynamic notices (see Notices/). Each profile's switch is its notices page (NoticesPage, "显示通知" under 展开外观): a screen
+    // whose profile has it on shows arriving notices on its island and lists them on the page. Notices are received while the
+    // switch of any profile is on (NoticesEnabled); each source has its own switch besides. Quiet times hold them back.
+    [JsonIgnore] public bool NoticesEnabled => NoticesPage || (Profiles ?? []).Any(profile => profile.Id != CurrentProfile && profile.Values is { } values
+        && Switched(values, nameof(NoticesPage)));
     private static bool Switched(JsonObject values, string name) => values[name] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue(out bool on) && on;
     // The WSL distributions whose notices are received (by name). None by default: not every PC has WSL, and the agent is
     // copied into a distribution only once the user chooses it.
@@ -1092,6 +1138,8 @@ public sealed class DeckSettings
     // The collapsed count of unread notices shows the newest unread notice after its icons, its sender and its words on one line
     // (MainWindow.NoticeStrip.cs); off, only the icons and the number.
     public bool NoticeStripSummary { get; set; }
+    // The indicator shows a dot past its end while a notice is unread (MainWindow.LineDot.cs). On by default.
+    public bool NoticeLineDot { get; set; } = true;
     // The notices' part shows the coding agents' sessions too, before the unread notices. On by default.
     public bool NoticeStripAgents { get; set; } = true;
     // The sessions' icons and the applications' icons stack in one group, the one that most needs the user in front, with one
@@ -1358,7 +1406,12 @@ public sealed class DeckSettings
         if (!Enum.IsDefined(ClipboardKeepFor)) ClipboardKeepFor = HistoryLength.Month;
         ClipboardExcluded = ClipboardExclusions.Normalize(ClipboardExcluded);
         PanelScale = PanelScales.Fit(PanelScale);
-        SurfaceTransparency = Math.Clamp(SurfaceTransparency, 0, MaxSurfaceTransparency);
+        CompactSurfaceTransparency = Math.Clamp(CompactSurfaceTransparency, 0, MaxSurfaceTransparency);
+        ExpandedSurfaceTransparency = Math.Clamp(ExpandedSurfaceTransparency, 0, MaxSurfaceTransparency);
+        CompactRimTransparency = Math.Clamp(CompactRimTransparency, 0, 100);
+        ExpandedRimTransparency = Math.Clamp(ExpandedRimTransparency, 0, 100);
+        CompactContentTransparency = Math.Clamp(CompactContentTransparency, 0, MaxContentTransparency);
+        ExpandedContentTransparency = Math.Clamp(ExpandedContentTransparency, 0, MaxContentTransparency);
         GlassTransparency = GlassMaterial.NormalizeTransparency(GlassTransparency);
         if (!Enum.IsDefined(MonitorPalette)) MonitorPalette = MonitorPalette.Theme;
         MonitorCustomColors ??= new();
