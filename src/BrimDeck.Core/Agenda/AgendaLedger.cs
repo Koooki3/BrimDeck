@@ -41,8 +41,18 @@ public sealed class AgendaLedger
 
     public static string Join(IEnumerable<string> texts) => string.Join("\n\n", texts.Where(text => !string.IsNullOrWhiteSpace(text)));
 
+    // The notes of a day kept in several files, as one: their words, and their pictures; a picture of a later file that an earlier
+    // one has already is left out (the same picture kept on two devices), one that a note has twice is kept twice.
     private static AgendaNote Join(IEnumerable<AgendaNote> notes)
-        => new(Join(notes.Select(note => note.Text)), [.. notes.SelectMany(note => note.Pictures).DistinctBy(picture => picture.Key)]);
+    {
+        var pictures = new List<AgendaPicture>();
+        foreach (var note in notes)
+        {
+            var earlier = pictures.Select(picture => picture.Key).ToHashSet(StringComparer.Ordinal);
+            pictures.AddRange(note.Pictures.Where(picture => !earlier.Contains(picture.Key)));
+        }
+        return new(Join(notes.Select(note => note.Text)), pictures);
+    }
 
     // What the folder holds, as the planner's data, in the order BrimDeck gave the items (X-BRIMDECK-ORDER; others after them,
     // by file name).

@@ -211,7 +211,6 @@ internal sealed class NoteEditor : Grid
                     case Run run: words.Append(run.Text.Replace("\r", "")); break;
                     case LineBreak: lines.Add(words.ToString()); words.Clear(); break;
                     case InlineUIContainer { Child: NotePictureView view }:
-                        if (pictures.Any(each => each.Key == view.Picture.Key)) break;
                         pictures.Add(view.Picture with { Line = lines.Count, Column = words.Length, Width = view.Part });
                         if (view.Bytes is { } found) bytes[view.Picture.Key] = found;
                         break;
@@ -229,7 +228,7 @@ internal sealed class NoteEditor : Grid
     private static Content Recount(List<string> lines, List<AgendaPicture> pictures, Dictionary<string, byte[]> bytes)
     {
         var real = new List<string>();
-        var placed = new List<AgendaPicture>();
+        var placed = new List<AgendaPicture>(pictures);
         int start = 0;
         for (int line = 0; line < lines.Count; line++)
         {
@@ -237,17 +236,18 @@ internal sealed class NoteEditor : Grid
             var ends = new List<int>();
             int length = 0;
             foreach (var part in parts) { length += part.Length; ends.Add(length); length++; }
-            foreach (var picture in pictures.Where(each => each.Line == line))
+            for (int index = 0; index < pictures.Count; index++)
             {
-                int column = picture.Column ?? 0, part = 0, before = 0;
+                if (pictures[index].Line != line) continue;
+                int column = pictures[index].Column ?? 0, part = 0, before = 0;
                 while (part < parts.Length - 1 && column > ends[part]) { before = ends[part] + 1; part++; }
-                placed.Add(picture with { Line = start + part, Column = column - before });
+                placed[index] = pictures[index] with { Line = start + part, Column = column - before };
             }
             real.AddRange(parts);
             start += parts.Length;
         }
         while (real.Count > 0 && real[^1].Length == 0) real.RemoveAt(real.Count - 1);
-        return new Content(string.Join("\n", real), [.. pictures.Select(each => placed.First(one => one.Key == each.Key))], bytes);
+        return new Content(string.Join("\n", real), placed, bytes);
     }
 
     // ---- Undo ----
@@ -427,11 +427,10 @@ internal sealed class NoteEditor : Grid
 
     // ---- Pictures in and out ----
 
-    // Words (lines joined by '\n') and pictures put in at a place, in order; a picture the note has already is left out. The caret
-    // goes after them.
+    // Words (lines joined by '\n') and pictures put in at a place, in order; a picture the note has already comes in as one more,
+    // apart from it. The caret goes after them.
     private void Place(IEnumerable<object> items, TextPointer at)
     {
-        var have = Views().Select(view => view.Picture.Key).ToHashSet(StringComparer.Ordinal);
         Apart();
         Box.BeginChange();
         try
@@ -442,7 +441,6 @@ internal sealed class NoteEditor : Grid
                 if (item is AgendaPictures.Picture picture)
                 {
                     var agenda = AgendaPicture.Of(picture.Type, picture.Bytes);
-                    if (!have.Add(agenda.Key)) continue;
                     var container = Container(new NotePictureView(this, agenda, picture.Bytes, _look), position);
                     position = Forward(container.ElementEnd);
                 }

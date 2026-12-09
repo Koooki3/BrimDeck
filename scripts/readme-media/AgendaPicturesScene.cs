@@ -205,6 +205,13 @@ internal sealed partial class Renderer
             }
             await CopyAndPaste("a picture with a line break", At(0, 49), At(1, 1), today.AddDays(7));
             await CopyAndPaste("words and pictures", At(0, 3), At(2, 4), today.AddDays(8));
+            // A picture copied and pasted at the end of its own note: a second one, apart from the first; then the paste undone.
+            await CopyAndPaste("a picture pasted again in its own note", At(0, 49), At(1, 1), today);
+            Console.WriteLine($"pictures in the note: {Pictures().Count}, the two alike apart: {!ReferenceEquals(Pictures()[0], Pictures()[^1])}");
+            await Save("note-pictures-760-pasted-again", scale);
+            Program.Call(Editor(), "Undo", Type.EmptyTypes);
+            await Settle();
+            Console.WriteLine($"after undoing the paste: {Pictures().Count}");
             // A part of a web page pasted at the end of the first line: words, a picture, more words.
             string address = "data:image/png;base64," + Convert.ToBase64String(wide.Item2);
             var pieces = BrimDeck.Core.Agenda.NoteHtml.Pieces($"<p>{Loc.T("网页上的字", "Words on a page")}</p><div><img src=\"{address}\" alt=\"x\"><br></div><p>{Loc.T("图下面的字", "Words under it")}</p>");

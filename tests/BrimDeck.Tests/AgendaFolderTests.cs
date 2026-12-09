@@ -28,6 +28,7 @@ static class AgendaFolderTests
             Pictures(Path.Combine(root, "agenda-pictures"), check);
             PicturePlaces(Path.Combine(root, "agenda-picture-places"), check);
             PageWords(check);
+            Twice(Path.Combine(root, "agenda-picture-twice"), check);
         }
         finally { Loc.Use(language); }
     }
@@ -458,6 +459,32 @@ static class AgendaFolderTests
         bool cleared = book.SetNoteContent(day, "  ", [], new Dictionary<string, byte[]>()) && book.DayNote(day) is null;
         check("Agenda folder: a note set as the editor has it keeps its pictures' places and widths in the file and the index",
             set && indexed && rewritten && back && cleared);
+    }
+
+    // The same picture twice in a note (pasted again): two pictures, each in its place and of its width, through the book, the file
+    // and the index; one of them taken out leaves the other and its bytes.
+    private static void Twice(string folder, Action<string, bool> check)
+    {
+        var red = AgendaPicture.Of("image/png", Red);
+        var two = new List<AgendaPicture> { red with { Line = 0, Column = 1, Width = 0.3 }, red with { Line = 1, Column = 0 } };
+        Directory.CreateDirectory(folder);
+        var store = new AgendaFolder(folder);
+        var ledger = new AgendaLedger();
+        var book = new AgendaBook(ledger.Load(store.Open(Now, China, UtcNow)));
+        var day = D("2026-12-12");
+        bool set = book.SetNoteContent(day, "一\n二", two, new Dictionary<string, byte[]> { [red.Key] = Red }) && book.NotePictures(day).SequenceEqual(two);
+        var (ops, state) = ledger.Plan(book.Snapshot());
+        var result = store.Apply(ops, state, China, UtcNow);
+        ledger.Done(ops, result);
+        foreach (var op in ops) if (op.Item?.Bytes is { } held && !result.Failed.Contains(op)) book.PicturesWritten(held.Keys);
+        var file = File.ReadAllText(store.FullPath(ledger.NotePaths(day).Single()));
+        var read = AgendaIcsItems.Read(Bytes(file), China, "x");
+        store.WriteIndex(ledger.Index(), China);
+        var fromIndex = new AgendaLedger().Load(new AgendaFolder(folder).Open(Now, China, UtcNow));
+        bool kept = read.Pictures.SequenceEqual(two) && fromIndex.NotePictures[day].SequenceEqual(two)
+            && file.Split("ATTACH;FMTTYPE=image/png").Length == 3;
+        bool one = book.SetNoteContent(day, "一\n二", [two[1]], new Dictionary<string, byte[]>()) && book.NotePictures(day).SequenceEqual([two[1]]);
+        check("Agenda: the same picture twice in a note is two pictures, each in its place, in the file and the index", set && kept && one);
     }
 
     // Copied HTML as a note takes it: words and pictures in order, lines ended at <br> and between blocks, spaces run together.

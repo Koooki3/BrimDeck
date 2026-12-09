@@ -197,8 +197,8 @@ public static class AgendaIcsItems
         var bytes = keepBytes ? new Dictionary<string, byte[]>(StringComparer.Ordinal) : null;
         foreach (var (type, data, line, width, column) in Pictures(main))
         {
+            // The same picture twice is the note's picture in two places (one ATTACH each).
             var picture = AgendaPicture.Of(type, data) with { Line = line, Width = width, Column = column };
-            if (pictures.Any(each => each.Key == picture.Key)) continue;
             pictures.Add(picture);
             if (bytes is not null) bytes[picture.Key] = data;
         }

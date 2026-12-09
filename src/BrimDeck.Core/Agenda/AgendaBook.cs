@@ -372,10 +372,10 @@ public sealed class AgendaBook
     {
         var have = NotePictures(day);
         var kept = new List<AgendaPicture>();
+        // The same picture may be in the note more than once (pasted again), each in a place of its own.
         foreach (var picture in pictures)
         {
-            if (kept.Any(each => each.Key == picture.Key)) continue;
-            if (have.All(each => each.Key != picture.Key) && !_pictureBytes.ContainsKey(picture.Key))
+            if (kept.All(each => each.Key != picture.Key) && have.All(each => each.Key != picture.Key) && !_pictureBytes.ContainsKey(picture.Key))
             {
                 if (!bytes.TryGetValue(picture.Key, out var found)) continue;
                 _pictureBytes[picture.Key] = found;
