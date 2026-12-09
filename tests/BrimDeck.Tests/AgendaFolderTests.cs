@@ -27,6 +27,7 @@ static class AgendaFolderTests
             BothSides(Path.Combine(root, "agenda-sides"), check);
             Pictures(Path.Combine(root, "agenda-pictures"), check);
             PicturePlaces(Path.Combine(root, "agenda-picture-places"), check);
+            PageWords(check);
         }
         finally { Loc.Use(language); }
     }
@@ -410,17 +411,19 @@ static class AgendaFolderTests
         var green = AgendaPicture.Of("image/png", Green);
         var bytes = new Dictionary<string, byte[]> { [red.Key] = Red, [blue.Key] = Blue };
         const string words = "第一行\n第二行";
-        var placed = new AgendaNote(words, [red with { Line = 1, Width = 0.6 }, blue with { Line = 2 }]);
+        // Red in the second line after two letters; blue as kept before pictures could sit in lines (a line and no place in it).
+        var placed = new AgendaNote(words, [red with { Line = 1, Width = 0.6, Column = 2 }, blue with { Line = 2 }]);
         var written = AgendaIcsItems.Write(AgendaFileItem.Of(D("2026-12-10"), placed) with { Bytes = bytes }, null, China, UtcNow);
         var read = AgendaIcsItems.Read(Bytes(written), China, "x");
         // The file's long lines are folded; unfolded to look for the parameters.
         string Unfolded(string text) => text.Replace("\r\n ", "", StringComparison.Ordinal);
         const string outside = "BEGIN:VCALENDAR\r\nBEGIN:VJOURNAL\r\nUID:j\r\nDTSTART;VALUE=DATE:20261210\r\nDESCRIPTION:别处的\r\n"
-            + "ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY;X-BRIMDECK-LINE=x;X-BRIMDECK-WIDTH=1.5:AQ==\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
+            + "ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY;X-BRIMDECK-LINE=x;X-BRIMDECK-COLUMN=3;X-BRIMDECK-WIDTH=1.5:AQ==\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
         var odd = AgendaIcsItems.Read(Bytes(outside), China, "x");
         check("Agenda iCalendar: a picture's line and width are parameters of its ATTACH, and ones that make no sense are left out",
-            read.Pictures.SequenceEqual(placed.Pictures) && Unfolded(written).Contains(";X-BRIMDECK-LINE=1;X-BRIMDECK-WIDTH=0.6:")
-            && odd.Pictures is [{ Line: null, Width: null }]);
+            read.Pictures.SequenceEqual(placed.Pictures) && Unfolded(written).Contains(";X-BRIMDECK-LINE=1;X-BRIMDECK-COLUMN=2;X-BRIMDECK-WIDTH=0.6:")
+            && !Unfolded(written).Contains(";X-BRIMDECK-LINE=2;X-BRIMDECK-COLUMN")
+            && odd.Pictures is [{ Line: null, Width: null, Column: null }]);
 
         Directory.CreateDirectory(folder);
         var store = new AgendaFolder(folder);
@@ -455,5 +458,18 @@ static class AgendaFolderTests
         bool cleared = book.SetNoteContent(day, "  ", [], new Dictionary<string, byte[]>()) && book.DayNote(day) is null;
         check("Agenda folder: a note set as the editor has it keeps its pictures' places and widths in the file and the index",
             set && indexed && rewritten && back && cleared);
+    }
+
+    // Copied HTML as a note takes it: words and pictures in order, lines ended at <br> and between blocks, spaces run together.
+    private static void PageWords(Action<string, bool> check)
+    {
+        static string Show(IReadOnlyList<NoteHtml.Piece> pieces) => string.Join(" + ", pieces.Select(each => each.Words is { } words ? "'" + words + "'" : "<" + each.Picture + ">"));
+        var page = NoteHtml.Pieces("<p>网页上的字</p><div><img alt=\"图\" src=\"https://example.com/a.png?x=1&amp;y=2\"><br></div><p>图下面的字</p>");
+        var spaced = NoteHtml.Pieces("<span>a  \n b</span><script>x</script><!-- c --><style>p{}</style> <b>c</b>");
+        var table = NoteHtml.Pieces("<table><tr><td>1</td><td>2</td></tr><tr><td>3</td></tr></table>");
+        var alone = NoteHtml.Pieces("\n <img src='x.png'> \n");
+        check("Note HTML: copied HTML is taken as its words and pictures in order, lines ended at breaks and between blocks",
+            Show(page) == "'网页上的字\n' + <https://example.com/a.png?x=1&y=2> + '\n图下面的字'" && Show(spaced) == "'a b c'"
+            && Show(table) == "'1 2\n3'" && Show(alone) == "<x.png>");
     }
 }

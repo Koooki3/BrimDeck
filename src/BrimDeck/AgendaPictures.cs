@@ -42,6 +42,52 @@ internal static class AgendaPictures
     public static bool Offered(IDataObject data) =>
         data.GetDataPresent(DataFormats.FileDrop, false) || data.GetDataPresent(DataFormats.Bitmap) || data.GetDataPresent("PNG", false);
 
+    private static readonly System.Net.Http.HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BrimDeck" } } };
+
+    // The picture at an address taken from copied HTML (an <img>'s src): a web address (http, https), the picture written into the
+    // address (data:), or a file (file:, as Word gives for its pictures). Null when it cannot be had or is not a picture; reading
+    // stops at MaxInput.
+    public static async Task<Picture?> FromAddress(string address, CancellationToken cancel)
+    {
+        try
+        {
+            byte[]? bytes = null;
+            if (address.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                int comma = address.IndexOf(',');
+                if (comma > 0 && address.AsSpan(0, comma).EndsWith(";base64", StringComparison.OrdinalIgnoreCase) && (address.Length - comma) / 4 * 3 <= MaxInput)
+                    bytes = Convert.FromBase64String(Uri.UnescapeDataString(address[(comma + 1)..]));
+            }
+            else if (Uri.TryCreate(address, UriKind.Absolute, out var uri))
+            {
+                if (uri.IsFile) bytes = ReadFile(uri.LocalPath);
+                else if (uri.Scheme is "http" or "https")
+                {
+                    using var answer = await Http.GetAsync(uri, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
+                    if (answer.IsSuccessStatusCode && answer.Content.Headers.ContentLength is null or <= MaxInput)
+                    {
+                        await using var input = await answer.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
+                        using var copy = new MemoryStream();
+                        var buffer = new byte[81920];
+                        int read;
+                        while ((read = await input.ReadAsync(buffer, cancel).ConfigureAwait(false)) > 0)
+                        {
+                            if (copy.Length + read > MaxInput) return null;
+                            copy.Write(buffer, 0, read);
+                        }
+                        bytes = copy.ToArray();
+                    }
+                }
+            }
+            return bytes is { Length: > 0 } ? Prepare(bytes) : null;
+        }
+        catch (Exception error) when (error is System.Net.Http.HttpRequestException or TaskCanceledException or OperationCanceledException or IOException
+                                          or FormatException or UriFormatException or InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     private static byte[]? ReadFile(string path)
     {
         try

@@ -41,7 +41,8 @@ public sealed class AgendaFolder(string dataFolder)
     public const string FolderName = "agenda", Events = "events", Todos = "todos", Notes = "notes", Meta = ".brimdeck";
     private const string IndexName = "index.json", StateName = "state.json";
     // 2: a note's pictures (Key, type, size) are kept with it. 3: an event's full rule and its changed times. 4: a picture's line and width.
-    private const int IndexFormat = 4;
+    // 5: a picture's place in its line.
+    private const int IndexFormat = 5;
     public string DataFolder { get; } = dataFolder;
     public string RootPath => Path.Combine(DataFolder, FolderName);
     private string MetaPath => Path.Combine(RootPath, Meta);
@@ -319,7 +320,8 @@ public sealed class AgendaFolder(string dataFolder)
                             if (item.Pictures.Count > 0)
                                 node["pictures"] = new JsonArray([.. item.Pictures.Select(each => (JsonNode)new JsonObject
                                 {
-                                    ["key"] = each.Key, ["type"] = each.Type, ["length"] = each.Length, ["line"] = each.Line, ["width"] = each.Width
+                                    ["key"] = each.Key, ["type"] = each.Type, ["length"] = each.Length, ["line"] = each.Line, ["width"] = each.Width,
+                                    ["column"] = each.Column
                                 })]);
                             break;
                     }
@@ -369,7 +371,8 @@ public sealed class AgendaFolder(string dataFolder)
         foreach (var each in node as JsonArray ?? [])
             if (each is JsonObject picture && Str(picture["key"]) is { } key && Str(picture["type"]) is { } type && Int(picture["length"]) is { } length)
                 pictures.Add(new AgendaPicture(key, type, length, Int(picture["line"]),
-                    picture["width"] is System.Text.Json.Nodes.JsonValue width && width.TryGetValue<double>(out var part) && part > 0 && part <= 1 ? part : null));
+                    picture["width"] is System.Text.Json.Nodes.JsonValue width && width.TryGetValue<double>(out var part) && part > 0 && part <= 1 ? part : null,
+                    Int(picture["line"]) is null ? null : Int(picture["column"])));
         return pictures;
     }
 

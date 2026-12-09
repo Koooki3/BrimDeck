@@ -7,15 +7,20 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
+using BrimDeck.Core.ClipboardSync;
 
 namespace BrimDeck;
 
-// The day's note: its words, with pictures among them, each on a line of its own (AgendaPicture.Line) and as wide as it was made
-// (Width, a part of the note's width). Words are plain: pasted or dropped words lose their formatting, and the formatting keys do
-// nothing. A picture pasted (Ctrl+V with a picture and no words on the clipboard) goes on the line after the caret's; one dropped
-// goes where the blue line shows. Over a picture its delete button and its handle show: the handle's corner is dragged to make it
-// wider or narrower, the picture is dragged to another place among the lines, and a click shows it over the note (Opened).
-// Load fills it; Read gives what it holds.
+// The day's note: its words, with pictures in the lines as letters are (AgendaPicture.Line and Column), each as wide as it was made
+// (Width, a part of the note's width). A line is as high as what is in it; pictures and words in a line sit on its bottom, and what
+// does not fit goes on to the next line. The caret beside a picture is as high as the line. Words are plain: pasted or dropped
+// words lose their formatting, and the formatting keys do nothing.
+//
+// Pasted (Ctrl+V): copied HTML with pictures in it (a part of a web page) comes in as its words and pictures in order, the pictures
+// fetched from their addresses; a picture copied by itself, or picture files, come in at the caret; anything else as words. Dropped:
+// pictures or picture files go where the upright blue line shows. Over a picture its delete button and its handle show: the handle
+// is dragged to make it wider or narrower, the picture is dragged to another place in the words, and a click shows it over the note
+// (Opened). Load fills it; Read gives what it holds.
 //
 // Undo is the editor's own: WPF's keeps a deleted element as XAML and makes it again from that (TextTreeDeleteContentUndoUnit), which
 // a picture of the note cannot be, so deleting one threw and undoing it would have put back an empty frame. Each change keeps the
@@ -23,16 +28,22 @@ namespace BrimDeck;
 // step with it. Ctrl+Z and Ctrl+Y go back and forth through them.
 internal sealed class NoteEditor : Grid
 {
-    public const double LineHeight = 21, Gap = 6, Least = 48;
+    // A line of words, as high as the hint's; Gap: the room right of a picture and above it, between pictures side by side and
+    // between lines of pictures.
+    public const double LineHeight = 21, Gap = 4, Least = 48;
     // How far the pointer moves with the button down before a press on a picture is a drag rather than a click.
-    private const double DragStart = 4;
+    internal const double DragDistance = 4;
     private readonly PanelLook _look;
     private readonly Canvas _marks = new() { IsHitTestVisible = false, ClipToBounds = true };
     private readonly Border _line;
     private ScrollViewer? _scroll;
-    private bool _loading, _restoring, _apart, _moving, _spacing;
-    // The note as it is (Now) and as it was before each change (_undo), and the changes undone (_redo).
-    private sealed record Snapshot(IReadOnlyList<object> Blocks, int Caret);
+    private bool _loading, _restoring, _apart, _stacking;
+    // Counts the times the note was filled: a paste whose pictures come in after it was filled again is left out.
+    private int _filled;
+    // The note as it is (_now) and as it was before each change (_undo), and the changes undone (_redo). A line's items: its words
+    // (string) and its pictures (Placed); the caret: its line and how far into it (a letter, or a picture, each one).
+    private sealed record Placed(NotePictureView View, double? Part);
+    private sealed record Snapshot(IReadOnlyList<IReadOnlyList<object>> Lines, int Line, int Offset);
     private readonly List<Snapshot> _undo = [], _redo = [];
     private Snapshot? _now;
     private long _lastChange;
@@ -69,12 +80,12 @@ internal sealed class NoteEditor : Grid
         document.PagePadding = new Thickness(0);
         InputMethod.SetIsInputMethodEnabled(Box, true);
         AutomationProperties.SetName(Box, Loc.T("便签", "Note"));
-        _line = new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = UI.Brush(look.Accent), Visibility = Visibility.Collapsed };
+        _line = new Border { Width = 2, CornerRadius = new CornerRadius(1), Background = UI.Brush(look.Accent), Visibility = Visibility.Collapsed };
         _marks.Children.Add(_line);
         Children.Add(Box); Children.Add(_marks);
 
         Box.TextChanged += (_, _) => Record();
-        Box.SelectionChanged += (_, _) => { OntoLine(); MarkSelected(); };
+        Box.SelectionChanged += (_, _) => MarkSelected();
         Box.SizeChanged += (_, _) => Fit();
         Box.Loaded += (_, _) =>
         {
@@ -88,7 +99,6 @@ internal sealed class NoteEditor : Grid
         DataObject.AddCopyingHandler(Box, Copying);
         CommandManager.AddPreviewCanExecuteHandler(Box, PreviewCanExecute);
         CommandManager.AddPreviewExecutedHandler(Box, PreviewExecuted);
-        Box.PreviewKeyDown += DeleteBeside;
         Box.PreviewDragEnter += PictureOver;
         Box.PreviewDragOver += PictureOver;
         Box.PreviewDragLeave += (_, _) => _line.Visibility = Visibility.Collapsed;
@@ -98,33 +108,83 @@ internal sealed class NoteEditor : Grid
     public void Undo() => Back(_undo, _redo);
     public void Redo() => Back(_redo, _undo);
 
-    public bool Empty => Views().Count == 0 && Box.Document.Blocks.All(block => block is Paragraph paragraph && Words(paragraph).Length == 0);
+    public bool Empty => Views().Count == 0 && Lines().All(line => Flat(line.Inlines).All(inline => inline is not Run { Text.Length: > 0 }));
+
+    // ---- The lines ----
+
+    private IEnumerable<Paragraph> Lines() => Box.Document.Blocks.OfType<Paragraph>();
+
+    // A line's runs of words, pictures and breaks, in order (inside any span).
+    private static IEnumerable<Inline> Flat(InlineCollection inlines)
+    {
+        foreach (var inline in inlines)
+        {
+            if (inline is Span span) { foreach (var inner in Flat(span.Inlines)) yield return inner; }
+            else yield return inline;
+        }
+    }
+
+    private List<InlineUIContainer> Containers() => [.. Lines().SelectMany(line => Flat(line.Inlines)).OfType<InlineUIContainer>().Where(each => each.Child is NotePictureView)];
+
+    private List<NotePictureView> Views() => [.. Containers().Select(each => (NotePictureView)each.Child)];
+
+    private static InlineUIContainer Container(NotePictureView view, TextPointer? at = null)
+    {
+        if (view.Parent is InlineUIContainer old) old.Child = null;
+        return at is null ? new InlineUIContainer(view) { BaselineAlignment = BaselineAlignment.Bottom }
+            : new InlineUIContainer(view, at) { BaselineAlignment = BaselineAlignment.Bottom };
+    }
+
+    // A line with a picture is as high as what is in it (the tallest picture, or the words); a line of words only is LineHeight high,
+    // its words where the hint's are.
+    private void Stack()
+    {
+        foreach (var line in Lines())
+        {
+            var want = Flat(line.Inlines).Any(inline => inline is InlineUIContainer) ? LineStackingStrategy.MaxHeight : LineStackingStrategy.BlockLineHeight;
+            if (line.LineStackingStrategy != want) line.LineStackingStrategy = want;
+        }
+    }
 
     // ---- In and out ----
 
-    // Fills the note: the words, and the pictures among them by their Line (in order; one with none after the words); bytes gives
-    // each picture's (one not found shows as an empty frame and stays in the note). The caret goes to the end; nothing to undo.
+    // Fills the note: the words, and the pictures in their lines (one kept with a line and no place in it on a line of its own
+    // before that line, one with neither after the words); bytes gives each picture's (one not found shows as an empty frame and
+    // stays in the note). The caret goes to the end; nothing to undo.
     public void Load(string text, IReadOnlyList<AgendaPicture> pictures, IReadOnlyDictionary<string, byte[]> bytes)
     {
         _loading = true;
+        _filled++;
         try
         {
+            var lines = text.Length == 0 ? new List<string>() : [.. text.Replace("\r\n", "\n").Split('\n')];
+            var inLines = pictures.Select((picture, index) => (Picture: picture, Index: index)).Where(each => each.Picture is { Line: not null, Column: not null }).ToList();
+            while (inLines.Count > 0 && lines.Count <= inLines.Max(each => each.Picture.Line!.Value)) lines.Add("");
+            var apart = pictures.Select((picture, index) => (Picture: picture, Index: index, At: Math.Min(picture.Line ?? int.MaxValue, lines.Count)))
+                .Where(each => each.Picture.Column is null || each.Picture.Line is null).OrderBy(each => each.At).ThenBy(each => each.Index).ToList();
             var blocks = Box.Document.Blocks;
             blocks.Clear();
-            var lines = text.Length == 0 ? [] : text.Replace("\r\n", "\n").Split('\n');
-            var placed = pictures.Select((picture, index) => (Picture: picture, Index: index, At: Math.Min(picture.Line ?? int.MaxValue, lines.Length)))
-                .OrderBy(each => each.At).ThenBy(each => each.Index).ToList();
+            NotePictureView View(AgendaPicture picture) => new(this, picture, bytes.GetValueOrDefault(picture.Key), _look);
             int next = 0;
-            for (int line = 0; line <= lines.Length; line++)
+            for (int line = 0; line <= lines.Count; line++)
             {
-                while (next < placed.Count && placed[next].At == line)
+                while (next < apart.Count && apart[next].At == line) blocks.Add(new Paragraph(Container(View(apart[next++].Picture))));
+                if (line == lines.Count) break;
+                var paragraph = new Paragraph();
+                string words = lines[line];
+                int from = 0;
+                foreach (var (picture, _) in inLines.Where(each => each.Picture.Line == line).OrderBy(each => each.Picture.Column).ThenBy(each => each.Index))
                 {
-                    var picture = placed[next++].Picture;
-                    blocks.Add(Container(new NotePictureView(this, picture, bytes.GetValueOrDefault(picture.Key), _look)));
+                    int at = Math.Clamp(picture.Column!.Value, from, words.Length);
+                    if (at > from) paragraph.Inlines.Add(new Run(words[from..at]));
+                    paragraph.Inlines.Add(Container(View(picture)));
+                    from = at;
                 }
-                if (line < lines.Length) blocks.Add(new Paragraph(new Run(lines[line])));
+                if (from < words.Length) paragraph.Inlines.Add(new Run(words[from..]));
+                blocks.Add(paragraph);
             }
-            Spaced();
+            if (blocks.Count == 0) blocks.Add(new Paragraph());
+            Stack();
             Box.CaretPosition = Box.Document.ContentEnd;
             Box.ScrollToHome();
         }
@@ -134,66 +194,107 @@ internal sealed class NoteEditor : Grid
         Fit();
     }
 
-    // ---- Lines between pictures ----
-
-    // Each picture has a line after it, so that the caret always has a line to be on: between two pictures, and after the last.
-    // Two pictures right after each other (kept on the same line, or moved together) left the caret only the place where they meet,
-    // inside a picture's block; typing there through an input method hung the panel.
-    private void Spaced()
+    // The words (lines joined by line breaks, empty lines at the end left out) and the pictures, each with its line, the number of
+    // letters before it in that line, and its width.
+    public Content Read()
     {
-        var blocks = Box.Document.Blocks;
-        for (var block = blocks.FirstBlock; block is not null; block = block.NextBlock)
-            if (block is BlockUIContainer && block.NextBlock is not Paragraph) blocks.InsertAfter(block, new Paragraph());
-        if (blocks.FirstBlock is null) blocks.Add(new Paragraph());
+        var lines = new List<string>();
+        var pictures = new List<AgendaPicture>();
+        var bytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var words = new System.Text.StringBuilder();
+        foreach (var line in Lines())
+        {
+            foreach (var inline in Flat(line.Inlines))
+            {
+                switch (inline)
+                {
+                    case Run run: words.Append(run.Text.Replace("\r", "")); break;
+                    case LineBreak: lines.Add(words.ToString()); words.Clear(); break;
+                    case InlineUIContainer { Child: NotePictureView view }:
+                        if (pictures.Any(each => each.Key == view.Picture.Key)) break;
+                        pictures.Add(view.Picture with { Line = lines.Count, Column = words.Length, Width = view.Part });
+                        if (view.Bytes is { } found) bytes[view.Picture.Key] = found;
+                        break;
+                }
+            }
+            lines.Add(words.ToString());
+            words.Clear();
+        }
+        // A run may hold a line break of its own (pasted words): the lines and places are counted again from the joined words.
+        if (lines.Any(each => each.Contains('\n'))) return Recount(lines, pictures, bytes);
+        while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+        return new Content(string.Join("\n", lines), pictures, bytes);
     }
 
-    private bool IsSpaced()
+    private static Content Recount(List<string> lines, List<AgendaPicture> pictures, Dictionary<string, byte[]> bytes)
     {
-        var blocks = Box.Document.Blocks;
-        for (var block = blocks.FirstBlock; block is not null; block = block.NextBlock)
-            if (block is BlockUIContainer && block.NextBlock is not Paragraph) return false;
-        return blocks.FirstBlock is not null;
-    }
-
-    // The caret put in a picture's block (a click beside or between pictures puts it there): it goes to the line next to the picture,
-    // the one before when it was before the picture and that is a line, else the one after.
-    private void OntoLine()
-    {
-        if (_moving || !Box.Selection.IsEmpty || Box.CaretPosition.Parent is not BlockUIContainer container) return;
-        bool before = Box.CaretPosition.CompareTo(container.ContentStart) <= 0;
-        TextPointer? to = before && container.PreviousBlock is Paragraph previous ? previous.ContentEnd
-            : container.NextBlock is Paragraph next ? next.ContentStart
-            : container.PreviousBlock is Paragraph back ? back.ContentEnd : null;
-        if (to is null) return;
-        _moving = true;
-        try { Box.CaretPosition = to; }
-        finally { _moving = false; }
+        var real = new List<string>();
+        var placed = new List<AgendaPicture>();
+        int start = 0;
+        for (int line = 0; line < lines.Count; line++)
+        {
+            var parts = lines[line].Split('\n');
+            var ends = new List<int>();
+            int length = 0;
+            foreach (var part in parts) { length += part.Length; ends.Add(length); length++; }
+            foreach (var picture in pictures.Where(each => each.Line == line))
+            {
+                int column = picture.Column ?? 0, part = 0, before = 0;
+                while (part < parts.Length - 1 && column > ends[part]) { before = ends[part] + 1; part++; }
+                placed.Add(picture with { Line = start + part, Column = column - before });
+            }
+            real.AddRange(parts);
+            start += parts.Length;
+        }
+        while (real.Count > 0 && real[^1].Length == 0) real.RemoveAt(real.Count - 1);
+        return new Content(string.Join("\n", real), [.. pictures.Select(each => placed.First(one => one.Key == each.Key))], bytes);
     }
 
     // ---- Undo ----
 
     private Snapshot Take()
     {
-        var blocks = new List<object>();
-        foreach (var block in Box.Document.Blocks)
-            blocks.Add(block is BlockUIContainer { Child: NotePictureView view } ? (view, view.Part) : Words(block));
-        return new Snapshot(blocks, Box.Document.ContentStart.GetOffsetToPosition(Box.CaretPosition));
+        var lines = new List<IReadOnlyList<object>>();
+        int caretLine = 0, caretOffset = 0;
+        var caret = Box.CaretPosition;
+        foreach (var line in Lines())
+        {
+            var items = new List<object>();
+            var words = new System.Text.StringBuilder();
+            int offset = 0;
+            bool here = caret.CompareTo(line.ContentStart) >= 0 && caret.CompareTo(line.ContentEnd) <= 0, found = false;
+            foreach (var inline in Flat(line.Inlines))
+            {
+                if (here && !found && caret.CompareTo(inline.ElementStart) <= 0) { caretLine = lines.Count; caretOffset = offset; found = true; }
+                if (inline is Run run)
+                {
+                    if (here && !found && caret.CompareTo(run.ContentEnd) < 0)
+                    {
+                        caretLine = lines.Count; caretOffset = offset + Math.Max(0, run.ContentStart.GetOffsetToPosition(caret)); found = true;
+                    }
+                    words.Append(run.Text); offset += run.Text.Length;
+                }
+                else if (inline is InlineUIContainer { Child: NotePictureView view })
+                {
+                    if (words.Length > 0) { items.Add(words.ToString()); words.Clear(); }
+                    items.Add(new Placed(view, view.Part));
+                    offset++;
+                }
+            }
+            if (here && !found) { caretLine = lines.Count; caretOffset = offset; }
+            if (words.Length > 0) items.Add(words.ToString());
+            lines.Add(items);
+        }
+        return new Snapshot(lines, caretLine, caretOffset);
     }
 
     // After a change: the note as it was goes on the undo list, unless the change is typing soon after typing (the same step).
     private void Record()
     {
-        if (_loading || _restoring) return;
-        // Words deleted from between two pictures: the empty line goes back, once this change is over.
-        if (!_spacing && !IsSpaced())
-        {
-            _spacing = true;
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
-            {
-                _spacing = false;
-                if (!IsSpaced()) { Box.BeginChange(); try { Spaced(); } finally { Box.EndChange(); } }
-            });
-        }
+        if (_loading || _restoring || _stacking) return;
+        _stacking = true;
+        try { Stack(); }
+        finally { _stacking = false; }
         var now = Take();
         long tick = Environment.TickCount64;
         bool typing = !_apart && _now is not null && Pictures(_now) == Pictures(now) && tick - _lastChange < 1000 && _undo.Count > 0;
@@ -210,7 +311,7 @@ internal sealed class NoteEditor : Grid
         if (_undo.Count > UndoKept) _undo.RemoveAt(0);
     }
 
-    private static int Pictures(Snapshot snapshot) => snapshot.Blocks.Count(block => block is ValueTuple<NotePictureView, double?>);
+    private static int Pictures(Snapshot snapshot) => snapshot.Lines.Sum(line => line.Count(item => item is Placed));
 
     // The next change is a step of its own (a picture put in, taken out, moved or made wider).
     private void Apart() => _apart = true;
@@ -234,21 +335,25 @@ internal sealed class NoteEditor : Grid
             try
             {
                 blocks.Clear();
-                foreach (var block in snapshot.Blocks)
+                foreach (var items in snapshot.Lines)
                 {
-                    if (block is ValueTuple<NotePictureView, double?> picture)
+                    var paragraph = new Paragraph();
+                    foreach (var item in items)
                     {
-                        var view = picture.Item1;
-                        if (view.Parent is BlockUIContainer old) old.Child = null;
-                        view.Part = picture.Item2;
-                        blocks.Add(Container(view));
+                        if (item is Placed placed)
+                        {
+                            placed.View.Part = placed.Part;
+                            paragraph.Inlines.Add(Container(placed.View));
+                        }
+                        else paragraph.Inlines.Add(new Run((string)item));
                     }
-                    else blocks.Add(new Paragraph(new Run((string)block)));
+                    blocks.Add(paragraph);
                 }
-                Spaced();
+                if (blocks.Count == 0) blocks.Add(new Paragraph());
+            Stack();
             }
             finally { Box.EndChange(); }
-            Box.CaretPosition = Box.Document.ContentStart.GetPositionAtOffset(Math.Max(0, snapshot.Caret))?.GetInsertionPosition(LogicalDirection.Forward) ?? Box.Document.ContentEnd;
+            Box.CaretPosition = Position(snapshot.Line, snapshot.Offset);
         }
         finally { _restoring = false; }
         _now = Take();
@@ -257,34 +362,22 @@ internal sealed class NoteEditor : Grid
         Changed?.Invoke();
     }
 
-    // The words (lines joined by line breaks, empty lines at the end left out unless a picture comes after them) and the pictures,
-    // each with the number of lines before it and its width.
-    public Content Read()
+    // The place offset letters or pictures into the line (from 0).
+    private TextPointer Position(int line, int offset)
     {
-        var lines = new List<string>();
-        var pictures = new List<AgendaPicture>();
-        var bytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var block in Box.Document.Blocks)
+        if (Lines().ElementAtOrDefault(line) is not { } paragraph) return Box.Document.ContentEnd;
+        foreach (var inline in Flat(paragraph.Inlines))
         {
-            if (block is BlockUIContainer { Child: NotePictureView view })
+            if (offset <= 0) return inline.ElementStart;
+            if (inline is Run run)
             {
-                if (pictures.Any(each => each.Key == view.Picture.Key)) continue;
-                pictures.Add(view.Picture with { Line = lines.Count, Width = view.Part });
-                if (view.Bytes is { } found) bytes[view.Picture.Key] = found;
-                continue;
+                if (offset <= run.Text.Length) return run.ContentStart.GetPositionAtOffset(offset) ?? run.ContentEnd;
+                offset -= run.Text.Length;
             }
-            lines.AddRange(Words(block).Split('\n'));
+            else if (inline is InlineUIContainer) offset--;
         }
-        int least = pictures.Count == 0 ? 0 : pictures.Max(each => each.Line ?? 0);
-        while (lines.Count > least && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
-        return new Content(string.Join("\n", lines), pictures, bytes);
+        return paragraph.ContentEnd;
     }
-
-    private static string Words(Block block) => new TextRange(block.ContentStart, block.ContentEnd).Text.Replace("\r\n", "\n").Replace('\r', '\n');
-
-    private BlockUIContainer Container(NotePictureView view) => new(view) { Margin = new Thickness(0, Gap, 0, Gap) };
-
-    private List<NotePictureView> Views() => [.. Box.Document.Blocks.OfType<BlockUIContainer>().Select(block => block.Child).OfType<NotePictureView>()];
 
     // ---- Sizes ----
 
@@ -292,6 +385,8 @@ internal sealed class NoteEditor : Grid
     // width now, a picture would narrow when the bar came, the words might then fit without it, the bar would go, the picture
     // widen, and the bar come again, without end: typing a line that took the note just past its height hung the panel.
     public double NoteWidth => Math.Max(0, Box.ActualWidth - BarRoom);
+    // The widest a picture may be: the note's width less the room right of it.
+    public double PictureRoom => Math.Max(0, NoteWidth - Gap);
     // The most a picture may be high: what shows of the note at once, less its gaps.
     public double MostHeight => Math.Max(Least, Box.ActualHeight - 2 * Gap);
 
@@ -301,14 +396,14 @@ internal sealed class NoteEditor : Grid
 
     private void Fit()
     {
-        if (NoteWidth <= 0) return;
+        if (PictureRoom <= 0) return;
         foreach (var view in Views()) view.Fit();
     }
 
-    // The picture made width wide (in DIPs): kept as a part of the note's width, from Least to the whole width.
+    // The picture made width wide (in DIPs): kept as a part of the room for pictures, from Least to all of it.
     internal void Resize(NotePictureView view, double width)
     {
-        double whole = NoteWidth;
+        double whole = PictureRoom;
         if (whole <= 0) return;
         view.Part = Math.Clamp(width, Math.Min(Least, whole), whole) / whole;
         view.Fit();
@@ -332,137 +427,93 @@ internal sealed class NoteEditor : Grid
 
     // ---- Pictures in and out ----
 
-    // Pictures pasted or dropped, each on a line of its own after anchor (before it: before), or at the end; one the note has
-    // already is left out. The caret goes to the line after them.
-    private void Insert(IEnumerable<AgendaPictures.Picture> pictures, Block? anchor, bool before)
+    // Words (lines joined by '\n') and pictures put in at a place, in order; a picture the note has already is left out. The caret
+    // goes after them.
+    private void Place(IEnumerable<object> items, TextPointer at)
     {
-        var blocks = Box.Document.Blocks;
         var have = Views().Select(view => view.Picture.Key).ToHashSet(StringComparer.Ordinal);
-        Block? last = null;
         Apart();
         Box.BeginChange();
         try
         {
-            foreach (var picture in pictures)
+            var position = Forward(at.GetInsertionPosition(LogicalDirection.Forward));
+            foreach (var item in items)
             {
-                var item = AgendaPicture.Of(picture.Type, picture.Bytes);
-                if (!have.Add(item.Key)) continue;
-                var container = Container(new NotePictureView(this, item, picture.Bytes, _look));
-                if (last is not null) blocks.InsertAfter(last, container);
-                else if (anchor is null) blocks.Add(container);
-                else if (before) blocks.InsertBefore(anchor, container);
-                else blocks.InsertAfter(anchor, container);
-                last = container;
+                if (item is AgendaPictures.Picture picture)
+                {
+                    var agenda = AgendaPicture.Of(picture.Type, picture.Bytes);
+                    if (!have.Add(agenda.Key)) continue;
+                    var container = Container(new NotePictureView(this, agenda, picture.Bytes, _look), position);
+                    position = Forward(container.ElementEnd);
+                }
+                else if (item is string words)
+                {
+                    var parts = words.Split('\n');
+                    for (int i = 0; i < parts.Length; i++)
+                    {
+                        if (i > 0) position = Forward(position.InsertParagraphBreak());
+                        if (parts[i].Length > 0) position.InsertTextInRun(parts[i]);
+                    }
+                }
             }
-            if (last is null) return;
-            Spaced();
-            Box.CaretPosition = ((Paragraph)last.NextBlock).ContentStart;
+            Box.CaretPosition = position;
         }
         finally { Box.EndChange(); }
         Fit();
         Box.Focus();
     }
 
+    // The same place, kept after what is put in there.
+    private static TextPointer Forward(TextPointer at) => at.GetPositionAtOffset(0, LogicalDirection.Forward) ?? at;
+
     internal void Remove(NotePictureView view)
     {
-        if (view.Parent is not BlockUIContainer container) return;
+        if (view.Parent is not InlineUIContainer container) return;
         Apart();
         Box.BeginChange();
-        try
-        {
-            var blocks = Box.Document.Blocks;
-            blocks.Remove(container);
-            Spaced();
-        }
+        try { container.SiblingInlines.Remove(container); }
         finally { Box.EndChange(); }
-    }
-
-    // Backspace at the start of a line right after a picture, or Delete at the end of a line right before one, deletes the picture.
-    private void DeleteBeside(object sender, KeyEventArgs e)
-    {
-        if (e.Key is not (Key.Back or Key.Delete) || !Box.Selection.IsEmpty || Top(Box.CaretPosition) is not Paragraph line) return;
-        var caret = Box.CaretPosition;
-        Block? beside = e.Key == Key.Back
-            ? caret.GetOffsetToPosition(line.ContentStart) == 0 ? line.PreviousBlock : null
-            : caret.GetOffsetToPosition(line.ContentEnd) == 0 ? line.NextBlock : null;
-        if (beside is not BlockUIContainer { Child: NotePictureView view }) return;
-        e.Handled = true;
-        Remove(view);
-    }
-
-    // The block of the note's own a place is in (a line, a picture); null between blocks.
-    private Block? Top(TextPointer? at)
-    {
-        DependencyObject? node = at?.Parent;
-        while (node is TextElement element)
-        {
-            if (element is Block block && block.Parent == Box.Document) return block;
-            node = element.Parent;
-        }
-        return null;
     }
 
     // ---- Moving a picture, and dropping one ----
 
-    // Where a picture goes for a point over the note (in this element): before the first block whose middle is below the point,
-    // else after the last; and the height of the blue line there.
-    private (Block? Anchor, bool Before, double Y) Target(Point point)
+    // The place in the words nearest a point over the note (in this element).
+    private TextPointer Target(Point point)
     {
-        Block? last = null;
-        double bottom = 0;
-        foreach (var block in Box.Document.Blocks)
-        {
-            var (top, end) = Bounds(block);
-            if (point.Y < (top + end) / 2) return (block, true, top - (block is BlockUIContainer ? Gap / 2 : 0));
-            last = block; bottom = end;
-        }
-        return (last, false, bottom + (last is BlockUIContainer ? Gap / 2 : 0));
+        var inBox = TranslatePoint(point, Box);
+        return Box.GetPositionFromPoint(inBox, snapToText: true) ?? Box.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
     }
 
-    private (double Top, double Bottom) Bounds(Block block)
+    // The upright blue line where something would go: as high as the caret there.
+    private void ShowLine(TextPointer at)
     {
-        if (block is BlockUIContainer { Child: FrameworkElement child } && child.IsVisible)
-        {
-            double top = child.TranslatePoint(new Point(0, 0), this).Y;
-            return (top, top + child.ActualHeight);
-        }
-        var start = block.ContentStart.GetCharacterRect(LogicalDirection.Forward);
-        var end = block.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-        var origin = Box.TranslatePoint(new Point(0, 0), this);
-        return (start.Top + origin.Y, end.Bottom + origin.Y);
-    }
-
-    private void ShowLine(double y)
-    {
-        _line.Width = NoteWidth;
-        Canvas.SetLeft(_line, 0);
-        Canvas.SetTop(_line, Math.Round(y - 1));
+        var rect = at.GetCharacterRect(LogicalDirection.Backward);
+        if (rect.IsEmpty || rect.Height <= 0) rect = at.GetCharacterRect(LogicalDirection.Forward);
+        if (rect.IsEmpty) { _line.Visibility = Visibility.Collapsed; return; }
+        var top = Box.TranslatePoint(rect.TopLeft, this);
+        _line.Height = Math.Max(rect.Height, 4);
+        Canvas.SetLeft(_line, Math.Round(top.X - 1));
+        Canvas.SetTop(_line, Math.Round(top.Y));
         _line.Visibility = Visibility.Visible;
     }
 
-    internal void Moving(NotePictureView view, Point point)
-    {
-        var (_, _, y) = Target(point);
-        ShowLine(y);
-    }
+    internal void Moving(NotePictureView view, Point point) => ShowLine(Target(point));
 
     internal void Moved(NotePictureView view, Point point)
     {
         _line.Visibility = Visibility.Collapsed;
-        if (view.Parent is not BlockUIContainer container) return;
-        var (anchor, before, _) = Target(point);
+        if (view.Parent is not InlineUIContainer container) return;
+        var target = Target(point);
         // Dropped where it is: nothing moves.
-        if (anchor == container || before && anchor?.PreviousBlock == container || !before && anchor?.NextBlock == container) return;
-        var blocks = Box.Document.Blocks;
+        if (target.CompareTo(container.ElementStart) >= 0 && target.CompareTo(container.ElementEnd) <= 0) return;
+        var keep = Forward(target);
         Apart();
         Box.BeginChange();
         try
         {
-            blocks.Remove(container);
-            if (anchor is null) blocks.Add(container);
-            else if (before) blocks.InsertBefore(anchor, container);
-            else blocks.InsertAfter(anchor, container);
-            Spaced();
+            container.Child = null;
+            container.SiblingInlines.Remove(container);
+            Container(view, keep.GetInsertionPosition(LogicalDirection.Forward));
         }
         finally { Box.EndChange(); }
         Fit();
@@ -473,7 +524,7 @@ internal sealed class NoteEditor : Grid
         if (!AgendaPictures.Offered(e.Data)) return;
         e.Effects = DragDropEffects.Copy;
         e.Handled = true;
-        ShowLine(Target(e.GetPosition(this)).Y);
+        ShowLine(Target(e.GetPosition(this)));
     }
 
     private void PictureDrop(object sender, DragEventArgs e)
@@ -481,14 +532,42 @@ internal sealed class NoteEditor : Grid
         _line.Visibility = Visibility.Collapsed;
         if (!AgendaPictures.Offered(e.Data)) return;
         e.Handled = true;
-        var (anchor, before, _) = Target(e.GetPosition(this));
-        Insert(AgendaPictures.From(e.Data), anchor, before);
+        Place(AgendaPictures.From(e.Data), Target(e.GetPosition(this)));
     }
 
     // ---- Clipboard and keys ----
 
+    // What Ctrl+V does with what is on the clipboard.
+    private enum PasteKind { Words, Pictures, Page }
+
+    // A picture by itself (or picture files) when there are no words beside it, or the words are only those of copied HTML that is
+    // that picture alone (a browser's "copy image"); copied HTML with pictures in it, as its words and pictures; else words. Words
+    // copied from Office come with a picture of them too, and with HTML without pictures: they stay words.
+    private static (PasteKind Kind, IReadOnlyList<NoteHtml.Piece> Pieces) Paste(IDataObject data)
+    {
+        IReadOnlyList<NoteHtml.Piece> pieces = [];
+        if (data.GetDataPresent(DataFormats.Html, false) && data.GetData(DataFormats.Html, false) switch
+            {
+                string text => text,
+                System.IO.MemoryStream stream => System.Text.Encoding.UTF8.GetString(stream.ToArray()).TrimEnd('\0'),
+                _ => null
+            } is { Length: > 0 } html)
+            pieces = NoteHtml.Pieces(ClipboardHtml.Fragment(html));
+        bool pagePictures = pieces.Any(each => each.Picture is not null), pageWords = pieces.Any(each => each.Words is { } words && words.Trim().Length > 0);
+        bool words = data.GetDataPresent(DataFormats.UnicodeText, true) && (data.GetData(DataFormats.UnicodeText, true) as string)?.Trim().Length > 0;
+        if (AgendaPictures.Offered(data) && (!words || pagePictures && !pageWords)) return (PasteKind.Pictures, pieces);
+        if (pagePictures) return (PasteKind.Page, pieces);
+        return (PasteKind.Words, pieces);
+    }
+
+    private static IDataObject? Clipped()
+    {
+        try { return Clipboard.GetDataObject(); }
+        catch (Exception error) when (error is System.Runtime.InteropServices.ExternalException) { return null; }
+    }
+
     // A plain text box takes pasting only when the clipboard has words; this one would paste a picture as rich content. So the
-    // command is answered first: with a picture and no words it pastes the pictures as the note's own.
+    // command is answered first: pictures, or copied HTML, are pasted as the note's own.
     private void PreviewCanExecute(object sender, CanExecuteRoutedEventArgs e)
     {
         if (e.Command == ApplicationCommands.Undo || e.Command == ApplicationCommands.Redo)
@@ -496,7 +575,8 @@ internal sealed class NoteEditor : Grid
             e.CanExecute = !Box.IsReadOnly && (e.Command == ApplicationCommands.Undo ? _undo : _redo).Count > 0;
             e.Handled = true;
         }
-        else if (e.Command == ApplicationCommands.Paste && !Box.IsReadOnly && PastedPictures() is not null) { e.CanExecute = true; e.Handled = true; }
+        else if (e.Command == ApplicationCommands.Paste && !Box.IsReadOnly && Clipped() is { } data
+                 && (AgendaPictures.Offered(data) || data.GetDataPresent(DataFormats.Html, false))) { e.CanExecute = true; e.Handled = true; }
         else if (Formatting(e.Command)) { e.CanExecute = false; e.Handled = true; }
     }
 
@@ -505,9 +585,54 @@ internal sealed class NoteEditor : Grid
         if (Formatting(e.Command)) { e.Handled = true; return; }
         if (e.Command == ApplicationCommands.Undo) { e.Handled = true; Undo(); return; }
         if (e.Command == ApplicationCommands.Redo) { e.Handled = true; Redo(); return; }
-        if (e.Command != ApplicationCommands.Paste || Box.IsReadOnly || PastedPictures() is not { } data) return;
+        // Shift+Enter starts a new line, as Enter does: each line of the note is a line of its words.
+        if (e.Command == EditingCommands.EnterLineBreak) { e.Handled = true; EditingCommands.EnterParagraphBreak.Execute(null, Box); return; }
+        if (e.Command != ApplicationCommands.Paste || Box.IsReadOnly || Clipped() is not { } data) return;
+        var (kind, pieces) = Paste(data);
+        if (kind == PasteKind.Words)
+        {
+            // Words only, though the clipboard said HTML: pasted as words, the way the box pastes them.
+            if (!data.GetDataPresent(DataFormats.UnicodeText, true)) e.Handled = true;
+            return;
+        }
         e.Handled = true;
-        Insert(AgendaPictures.From(data), Top(Box.CaretPosition) ?? Box.Document.Blocks.LastBlock, before: false);
+        var at = Cleared();
+        if (kind == PasteKind.Pictures) Place(AgendaPictures.From(data), at);
+        else _ = PastePage(pieces, at);
+    }
+
+    // The selection taken away (what is pasted goes in its place), and the place it was.
+    private TextPointer Cleared()
+    {
+        if (!Box.Selection.IsEmpty)
+        {
+            Box.BeginChange();
+            try { Box.Selection.Text = ""; }
+            finally { Box.EndChange(); }
+        }
+        return Forward(Box.CaretPosition);
+    }
+
+    // Copied HTML with pictures: its pictures are fetched (all at once, each given up after a while), then its words and the
+    // pictures that came are put in, in order. Left out when the note was filled again meanwhile (another day).
+    private async Task PastePage(IReadOnlyList<NoteHtml.Piece> pieces, TextPointer at)
+    {
+        int filled = _filled;
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var fetching = pieces.Select(each => each.Picture is { } address ? AgendaPictures.FromAddress(address, cancel.Token) : Task.FromResult<AgendaPictures.Picture?>(null)).ToList();
+            var fetched = await Task.WhenAll(fetching);
+            if (filled != _filled) return;
+            var items = new List<object>();
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                if (pieces[i].Words is { } words) items.Add(words);
+                else if (fetched[i] is { } picture) items.Add(picture);
+            }
+            if (items.Count > 0) Place(items, at);
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException) { }
     }
 
     // The note's words are plain: what formats them does nothing.
@@ -531,28 +656,14 @@ internal sealed class NoteEditor : Grid
         if (e.IsDragDrop && Views().Any(Selected)) e.CancelCommand();
     }
 
-    // The clipboard when it holds a picture or files and no words, else null.
-    private static IDataObject? PastedPictures()
-    {
-        try
-        {
-            if (Clipboard.GetDataObject() is not { } data || !AgendaPictures.Offered(data)) return null;
-            bool words = data.GetDataPresent(DataFormats.UnicodeText, true) && (data.GetData(DataFormats.UnicodeText, true) as string)?.Trim().Length > 0;
-            return words ? null : data;
-        }
-        catch (Exception error) when (error is System.Runtime.InteropServices.ExternalException) { return null; }
-    }
-
     private bool Selected(NotePictureView view)
-        => view.Parent is BlockUIContainer container && !Box.Selection.IsEmpty
-           && Box.Selection.Start.CompareTo(container.ContentStart) <= 0 && Box.Selection.End.CompareTo(container.ContentEnd) >= 0;
+        => view.Parent is InlineUIContainer container && !Box.Selection.IsEmpty
+           && Box.Selection.Start.CompareTo(container.ElementStart) <= 0 && Box.Selection.End.CompareTo(container.ElementEnd) >= 0;
 
     private void MarkSelected()
     {
         foreach (var view in Views()) view.Marked = Selected(view);
     }
-
-    internal const double DragDistance = DragStart;
 }
 
 // A picture in the note: its frame (the picture, with rounded corners) and, while the pointer is over it, the delete button in the
@@ -582,6 +693,8 @@ internal sealed class NotePictureView : Grid
         _editor = editor; Picture = picture; Bytes = bytes; Part = picture.Width;
         if (bytes is not null && AgendaPictures.Size(bytes) is { } size) (_pixelWidth, _pixelHeight) = size;
         HorizontalAlignment = HorizontalAlignment.Left;
+        // Room above it and right of it: apart from the line above and from what follows it in its line.
+        Margin = new Thickness(0, NoteEditor.Gap, NoteEditor.Gap, 0);
         double corner = look.Corner(8);
         _face = new Border
         {
@@ -691,11 +804,11 @@ internal sealed class NotePictureView : Grid
         _remove.Visibility = visibility; _handle.Visibility = visibility;
     }
 
-    // Its size for the note's width now: Part of it, or as it came in (no wider than it is at this display's scale, nor than half
-    // the note); from Least to the whole width, and no higher than what shows of the note at once.
+    // Its size for the note's width now: Part of the room for pictures, or as it came in (no wider than it is at this display's
+    // scale, nor than half the note); from Least to all the room, and no higher than what shows of the note at once.
     public void Fit()
     {
-        double whole = _editor.NoteWidth, most = _editor.MostHeight;
+        double whole = _editor.PictureRoom, most = _editor.MostHeight;
         if (whole <= 0) return;
         double scale = Math.Max(VisualTreeHelper.GetDpi(this).DpiScaleX, 0.5);
         double natural = _pixelWidth > 0 ? _pixelWidth / scale : 160;

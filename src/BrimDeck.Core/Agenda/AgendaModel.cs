@@ -194,10 +194,12 @@ public sealed record AgendaTodo
 // A picture of a day's note. Key tells it from the others (the first 32 hex digits of its bytes' SHA-256), Type is its MIME type
 // and Length its size in bytes. The picture itself is kept only in the note's file (an ATTACH of it), and read from there to be
 // shown; one added and not written yet is in AgendaData.PictureBytes.
-// Where the picture sits among the note's words: Line, the number of lines of the words before it (0 above them all; null, as
-// pictures added before they could sit among the words, after them all). Width: its width as a part of the note's (0 to 1); null
-// for the width a new picture takes (no wider than it is, nor than half the note).
-public sealed record AgendaPicture(string Key, string Type, int Length, int? Line = null, double? Width = null)
+// Where the picture sits among the note's words. In a line, as a letter would be: Line, the line of the words (from 0), and Column,
+// the number of letters of that line before it; a line of pictures only is an empty line of the words. With a Line and no Column
+// (as kept before pictures could sit in lines) the picture is on a line of its own before that line of the words; with neither,
+// on a line of its own after all the words. Width: its width as a part of the note's (0 to 1); null for the width a new picture
+// takes (no wider than it is, nor than half the note).
+public sealed record AgendaPicture(string Key, string Type, int Length, int? Line = null, double? Width = null, int? Column = null)
 {
     public static string KeyOf(ReadOnlySpan<byte> bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..32].ToLowerInvariant();
     public static AgendaPicture Of(string type, byte[] bytes) => new(KeyOf(bytes), type, bytes.Length);
