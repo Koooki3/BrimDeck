@@ -15,7 +15,7 @@ public sealed partial class SettingsWindow
 
     private static readonly string[] StarterPinnedIds =
     [
-        "appearance.transparency.panel",
+        "general.appearance.transparency",
         "appearance.theme.panel",
         "weather.display.style",
         "general.window.exclusive",

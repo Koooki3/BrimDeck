@@ -5,7 +5,8 @@ namespace BrimDeck.Core;
 // slowing what is on screen while it is used; Balanced gives back what has not been used for a few minutes, less often; Smooth
 // keeps what it uses while the panel is collapsed (only the heap's room that nothing uses any longer is given back, TidyEvery),
 // keeps readings, captures and caches longer and prepares the pages' code at start, so the panel and its pages open without
-// waiting; it still stops the readings and captures that have not been used for a while. In every mode, what a page switched off in the settings built and read with is let go a while after (ReleaseAfter).
+// waiting; the monitor page's readings go on for as long as the user is at the machine (KeepReading), and the other readings and
+// captures that have not been used for a while still stop. In every mode, what a page switched off in the settings built and read with is let go a while after (ReleaseAfter).
 public enum MemoryMode { Saver, Balanced, Smooth }
 
 // What a mode does. App.Memory.cs, the samplers, the media sessions and the panels read it.
@@ -31,6 +32,11 @@ public sealed record MemoryPlan
     // graphics adapters' counters) stays asked for too, so it is not primed again when the page opens. The adapters' counters are
     // the costliest part of a reading.
     public bool LingerExtras { get; init; }
+    // Once the monitor page has been opened, what it reads keeps being read after it closes, with no end to the linger, for as long
+    // as the user is at the machine and a panel has the page, so every later opening shows current figures at once (the drives'
+    // activity needs two collections and their temperatures a query to each drive). It stops while the user is away (the display
+    // off, the session locked, DeepReleaseIdle without input) and starts again when they are back (App.KeepPageReadings).
+    public bool KeepReading { get; init; }
     // The process list's buffer and the programs' icons are kept while the readings pause instead of being read again.
     public bool KeepCaches { get; init; }
     // How long the equalizer's audio capture keeps running after nothing shows the bars (a song paused, the panel opened on another
@@ -92,7 +98,7 @@ public sealed record MemoryPlan
     public static readonly MemoryPlan Smooth = new()
     {
         TrimWhenIdle = false, ReleaseAfter = TimeSpan.FromMinutes(5),
-        ReadingsLinger = TimeSpan.FromMinutes(1), LingerExtras = true, KeepCaches = true, MediaLinger = TimeSpan.FromSeconds(30), RecentCovers = 32,
+        ReadingsLinger = TimeSpan.FromMinutes(1), LingerExtras = true, KeepReading = true, KeepCaches = true, MediaLinger = TimeSpan.FromSeconds(30), RecentCovers = 32,
         PointerFarMilliseconds = 160, WarmAtStart = true, TidyEvery = TimeSpan.FromMinutes(3),
         DeepReleaseIdle = TimeSpan.FromMinutes(10)
     };

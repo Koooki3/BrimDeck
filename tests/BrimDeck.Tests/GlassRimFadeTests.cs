@@ -28,10 +28,10 @@ internal static class GlassRimFadeTests
         check($"At background transparency 0% the edge is the old one value for value ({cases} cases, {differ} differ)", differ == 0);
 
         var settings = new DeckSettings();
-        bool untouched = settings.PanelBackgroundTransparency(false, true) == 0 && settings.PanelBackgroundTransparency(true, true) == 0;
+        bool untouched = settings.SurfaceTransparencyOf(false) == 0 && settings.SurfaceTransparencyOf(true) == 0;
         check("Untouched settings give liquid glass an opaque body, so its edge is unchanged",
-            untouched && GlassMaterial.RimStrength(50, 0, GlassMaterial.DefaultCollapsedVeil, Surface(settings.PanelBackgroundTransparency(false, true))) == 1
-            && GlassMaterial.RimStrength(50, 1, GlassMaterial.DefaultExpandedVeil, Surface(settings.PanelBackgroundTransparency(true, true)))
+            untouched && GlassMaterial.RimStrength(50, 0, GlassMaterial.DefaultCollapsedVeil, Surface(settings.SurfaceTransparencyOf(false))) == 1
+            && GlassMaterial.RimStrength(50, 1, GlassMaterial.DefaultExpandedVeil, Surface(settings.SurfaceTransparencyOf(true)))
                == GlassMaterial.RimStrength(50, 1, GlassMaterial.DefaultExpandedVeil));
 
         int lit = 0;

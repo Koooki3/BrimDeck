@@ -16,9 +16,34 @@ internal static class MailTests
         Providers(check);
         Notices(check);
         Microsoft(check);
+        Proxy(check);
         await Watching(check);
         await FullBodies(check);
         await Failures(check);
+    }
+
+    // A mailbox is asked of the system proxy as https://host:port, so the HTTPS proxy and its bypass list apply; a bypassed host,
+    // or a proxy MailKit cannot speak, means a direct connection.
+    private static void Proxy(Action<string, bool> check)
+    {
+        var system = new FakeProxy();
+        var gmail = MailProxy.For(system, "imap.gmail.com", 993);
+        var socks = MailProxy.For(new FakeProxy(new Uri("socks5://127.0.0.1:7891")), "imap.gmail.com", 993);
+        check("Mail proxy: asks for the mailbox as an HTTPS address, uses the proxy it names, and connects directly to a bypassed host",
+            gmail is MailKit.Net.Proxy.HttpProxyClient { ProxyHost: "127.0.0.1", ProxyPort: 7890 } && system.Asked.Contains("https://imap.gmail.com:993/")
+            && socks is MailKit.Net.Proxy.Socks5Client { ProxyPort: 7891 }
+            && MailProxy.For(system, "imap.qq.com", 993) is null
+            && MailProxy.For(new FakeProxy(new Uri("ftp://127.0.0.1:21")), "imap.gmail.com", 993) is null);
+    }
+
+    private sealed class FakeProxy(Uri? address = null) : IWebProxy
+    {
+        private readonly Uri _address = address ?? new Uri("http://127.0.0.1:7890");
+        public readonly List<string> Asked = [];
+        public ICredentials? Credentials { get; set; }
+        // Like WebProxy: an address for every https request, bypassed ones included; nothing for any other scheme.
+        public Uri? GetProxy(Uri destination) { Asked.Add(destination.AbsoluteUri); return destination.Scheme == Uri.UriSchemeHttps ? _address : null; }
+        public bool IsBypassed(Uri host) => host.Host.EndsWith("qq.com", StringComparison.Ordinal);
     }
 
     private static void Providers(Action<string, bool> check)

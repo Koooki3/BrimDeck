@@ -178,11 +178,11 @@ static partial class SettingsRegistryTests
         // Single-item reset roundtrip.
         var modified = new DeckSettings();
         modified.Normalize();
-        modified.SurfaceTransparency = 75;
+        modified.ExpandedSurfaceTransparency = 75;
         modified.Animations = false;
         modified.Weather.Style = WeatherViewStyle.DotMatrix;
         check("CountModified reflects >= 3 modified settings", SettingsCatalog.CountModified(modified) >= 3);
-        foreach (string id in new[] { "appearance.transparency.panel", "general.interaction.animations", "weather.display.style" })
+        foreach (string id in new[] { "general.appearance.transparency", "general.interaction.animations", "weather.display.style" })
         {
             SettingsCatalog.TryGet(id, out var desc);
             desc.Reset!(modified, def);
@@ -199,16 +199,16 @@ static partial class SettingsRegistryTests
 
         var settings = new DeckSettings();
         settings.Normalize();
-        settings.SurfaceTransparency = 80;
+        settings.ExpandedSurfaceTransparency = 80;
         settings.Exclusive = WindowBehavior.Normal;
         settings.Weather.Style = WeatherViewStyle.DotMatrix;
         settings.Profiles.Add(new DeckProfile { Id = Guid.NewGuid(), Name = "副屏工作模式" });
         settings.Apps.Add(new AppEntry { InstanceId = Guid.NewGuid(), DisplayName = "自建推理网关" });
 
         var state = new SettingsCenterState();
-        state.TogglePin("appearance.transparency.panel");
+        state.TogglePin("general.appearance.transparency");
         state.RecordVisit("weather.display.style");
-        state.RecordModified("appearance.transparency.panel", DateTimeOffset.UtcNow);
+        state.RecordModified("general.appearance.transparency", DateTimeOffset.UtcNow);
 
         var dyn = DynamicSearchSnapshot.FromSettings(settings, ["北欧午夜"]);
 
@@ -216,7 +216,7 @@ static partial class SettingsRegistryTests
         var benchmark = new (string Query, string ExpectedId)[]
         {
             // Direct Chinese
-            ("透明度", "appearance.transparency.panel"),
+            ("透明度", "general.appearance.transparency"),
             ("语言", "general.appearance.language"),
             ("开机自启", "general.startup.launch"),
             ("面板主题", "appearance.theme.panel"),
@@ -228,7 +228,7 @@ static partial class SettingsRegistryTests
             ("温度单位", "weather.display.units"),
             ("歌词", "music.style.lyricsEnabled"),
             ("剪贴板", "shelf.clipboard.record"),
-            ("通知", "notices.general.island"),
+            ("通知", "notices.general.styles"),
             ("专注时段", "notices.quiet.respectFocus"),
             ("验证码", "notices.codes.copy"),
             ("电量警告", "devices.alerts.thresholds"),
@@ -248,7 +248,7 @@ static partial class SettingsRegistryTests
             ("隐藏面板", "hotkeys.panel.hide"),
 
             // English
-            ("transparency", "appearance.transparency.panel"),
+            ("transparency", "general.appearance.transparency"),
             ("language", "general.appearance.language"),
             ("startup", "general.startup.launch"),
             ("fullscreen", "general.window.exclusive"),
@@ -264,7 +264,7 @@ static partial class SettingsRegistryTests
             ("backup", "profiles.backup.exportImport"),
 
             // Pinyin full & initials
-            ("toumingdu", "appearance.transparency.panel"),
+            ("toumingdu", "general.appearance.transparency"),
             ("yuyan", "general.appearance.language"),
             ("kaijiziqi", "general.startup.launch"),
             ("kjzq", "general.startup.launch"),
@@ -284,12 +284,12 @@ static partial class SettingsRegistryTests
             ("勿扰", "notices.quiet.respectFocus"),
 
             // Typos (1-edit fuzzy)
-            ("transparncy", "appearance.transparency.panel"),
+            ("transparncy", "general.appearance.transparency"),
             ("langauge", "general.appearance.language"),
             ("clipbord", "shelf.clipboard.record"),
 
             // Exact Setting IDs
-            ("appearance.transparency.panel", "appearance.transparency.panel"),
+            ("general.appearance.transparency", "general.appearance.transparency"),
             ("weather.display.style", "weather.display.style"),
             ("general.compat.clickThrough", "general.compat.clickThrough"),
 
@@ -333,15 +333,15 @@ static partial class SettingsRegistryTests
         var modHits = SettingsSearchEngine.Search("@modified", settings, state, dyn);
         check("S3 @modified returns modified settings only",
             modHits.Count >= 2 && modHits.All(h => h.IsModified) &&
-            modHits.Any(h => h.Id == "appearance.transparency.panel"));
+            modHits.Any(h => h.Id == "general.appearance.transparency"));
 
         var pinHits = SettingsSearchEngine.Search("@pinned", settings, state, dyn);
         check("S3 @pinned returns pinned settings only",
-            pinHits.Count == 1 && pinHits[0].Id == "appearance.transparency.panel");
+            pinHits.Count == 1 && pinHits[0].Id == "general.appearance.transparency");
 
         var recHits = SettingsSearchEngine.Search("@recent", settings, state, dyn);
         check("S3 @recent returns visited/modified settings",
-            recHits.Any(h => h.Id == "weather.display.style") && recHits.Any(h => h.Id == "appearance.transparency.panel"));
+            recHits.Any(h => h.Id == "weather.display.style") && recHits.Any(h => h.Id == "general.appearance.transparency"));
 
         var expHits = SettingsSearchEngine.Search("@level:expert", settings, state, dyn);
         check("S3 @level:expert filters strictly by Expert level",
@@ -414,13 +414,13 @@ static partial class SettingsRegistryTests
         var state = new SettingsCenterState();
         state.TogglePin(canaryApiKey);
         state.RecordVisit(canaryEmail);
-        state.TogglePin("appearance.transparency.panel");
+        state.TogglePin("general.appearance.transparency");
         store.Save(state);
         string json = File.ReadAllText(store.FilePath);
         check("S4 settings-center-state.json rejects secret/unknown IDs",
             !json.Contains(canaryApiKey, StringComparison.Ordinal) &&
             !json.Contains(canaryEmail, StringComparison.Ordinal) &&
-            json.Contains("appearance.transparency.panel", StringComparison.Ordinal));
+            json.Contains("general.appearance.transparency", StringComparison.Ordinal));
     }
 
     private static void CheckStateStoreAndPresets(string root, Action<string, bool> check)
@@ -428,28 +428,28 @@ static partial class SettingsRegistryTests
         var storeDir = Path.Combine(root, "settings-center-s6");
         var store = new SettingsCenterStateStore(storeDir);
         var state = new SettingsCenterState { HighlightModified = true };
-        state.TogglePin("appearance.transparency.panel");
+        state.TogglePin("general.appearance.transparency");
         state.TogglePin("weather.display.style");
         state.RecordVisit("general.appearance.language");
         var pid = Guid.NewGuid();
-        state.RecordModified("appearance.transparency.panel", DateTimeOffset.UtcNow, pid);
+        state.RecordModified("general.appearance.transparency", DateTimeOffset.UtcNow, pid);
         store.Save(state);
 
         var loaded = store.Load();
         check("S6 StateStore roundtrips HighlightModified", loaded.HighlightModified);
         check("S6 StateStore roundtrips PinnedIds", loaded.PinnedIds.Count == 2 && loaded.IsPinned("weather.display.style"));
         check("S6 StateStore roundtrips RecentVisited", loaded.RecentVisited.SequenceEqual(["general.appearance.language"]));
-        check("S6 StateStore roundtrips RecentModified", loaded.RecentModified.Count == 1 && loaded.RecentModified[0].SettingId == "appearance.transparency.panel");
+        check("S6 StateStore roundtrips RecentModified", loaded.RecentModified.Count == 1 && loaded.RecentModified[0].SettingId == "general.appearance.transparency");
 
         // DetectChangedIds
         var before = new DeckSettings();
         before.Normalize();
         var after = before.Copy();
-        after.SurfaceTransparency = 42;
+        after.ExpandedSurfaceTransparency = 42;
         after.Weather.Style = WeatherViewStyle.DotMatrix;
         var changed = SettingsCatalog.DetectChangedIds(before, after);
-        check("S6 DetectChangedIds finds SurfaceTransparency and Weather.Style",
-            changed.Contains("appearance.transparency.panel") && changed.Contains("weather.display.style") && changed.Count == 2);
+        check("S6 DetectChangedIds finds ExpandedSurfaceTransparency and Weather.Style",
+            changed.Contains("general.appearance.transparency") && changed.Contains("weather.display.style") && changed.Count == 2);
 
         // M01 + Invariant 1.13: Pin cap never silently evicts, and whitespace IDs canonicalize cleanly.
         var capState = new SettingsCenterState();

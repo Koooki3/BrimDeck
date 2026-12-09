@@ -43,6 +43,13 @@ internal static class WeatherPreviewChecks
             if (WeatherLive.ForPreview(key with { City = new City("Another city", 31, 121) }) is not null ||
                 WeatherLive.ForPreview(key with { Source = "hefeng" }) is not null)
                 throw new InvalidOperationException("Preview used weather for a different city or source.");
+            // #496: the current location found again a few hundred metres off, or named while offline, still has its reading.
+            WeatherLive.Located(new City("当前位置", 30.003, 120.002));
+            if (WeatherLive.ForPreview(key with { City = null }) is not { Temperature: 17 })
+                throw new InvalidOperationException("A second locating of the same place lost the reading.");
+            WeatherLive.Located(new City("Another city", 31, 121));
+            if (WeatherLive.ForPreview(key with { City = null }) is not null)
+                throw new InvalidOperationException("The current location moved to another city but kept the old city's reading.");
 
             CheckForecast();
             CheckDotMatrixCompactAndTransparency(pngOut);
@@ -135,7 +142,7 @@ internal static class WeatherPreviewChecks
             {
                 PanelTheme = c.ThemeId is "liquid-glass-dark" or "liquid-glass-light" ? PanelThemes.GlassAuto : c.ThemeId,
                 ThemeDaylight = c.Look == DaylightLook.Night ? "00:00-00:01" : "00:00-23:59",
-                SurfaceTransparency = c.Trans,
+                ExpandedSurfaceTransparency = c.Trans,
                 Weather = new WeatherSettings { Style = WeatherViewStyle.DotMatrix },
                 WeatherCities = [new City("观山湖区 贵阳", 26.62, 106.62, "101260110")],
                 WeatherSelected = 0
@@ -296,7 +303,7 @@ internal static class WeatherPreviewChecks
             foreach (var tc in themeCases)
             {
                 bool glass = tc.ThemeId.StartsWith("liquid-glass", StringComparison.Ordinal);
-                var ts = new DeckSettings { PanelTheme = glass ? PanelThemes.GlassAuto : tc.ThemeId, SurfaceTransparency = (int)Math.Round((1.0 - tc.Opacity) * 100) };
+                var ts = new DeckSettings { PanelTheme = glass ? PanelThemes.GlassAuto : tc.ThemeId, ExpandedSurfaceTransparency = (int)Math.Round((1.0 - tc.Opacity) * 100) };
                 var look = new PanelLook(null);
                 if (glass) look.AutomaticGlassDark = true;
                 look.Use(ts, reload: true);

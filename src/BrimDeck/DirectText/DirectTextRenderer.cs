@@ -62,6 +62,11 @@ internal readonly record struct PixelGrid(double X, double Y, double PhaseX, dou
     }
 
     internal static double Phase(double x) => Math.Round(x - Math.Floor(x), 6) % 1;
+    // A text's start across, on the quarter of a device pixel its first glyph is drawn at (BrowserRaster.Runs, as Skia places
+    // glyphs). A text that moves by layout lands somewhere new on every frame; on the quarter it keeps one of four bitmaps
+    // instead of making a new one each frame (2026-12-08: a notice or a lyric resizing the collapsed row redrew all its text
+    // on every frame of the motion). Down the baseline is rounded to a whole pixel by where it lies, so that stays exact.
+    internal static double Quarter(double x) => Math.Floor(x * 4 + .5) / 4;
 }
 
 internal sealed class DirectLayout(IDWriteTextLayout native) : IDisposable
@@ -253,7 +258,7 @@ internal readonly record struct TextImage(DirectTextRenderer.RasterKey Key, Rect
         Color color, bool aliased, Color tail = default, bool compact = false)
     {
         var ink = layout.Overhang;
-        double px = x * grid.X + grid.PhaseX, py = y * grid.Y + grid.PhaseY;
+        double px = PixelGrid.Quarter(x * grid.X + grid.PhaseX), py = y * grid.Y + grid.PhaseY;
         // Ink bounds include fallback glyphs, italic overhang and all wrapped lines. One guard pixel for antialiasing.
         double left = Math.Floor(px - ink.Left * grid.X) - 1, top = Math.Floor(py - ink.Top * grid.Y) - 1;
         int width = Math.Max(1, (int)(Math.Ceiling(px + (layout.Metrics.LayoutWidth + ink.Right) * grid.X) + 1 - left));

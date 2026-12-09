@@ -210,7 +210,7 @@ public partial class MainWindow
 
     // ---- What the page asks of the panel ----
 
-    internal void AgendaKeyboard(TextBox box) => TakeKeyboardOnClick(box);
+    internal void AgendaKeyboard(Control box) => TakeKeyboardOnClick(box);
     internal void AgendaBeginTyping(Control box) => BeginTyping(box);
     internal void AgendaEndTyping() => EndTyping();
     internal void AgendaSettingsEdited() => _app.PanelSettingsEdited(this);

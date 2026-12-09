@@ -7,17 +7,43 @@ namespace BrimDeck;
 // Listen while the visual is on screen, without requesting composition frames while it is idle.
 internal sealed class TextPlacement
 {
+    // WPF raises LayoutUpdated on every subscriber of the dispatcher after any layout pass, wherever it was. A handler per text
+    // made each pass (the collapsed row's bars and clock start one many times a second) walk every loaded text up to its root and
+    // ask its DPI twice; with the panel open that kept the UI thread busy (2026-12-08). One handler per dispatcher thread now
+    // goes over the texts and passes over those not shown; a text that is shown again looks at once, since showing what was
+    // hidden starts no layout pass.
+    [ThreadStatic] private static Watch? _watch;
+
+    private sealed class Watch
+    {
+        // Not in any tree: LayoutUpdated is raised on all of the dispatcher's subscribers.
+        private readonly UIElement _hook = new();
+        private readonly HashSet<TextPlacement> _placements = [];
+        private TextPlacement[] _pass = [];
+        private bool _changed;
+        internal Watch() => _hook.LayoutUpdated += (_, _) => Pass();
+        internal void Add(TextPlacement placement) => _changed |= _placements.Add(placement);
+        internal void Remove(TextPlacement placement) => _changed |= _placements.Remove(placement);
+        private void Pass()
+        {
+            if (_changed) { _pass = [.. _placements]; _changed = false; }
+            foreach (var placement in _pass) placement.LayoutChanged();
+        }
+    }
+
     private readonly FrameworkElement _element;
     private readonly List<Transform> _transforms = [];
     private PixelGrid? _last;
+    private bool _watched;
 
     internal TextPlacement(FrameworkElement element)
     {
         _element = element;
         element.Loaded += (_, _) => Attach();
+        element.IsVisibleChanged += (_, e) => { if (_watched && e.NewValue is true) LayoutChanged(); };
         element.Unloaded += (_, _) =>
         {
-            element.LayoutUpdated -= LayoutChanged;
+            if (_watched) { _watch?.Remove(this); _watched = false; }
             foreach (var transform in _transforms) transform.Changed -= TransformChanged;
             _transforms.Clear();
             _last = null;
@@ -27,9 +53,9 @@ internal sealed class TextPlacement
 
     private void Attach()
     {
-        _element.LayoutUpdated -= LayoutChanged;
-        _element.LayoutUpdated += LayoutChanged;
-        LayoutChanged(null, EventArgs.Empty);
+        if (!_watched) { (_watch ??= new Watch()).Add(this); _watched = true; }
+        Track();
+        Check();
         _element.InvalidateVisual();
     }
 
@@ -40,7 +66,14 @@ internal sealed class TextPlacement
         return grid;
     }
 
-    private void LayoutChanged(object? sender, EventArgs e)
+    private void LayoutChanged()
+    {
+        if (!_element.IsVisible) return;
+        Track();
+        Check();
+    }
+
+    private void Track()
     {
         int index = 0;
         for (Visual? visual = _element; visual != null; visual = VisualTreeHelper.GetParent(visual) as Visual)
@@ -55,7 +88,6 @@ internal sealed class TextPlacement
             index++;
         }
         DropAfter(index);
-        Check();
     }
 
     private void DropAfter(int index)
@@ -69,11 +101,14 @@ internal sealed class TextPlacement
 
     private void TransformChanged(object? sender, EventArgs e)
     {
-        if (sender is Transform { HasAnimatedProperties: false }) Check();
+        if (sender is Transform { HasAnimatedProperties: false } && _element.IsVisible) Check();
     }
+
     private void Check()
     {
-        if (_last is { } last && !_transforms.Any(transform => transform.HasAnimatedProperties) && last != PixelGrid.Of(_element, VisualTreeHelper.GetDpi(_element).PixelsPerDip))
-            _element.InvalidateVisual();
+        if (_last is not { } last) return;
+        foreach (var transform in _transforms) if (transform.HasAnimatedProperties) return;
+        // The scale the last draw used: the grid takes the root's own DPI and needs this one only for a root not on screen.
+        if (last != PixelGrid.Of(_element, last.X)) _element.InvalidateVisual();
     }
 }

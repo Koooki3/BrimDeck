@@ -134,8 +134,8 @@ public sealed partial class SettingsWindow
     private static bool IsOn(HookState state) => state is HookState.Installed or HookState.Outdated;
 
     private static string AnswersHelp() => Loc.T(
-        "可在岛上审批、可在岛上回答：岛上与工具内都可以处理，以先作出的决定为准。\n仅在岛上审批、仅在岛上回答：只在岛上处理，工具内不显示确认框。提示从岛上移除后，改为在工具内显示。\n仅提醒：岛上只显示提醒，需回到工具内处理。\n不提醒：该工具不报告这一事件，岛上没有提示。\n带箭头的项目可以选择：单击后在“仅提醒”与“仅在岛上”两种方式之间选择。",
-        "On the island: Answer on the island or in the tool; the first answer counts.\nIsland only: Answered on the island only; the tool shows no prompt of its own. Once the notice has left the island, the tool shows its prompt.\nNotice only: The island only tells you; answer in the tool.\nNo notice: The tool does not report it, so the island shows nothing.\nAn item with a list lets you choose between “Notice only” and “Island only”.");
+        "可在岛上审批、可在岛上回答：岛上与工具内都可以处理，以先作出的决定为准。\n仅在岛上审批、仅在岛上回答：只在岛上处理，工具内不显示确认框。提示离开岛后，可在通知页继续处理；30 分钟内未处理时，改为在工具内显示。\n仅提醒：岛上只显示提醒，需回到工具内处理。\n不提醒：该工具不报告这一事件，岛上没有提示。\n带箭头的项目可以选择：单击后在“仅提醒”与“仅在岛上”两种方式之间选择。",
+        "On the island: Answer on the island or in the tool; the first answer counts.\nIsland only: Answered on the island only; the tool shows no prompt of its own. After the notice leaves the island, answer it on the notices page; if it is not answered within 30 minutes, the tool shows its prompt.\nNotice only: The island only tells you; answer in the tool.\nNo notice: The tool does not report it, so the island shows nothing.\nAn item with a list lets you choose between “Notice only” and “Island only”.");
 
     // An action inside the page: plain text in the text color, a faint fill under the pointer. Its box reaches past the text on
     // both sides, which the margins take back, so the text stands 18 DIP after what is before it.

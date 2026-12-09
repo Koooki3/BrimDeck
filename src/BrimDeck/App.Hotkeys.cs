@@ -221,6 +221,7 @@ public partial class App
             case HotkeyKind.CycleStyle: CycleCompactStyle(); break;
             case HotkeyKind.LineStyle: ToggleLineStyle(); break;
             case HotkeyKind.NextProfile: NextProfile(); break;
+            case HotkeyKind.ReleaseMemory: ReleaseMemoryNow(); break;
         }
     }
 }

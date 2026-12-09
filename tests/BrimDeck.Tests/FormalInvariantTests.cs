@@ -134,10 +134,10 @@ static class FormalInvariantTests
         var st = new SettingsCenterState();
         var gid = Guid.NewGuid();
         st.RecordModified("general.startup.launch", DateTimeOffset.UtcNow, gid); // Global scope
-        st.RecordModified("appearance.transparency.panel", DateTimeOffset.UtcNow, gid); // Profile scope
+        st.RecordModified("general.appearance.transparency", DateTimeOffset.UtcNow, gid); // Profile scope
         st.Normalize();
         var globalRec = st.RecentModified.First(r => r.SettingId == "general.startup.launch");
-        var profRec = st.RecentModified.First(r => r.SettingId == "appearance.transparency.panel");
+        var profRec = st.RecentModified.First(r => r.SettingId == "general.appearance.transparency");
         check("Inv 1.6 SettingsCenterState strips ProfileId from Global entries and keeps it for Profile entries",
             globalRec.ProfileId is null && profRec.ProfileId == gid);
     }
@@ -282,10 +282,10 @@ static class FormalInvariantTests
             h0.Count == 0 && hNeg.Count == 0 && hMin.Count == 0);
 
         // Inv 3.2: Full-width IME filters & duplicate terms work cleanly.
-        s.SurfaceTransparency = 35;
+        s.ExpandedSurfaceTransparency = 35;
         var fwHits = SettingsSearchEngine.Search("＠ｍｏｄｉｆｉｅｄ　透明　透明", s);
         check("Inv 3.2 Full-width IME syntax (＠ｍｏｄｉｆｉｅｄ　...) and duplicate terms normalize cleanly",
-            fwHits.Any(h => h.Descriptor?.Id == "appearance.transparency.panel"));
+            fwHits.Any(h => h.Descriptor?.Id == "general.appearance.transparency"));
 
         // Inv 3.3: PinyinIndex Hanzi->ASCII word boundary ("工作WiFi" -> "gzw", "卡拉OK" -> "klo").
         var py1 = PinyinIndex.Convert("工作WiFi");
@@ -296,11 +296,11 @@ static class FormalInvariantTests
         // Inv 3.4: @recent respects CurrentProfile isolation for Profile-scoped settings.
         var st = new SettingsCenterState();
         var otherProfile = Guid.NewGuid();
-        st.RecordModified("appearance.transparency.panel", DateTimeOffset.UtcNow, otherProfile);
+        st.RecordModified("general.appearance.transparency", DateTimeOffset.UtcNow, otherProfile);
         st.RecordModified("general.startup.launch", DateTimeOffset.UtcNow, null);
         var recentHits = SettingsSearchEngine.Search("@recent", s, st);
         check("Inv 3.4 @recent excludes other-profile modifications while keeping Global entries",
-            !recentHits.Any(h => h.Descriptor?.Id == "appearance.transparency.panel")
+            !recentHits.Any(h => h.Descriptor?.Id == "general.appearance.transparency")
             && recentHits.Any(h => h.Descriptor?.Id == "general.startup.launch"));
     }
 

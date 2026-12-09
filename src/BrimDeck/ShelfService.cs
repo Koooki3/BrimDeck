@@ -84,6 +84,8 @@ internal sealed class ShelfService : IDisposable
         ClipEntry entry;
         if (copy.Png is { } png)
         {
+            if (Shelf.RecentPicture(Data, copy.PixelWidth, copy.PixelHeight, now) is { } recent && PictureBytes(recent.Id) is { } known && known.AsSpan().SequenceEqual(png)) return;
+            if (CameBack(copy, png, now)) return;
             entry = new ClipEntry { Kind = ClipKind.Image, PixelWidth = copy.PixelWidth, PixelHeight = copy.PixelHeight, Copied = now, Source = copy.Source };
             if (!WritePicture(entry.Id, png)) return;
             Data.Clips.Insert(0, entry);
@@ -94,6 +96,7 @@ internal sealed class ShelfService : IDisposable
             // The same text copied again keeps the rich forms it had, unless this copy brings its own.
             if (copy.Html.Length > 0 || copy.Rtf.Length > 0) WriteRich(entry.Id, copy.Html, copy.Rtf);
         }
+        RecentCopies.Store.Link(copy, entry.Id);
         // The categories whose rules it meets take it, the same text copied again too.
         ShelfRules.Apply(Data, entry);
         Changed?.Invoke();
@@ -103,6 +106,24 @@ internal sealed class ShelfService : IDisposable
         // is saved all the same: its file is deleted with its entry, and a start after a forced end finds that entry only in the
         // saved list.
         if (_settings().ClipboardKeepHistory || entry.Kind == ClipKind.Image || Data.Kept(entry)) QueueSave();
+    }
+
+    // A picture an input method's own client wrote to the clipboard that is one copied here lately: with that client syncing
+    // as well as BrimDeck, the service handed it back the copy BrimDeck sent. It is not a new copy: the entry it was stays,
+    // brought back to the top. (The same text is one entry already: Shelf.Add.)
+    private bool CameBack(ClipCopy copy, byte[] png, DateTimeOffset now)
+    {
+        if (!RecentCopies.FromInputMethod(copy.SourcePath) || !RecentCopies.Store.HasPicture(copy.PixelWidth, copy.PixelHeight)) return false;
+        if (!RecentCopies.Store.FindPicture(copy.PixelWidth, copy.PixelHeight, known => PicturePixels.Same(known, png), out var id)) return false;
+        if (Data.Clips.FirstOrDefault(clip => clip.Id == id) is { } same && Data.Clips.IndexOf(same) > 0)
+        {
+            Data.Clips.Remove(same);
+            same.Copied = now;
+            Data.Clips.Insert(0, same);
+            Changed?.Invoke();
+            QueueSave();
+        }
+        return true;
     }
 
     // html: the text's formatting in the clipboard's HTML form, when the other device sent it.
@@ -683,12 +704,53 @@ internal sealed class ShelfService : IDisposable
         wait.Start();
     }
 
+    // An emoji or symbol of the clipboard page's "表情" and "符号": typed into the window being typed in as characters
+    // (PasteInput.SendText), so what the user copied stays on the clipboard and nothing new is recorded; a window run as
+    // administrator gets it from the paste helper. With no window to type into it is put on the clipboard (Copied), unrecorded.
+    public void Type(string text, Action<PasteResult> done)
+    {
+        var target = PasteInput.IsOther(PasteInput.Foreground) ? PasteInput.Foreground : TypingTarget;
+        if (!PasteInput.IsOther(target)) target = WindowsHost.LastForeground;
+        if (!PasteInput.IsOther(target)) { done(Put(TextData(text)) ? PasteResult.Copied : PasteResult.Busy); return; }
+        bool helped = PasteInput.HasMoreRights(target);
+        long started = Environment.TickCount64;
+        bool asked = false;
+        var wait = new DispatcherTimer(DispatcherPriority.Input, _dispatcher) { Interval = TimeSpan.FromMilliseconds(20) };
+        void Copy() => done(Put(TextData(text)) ? PasteResult.Copied : PasteResult.Busy);
+        wait.Tick += (_, _) =>
+        {
+            bool late = Environment.TickCount64 - started > 1000;
+            if (PasteInput.Foreground != target)
+            {
+                if (!asked) { asked = true; PasteInput.Activate(target); }
+                if (late) { wait.Stop(); Copy(); }
+                return;
+            }
+            if (PasteInput.ModifiersDown) { if (late) { wait.Stop(); Copy(); } return; }
+            wait.Stop();
+            if (helped) TypeThroughHelper(target, text, done);
+            else if (PasteInput.SendText(text)) done(PasteResult.Pasted);
+            else Copy();
+        };
+        wait.Start();
+    }
+
     private PasteHelper? _pasteHelper;
     private async void PasteThroughHelper(IntPtr target, Action<PasteResult> done)
     {
         _pasteHelper ??= new PasteHelper();
         bool pasted = await _pasteHelper.PasteAsync(target);
         _ = _dispatcher.BeginInvoke(() => done(pasted ? PasteResult.Pasted : PasteResult.Elevated));
+    }
+    private async void TypeThroughHelper(IntPtr target, string text, Action<PasteResult> done)
+    {
+        _pasteHelper ??= new PasteHelper();
+        bool typed = await _pasteHelper.TypeAsync(target, text);
+        _ = _dispatcher.BeginInvoke(() =>
+        {
+            if (typed) { done(PasteResult.Pasted); return; }
+            done(Put(TextData(text)) ? PasteResult.Elevated : PasteResult.Busy);
+        });
     }
 
     public void Dispose() { _expire.Stop(); _watch?.Dispose(); _watch = null; _pasteHelper?.Dispose(); _pasteHelper = null; }

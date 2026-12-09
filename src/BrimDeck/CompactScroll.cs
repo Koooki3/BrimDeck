@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using BrimDeck.Core;
 
 namespace BrimDeck;
@@ -12,7 +11,9 @@ namespace BrimDeck;
 // MarqueeCycle.Laps laps, and then rests at its start until the row builds it anew with other content. The edge it passes under
 // fades (MusicMarquee.Edge, scaled with the row) while there is more of the part beyond it. Without animations, or once the laps
 // are done, it rests at its start, its end cut at the window's right edge under the fade.
-// The rests are waited out on a timer and a clock runs only while the part glides, so a resting part draws no frames.
+// The rests are waited out on a timer, and the part moves only while it glides, on the shared row clock (RowFrames, 30 frames a
+// second), so a resting part draws no frames. A WPF animation clock for the glide made the layered windows compose at the display's
+// refresh rate (2026-12-08).
 internal sealed class CompactScroll : Canvas
 {
     private readonly FrameworkElement _part;
@@ -23,6 +24,8 @@ internal sealed class CompactScroll : Canvas
     private PromptTimer? _rest;
     private int _laps;
     private bool _gliding, _atEnd, _done;
+    // When the glide under way started (Eased.Now).
+    private double _glideFrom;
 
     // Raised once the laps are done, so that a row built again with the same content rests at once (rested).
     public event Action? Finished;
@@ -63,9 +66,6 @@ internal sealed class CompactScroll : Canvas
     private void Rest(bool atEnd)
     {
         _atEnd = atEnd;
-        _shift.BeginAnimation(TranslateTransform.XProperty, null);
-        _left.BeginAnimation(GradientStop.OffsetProperty, null);
-        _right.BeginAnimation(GradientStop.OffsetProperty, null);
         _shift.X = atEnd ? -_cycle.Overflow : 0;
         _left.Offset = atEnd ? _cycle.EdgeStop : 0;
         _right.Offset = atEnd ? 1 : 1 - _cycle.EdgeStop;
@@ -81,7 +81,7 @@ internal sealed class CompactScroll : Canvas
     private void Halt()
     {
         _rest?.Stop();
-        if (_gliding) { _gliding = false; Rest(atEnd: false); }
+        if (_gliding) { _gliding = false; RowFrames.Stop(this); Rest(atEnd: false); }
         else if (_atEnd) Rest(atEnd: false);
     }
 
@@ -98,20 +98,26 @@ internal sealed class CompactScroll : Canvas
             _rest!.Start();
             return;
         }
-        _gliding = true;
-        var travel = TimeSpan.FromSeconds(_cycle.Travel);
-        var glide = new DoubleAnimation(0, -_cycle.Overflow, new Duration(travel)) { FillBehavior = FillBehavior.HoldEnd };
-        glide.Completed += (_, _) =>
+        _gliding = true; _glideFrom = Eased.Now;
+        RowFrames.Start(this, Glide);
+    }
+
+    // A frame of the glide, which ends in the rest at the end.
+    private bool Glide(double now)
+    {
+        if (!_gliding) return false;
+        double at = MarqueeCycle.Rest + now - _glideFrom;
+        if (at >= _cycle.GlideEnd)
         {
-            if (!_gliding) return;
             _gliding = false;
             Rest(atEnd: true);
-            _rest!.Start();
-        };
-        var ramp = TimeSpan.FromSeconds(_cycle.Ramp);
-        _left.BeginAnimation(GradientStop.OffsetProperty, new DoubleAnimation(0, _cycle.EdgeStop, new Duration(ramp)) { FillBehavior = FillBehavior.HoldEnd });
-        _right.BeginAnimation(GradientStop.OffsetProperty, new DoubleAnimation(1 - _cycle.EdgeStop, 1, new Duration(ramp)) { BeginTime = travel - ramp, FillBehavior = FillBehavior.HoldEnd });
-        _shift.BeginAnimation(TranslateTransform.XProperty, glide);
+            _rest?.Start();
+            return false;
+        }
+        _shift.X = _cycle.Shift(at);
+        _left.Offset = _cycle.Left(at);
+        _right.Offset = _cycle.Right(at);
+        return true;
     }
 
     // Whether the part needs more room than the window has, and so glides (or is cut) at all.

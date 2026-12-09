@@ -155,10 +155,10 @@ public partial class MainWindow
     // Expanded music page uses MusicBackdrop; collapsed notch/capsule uses MusicCompactBackdrop (suppressed on the slim Line bar).
     private MusicBackdrop MusicWashMode => MusicBackdropRules.ActiveMode(
         _preview, Look.HighContrast, _expanded, IsMusicPage, EffectiveStyle, Settings.MusicBackdrop, Settings.MusicCompactBackdrop);
+    // Modulate the wash with the surface transparency so a translucent panel stays transparent on music too.
     private double MusicWashTargetOpacity(MusicBackdrop mode)
     {
-        if (mode == MusicBackdrop.None) return 0;
-        double surface = Math.Clamp(SurfaceOpacityFor(_expanded, _glassActive), 0, 1);
+        double surface = MusicBackdropRules.TargetOpacity(mode, Settings.SurfaceTransparencyOf(_expanded));
         if (surface <= 0) return 0;
         if (_glassActive)
         {

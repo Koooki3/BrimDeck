@@ -98,7 +98,6 @@ internal sealed class WeatherDotPalette
             _glyphLayers = _layers;
             WellBg = Freeze(SystemColors.WindowColor);
             WellBorder = Freeze(SystemColors.WindowTextColor);
-
             Color hcText = SystemColors.WindowTextColor;
             Color hcHighlight = SystemColors.HighlightColor;
             Color hcGray = SystemColors.GrayTextColor;
@@ -137,7 +136,6 @@ internal sealed class WeatherDotPalette
             LiveHalo = Freeze(WithAlpha(hcHighlight, 56));
             StaleLed = Freeze(hcGray);
             StaleHalo = Freeze(WithAlpha(hcGray, 56));
-
             var hcBg = Freeze(SystemColors.WindowColor);
             var hcBorder = Freeze(hcHighlight);
             var hcInk = Freeze(hcText);
@@ -221,7 +219,6 @@ internal sealed class WeatherDotPalette
             LiveHalo = Freeze(c.LiveHalo);
             StaleLed = Freeze(c.StaleLed);
             StaleHalo = Freeze(c.StaleHalo);
-
             _warnBg[(int)WarningTone.Blue] = Freeze(c.WarnBlueBg);
             _warnBorder[(int)WarningTone.Blue] = Freeze(c.WarnBlueBorder);
             _warnInk[(int)WarningTone.Blue] = Freeze(c.WarnBlueInk);

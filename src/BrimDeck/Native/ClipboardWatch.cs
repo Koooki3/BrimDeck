@@ -100,6 +100,7 @@ internal sealed class ClipboardWatch : IDisposable
                 if (GetClipboardSequenceNumber() != sequence) { Retry(); return; }
                 _seen = sequence;
                 if (copy is null) return;
+                RecentCopies.Remember(copy);
                 foreach (var sub in active)
                 {
                     if (sub._disposed || sub._ignored == sequence) continue;
@@ -144,7 +145,7 @@ internal sealed class ClipboardWatch : IDisposable
     }
     // The largest picture kept, in pixels and as PNG bytes.
     private const int MaxSide = 8192, MaxPixels = 16_777_216, MaxBytes = 32 * 1024 * 1024;
-    private static (byte[] Png, int Width, int Height)? Picture(IDataObject data)
+    internal static (byte[] Png, int Width, int Height)? Picture(IDataObject data)
     {
         foreach (var format in PngFormats)
         {

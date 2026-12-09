@@ -2,52 +2,78 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using BrimDeck.Core;
 
-// The background transparency setting (DeckSettings.SurfaceTransparency): opaque by default and in files saved before it existed,
-// and held to 0 to MaxSurfaceTransparency percent whatever a hand-edited file says.
+// The layered transparency settings (Compact/Expanded Surface, Rim, Content): opaque by default, clamped to their limits,
+// migrated from legacy single SurfaceTransparency, and isolated per profile.
 internal static class SurfaceTransparencyTests
 {
     public static void Run(Action<string, bool> check)
     {
-        check("the surface starts opaque", new DeckSettings().SurfaceTransparency == 0);
+        var defaults = new DeckSettings();
+        check("the surface, rim and content start opaque",
+            defaults.CompactSurfaceTransparency == 0 && defaults.ExpandedSurfaceTransparency == 0
+            && defaults.CompactRimTransparency == 0 && defaults.ExpandedRimTransparency == 0
+            && defaults.CompactContentTransparency == 0 && defaults.ExpandedContentTransparency == 0
+            && !defaults.SeeThrough);
+
         var old = JsonSerializer.Deserialize<DeckSettings>("{}")!; old.Normalize();
-        check("a file without the setting keeps the surface opaque", old.SurfaceTransparency == 0);
-        var high = new DeckSettings { SurfaceTransparency = 150 }; high.Normalize();
-        var low = new DeckSettings { SurfaceTransparency = -20 }; low.Normalize();
-        var kept = new DeckSettings { SurfaceTransparency = 35 }; kept.Normalize();
-        check("the transparency is held to its range", high.SurfaceTransparency == DeckSettings.MaxSurfaceTransparency && low.SurfaceTransparency == 0 && kept.SurfaceTransparency == 35);
-        check("a copy keeps the transparency", kept.Copy().SurfaceTransparency == 35);
-        check("legacy background carries over to both ordinary states and leaves active glass unchanged",
-            kept.PanelBackgroundTransparency(false, false) == 35 && kept.PanelBackgroundTransparency(true, false) == 35
-            && kept.PanelBackgroundTransparency(false, true) == 0 && kept.PanelBackgroundTransparency(true, true) == 0
-            && kept.PanelRimTransparency(false) == 0 && kept.PanelRimTransparency(true) == 0);
-        kept.CollapsedBackgroundTransparency = 0;
-        kept.ExpandedBackgroundTransparency = 150;
-        kept.CollapsedRimTransparency = -15;
-        kept.ExpandedRimTransparency = 75;
+        check("a file without the setting keeps the surface opaque",
+            old.CompactSurfaceTransparency == 0 && old.ExpandedSurfaceTransparency == 0 && !old.SeeThrough);
+
+        var high = new DeckSettings
+        {
+            CompactSurfaceTransparency = 150, ExpandedSurfaceTransparency = 150,
+            CompactRimTransparency = 120, ExpandedRimTransparency = 120,
+            CompactContentTransparency = 95, ExpandedContentTransparency = 95
+        };
+        high.Normalize();
+        var low = new DeckSettings
+        {
+            CompactSurfaceTransparency = -20, ExpandedSurfaceTransparency = -20,
+            CompactRimTransparency = -15, ExpandedRimTransparency = -15,
+            CompactContentTransparency = -5, ExpandedContentTransparency = -5
+        };
+        low.Normalize();
+        check("the layered transparencies are held to their ranges",
+            high.CompactSurfaceTransparency == DeckSettings.MaxSurfaceTransparency
+            && high.ExpandedSurfaceTransparency == DeckSettings.MaxSurfaceTransparency
+            && high.CompactRimTransparency == 100 && high.ExpandedRimTransparency == 100
+            && high.CompactContentTransparency == DeckSettings.MaxContentTransparency
+            && high.ExpandedContentTransparency == DeckSettings.MaxContentTransparency
+            && low.CompactSurfaceTransparency == 0 && low.ExpandedSurfaceTransparency == 0
+            && low.CompactRimTransparency == 0 && low.ExpandedRimTransparency == 0
+            && low.CompactContentTransparency == 0 && low.ExpandedContentTransparency == 0);
+
+        var kept = new DeckSettings
+        {
+            CompactSurfaceTransparency = 0, ExpandedSurfaceTransparency = 100,
+            CompactRimTransparency = 0, ExpandedRimTransparency = 75,
+            CompactContentTransparency = 15, ExpandedContentTransparency = 40
+        };
         kept.Normalize();
         var imported = JsonSerializer.Deserialize<DeckSettings>(JsonSerializer.Serialize(kept.Copy()))!;
         imported.Normalize();
-        check("independent settings preserve explicit zero and full transparency through a settings round trip",
-            imported.PanelBackgroundTransparency(false, false) == 0 && imported.PanelBackgroundTransparency(true, true) == 100
-            && imported.PanelRimTransparency(false) == 0 && imported.PanelRimTransparency(true) == 75);
-        var legacy = new DeckProfile { Name = "Legacy", Values = JsonNode.Parse("{\"SurfaceTransparency\":35}")!.AsObject() };
-        imported.Profiles.Add(legacy);
-        var shown = Profiles.For(imported, legacy.Id);
-        var switched = Profiles.Switch(imported, legacy.Id);
-        check("a legacy profile on another display or selected by the user uses its own background and rims",
-            LegacyOpacity(shown) && LegacyOpacity(switched));
-        var back = Profiles.Switch(switched, imported.CurrentProfile);
-        check("returning to the newer profile restores its four overrides",
-            back.CollapsedBackgroundTransparency == 0 && back.ExpandedBackgroundTransparency == 100
-            && back.CollapsedRimTransparency == 0 && back.ExpandedRimTransparency == 75);
-        imported.ResetPanelTransparency();
-        check("reset clears independent overrides and the legacy background", imported.SurfaceTransparency == 0
-            && imported.CollapsedBackgroundTransparency is null && imported.ExpandedBackgroundTransparency is null
-            && imported.CollapsedRimTransparency is null && imported.ExpandedRimTransparency is null);
+        check("independent layered settings preserve values through copy and JSON round trip",
+            imported.SurfaceTransparencyOf(false) == 0 && imported.SurfaceTransparencyOf(true) == 100
+            && imported.RimTransparencyOf(false) == 0 && imported.RimTransparencyOf(true) == 75
+            && imported.ContentTransparencyOf(false) == 15 && imported.ContentTransparencyOf(true) == 40
+            && imported.SeeThrough);
 
-        static bool LegacyOpacity(DeckSettings settings) => settings.PanelBackgroundTransparency(false, false) == 35
-            && settings.PanelBackgroundTransparency(true, false) == 35 && settings.PanelBackgroundTransparency(false, true) == 0
-            && settings.PanelBackgroundTransparency(true, true) == 0 && settings.PanelRimTransparency(false) == 0
-            && settings.PanelRimTransparency(true) == 0;
+        var alt = new DeckProfile
+        {
+            Name = "Alt",
+            Values = JsonNode.Parse("{\"CompactSurfaceTransparency\":35,\"ExpandedSurfaceTransparency\":35}")!.AsObject()
+        };
+        imported.Profiles.Add(alt);
+        var shown = Profiles.For(imported, alt.Id);
+        var switched = Profiles.Switch(imported, alt.Id);
+        check("another profile uses its own layered transparencies",
+            shown.CompactSurfaceTransparency == 35 && shown.ExpandedSurfaceTransparency == 35
+            && switched.CompactSurfaceTransparency == 35 && switched.ExpandedSurfaceTransparency == 35
+            && switched.ExpandedRimTransparency == 0);
+        var back = Profiles.Switch(switched, imported.CurrentProfile);
+        check("returning to the first profile restores its overrides",
+            back.CompactSurfaceTransparency == 0 && back.ExpandedSurfaceTransparency == 100
+            && back.CompactRimTransparency == 0 && back.ExpandedRimTransparency == 75
+            && back.CompactContentTransparency == 15 && back.ExpandedContentTransparency == 40);
     }
 }

@@ -86,6 +86,10 @@ public partial class MainWindow
     } : SensorStates.Unknown;
     // Whether this panel's open page shows the frame rate's line (its layout had room for it): the frame rate is read for it then.
     internal bool PageShowsFrames => _monitorView?.ShowsFrames == true;
+    // What this panel's monitor page reads, for the smooth mode's readings kept before it is first opened (App.StartKeptReadings):
+    // null when the panel has no such page; its power line by the settings, as the page is not laid out yet.
+    internal ExpandedDemand? KeptMonitorDemand => DeckPages.Shown(Settings, DeckPage.Monitor) ? PageDemand() : null;
+    internal bool KeptMonitorPower => Settings.ShowsExpanded(ExpandedItem.Power);
     // Whether this surface shows the system readings and waits for the first figures of one it does not show yet.
     private bool StripAwaits()
     {

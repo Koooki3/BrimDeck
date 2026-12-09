@@ -121,7 +121,7 @@ internal static partial class BrowserRaster
         Rect ink = run.ComputeInkBoundingBox();
         if (ink.IsEmpty || run.GlyphIndices.Count == 0) return;
         var baseline = run.BaselineOrigin + (Vector)origin;
-        double px = baseline.X * grid.X + grid.PhaseX, py = baseline.Y * grid.Y + grid.PhaseY;
+        double px = PixelGrid.Quarter(baseline.X * grid.X + grid.PhaseX), py = baseline.Y * grid.Y + grid.PhaseY;
         double left = Math.Floor(px + ink.Left * grid.X) - 2, top = Math.Floor(py + ink.Top * grid.Y) - 2;
         int w = (int)(Math.Ceiling(px + ink.Right * grid.X) + 2 - left);
         int h = (int)(Math.Ceiling(py + ink.Bottom * grid.Y) + 2 - top);

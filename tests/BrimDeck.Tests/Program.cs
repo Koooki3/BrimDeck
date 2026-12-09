@@ -9,6 +9,7 @@ Directory.CreateDirectory(root);
 try
 {
     ClipboardSyncTests.Run(Check);
+    LocalCopiesTests.Run(Check);
     await WeatherCacheTests.Run(Check);
     await ActivityCoreTests.Run(root, Check);
     WeatherPageTests.Run(Check);
@@ -73,7 +74,9 @@ try
     EqualizerModeTests.Run(root, Check);
     ColorMathTests.Run(Check);
     ShelfTests.Run(Check);
+    PickerTests.Run(Check);
     ClipboardNoticeTests.Run(Check);
+    MemoryNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
     AuditUiTests.Run(Check);
     QuotaRingTests.Run(root, Check);
@@ -110,6 +113,7 @@ try
     DeviceProtocolTests.Run(Check);
     DeviceSafetyTests.Run(Check);
     DevicePollingTests.Run(Check);
+    DeviceUseTests.Run(Check);
     CompactTextRuleTests.Run(Check);
     OwnerModalTests.Run(Check);
     DeviceReadTests.Run(Check);
@@ -165,6 +169,7 @@ try
     SettingsUnavailableTests.Run(root, Check);
     ConfigBackupTests.Run(root, Check);
     MemoryModeTests.Run(Check);
+    RenderPathTests.Run(Check);
     OffPeakTests.Run(root, Check);
     UsageTrendTests.Run(Check);
     FullscreenRuleTests.Run(Check);
@@ -185,6 +190,8 @@ try
     await CursorUsageTests.Run(root, Check);
     AgendaTests.Run(root, Check);
     AgendaReminderTests.Run(root, Check);
+    AgendaFolderTests.Run(root, Check);
+    AgendaRuleTests.Run(Check);
     AgendaStripTests.Run(Check);
     SettingsStoreTests.Run(root, Check);
     SettingsRegistryTests.Run(root, Check);
