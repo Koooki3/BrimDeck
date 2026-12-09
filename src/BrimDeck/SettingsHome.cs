@@ -21,15 +21,25 @@ public sealed partial class SettingsWindow
         "general.window.exclusive",
     ];
 
+    private readonly List<(SettingsPreset Preset, Button Button, TextBlock Badge)> _homePresetCards = [];
+
     private void HomePage()
     {
+        _homePresetCards.Clear();
         // Undo banner right after applying a preset (only valid for the active profile).
         if (_lastPresetUndo is { } undo && undo.ProfileId == S.CurrentProfile)
         {
             var banner = new DockPanel();
             var undoBtn = ActionButton(Loc.T("撤销此次预设", "Undo preset"), () =>
             {
-                Change(s => undo.Restore(s));
+                if (_lastPresetUndo is not { } activeUndo || activeUndo.ProfileId != S.CurrentProfile)
+                {
+                    _lastPresetUndo = null;
+                    _lastPresetName = null;
+                    ShowRoute(SettingsRoute.Home);
+                    return;
+                }
+                Change(s => activeUndo.Restore(s));
                 _lastPresetUndo = null;
                 _lastPresetName = null;
                 ShowTransientNotice(Loc.T("已恢复应用预设前的设置", "Restored settings prior to preset"));
@@ -109,7 +119,7 @@ public sealed partial class SettingsWindow
                 { SaveStatus(Loc.T("无法设置自启动：", "Could not change startup setting: ") + ex.Message, true); ShowRoute(SettingsRoute.Home); }
             })),
             Anchor("general.interaction.animations", Toggle(Loc.T("启用界面动画", "Animations"), S.Animations, value => Change(s => s.Animations = value))),
-            Anchor("general.compat.clickThrough", Toggle(Loc.T("全局鼠标穿透", "Mouse click-through"), S.ClickThrough, value => Change(s => s.ClickThrough = value))),
+            Anchor("general.compat.clickThrough", Toggle(Loc.T("全局鼠标穿透", "Mouse click-through"), S.ClickThrough, value => Change(s => { s.ClickThrough = value; s.ClickThroughByRule = false; }))),
             Anchor("notices.quiet.respectFocus", Toggle(Loc.T("遵循 Windows 专注时段（免打扰）", "Respect Windows Focus Assist"), S.NoticeRespectFocus, value => Change(s => s.NoticeRespectFocus = value))),
             Anchor("weather.display.style", Row(Loc.T("天气视图样式", "Weather view style"), weatherStyleCombo)));
 
@@ -150,6 +160,7 @@ public sealed partial class SettingsWindow
             };
             AutomationProperties.SetName(btn, p.Name);
             btn.Click += (_, _) => ApplyPresetWithPreview(p);
+            _homePresetCards.Add((p, btn, badge));
             presetGrid.Children.Add(btn);
         }
         _content.Children.Add(presetGrid);
@@ -241,10 +252,22 @@ public sealed partial class SettingsWindow
         if (!Confirm(Loc.T($"应用预设：{preset.Name}", $"Apply preset: {preset.Name}"), message, Loc.T("应用预设", "Apply preset"), danger: false, subject: previewBox))
             return;
 
-        _lastPresetUndo = SettingsPresets.CaptureUndo(S);
+        _lastPresetUndo = SettingsPresets.CaptureUndo(S, preset);
         _lastPresetName = preset.Name;
         Change(s => preset.Apply(s));
         ShowRoute(SettingsRoute.Home);
+    }
+
+    private void RefreshHomePresetCards()
+    {
+        if (_currentRoute != SettingsRoute.Home || _homePresetCards.Count == 0) return;
+        foreach (var (preset, btn, badge) in _homePresetCards)
+        {
+            var diffs = SettingsPresets.PreviewDiff(S, preset);
+            badge.Text = diffs.Count == 0 ? Loc.T("当前已匹配", "Active") : Loc.T($"{diffs.Count} 项变更", $"{diffs.Count} changes");
+            badge.Foreground = UI.Brush(diffs.Count == 0 ? _palette.Positive : _palette.Accent);
+            btn.IsEnabled = diffs.Count > 0;
+        }
     }
 
     private Button SummaryMetricCard(string label, string value, string actionHint, Action click, bool highlight = false)

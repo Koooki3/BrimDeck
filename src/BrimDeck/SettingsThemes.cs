@@ -36,7 +36,7 @@ public sealed partial class SettingsWindow
     {
         WatchThemeFolder(true);
         // The stamp is taken just before the read, so a write during the read still differs from it.
-        if (!_themesFresh) { _themeStamp = ThemeFolderStamp(); _app.ApplyPanelTheme(reload: true); }
+        if (!_themesFresh) { _themeStamp = ThemeFolderStamp(); _app.ApplyPanelTheme(reload: true); _dynamicSnapshotCache = null; }
         _themesFresh = false;
         var chosen = PanelThemes.NormalizeId(S.PanelTheme);
         var users = PanelTheme.UserThemes;
@@ -97,7 +97,7 @@ public sealed partial class SettingsWindow
             grid.Children.Add(own ? OwnThemeCard(card, theme) : card);
         }
         if (tile is not null) grid.Children.Add(tile);
-        _content.Children.Add(grid);
+        Target.Children.Add(grid);
     }
 
     // A theme and what goes with it: what the user changed under the theme being left is kept for it, and the theme chosen brings
@@ -444,7 +444,7 @@ public sealed partial class SettingsWindow
     // gathered for a moment first.
     private void WatchThemeFolder(bool on)
     {
-        if (!on) { _themeWatcher?.Dispose(); _themeWatcher = null; _themeReload?.Stop(); return; }
+        if (!on || _app.Offscreen) { _themeWatcher?.Dispose(); _themeWatcher = null; _themeReload?.Stop(); return; }
         if (_themeWatcher is not null) return;
         try
         {

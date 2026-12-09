@@ -15,6 +15,8 @@ internal static class SettingsCenterChecks
 {
     public static int Run(string? outDir)
     {
+        string originalWeatherRoot = WeatherFiles.Root;
+        string tempDir = Path.Combine(Path.GetTempPath(), "BrimDeck.SettingsV2Checks." + Environment.ProcessId);
         try
         {
             var settings = new DeckSettings { Language = Loc.Chinese, Theme = SettingsTheme.Dark };
@@ -23,8 +25,8 @@ internal static class SettingsCenterChecks
             settings.Weather.Style = WeatherViewStyle.DotMatrix;
             settings.NoticeCodeCopy = false; // for ConditionGate test on notices.codes.hide
 
-            string tempDir = Path.Combine(Path.GetTempPath(), "BrimDeck.SettingsV2Checks." + Environment.ProcessId);
             Directory.CreateDirectory(tempDir);
+            WeatherFiles.UseRoot(tempDir);
 
             var app = new App { Offscreen = true };
             app.InitializeComponent();
@@ -221,13 +223,17 @@ internal static class SettingsCenterChecks
             Console.WriteLine($"PASS: S7 WPF route-switch benchmark: avg={avg:F1} ms, P50={times[times.Length / 2]:F1} ms, P95={p95:F1} ms");
 
             win.Close();
-            try { Directory.Delete(tempDir, true); } catch { }
             return 0;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine(ex);
             return 1;
+        }
+        finally
+        {
+            WeatherFiles.UseRoot(originalWeatherRoot);
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
         }
     }
 

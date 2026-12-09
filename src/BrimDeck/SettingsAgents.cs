@@ -56,7 +56,9 @@ public sealed partial class SettingsWindow
             $"Supported: {SupportedAgents()}.\nNot supported: {UnsupportedAgents()}.\nOn adds hooks to the tool’s settings file; off removes them."));
         WatchAgents(found);
         var toolsBlock = Collect(() => AgentToolsGroup(found, states, brim));
-        Target.Children.Add(Anchor("notices.agents.tools", toolsBlock));
+        var toolsAnchor = Anchor("notices.agents.tools", toolsBlock);
+        Panel.SetZIndex(toolsAnchor, 1);
+        Target.Children.Add(toolsAnchor);
 
         var stylesBlock = Collect(() => AgentStylesSection([.. found.Where(h => states[h.Id] is HookState.Installed or HookState.Outdated)]));
         Target.Children.Add(Anchor("notices.agents.styles", stylesBlock));

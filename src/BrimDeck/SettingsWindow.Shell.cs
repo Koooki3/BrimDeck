@@ -39,6 +39,7 @@ public sealed partial class SettingsWindow
     private Border? _searchEmptyState;
     private IReadOnlyList<SettingsSearchHit> _currentHits = [];
     private DynamicSearchSnapshot? _dynamicSnapshotCache;
+    private bool _pageStaleAfterSearchMutation;
 
     internal SettingsRoute CurrentRoute => _currentRoute;
     internal bool IsSearchActive => _searchBox is not null && !string.IsNullOrWhiteSpace(_searchBox.Text);
@@ -83,30 +84,39 @@ public sealed partial class SettingsWindow
             return;
         }
 
-        // Arrow / Enter navigation inside search results while typing in the search box.
-        if (_searchBox is not null && _searchBox.IsKeyboardFocused && IsSearchActive && _searchList is not null && _currentHits.Count > 0)
+        // Arrow / Enter navigation inside search results (plus direct brimdeck://settings/... deep links).
+        if (_searchBox is not null && _searchBox.IsKeyboardFocused && IsSearchActive)
         {
-            if (e.Key == Key.Down)
+            if (e.Key == Key.Enter && _searchBox.Text.Trim().StartsWith("brimdeck://settings/", StringComparison.OrdinalIgnoreCase))
             {
-                int next = Math.Min(_currentHits.Count - 1, _searchList.SelectedIndex + 1);
-                _searchList.SelectedIndex = next;
-                _searchList.ScrollIntoView(_searchList.SelectedItem);
+                NavigateToSetting(_searchBox.Text.Trim());
                 e.Handled = true;
+                return;
             }
-            else if (e.Key == Key.Up)
+            if (_searchList is not null && _currentHits.Count > 0)
             {
-                int prev = Math.Max(0, _searchList.SelectedIndex - 1);
-                _searchList.SelectedIndex = prev;
-                _searchList.ScrollIntoView(_searchList.SelectedItem);
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Enter)
-            {
-                int idx = _searchList.SelectedIndex >= 0 ? _searchList.SelectedIndex : 0;
-                if (idx >= 0 && idx < _currentHits.Count)
+                if (e.Key == Key.Down)
                 {
-                    ActivateSearchHit(_currentHits[idx]);
+                    int next = Math.Min(_currentHits.Count - 1, _searchList.SelectedIndex + 1);
+                    _searchList.SelectedIndex = next;
+                    _searchList.ScrollIntoView(_searchList.SelectedItem);
                     e.Handled = true;
+                }
+                else if (e.Key == Key.Up)
+                {
+                    int prev = Math.Max(0, _searchList.SelectedIndex - 1);
+                    _searchList.SelectedIndex = prev;
+                    _searchList.ScrollIntoView(_searchList.SelectedItem);
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Enter)
+                {
+                    int idx = _searchList.SelectedIndex >= 0 ? _searchList.SelectedIndex : 0;
+                    if (idx >= 0 && idx < _currentHits.Count)
+                    {
+                        ActivateSearchHit(_currentHits[idx]);
+                        e.Handled = true;
+                    }
                 }
             }
         }
@@ -165,6 +175,12 @@ public sealed partial class SettingsWindow
         if (_searchBox is not null && _searchBox.Text.Length > 0)
             _searchBox.Text = "";
         UpdateSearchVisibility();
+        if (_pageStaleAfterSearchMutation)
+        {
+            _pageStaleAfterSearchMutation = false;
+            ShowRoute(_currentRoute, suppressRestoreFocus: !refocusContent);
+            return;
+        }
         if (refocusContent) FocusFirstControlIn(_content);
     }
 
@@ -187,9 +203,11 @@ public sealed partial class SettingsWindow
     {
         _dynamicSnapshotCache = null;
         if (!IsLoaded) return;
-        UpdateSidebarModifiedBadges();
-        UpdateFilterChipCounts();
+        var summary = SettingsCatalog.SummarizeModified(S);
+        UpdateSidebarModifiedBadges(summary);
+        UpdateFilterChipCounts(summary);
         RefreshAnchorIndicators();
+        RefreshHomePresetCards();
         if (IsSearchActive) RefreshSearchResults();
     }
 
@@ -198,9 +216,11 @@ public sealed partial class SettingsWindow
         _dynamicSnapshotCache = null;
         if (IsSearchActive)
         {
+            _pageStaleAfterSearchMutation = true;
             RefreshSearchResults();
-            UpdateSidebarModifiedBadges();
-            UpdateFilterChipCounts();
+            var summary = SettingsCatalog.SummarizeModified(S);
+            UpdateSidebarModifiedBadges(summary);
+            UpdateFilterChipCounts(summary);
             return;
         }
         ShowRoute(_currentRoute);
@@ -464,9 +484,9 @@ public sealed partial class SettingsWindow
         return btn;
     }
 
-    private void UpdateFilterChipCounts()
+    private void UpdateFilterChipCounts(SettingsCatalog.ModifiedSummary? summary = null)
     {
-        int mod = SettingsCatalog.CountModified(S);
+        int mod = summary?.Total ?? SettingsCatalog.CountModified(S);
         int pin = _app.SettingsCenterState.PinnedIds.Count;
         if (_chipModified is not null)
             _chipModified.Content = mod > 0 ? Loc.T($"已修改 ({mod})", $"Modified ({mod})") : Loc.T("已修改", "Modified");
@@ -609,7 +629,13 @@ public sealed partial class SettingsWindow
         {
             var pinBtn = ActionButton(h.IsPinned ? "★" : "☆", () =>
             {
-                _app.SettingsCenterState.TogglePin(h.Id);
+                var result = _app.SettingsCenterState.TryTogglePin(h.Id);
+                if (result == TogglePinResult.Full)
+                {
+                    ShowTransientNotice(Loc.T($"收藏已达上限（{SettingsCenterState.MaxPinned} 项），请先取消一项后再收藏", $"Pinned limit ({SettingsCenterState.MaxPinned}) reached. Unpin an item first."));
+                    return;
+                }
+                if (result == TogglePinResult.Invalid) return;
                 _app.SaveSettingsCenterState();
                 RefreshSearchResults();
                 UpdateFilterChipCounts();
@@ -775,20 +801,20 @@ public sealed partial class SettingsWindow
         {
             bool selected = catId == _currentRoute.CategoryId;
             item.Button.Tag = selected ? "Selected" : null;
-            string color = selected ? TextPrimary : TextSecondary;
+            string color = selected ? _palette.NavSelectedText : TextSecondary;
             item.Icon.Stroke = UI.Brush(color);
-            item.Label.SetResourceReference(TextBlock.ForegroundProperty, selected ? "SettingsTextPrimary" : "SettingsTextSecondary");
+            item.Label.SetResourceReference(TextBlock.ForegroundProperty, selected ? "SettingsNavSelectedText" : "SettingsTextSecondary");
             item.Label.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
 
-    private void UpdateSidebarModifiedBadges()
+    private void UpdateSidebarModifiedBadges(SettingsCatalog.ModifiedSummary? summary = null)
     {
+        var mod = summary ?? SettingsCatalog.SummarizeModified(S);
         foreach (var (catId, item) in _navItems)
         {
             if (catId is "home" or "modules" or "about") { item.ModifiedDot.Visibility = Visibility.Collapsed; continue; }
-            int count = SettingsCatalog.CountModified(S, categoryId: catId);
-            item.ModifiedDot.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            item.ModifiedDot.Visibility = mod.ForCategory(catId) > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -839,6 +865,11 @@ public sealed partial class SettingsWindow
 
     private void ShowRouteCore(SettingsRoute route, bool suppressRestoreFocus)
     {
+        if (IsSearchActive)
+        {
+            _pageStaleAfterSearchMutation = false;
+            ClearSearch(refocusContent: false);
+        }
         bool sameRoute = route == _currentRoute && _content.Children.Count > 0;
         if (!suppressRestoreFocus) RememberFocus(); else _focusToRestore = null;
 
@@ -857,7 +888,7 @@ public sealed partial class SettingsWindow
             if (_preview) { _preview = false; _app.PreviewDeck.Preview(false); }
         }
 
-        double keep = sameRoute ? Math.Max(_scroll.VerticalOffset, _keptOffset) : 0;
+        double keep = sameRoute ? Math.Max(_scroll.VerticalOffset, _keptOffset) : (route == _currentRoute ? _keptOffset : 0);
         _keptOffset = 0;
 
         CleanupCurrentPage(route);
@@ -867,12 +898,13 @@ public sealed partial class SettingsWindow
         _content.Children.Clear();
         _scroll.ScrollToTop();
 
+        var summary = SettingsCatalog.SummarizeModified(S);
         UpdateSidebarSelection();
-        UpdateSidebarModifiedBadges();
-        UpdateFilterChipCounts();
+        UpdateSidebarModifiedBadges(summary);
+        UpdateFilterChipCounts(summary);
 
         // Build unified Header: Breadcrumb + Title + Restore Page Defaults + Sub-Tab Strip (<= 4 tabs).
-        BuildPageHeader(route);
+        BuildPageHeader(route, summary);
 
         if (route == SettingsRoute.Home)
         {
@@ -894,7 +926,7 @@ public sealed partial class SettingsWindow
         if (!suppressRestoreFocus) RestoreFocus();
     }
 
-    private void BuildPageHeader(SettingsRoute route)
+    private void BuildPageHeader(SettingsRoute route, SettingsCatalog.ModifiedSummary summary)
     {
         var cat = SettingsCatalog.FindCategory(route.CategoryId);
         var sec = SettingsCatalog.FindSection(route.CategoryId, route.SectionId);
@@ -938,7 +970,7 @@ public sealed partial class SettingsWindow
             {
                 var target = s;
                 bool active = target.Id == route.SectionId;
-                int secMod = SettingsCatalog.CountModified(S, cat.Id, target.Id);
+                int secMod = summary.ForSection(cat.Id, target.Id);
                 string tabLabel = secMod > 0 ? $"{target.Title} · {secMod}" : target.Title;
 
                 var tabBtn = new Button

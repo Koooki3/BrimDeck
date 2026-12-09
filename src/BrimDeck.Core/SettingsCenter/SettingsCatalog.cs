@@ -226,7 +226,11 @@ public static partial class SettingsCatalog
         .SelectMany(c => c.Sections).Where(s => s.LegacyPage.HasValue).ToDictionary(s => s.LegacyPage!.Value);
 
     private static readonly Lazy<IReadOnlyList<SettingDescriptor>> AllLazy = new(BuildAllEntries);
-    private static readonly Lazy<Dictionary<string, SettingDescriptor>> ByIdLazy = new(() => AllLazy.Value.ToDictionary(e => e.Id, StringComparer.Ordinal));
+    private static readonly Lazy<Dictionary<string, SettingDescriptor>> ByIdLazy = new(() => AllLazy.Value.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase));
+    private static readonly Lazy<Dictionary<(string Cat, string Sec), IReadOnlyList<SettingDescriptor>>> BySectionLazy = new(() =>
+        AllLazy.Value.GroupBy(e => (e.CategoryId, e.SectionId)).ToDictionary(g => g.Key, g => (IReadOnlyList<SettingDescriptor>)g.ToArray()));
+    private static readonly Lazy<Dictionary<int, IReadOnlyList<SettingDescriptor>>> ByLegacyLazy = new(() =>
+        AllLazy.Value.Where(e => e.LegacyPage.HasValue).GroupBy(e => e.LegacyPage!.Value).ToDictionary(g => g.Key, g => (IReadOnlyList<SettingDescriptor>)g.ToArray()));
 
     public static IReadOnlyList<SettingDescriptor> All => AllLazy.Value;
 
@@ -262,10 +266,34 @@ public static partial class SettingsCatalog
     public static string Breadcrumb(SettingDescriptor descriptor) => Breadcrumb(descriptor.Route);
 
     public static IReadOnlyList<SettingDescriptor> ForSection(string categoryId, string sectionId)
-        => All.Where(e => e.CategoryId == categoryId && e.SectionId == sectionId).ToList();
+        => BySectionLazy.Value.TryGetValue((categoryId, sectionId), out var list) ? list : [];
 
     public static IReadOnlyList<SettingDescriptor> ForLegacyPage(int legacyPage)
-        => All.Where(e => e.LegacyPage == legacyPage).ToList();
+        => ByLegacyLazy.Value.TryGetValue(legacyPage, out var list) ? list : [];
+
+    public sealed record ModifiedSummary(int Total, IReadOnlyDictionary<string, int> ByCategory, IReadOnlyDictionary<(string Cat, string Sec), int> BySection)
+    {
+        public int ForCategory(string categoryId) => ByCategory.TryGetValue(categoryId, out int n) ? n : 0;
+        public int ForSection(string categoryId, string sectionId) => BySection.TryGetValue((categoryId, sectionId), out int n) ? n : 0;
+    }
+
+    public static ModifiedSummary SummarizeModified(DeckSettings settings)
+    {
+        int total = 0;
+        var byCat = new Dictionary<string, int>(StringComparer.Ordinal);
+        var bySec = new Dictionary<(string Cat, string Sec), int>();
+        var list = All;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var e = list[i];
+            if (e.IsModified is null || !e.IsModified(settings)) continue;
+            total++;
+            byCat[e.CategoryId] = byCat.GetValueOrDefault(e.CategoryId) + 1;
+            var secKey = (e.CategoryId, e.SectionId);
+            bySec[secKey] = bySec.GetValueOrDefault(secKey) + 1;
+        }
+        return new(total, byCat, bySec);
+    }
 
     public static int CountModified(DeckSettings settings, string? categoryId = null, string? sectionId = null)
     {
@@ -336,6 +364,8 @@ public static partial class SettingsCatalog
             s = s[prefix.Length..].Trim('/');
         else if (s.Contains("://", StringComparison.Ordinal))
             return (null, null);
+        else
+            s = s.Trim('/');
         if (s.Length == 0) return (SettingsRoute.Home, null);
         if (TryGet(s, out var desc)) return (desc.Route, desc.Id);
         int slash = s.IndexOf('/');

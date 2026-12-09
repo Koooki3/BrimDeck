@@ -524,7 +524,8 @@ public static class PinyinIndex
             {
                 char lower = char.ToLowerInvariant(c);
                 full.Append(lower);
-                if (i == 0 || !char.IsLetterOrDigit(text[i - 1]))
+                bool prevIsWord = i > 0 && char.IsLetterOrDigit(text[i - 1]) && text[i - 1] is < '\u4e00' or > '\u9fff';
+                if (!prevIsWord)
                     initials.Append(lower);
             }
             i++;

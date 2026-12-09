@@ -43,10 +43,17 @@ public sealed partial class SettingsWindow
         _microPinButton = MakeMicroButton("☆", Loc.T("收藏此设置", "Pin setting"), () =>
         {
             if (_microSettingId is null) return;
-            bool pinned = _app.SettingsCenterState.TogglePin(_microSettingId);
+            var result = _app.SettingsCenterState.TryTogglePin(_microSettingId);
+            if (result == TogglePinResult.Full)
+            {
+                ShowTransientNotice(Loc.T($"收藏已达上限（{SettingsCenterState.MaxPinned} 项），请先取消一项后再收藏", $"Pinned limit ({SettingsCenterState.MaxPinned}) reached. Unpin an item first."));
+                return;
+            }
+            if (result == TogglePinResult.Invalid) return;
             _app.SaveSettingsCenterState();
             UpdateMicroToolbarState(_microSettingId);
-            ShowTransientNotice(pinned ? Loc.T("已添加到首页收藏", "Pinned to Home") : Loc.T("已取消收藏", "Unpinned"));
+            UpdateFilterChipCounts();
+            ShowTransientNotice(result == TogglePinResult.Pinned ? Loc.T("已添加到首页收藏", "Pinned to Home") : Loc.T("已取消收藏", "Unpinned"));
         });
         _microResetButton = MakeMicroButton("↺", Loc.T("恢复此项默认值", "Reset this setting to default"), () =>
         {
@@ -503,20 +510,32 @@ public sealed partial class SettingsWindow
             _app.SaveSettingsCenterState();
         }
 
-        // Check ConditionGate: NEVER mutate user settings silently; instead route to fallback anchor + banner.
+        // Check ConditionGate transitively: NEVER mutate user settings silently; instead walk to the first actionable prerequisite.
         string anchorTargetId = desc?.Id ?? settingId;
         string? gatedMessage = null;
         if (desc?.IsReachable is not null && !desc.IsReachable(S))
         {
-            string? fallback = desc.FallbackAnchorId ?? desc.DependencySettingId;
-            if (!string.IsNullOrEmpty(fallback) && SettingsCatalog.TryGet(fallback, out var dep))
+            var visited = new HashSet<string>(StringComparer.Ordinal) { desc.Id };
+            SettingDescriptor cur = desc;
+            SettingDescriptor? reachableDep = null;
+            for (int hop = 0; hop < 6; hop++)
             {
-                anchorTargetId = dep.Id;
-                targetRoute = dep.Route;
-                disclosure = dep.DisclosureGroupId;
+                string? fallback = cur.FallbackAnchorId ?? cur.DependencySettingId;
+                if (string.IsNullOrEmpty(fallback) || !visited.Add(fallback) || !SettingsCatalog.TryGet(fallback, out var next))
+                    break;
+                reachableDep = next;
+                if (next.IsReachable is null || next.IsReachable(S))
+                    break;
+                cur = next;
+            }
+            if (reachableDep is not null)
+            {
+                anchorTargetId = reachableDep.Id;
+                targetRoute = reachableDep.Route;
+                disclosure = reachableDep.DisclosureGroupId;
                 gatedMessage = Loc.T(
-                    $"“{desc.Title}”当前不可用，请先检查前置设置“{dep.Title}”。",
-                    $"\"{desc.Title}\" is currently hidden or disabled. Check prerequisite \"{dep.Title}\" first.");
+                    $"“{desc.Title}”当前不可用，请先检查前置设置“{reachableDep.Title}”。",
+                    $"\"{desc.Title}\" is currently hidden or disabled. Check prerequisite \"{reachableDep.Title}\" first.");
             }
         }
 

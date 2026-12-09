@@ -103,34 +103,48 @@ public static class SettingsPresets
         return diffs;
     }
 
-    public static PresetUndoPatch CaptureUndo(DeckSettings before)
+    public static PresetUndoPatch CaptureUndo(DeckSettings before, SettingsPreset preset)
     {
-        var memory = before.MemoryMode;
-        var anim = before.Animations;
-        var animDur = before.AnimationDuration;
-        var style = before.Style;
-        var click = before.ClickToExpand;
-        var openDelay = before.OpenDelay;
-        var max = before.Maximized;
-        var borderless = before.Borderless;
-        var exclusive = before.Exclusive;
-        var focus = before.NoticeRespectFocus;
-        var weatherStyle = before.Weather.Style;
-        var capEq = before.CapsuleEqualizer;
+        var after = before.Copy();
+        preset.Apply(after);
+        after.Normalize();
+
+        var actions = new List<Action<DeckSettings>>();
+        void Track<T>(Func<DeckSettings, T> get, Action<DeckSettings, T> set)
+        {
+            T oldVal = get(before);
+            T newVal = get(after);
+            if (!EqualityComparer<T>.Default.Equals(oldVal, newVal))
+                actions.Add(s => { if (EqualityComparer<T>.Default.Equals(get(s), newVal)) set(s, oldVal); });
+        }
+
+        Track(s => s.MemoryMode, (s, v) => s.MemoryMode = v);
+        Track(s => s.Animations, (s, v) => s.Animations = v);
+        Track(s => s.AnimationDuration, (s, v) => s.AnimationDuration = v);
+        if (before.Style != after.Style || before.ShapeStyle != after.ShapeStyle)
+        {
+            var oldStyle = before.Style;
+            var newStyle = after.Style;
+            var oldShape = before.ShapeStyle;
+            var newShape = after.ShapeStyle;
+            actions.Add(s =>
+            {
+                if (s.Style == newStyle) s.Style = oldStyle;
+                if (s.ShapeStyle == newShape) s.ShapeStyle = oldShape;
+            });
+        }
+        Track(s => s.ClickToExpand, (s, v) => s.ClickToExpand = v);
+        Track(s => s.OpenDelay, (s, v) => s.OpenDelay = v);
+        Track(s => s.Maximized, (s, v) => s.Maximized = v);
+        Track(s => s.Borderless, (s, v) => s.Borderless = v);
+        Track(s => s.Exclusive, (s, v) => s.Exclusive = v);
+        Track(s => s.NoticeRespectFocus, (s, v) => s.NoticeRespectFocus = v);
+        Track(s => s.Weather.Style, (s, v) => s.Weather.Style = v);
+        Track(s => s.CapsuleEqualizer, (s, v) => s.CapsuleEqualizer = v);
+
         return new PresetUndoPatch(before.CurrentProfile, s =>
         {
-            s.MemoryMode = memory;
-            s.Animations = anim;
-            s.AnimationDuration = animDur;
-            s.Style = style;
-            s.ClickToExpand = click;
-            s.OpenDelay = openDelay;
-            s.Maximized = max;
-            s.Borderless = borderless;
-            s.Exclusive = exclusive;
-            s.NoticeRespectFocus = focus;
-            s.Weather.Style = weatherStyle;
-            s.CapsuleEqualizer = capEq;
+            foreach (var restore in actions) restore(s);
         });
     }
 

@@ -120,13 +120,23 @@ public sealed class DynamicSearchSnapshot
         return new DynamicSearchSnapshot(items);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex SecretLikePattern = new(
+        @"(^|[\s:=])(sk-|gh[po]_|AIza|Bearer\s)|(key|token|secret|password)\s*=|([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private static string SanitizeDisplayName(string raw)
     {
         string trimmed = raw.Trim();
-        if (trimmed.Length == 0) return "";
-        // Guard against accidentally indexing path-like strings, URLs, emails, or token-like strings.
+        if (trimmed.Length == 0 || trimmed.Length > 64) return "";
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            if (c < 0x20 || c == '\uFFFD') return "";
+        }
+        // Guard against indexing path-like strings, URLs, emails, secrets/tokens, MAC addresses, or coordinate pairs.
         if (trimmed.Contains('@') || trimmed.Contains("://", StringComparison.Ordinal) ||
-            trimmed.Contains('\\') || trimmed.Contains('/') || trimmed.Length > 64)
+            trimmed.Contains('\\') || trimmed.Contains('/') ||
+            SecretLikePattern.IsMatch(trimmed))
             return "";
         return trimmed;
     }
@@ -262,9 +272,9 @@ public static class SettingsSearchEngine
 
         foreach (string token in trimmed.Split([' ', '\t', '\u3000'], StringSplitOptions.RemoveEmptyEntries))
         {
-            if (token.StartsWith('@') && token.Length > 1)
+            if ((token[0] is '@' or '＠') && token.Length > 1)
             {
-                string body = token[1..].ToLowerInvariant();
+                string body = token[1..].Replace('：', ':').ToLowerInvariant();
                 if (body is "modified" or "changed" or "mod" or "已修改" or "修改") { onlyModified = true; continue; }
                 if (body is "pinned" or "pin" or "fav" or "favorite" or "收藏") { onlyPinned = true; continue; }
                 if (body is "recent" or "最近") { onlyRecent = true; continue; }
@@ -299,10 +309,10 @@ public static class SettingsSearchEngine
                     };
                     continue;
                 }
-                if (body.StartsWith("cat:", StringComparison.Ordinal)) { cat = body[4..]; continue; }
-                if (body.StartsWith("page:", StringComparison.Ordinal)) { cat = body[5..]; continue; }
-                if (body.StartsWith("module:", StringComparison.Ordinal)) { cat = body[7..]; continue; }
-                if (body.StartsWith("id:", StringComparison.Ordinal)) { idPrefix = body[3..]; continue; }
+                if (body.StartsWith("cat:", StringComparison.Ordinal)) { string v = body[4..]; if (v.Length > 0) cat = v; continue; }
+                if (body.StartsWith("page:", StringComparison.Ordinal)) { string v = body[5..]; if (v.Length > 0) cat = v; continue; }
+                if (body.StartsWith("module:", StringComparison.Ordinal)) { string v = body[7..]; if (v.Length > 0) cat = v; continue; }
+                if (body.StartsWith("id:", StringComparison.Ordinal)) { string v = body[3..]; if (v.Length > 0) idPrefix = v; continue; }
             }
             terms.Add(token.ToLowerInvariant());
         }
@@ -318,19 +328,22 @@ public static class SettingsSearchEngine
         DynamicSearchSnapshot? dynamicSnapshot = null,
         int maxResults = 60)
     {
+        if (maxResults <= 0) return [];
         var query = ParseQuery(queryText);
         if (query.IsEmpty) return [];
 
         var index = IndexLazy.Value;
         var hits = new List<(SettingsSearchHit Hit, int Order)>(32);
 
-        // Precompute recent set for O(1) lookup.
+        // Precompute recent set for O(1) lookup, respecting current profile for profile-scoped modifications.
         HashSet<string>? recentSet = null;
         if (state is not null && (state.RecentVisited.Count > 0 || state.RecentModified.Count > 0))
         {
             recentSet = new HashSet<string>(StringComparer.Ordinal);
             foreach (string id in state.RecentVisited) recentSet.Add(id);
-            foreach (var r in state.RecentModified) recentSet.Add(r.SettingId);
+            foreach (var r in state.RecentModified)
+                if (r.ProfileId is null || r.ProfileId == settings.CurrentProfile)
+                    recentSet.Add(r.SettingId);
         }
 
         string joinedCompact = query.Terms.Length > 1 ? string.Concat(query.Terms) : "";
@@ -400,8 +413,7 @@ public static class SettingsSearchEngine
             foreach (var item in dynamicSnapshot.Items)
             {
                 if (!string.IsNullOrEmpty(query.CategoryFilter) &&
-                    !item.CategoryId.Contains(query.CategoryFilter, StringComparison.OrdinalIgnoreCase) &&
-                    !item.SectionId.Contains(query.CategoryFilter, StringComparison.OrdinalIgnoreCase))
+                    !MatchesCategoryFilter(item.CategoryId, item.SectionId, query.CategoryFilter))
                     continue;
 
                 int score = query.Terms.Length == 0 ? 400 : ScoreDynamicItem(item, query.Terms);
@@ -453,6 +465,24 @@ public static class SettingsSearchEngine
                e.CatEnLower.Contains(filter, StringComparison.Ordinal) ||
                e.SecZhLower.Contains(filter, StringComparison.Ordinal) ||
                e.SecEnLower.Contains(filter, StringComparison.Ordinal);
+    }
+
+    private static bool MatchesCategoryFilter(string categoryId, string sectionId, string filter)
+    {
+        if (categoryId.Equals(filter, StringComparison.OrdinalIgnoreCase) ||
+            sectionId.Equals(filter, StringComparison.OrdinalIgnoreCase) ||
+            categoryId.StartsWith(filter, StringComparison.OrdinalIgnoreCase) ||
+            sectionId.StartsWith(filter, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var cat = SettingsCatalog.FindCategory(categoryId);
+        if (cat is not null &&
+            (cat.TitleZh.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+             cat.TitleEn.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        var sec = SettingsCatalog.FindSection(categoryId, sectionId);
+        return sec is not null &&
+            (sec.TitleZh.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+             sec.TitleEn.Contains(filter, StringComparison.OrdinalIgnoreCase));
     }
 
     private static int ScoreEntry(IndexedEntry e, string[] terms, string freeText, string joinedCompact, out string? hint)
