@@ -194,7 +194,10 @@ public sealed record AgendaTodo
 // A picture of a day's note. Key tells it from the others (the first 32 hex digits of its bytes' SHA-256), Type is its MIME type
 // and Length its size in bytes. The picture itself is kept only in the note's file (an ATTACH of it), and read from there to be
 // shown; one added and not written yet is in AgendaData.PictureBytes.
-public sealed record AgendaPicture(string Key, string Type, int Length)
+// Where the picture sits among the note's words: Line, the number of lines of the words before it (0 above them all; null, as
+// pictures added before they could sit among the words, after them all). Width: its width as a part of the note's (0 to 1); null
+// for the width a new picture takes (no wider than it is, nor than half the note).
+public sealed record AgendaPicture(string Key, string Type, int Length, int? Line = null, double? Width = null)
 {
     public static string KeyOf(ReadOnlySpan<byte> bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..32].ToLowerInvariant();
     public static AgendaPicture Of(string type, byte[] bytes) => new(KeyOf(bytes), type, bytes.Length);
@@ -205,7 +208,7 @@ public sealed record AgendaNote(string Text, IReadOnlyList<AgendaPicture> Pictur
 {
     public bool Blank => string.IsNullOrWhiteSpace(Text) && Pictures.Count == 0;
     public static bool Same(AgendaNote? a, AgendaNote? b)
-        => a is null || b is null ? a is null && b is null : a.Text == b.Text && a.Pictures.Select(each => each.Key).SequenceEqual(b.Pictures.Select(each => each.Key));
+        => a is null || b is null ? a is null && b is null : a.Text == b.Text && a.Pictures.SequenceEqual(b.Pictures);
 }
 
 // Everything kept: what AgendaStore reads and writes and AgendaBook holds. Notes are one text a day; a blank one is not kept.

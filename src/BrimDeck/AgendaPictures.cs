@@ -125,6 +125,21 @@ internal static class AgendaPictures
         return false;
     }
 
+    // The picture's size in pixels, read from its header; null when it cannot be read.
+    public static (int Width, int Height)? Size(byte[] bytes)
+    {
+        try
+        {
+            using var input = new MemoryStream(bytes, writable: false);
+            var frame = BitmapFrame.Create(input, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+            return frame.PixelWidth > 0 && frame.PixelHeight > 0 ? (frame.PixelWidth, frame.PixelHeight) : null;
+        }
+        catch (Exception error) when (error is IOException or NotSupportedException or InvalidOperationException or ArgumentException or FileFormatException or System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
+    }
+
     // The picture decoded no larger than pixels on its long side, for showing; null when it cannot be read.
     public static BitmapSource? Show(byte[] bytes, int pixels)
     {

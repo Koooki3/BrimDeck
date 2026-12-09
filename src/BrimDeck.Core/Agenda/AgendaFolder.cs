@@ -40,8 +40,8 @@ public sealed class AgendaFolder(string dataFolder)
 {
     public const string FolderName = "agenda", Events = "events", Todos = "todos", Notes = "notes", Meta = ".brimdeck";
     private const string IndexName = "index.json", StateName = "state.json";
-    // 2: a note's pictures (Key, type, size) are kept with it.
-    private const int IndexFormat = 3;
+    // 2: a note's pictures (Key, type, size) are kept with it. 3: an event's full rule and its changed times. 4: a picture's line and width.
+    private const int IndexFormat = 4;
     public string DataFolder { get; } = dataFolder;
     public string RootPath => Path.Combine(DataFolder, FolderName);
     private string MetaPath => Path.Combine(RootPath, Meta);
@@ -317,7 +317,10 @@ public sealed class AgendaFolder(string dataFolder)
                         default:
                             node["day"] = AgendaTime.Text(item.Day); node["note"] = item.Note;
                             if (item.Pictures.Count > 0)
-                                node["pictures"] = new JsonArray([.. item.Pictures.Select(each => (JsonNode)new JsonObject { ["key"] = each.Key, ["type"] = each.Type, ["length"] = each.Length })]);
+                                node["pictures"] = new JsonArray([.. item.Pictures.Select(each => (JsonNode)new JsonObject
+                                {
+                                    ["key"] = each.Key, ["type"] = each.Type, ["length"] = each.Length, ["line"] = each.Line, ["width"] = each.Width
+                                })]);
                             break;
                     }
                 }
@@ -365,7 +368,8 @@ public sealed class AgendaFolder(string dataFolder)
         var pictures = new List<AgendaPicture>();
         foreach (var each in node as JsonArray ?? [])
             if (each is JsonObject picture && Str(picture["key"]) is { } key && Str(picture["type"]) is { } type && Int(picture["length"]) is { } length)
-                pictures.Add(new AgendaPicture(key, type, length));
+                pictures.Add(new AgendaPicture(key, type, length, Int(picture["line"]),
+                    picture["width"] is System.Text.Json.Nodes.JsonValue width && width.TryGetValue<double>(out var part) && part > 0 && part <= 1 ? part : null));
         return pictures;
     }
 

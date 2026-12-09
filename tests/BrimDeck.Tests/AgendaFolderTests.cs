@@ -26,6 +26,7 @@ static class AgendaFolderTests
             Folder(Path.Combine(root, "agenda-folder"), check);
             BothSides(Path.Combine(root, "agenda-sides"), check);
             Pictures(Path.Combine(root, "agenda-pictures"), check);
+            PicturePlaces(Path.Combine(root, "agenda-picture-places"), check);
         }
         finally { Loc.Use(language); }
     }
@@ -398,5 +399,61 @@ static class AgendaFolderTests
 
         check("Agenda folder: note pictures are written once, read from the files after, kept in the index, joined across files and followed from outside",
             writtenOnce && indexed && kept && joined && moved && followed);
+    }
+
+    // Pictures among the words: their line and width go through the file and the index, and setting the note as the editor has it
+    // keeps the order, adds a picture with its bytes, leaves out one with none, and lets go of the bytes of one taken out.
+    private static void PicturePlaces(string folder, Action<string, bool> check)
+    {
+        var red = AgendaPicture.Of("image/png", Red);
+        var blue = AgendaPicture.Of("image/jpeg", Blue);
+        var green = AgendaPicture.Of("image/png", Green);
+        var bytes = new Dictionary<string, byte[]> { [red.Key] = Red, [blue.Key] = Blue };
+        const string words = "第一行\n第二行";
+        var placed = new AgendaNote(words, [red with { Line = 1, Width = 0.6 }, blue with { Line = 2 }]);
+        var written = AgendaIcsItems.Write(AgendaFileItem.Of(D("2026-12-10"), placed) with { Bytes = bytes }, null, China, UtcNow);
+        var read = AgendaIcsItems.Read(Bytes(written), China, "x");
+        // The file's long lines are folded; unfolded to look for the parameters.
+        string Unfolded(string text) => text.Replace("\r\n ", "", StringComparison.Ordinal);
+        const string outside = "BEGIN:VCALENDAR\r\nBEGIN:VJOURNAL\r\nUID:j\r\nDTSTART;VALUE=DATE:20261210\r\nDESCRIPTION:别处的\r\n"
+            + "ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY;X-BRIMDECK-LINE=x;X-BRIMDECK-WIDTH=1.5:AQ==\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
+        var odd = AgendaIcsItems.Read(Bytes(outside), China, "x");
+        check("Agenda iCalendar: a picture's line and width are parameters of its ATTACH, and ones that make no sense are left out",
+            read.Pictures.SequenceEqual(placed.Pictures) && Unfolded(written).Contains(";X-BRIMDECK-LINE=1;X-BRIMDECK-WIDTH=0.6:")
+            && odd.Pictures is [{ Line: null, Width: null }]);
+
+        Directory.CreateDirectory(folder);
+        var store = new AgendaFolder(folder);
+        var ledger = new AgendaLedger();
+        var book = new AgendaBook(ledger.Load(store.Open(Now, China, UtcNow)));
+        var day = D("2026-12-10");
+        void Write()
+        {
+            var (ops, state) = ledger.Plan(book.Snapshot());
+            var result = store.Apply(ops, state, China, UtcNow);
+            ledger.Done(ops, result);
+            foreach (var op in ops) if (op.Item?.Bytes is { } held && !result.Failed.Contains(op)) book.PicturesWritten(held.Keys);
+        }
+        bool set = book.SetNoteContent(day, words, placed.Pictures, bytes)
+            && !book.SetNoteContent(day, words, placed.Pictures, new Dictionary<string, byte[]>())
+            && book.DayNote(day) is { } note && note.Text == words && note.Pictures.SequenceEqual(placed.Pictures);
+        Write();
+        store.WriteIndex(ledger.Index(), China);
+        var fromIndex = new AgendaLedger().Load(new AgendaFolder(folder).Open(Now, China, UtcNow));
+        bool indexed = fromIndex.NotePictures[day].SequenceEqual(placed.Pictures);
+
+        // Moved above the words and made wider, one taken out, one with no bytes anywhere left out.
+        bool changed = book.SetNoteContent(day, words, [blue with { Line = 0, Width = 1 }, green with { Line = 2 }], new Dictionary<string, byte[]>())
+            && book.NotePictures(day).SequenceEqual([blue with { Line = 0, Width = 1 }]) && book.PendingPicture(red.Key) is null;
+        Write();
+        var file = Unfolded(File.ReadAllText(store.FullPath(ledger.NotePaths(day).Single())));
+        bool rewritten = changed && file.Contains(";X-BRIMDECK-LINE=0;X-BRIMDECK-WIDTH=1:") && !file.Contains("image/png");
+        // Undone in the editor: the picture comes back with its bytes from there.
+        bool back = book.SetNoteContent(day, words, [red with { Line = 1 }, blue with { Line = 0, Width = 1 }], new Dictionary<string, byte[]> { [red.Key] = Red })
+            && book.PendingPicture(red.Key) is { } pending && pending.SequenceEqual(Red);
+        // Words and pictures taken out: the note goes.
+        bool cleared = book.SetNoteContent(day, "  ", [], new Dictionary<string, byte[]>()) && book.DayNote(day) is null;
+        check("Agenda folder: a note set as the editor has it keeps its pictures' places and widths in the file and the index",
+            set && indexed && rewritten && back && cleared);
     }
 }

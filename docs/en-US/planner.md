@@ -31,7 +31,7 @@ The planner page is on by default. Turn it off or resize it under Settings › E
 
 One note per day, for whatever you want to jot down that day. Type in the note; it is saved a moment after you stop typing. On days with a note, "Note" at the top right has a dot.
 
-A note can hold pictures: press Ctrl+V in the note to paste a picture, or drag picture files onto it. The pictures sit under the words; click one to open it in the Windows photo viewer, or point at it and click the × in its corner to delete it. Larger pictures are scaled down to 1600 pixels on the long side when saved.
+A note can hold pictures between its lines, each picture on a line of its own: press Ctrl+V in the note to paste a picture on the line after the caret, or drag picture files onto the note to place them where the blue line shows. Point at a picture to drag the handle in its lower right corner to resize it, drag the picture to move it between other lines, or click the × in its upper right corner to delete it. Click a picture to show it enlarged over the note; click again, press Esc or click the button in its corner to close it. Press Ctrl+Z to undo a deletion, a move or a resize. Pictures added before this version sit after the words. Larger pictures are scaled down to 1600 pixels on the long side when saved.
 
 ## Adding from notices
 

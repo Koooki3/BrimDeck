@@ -365,6 +365,32 @@ public sealed class AgendaBook
         return true;
     }
 
+    // Sets a day's note as its editor has it: the words, and the pictures in order with their places and widths (AgendaPicture
+    // .Line, Width). bytes: those of pictures the note does not have now (added, or put back by undoing a deletion); one whose
+    // bytes are nowhere is left out. Whether anything changed.
+    public bool SetNoteContent(DateOnly day, string? text, IReadOnlyList<AgendaPicture> pictures, IReadOnlyDictionary<string, byte[]> bytes)
+    {
+        var have = NotePictures(day);
+        var kept = new List<AgendaPicture>();
+        foreach (var picture in pictures)
+        {
+            if (kept.Any(each => each.Key == picture.Key)) continue;
+            if (have.All(each => each.Key != picture.Key) && !_pictureBytes.ContainsKey(picture.Key))
+            {
+                if (!bytes.TryGetValue(picture.Key, out var found)) continue;
+                _pictureBytes[picture.Key] = found;
+            }
+            kept.Add(picture);
+        }
+        var want = new AgendaNote(string.IsNullOrWhiteSpace(text) ? "" : text, kept);
+        if (AgendaNote.Same(DayNote(day) ?? new AgendaNote("", []), want)) return false;
+        PutNote(day, want.Blank ? null : want);
+        foreach (var gone in have.Where(each => kept.All(left => left.Key != each.Key)))
+            if (!_pictures.Values.Any(list => list.Any(each => each.Key == gone.Key))) _pictureBytes.Remove(gone.Key);
+        Raise();
+        return true;
+    }
+
     // The pictures of keys are in the folder now: their bytes are let go and read from the files from here on. Changes nothing shown.
     public void PicturesWritten(IEnumerable<string> keys)
     {

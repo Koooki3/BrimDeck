@@ -65,7 +65,7 @@ public static class AgendaIcsItems
         {
             foreach (var calendar in Ics.Parse(file).Where(each => each.Name == "VCALENDAR"))
                 foreach (var note in calendar.Components.Where(each => each.Name == "VJOURNAL"))
-                    foreach (var (_, bytes) in Pictures(note)) found.TryAdd(AgendaPicture.KeyOf(bytes), bytes);
+                    foreach (var (_, bytes, _, _) in Pictures(note)) found.TryAdd(AgendaPicture.KeyOf(bytes), bytes);
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or System.Text.DecoderFallbackException) { }
         return found;
@@ -78,7 +78,10 @@ public static class AgendaIcsItems
             && string.Equals(property.Param("ENCODING")?.Trim(), "BASE64", StringComparison.OrdinalIgnoreCase)
             && string.Equals(property.Param("VALUE")?.Trim(), "BINARY", StringComparison.OrdinalIgnoreCase);
 
-    private static IEnumerable<(string Type, byte[] Bytes)> Pictures(IcsComponent note)
+    // Where BrimDeck puts a picture among the note's words and how wide (AgendaPicture.Line, Width), as parameters of its ATTACH.
+    private const string XLine = "X-BRIMDECK-LINE", XWidth = "X-BRIMDECK-WIDTH";
+
+    private static IEnumerable<(string Type, byte[] Bytes, int? Line, double? Width)> Pictures(IcsComponent note)
     {
         foreach (var property in note.Properties)
         {
@@ -86,7 +89,9 @@ public static class AgendaIcsItems
             byte[] bytes;
             try { bytes = Convert.FromBase64String(property.Value.Trim()); }
             catch (FormatException) { continue; }
-            if (bytes.Length > 0) yield return (property.Param("FMTTYPE")!.Trim().ToLowerInvariant(), bytes);
+            int? line = int.TryParse(property.Param(XLine)?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var at) ? at : null;
+            double? width = double.TryParse(property.Param(XWidth)?.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var part) && part > 0 && part <= 1 ? part : null;
+            if (bytes.Length > 0) yield return (property.Param("FMTTYPE")!.Trim().ToLowerInvariant(), bytes, line, width);
         }
     }
 
@@ -189,9 +194,9 @@ public static class AgendaIcsItems
         if (string.IsNullOrWhiteSpace(text)) text = main.Text("SUMMARY") ?? "";
         var pictures = new List<AgendaPicture>();
         var bytes = keepBytes ? new Dictionary<string, byte[]>(StringComparer.Ordinal) : null;
-        foreach (var (type, data) in Pictures(main))
+        foreach (var (type, data, line, width) in Pictures(main))
         {
-            var picture = AgendaPicture.Of(type, data);
+            var picture = AgendaPicture.Of(type, data) with { Line = line, Width = width };
             if (pictures.Any(each => each.Key == picture.Key)) continue;
             pictures.Add(picture);
             if (bytes is not null) bytes[picture.Key] = data;
@@ -509,7 +514,7 @@ public static class AgendaIcsItems
         // The pictures in the note's order, after the file's other properties; each from the file itself, the item or carried.
         // A picture whose bytes are nowhere is left out (it cannot be written).
         var kept = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var (_, bytes) in Pictures(main)) kept.TryAdd(AgendaPicture.KeyOf(bytes), bytes);
+        foreach (var (_, bytes, _, _) in Pictures(main)) kept.TryAdd(AgendaPicture.KeyOf(bytes), bytes);
         main.Properties.RemoveAll(IsPicture);
         foreach (var picture in item.Pictures)
         {
@@ -517,6 +522,8 @@ public static class AgendaIcsItems
             if (bytes is null) continue;
             var attach = new IcsProperty("ATTACH", Convert.ToBase64String(bytes));
             attach.SetParam("FMTTYPE", picture.Type).SetParam("ENCODING", "BASE64").SetParam("VALUE", "BINARY");
+            if (picture.Line is { } line) attach.SetParam(XLine, line.ToString(CultureInfo.InvariantCulture));
+            if (picture.Width is { } width) attach.SetParam(XWidth, Math.Round(width, 4).ToString("0.####", CultureInfo.InvariantCulture));
             main.Properties.Add(attach);
         }
     }
