@@ -434,6 +434,10 @@ public sealed partial class SettingsWindow
         // Soda Music reports its playback to the system media session by itself; it has nothing to set.
         SectionTitle(Loc.T("汽水音乐", "Soda Music"));
         PlayerNote(Loc.T("无需任何设置。", "Needs no setup."), last: true);
+        SectionTitle("Cloudy");
+        Group(Toggle(Loc.T("启用完整控制", "Enable full control"), S.CloudyFullControl, v => Change(s => s.CloudyFullControl = v), S.MusicPage,
+            Loc.T("通过 Cloudy 的本机接口拖动进度、切换播放模式，并同步当前歌曲的喜欢状态。",
+                "Use Cloudy's local connection to seek, switch playback modes and sync the current song's heart.")));
     }
     // Whether the ignored apps are shown under their row, kept while the row is rebuilt after an app is added or removed.
     private bool _ignoredOpen;
@@ -450,7 +454,10 @@ public sealed partial class SettingsWindow
         () => Loc.T("被忽略的应用播放时，面板不显示它的歌曲，来源菜单中也不列出它。“添加应用”列出正在播放或已暂停的应用，也可以浏览可执行文件。忽略浏览器会忽略其中所有网页的播放。",
             "While an ignored app plays, the panel does not show its songs and the source menu leaves it out. \"Add app\" lists the apps that are playing or paused, or browse for an executable. Ignoring a browser ignores playback in all its pages."),
         Loc.T("展开忽略的应用", "Show ignored apps"), Loc.T("添加要忽略的应用", "Add an app to ignore"),
-        [.. S.IgnoredMediaApps.Select(IgnoredAppLine)], IgnoredAppMenu, _ignoredOpen, open => _ignoredOpen = open);
+        [.. S.IgnoredMediaApps.OrderBy(IsCloudyApp).Select(IgnoredAppLine)], IgnoredAppMenu, _ignoredOpen, open => _ignoredOpen = open);
+
+    private static bool IsCloudyApp(IgnoredMediaApp app) =>
+        MediaAppTarget.SessionOf(app.AppId, "Cloudy") || string.Equals(app.Name, "Cloudy", StringComparison.OrdinalIgnoreCase);
 
     private FrameworkElement IgnoredAppLine(IgnoredMediaApp app)
     {
@@ -470,7 +477,7 @@ public sealed partial class SettingsWindow
         var menu = AppMenu(anchor);
         var apps = (((App)Application.Current).Media?.DetectedApps() ?? [])
             .Where(app => !S.IgnoredMediaApps.Any(entry => string.Equals(entry.AppId, app.AppId, StringComparison.OrdinalIgnoreCase)))
-            .OrderBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            .OrderBy(IsCloudyApp).ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         foreach (var app in apps)
             menu.Items.Add(AppMenuItem(app.Name, IgnoredAppDetail(app), app.Path, () =>
             {

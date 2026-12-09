@@ -33,6 +33,7 @@ BrimDeck reads only the sign-in state and usage records that apps already keep. 
 - These account APIs and local data formats are not stable public interfaces. When they cannot be read, the panel shows the actual status and never makes up numbers.
 - When QueMusic plays a local song, BrimDeck finds the file in the play history in QueMusic's settings file (`%LOCALAPPDATA%\BroNekoX\QueMusic.ini`) and reads that file's tags and any `.lrc` or `.txt` file of the same name in its folder, to show the lyrics. These files are read only on this PC, never changed or uploaded. When QueMusic streams a song from NetEase Cloud Music, KuGou Music or QQ Music, BrimDeck reads the song's ID from the same play history and sends it to that platform's lyric service to look up the song's lyrics.
 - When Soda Music plays, BrimDeck reads Soda Music's play queue file (`%APPDATA%\SodaMusic\LunaStorage\QueueCache`) to find the playing song's ID by its title, artists and length, and sends the ID to Soda Music (api.qishui.com) to look up the song's lyrics. The file is read only on this PC, never changed or uploaded.
+- With Cloudy full control and lyrics enabled, BrimDeck sends the current track's NetEase song ID, when available, to NetEase Cloud Music (music.163.com) to look up the lyrics for that recording.
 
 ## Files stored on this PC
 

@@ -48,6 +48,8 @@ public sealed record MediaTrack
     public double Rate { get; init; } = 1;
     public TimeSpan Duration => End > Start ? End - Start : TimeSpan.Zero;
     public string SongKey => $"{Title}\n{Artist}\n{Album}\n{Math.Round(Duration.TotalSeconds)}";
+    // Recordings can share all displayed metadata but need different lyrics and button callbacks.
+    public string SongCacheKey => $"{SongId}\n{SongKey}";
     public string Caption => CaptionFor(MusicCaptionOrder.TitleArtist);
     public string CaptionFor(MusicCaptionOrder order)
     {
