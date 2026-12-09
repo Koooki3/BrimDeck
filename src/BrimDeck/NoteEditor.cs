@@ -30,7 +30,7 @@ internal sealed class NoteEditor : Grid
     private readonly Canvas _marks = new() { IsHitTestVisible = false, ClipToBounds = true };
     private readonly Border _line;
     private ScrollViewer? _scroll;
-    private bool _loading, _restoring, _apart;
+    private bool _loading, _restoring, _apart, _moving, _spacing;
     // The note as it is (Now) and as it was before each change (_undo), and the changes undone (_redo).
     private sealed record Snapshot(IReadOnlyList<object> Blocks, int Caret);
     private readonly List<Snapshot> _undo = [], _redo = [];
@@ -74,7 +74,7 @@ internal sealed class NoteEditor : Grid
         Children.Add(Box); Children.Add(_marks);
 
         Box.TextChanged += (_, _) => Record();
-        Box.SelectionChanged += (_, _) => MarkSelected();
+        Box.SelectionChanged += (_, _) => { OntoLine(); MarkSelected(); };
         Box.SizeChanged += (_, _) => Fit();
         Box.Loaded += (_, _) =>
         {
@@ -124,7 +124,7 @@ internal sealed class NoteEditor : Grid
                 }
                 if (line < lines.Length) blocks.Add(new Paragraph(new Run(lines[line])));
             }
-            if (blocks.LastBlock is not Paragraph) blocks.Add(new Paragraph());
+            Spaced();
             Box.CaretPosition = Box.Document.ContentEnd;
             Box.ScrollToHome();
         }
@@ -132,6 +132,42 @@ internal sealed class NoteEditor : Grid
         _undo.Clear(); _redo.Clear();
         _now = Take();
         Fit();
+    }
+
+    // ---- Lines between pictures ----
+
+    // Each picture has a line after it, so that the caret always has a line to be on: between two pictures, and after the last.
+    // Two pictures right after each other (kept on the same line, or moved together) left the caret only the place where they meet,
+    // inside a picture's block; typing there through an input method hung the panel.
+    private void Spaced()
+    {
+        var blocks = Box.Document.Blocks;
+        for (var block = blocks.FirstBlock; block is not null; block = block.NextBlock)
+            if (block is BlockUIContainer && block.NextBlock is not Paragraph) blocks.InsertAfter(block, new Paragraph());
+        if (blocks.FirstBlock is null) blocks.Add(new Paragraph());
+    }
+
+    private bool IsSpaced()
+    {
+        var blocks = Box.Document.Blocks;
+        for (var block = blocks.FirstBlock; block is not null; block = block.NextBlock)
+            if (block is BlockUIContainer && block.NextBlock is not Paragraph) return false;
+        return blocks.FirstBlock is not null;
+    }
+
+    // The caret put in a picture's block (a click beside or between pictures puts it there): it goes to the line next to the picture,
+    // the one before when it was before the picture and that is a line, else the one after.
+    private void OntoLine()
+    {
+        if (_moving || !Box.Selection.IsEmpty || Box.CaretPosition.Parent is not BlockUIContainer container) return;
+        bool before = Box.CaretPosition.CompareTo(container.ContentStart) <= 0;
+        TextPointer? to = before && container.PreviousBlock is Paragraph previous ? previous.ContentEnd
+            : container.NextBlock is Paragraph next ? next.ContentStart
+            : container.PreviousBlock is Paragraph back ? back.ContentEnd : null;
+        if (to is null) return;
+        _moving = true;
+        try { Box.CaretPosition = to; }
+        finally { _moving = false; }
     }
 
     // ---- Undo ----
@@ -148,6 +184,16 @@ internal sealed class NoteEditor : Grid
     private void Record()
     {
         if (_loading || _restoring) return;
+        // Words deleted from between two pictures: the empty line goes back, once this change is over.
+        if (!_spacing && !IsSpaced())
+        {
+            _spacing = true;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+            {
+                _spacing = false;
+                if (!IsSpaced()) { Box.BeginChange(); try { Spaced(); } finally { Box.EndChange(); } }
+            });
+        }
         var now = Take();
         long tick = Environment.TickCount64;
         bool typing = !_apart && _now is not null && Pictures(_now) == Pictures(now) && tick - _lastChange < 1000 && _undo.Count > 0;
@@ -199,7 +245,7 @@ internal sealed class NoteEditor : Grid
                     }
                     else blocks.Add(new Paragraph(new Run((string)block)));
                 }
-                if (blocks.LastBlock is not Paragraph) blocks.Add(new Paragraph());
+                Spaced();
             }
             finally { Box.EndChange(); }
             Box.CaretPosition = Box.Document.ContentStart.GetPositionAtOffset(Math.Max(0, snapshot.Caret))?.GetInsertionPosition(LogicalDirection.Forward) ?? Box.Document.ContentEnd;
@@ -309,12 +355,8 @@ internal sealed class NoteEditor : Grid
                 last = container;
             }
             if (last is null) return;
-            if (last.NextBlock is not Paragraph after)
-            {
-                after = new Paragraph();
-                blocks.InsertAfter(last, after);
-            }
-            Box.CaretPosition = after.ContentStart;
+            Spaced();
+            Box.CaretPosition = ((Paragraph)last.NextBlock).ContentStart;
         }
         finally { Box.EndChange(); }
         Fit();
@@ -330,7 +372,7 @@ internal sealed class NoteEditor : Grid
         {
             var blocks = Box.Document.Blocks;
             blocks.Remove(container);
-            if (blocks.LastBlock is not Paragraph) blocks.Add(new Paragraph());
+            Spaced();
         }
         finally { Box.EndChange(); }
     }
@@ -420,7 +462,7 @@ internal sealed class NoteEditor : Grid
             if (anchor is null) blocks.Add(container);
             else if (before) blocks.InsertBefore(anchor, container);
             else blocks.InsertAfter(anchor, container);
-            if (blocks.LastBlock is not Paragraph) blocks.Add(new Paragraph());
+            Spaced();
         }
         finally { Box.EndChange(); }
         Fit();
@@ -521,7 +563,7 @@ internal sealed class NotePictureView : Grid
     private readonly NoteEditor _editor;
     private readonly Border _face, _mark;
     private readonly Button _remove;
-    private readonly Border _handle;
+    private readonly Grid _handle;
     private readonly int _pixelWidth, _pixelHeight;
     private BitmapSource? _shown;
     private Point _from;
@@ -549,13 +591,7 @@ internal sealed class NotePictureView : Grid
         _mark = new Border { CornerRadius = new CornerRadius(corner), Background = UI.Brush(AgendaDraw.Tint(look.Accent, .45)), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
         _remove = Round("M7 7l10 10M17 7L7 17", 10, Loc.T("删除图片", "Delete picture"), () => _editor.Remove(this));
         _remove.HorizontalAlignment = HorizontalAlignment.Right; _remove.VerticalAlignment = VerticalAlignment.Top; _remove.Margin = new Thickness(0, 4, 4, 0);
-        _handle = new Border
-        {
-            Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = UI.Brush("#99000000"), Cursor = Cursors.SizeNWSE,
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 4, 4),
-            // A corner grip (two short slanted lines), as a window's resizing corner has: it is dragged, not clicked to enlarge.
-            Child = AgendaDraw.CentredIcon("M15 6l-9 9M18 9l-9 9", 10, "#FFFFFFFF")
-        };
+        _handle = Grip(corner);
         AutomationProperties.SetName(_handle, Loc.T("调整大小", "Resize"));
         Children.Add(_face); Children.Add(_mark); Children.Add(_remove); Children.Add(_handle);
         Show(false);
@@ -615,6 +651,31 @@ internal sealed class NotePictureView : Grid
             _sizing = false;
             if (!IsMouseOver) Show(false);
             _editor.Resized();
+        };
+    }
+
+    // The handle: a curve along the picture's lower right corner (white over a faint dark edge, seen on light and dark pictures
+    // alike), within a square at the corner that takes the pointer.
+    private static Grid Grip(double corner)
+    {
+        const double box = 24, inset = 4, tail = 8;
+        double radius = Math.Max(corner - inset, 0), end = box - inset, bend = end - radius;
+        var figure = new PathFigure { StartPoint = new Point(end, bend - tail), IsClosed = false, IsFilled = false };
+        figure.Segments.Add(new LineSegment(new Point(end, bend), true));
+        if (radius > 0) figure.Segments.Add(new ArcSegment(new Point(bend, end), new Size(radius, radius), 0, false, SweepDirection.Clockwise, true));
+        figure.Segments.Add(new LineSegment(new Point(bend - tail, end), true));
+        var curve = new PathGeometry([figure]);
+        curve.Freeze();
+        System.Windows.Shapes.Path Stroke(string color, double thickness) => new()
+        {
+            Data = curve, Stroke = UI.Brush(color), StrokeThickness = thickness, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false
+        };
+        return new Grid
+        {
+            Width = box, Height = box, Background = Brushes.Transparent, Cursor = Cursors.SizeNWSE,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            Children = { Stroke("#59000000", 5), Stroke("#FFFFFFFF", 2.5) }
         };
     }
 

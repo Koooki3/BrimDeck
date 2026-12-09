@@ -105,6 +105,29 @@ internal sealed partial class Renderer
         await Settle();
         View(AgendaView.Note);
         {
+            // Two pictures kept on the same line (one right after the other, as a move could leave them), the caret put where they
+            // meet and a letter typed there: the note must keep answering, with a line between them to type in.
+            var together = today.AddDays(6);
+            book.SetNote(together, Loc.T("上面一行", "A line above"));
+            book.AddNotePictures(together, [screenshot, receipt]);
+            var pair = book.NotePictures(together);
+            book.SetNoteContent(together, book.Note(together), [pair[0] with { Line = 1 }, pair[1] with { Line = 1 }], new Dictionary<string, byte[]>());
+            Choose(together); await Settle();
+            var box = Box();
+            box.Focus();
+            var first = box.Document.Blocks.OfType<System.Windows.Documents.BlockUIContainer>().First();
+            Console.WriteLine("blocks: " + string.Join(" ", box.Document.Blocks.Select(block => block.GetType().Name)));
+            box.CaretPosition = first.ElementEnd;
+            Console.WriteLine($"caret between: parent {box.CaretPosition.Parent?.GetType().Name}, insertion {box.CaretPosition.IsAtInsertionPosition}");
+            Console.WriteLine("typing where the pictures meet");
+            var composition = new TextComposition(InputManager.Current, box, "字");
+            box.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, composition) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            await Settle();
+            Console.WriteLine("typed; blocks: " + string.Join(" ", box.Document.Blocks.Select(block => block.GetType().Name + (block is System.Windows.Documents.Paragraph line ? "(" + new System.Windows.Documents.TextRange(line.ContentStart, line.ContentEnd).Text + ")" : ""))));
+            await Save("note-pictures-760-together-typed", scale);
+            Program.SetField(Page(), "_noteDirty", false);
+        }
+        {
             // Typing between two pictures, line after line: the note must keep answering (a picture's width once followed the
             // scroll bar coming and going, and the two chased each other without end).
             var between = today.AddDays(5);
