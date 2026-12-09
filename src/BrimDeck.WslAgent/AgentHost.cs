@@ -95,6 +95,39 @@ internal sealed class AgentHost
         finally { _outputLock.Release(); }
     }
 
+    // Observes a valid coding-agent report and writes it to BrimDeck under _outputLock so WatchTranscriptsAsync
+    // cannot interleave a stale turn's Idle frame after a newer turn's Working frame.
+    private async Task<(string Key, long Generation)?> SendAgentObservedAsync(NoticeMessage message)
+    {
+        (string Key, long Generation)? observed = null;
+        await _outputLock.WaitAsync();
+        try
+        {
+            if (NoticeProtocol.Validate(message) is null)
+                observed = _transcripts.ObserveTracked(message, DateTimeOffset.UtcNow);
+            await NoticeFrames.WriteAsync(_output, message);
+        }
+        catch (IOException) { _stop.Cancel(); }
+        catch (InvalidDataException ex) { Console.Error.WriteLine("send: " + ex.Message); }
+        finally { _outputLock.Release(); }
+        if (observed is not null && _transcripts.HasActive) { try { _transcriptsWake.Release(); } catch (SemaphoreFullException) { } }
+        return observed;
+    }
+
+    // Sends a transcript-detected Idle frame only if no newer report for the same session has superseded its generation.
+    private async Task SendInterruptIfCurrentAsync(WslTranscriptWatcher.InterruptNotice interrupt)
+    {
+        await _outputLock.WaitAsync();
+        try
+        {
+            if (!_transcripts.IsCurrent(interrupt.Key, interrupt.Generation)) return;
+            await NoticeFrames.WriteAsync(_output, interrupt.Message);
+        }
+        catch (IOException) { _stop.Cancel(); }
+        catch (InvalidDataException ex) { Console.Error.WriteLine("send: " + ex.Message); }
+        finally { _outputLock.Release(); }
+    }
+
     private Task ReportAsync(string state, string detail = "")
     {
         lock (_gate) { _state = state; _detail = detail; }
@@ -506,7 +539,9 @@ internal sealed class AgentHost
         if (!_replies.TryAdd(message.EventId, waiter)) return NoticeProtocol.Reply(NoticeResults.Duplicate, null, message.EventId);
         // Before the message goes: the result of a notice that is answered at once must find its place.
         bool waits = message.Wait == true && _results.TryAdd(message.EventId, new TaskCompletionSource<NoticeMessage>(TaskCreationOptions.RunContinuationsAsynchronously));
-        await SendAsync(message);
+        (string Key, long Generation)? observed = null;
+        if (message.Type == NoticeTypes.Agent) observed = await SendAgentObservedAsync(message);
+        else await SendAsync(message);
         NoticeMessage reply;
         // Shorter than brim-notify's own wait, so that it hears "no-reply" instead of sending the notice again (W3).
         try { reply = await waiter.Task.WaitAsync(WslLink.AgentReplyWait, _stop.Token); }
@@ -515,11 +550,8 @@ internal sealed class AgentHost
         if (waits && reply.Waiting != true) _results.TryRemove(message.EventId, out _);
         // Only a result this agent keeps a place for is promised to the sender.
         if (!waits) reply.Waiting = null;
-        if (message.Type == NoticeTypes.Agent && reply.Result is NoticeResults.Accepted or NoticeResults.Updated)
-        {
-            _transcripts.Observe(message, DateTimeOffset.UtcNow);
-            if (_transcripts.HasActive) { try { _transcriptsWake.Release(); } catch (SemaphoreFullException) { } }
-        }
+        if (observed is { } obs && reply.Result is not (NoticeResults.Accepted or NoticeResults.Updated))
+            _transcripts.RollbackIfCurrent(obs.Key, obs.Generation);
         return reply;
     }
 
@@ -533,8 +565,8 @@ internal sealed class AgentHost
             {
                 if (!_transcripts.HasActive) { await _transcriptsWake.WaitAsync(_stop.Token); continue; }
                 await Task.Delay(WslTranscriptWatcher.PollInterval, _stop.Token);
-                foreach (var interrupted in _transcripts.Poll(DateTimeOffset.UtcNow))
-                    await SendAsync(interrupted);
+                foreach (var interrupt in _transcripts.PollInterrupts(DateTimeOffset.UtcNow))
+                    await SendInterruptIfCurrentAsync(interrupt);
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
             catch (Exception ex) { Console.Error.WriteLine("transcripts: " + ex.GetType().Name + ": " + ex.Message); }

@@ -66,6 +66,11 @@ public static class WslAgentHarnesses
         return [.. distinct.Where(allowed.Contains)];
     }
 
+    // Filters discovered WSL entries to distributions that are currently running so opening the Agent settings page
+    // never probes \\wsl.localhost on stopped distributions (which would start them).
+    public static List<WslAgentEntry> RunningEntries(IEnumerable<WslAgentEntry> entries, IReadOnlySet<string> runningDistributions)
+        => entries.Where(e => runningDistributions.Contains(e.Distro)).ToList();
+
     // Enumerates /root and /home/* under a distribution's root path.
     public static IReadOnlyList<(string LinuxHome, string UncHome)> Homes(string distributionRoot)
     {

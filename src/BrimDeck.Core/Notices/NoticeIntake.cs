@@ -52,6 +52,57 @@ public static class NoticeIntake
     public static bool AnswersFromAgent(NoticeMessage message)
         => message.Type is NoticeTypes.Notify or NoticeTypes.List or NoticeTypes.Remove or NoticeTypes.Agent && message.Origin == "cli" && message.EventId is not null;
 
+    // Stamps the link's distribution onto a forwarded coding-agent report and dispatches it through AgentReport:
+    // the Linux agent clears message.Distro so senders cannot spoof another distribution, and Windows restores
+    // the authoritative connection distro here before AgentCenter records the connection.
+    public static NoticeMessage DispatchAgentReport(NoticeMessage message, string distro, bool admitted, Func<NoticeMessage, NoticeMessage>? report)
+    {
+        if (report is null) return NoticeProtocol.Reply(NoticeResults.Rejected, "unknown-type", message.EventId);
+        if (!admitted) return NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", message.EventId);
+        message.Distro = distro;
+        return report(message);
+    }
+
+    // Bridge-layer validation for every frame read from a distribution's agent: drops invalid frames and
+    // immediately builds a rejection reply for any CLI sender waiting on a reply (including agent reports).
+    public static bool ValidateFromAgent(NoticeMessage message, out NoticeMessage? refusal)
+    {
+        if (NoticeProtocol.Validate(message) is not { } problem) { refusal = null; return true; }
+        refusal = AnswersFromAgent(message) ? NoticeProtocol.Reply(NoticeResults.Rejected, problem, message.EventId) : null;
+        return false;
+    }
+
+    // Reads framed messages from a WSL agent stream at the bridge boundary: validates every frame first,
+    // answers invalid CLI frames (including malformed agent messages with bad-agent) immediately instead of
+    // timing out, handles status frames, enforces the per-link intake gate, and forwards valid frames.
+    public static Task ReadAgentFramesAsync(
+        Stream stream,
+        IntakeGate intake,
+        Action<NoticeMessage> send,
+        Action<NoticeMessage> onStatus,
+        Action<NoticeMessage> onReceived,
+        Action<Exception> log,
+        Func<long>? clock = null)
+        => NoticeFrames.ReadEachAsync(stream, message =>
+        {
+            if (!ValidateFromAgent(message, out var validationRefusal))
+            {
+                if (validationRefusal is not null) send(validationRefusal);
+                return;
+            }
+            if (message.Type == NoticeTypes.Status)
+            {
+                onStatus(message);
+                return;
+            }
+            if (!AdmitFromAgent(intake, message, (clock ?? (() => Environment.TickCount64))(), out var refusal))
+            {
+                if (refusal is not null) send(refusal);
+                return;
+            }
+            onReceived(message);
+        }, log);
+
     // The WSL link's own count of notices, on the bridge's reading thread before anything reaches the UI thread, as the pipe
     // counts its messages (W5): a program in the distribution calling Notify in a loop must not fill the UI thread's queue.
     // Whether the message goes on; refusal is the reply for a brim-notify waiting through the agent, null when nobody waits.
