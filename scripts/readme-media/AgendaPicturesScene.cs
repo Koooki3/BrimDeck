@@ -183,6 +183,28 @@ internal sealed partial class Renderer
             Program.Call(Editor(), "Undo", Type.EmptyTypes);
             await Settle();
             ReadBack("move undone");
+            // Copied from the note (the data it would put on the clipboard; the clipboard itself is not touched here) and pasted into
+            // another day's note: a line break and a picture (as a picture is selected with the mouse), then words and pictures.
+            async Task CopyAndPaste(string name, System.Windows.Documents.TextPointer from, System.Windows.Documents.TextPointer to, DateOnly into)
+            {
+                box.Selection.Select(from, to);
+                var data = (DataObject)Program.Call(Editor(), "SelectionData", Type.EmptyTypes)!;
+                string plain = data.GetDataPresent(DataFormats.UnicodeText) ? (string)data.GetData(DataFormats.UnicodeText)! : "(none)";
+                string fragment = BrimDeck.Core.ClipboardSync.ClipboardHtml.Fragment((string)data.GetData(DataFormats.Html)!);
+                Console.WriteLine($"{name} copied: formats {string.Join(",", data.GetFormats(false))}; words '{plain.Replace("\n", "\\n")}'; html pictures {System.Text.RegularExpressions.Regex.Matches(fragment, "<img").Count}");
+                box.Selection.Select(box.Document.ContentEnd, box.Document.ContentEnd);
+                Program.SetField(Page(), "_noteDirty", false);
+                Choose(into); await Settle();
+                if (Program.Call(Editor(), "PasteFrom", [typeof(IDataObject)], data) is Task pasting) await pasting;
+                else Console.WriteLine($"{name}: pasted as words by the box");
+                await Settle();
+                ReadBack(name + " pasted");
+                Program.SetField(Page(), "_noteDirty", false);
+                Choose(today); await Settle();
+                box = Box();
+            }
+            await CopyAndPaste("a picture with a line break", At(0, 49), At(1, 1), today.AddDays(7));
+            await CopyAndPaste("words and pictures", At(0, 3), At(2, 4), today.AddDays(8));
             // A part of a web page pasted at the end of the first line: words, a picture, more words.
             string address = "data:image/png;base64," + Convert.ToBase64String(wide.Item2);
             var pieces = BrimDeck.Core.Agenda.NoteHtml.Pieces($"<p>{Loc.T("网页上的字", "Words on a page")}</p><div><img src=\"{address}\" alt=\"x\"><br></div><p>{Loc.T("图下面的字", "Words under it")}</p>");

@@ -587,18 +587,29 @@ internal sealed class NoteEditor : Grid
         if (e.Command == ApplicationCommands.Redo) { e.Handled = true; Redo(); return; }
         // Shift+Enter starts a new line, as Enter does: each line of the note is a line of its words.
         if (e.Command == EditingCommands.EnterLineBreak) { e.Handled = true; EditingCommands.EnterParagraphBreak.Execute(null, Box); return; }
-        if (e.Command != ApplicationCommands.Paste || Box.IsReadOnly || Clipped() is not { } data) return;
-        var (kind, pieces) = Paste(data);
-        if (kind == PasteKind.Words)
+        // Copied or cut with a picture in it: the note puts it on the clipboard itself (the box would put the words alone).
+        if ((e.Command == ApplicationCommands.Copy || e.Command == ApplicationCommands.Cut) && Views().Any(Selected))
         {
-            // Words only, though the clipboard said HTML: pasted as words, the way the box pastes them.
-            if (!data.GetDataPresent(DataFormats.UnicodeText, true)) e.Handled = true;
+            e.Handled = true;
+            Copy(cut: e.Command == ApplicationCommands.Cut && !Box.IsReadOnly);
             return;
         }
-        e.Handled = true;
+        if (e.Command != ApplicationCommands.Paste || Box.IsReadOnly || Clipped() is not { } data) return;
+        if (PasteFrom(data) is not null) { e.Handled = true; return; }
+        // Words only, though the clipboard said HTML: pasted as words, the way the box pastes them.
+        if (!data.GetDataPresent(DataFormats.UnicodeText, true)) e.Handled = true;
+    }
+
+    // Pastes pictures, or copied HTML with pictures, in place of the selection; null when data is words, for the box to paste.
+    // The task ends when what was pasted is in (pictures from the web come in when fetched).
+    internal Task? PasteFrom(IDataObject data)
+    {
+        var (kind, pieces) = Paste(data);
+        if (kind == PasteKind.Words) return null;
         var at = Cleared();
-        if (kind == PasteKind.Pictures) Place(AgendaPictures.From(data), at);
-        else _ = PastePage(pieces, at);
+        if (kind == PasteKind.Page) return PastePage(pieces, at);
+        Place(AgendaPictures.From(data), at);
+        return Task.CompletedTask;
     }
 
     // The selection taken away (what is pasted goes in its place), and the place it was.
@@ -648,6 +659,84 @@ internal sealed class NoteEditor : Grid
     {
         if (e.DataObject.GetDataPresent(DataFormats.UnicodeText, true)) e.FormatToApply = DataFormats.UnicodeText;
         else e.CancelCommand();
+    }
+
+    // ---- Copying pictures ----
+
+    // The selection, with a picture in it, on the clipboard (SelectionData); cut: then taken out of the note.
+    private void Copy(bool cut)
+    {
+        var data = SelectionData();
+        try { Clipboard.SetDataObject(data, true); }
+        catch (Exception error) when (error is System.Runtime.InteropServices.ExternalException) { return; }
+        if (!cut) return;
+        Apart();
+        Box.BeginChange();
+        try { Box.Selection.Text = ""; }
+        finally { Box.EndChange(); }
+    }
+
+    // The selection for the clipboard, words and pictures alike: its words (lines joined by line breaks, even when they are only
+    // spaces or a line break); the words and pictures in order as HTML, each picture written into it (a data: address), for the
+    // programs that take both (this note among them); and its first picture by itself, as PNG and as a bitmap, for the programs
+    // that take a picture.
+    internal DataObject SelectionData()
+    {
+        var plain = new System.Text.StringBuilder();
+        var html = new System.Text.StringBuilder();
+        NotePictureView? first = null;
+        var selection = Box.Selection;
+        bool started = false;
+        foreach (var line in Lines())
+        {
+            if (line.ContentEnd.CompareTo(selection.Start) < 0) continue;
+            if (line.ContentStart.CompareTo(selection.End) > 0) break;
+            if (started) { plain.Append('\n'); html.Append("<br>"); }
+            started = true;
+            foreach (var inline in Flat(line.Inlines))
+            {
+                if (inline is Run run)
+                {
+                    var from = run.ContentStart.CompareTo(selection.Start) < 0 ? selection.Start : run.ContentStart;
+                    var to = run.ContentEnd.CompareTo(selection.End) > 0 ? selection.End : run.ContentEnd;
+                    if (from.CompareTo(to) >= 0) continue;
+                    string words = new TextRange(from, to).Text;
+                    plain.Append(words);
+                    html.Append(System.Net.WebUtility.HtmlEncode(words));
+                }
+                else if (inline is InlineUIContainer { Child: NotePictureView view } && Selected(view) && view.Bytes is { } bytes)
+                {
+                    first ??= view;
+                    html.Append($"<img src=\"data:{view.Picture.Type};base64,{Convert.ToBase64String(bytes)}\" width=\"{Math.Round(view.ActualWidth)}\" height=\"{Math.Round(view.ActualHeight)}\">");
+                }
+            }
+        }
+        var data = first is { Bytes: { } picture } && Png(picture) is { } png ? ShelfService.ImageData(png.Bytes, png.Image) : new DataObject();
+        data.SetData(DataFormats.Html, ClipboardHtml.Wrap(html.ToString()));
+        if (plain.Length > 0) data.SetText(plain.ToString(), TextDataFormat.UnicodeText);
+        return data;
+    }
+
+    // A picture of the note as PNG bytes and as an image; null when it cannot be read.
+    private static (byte[] Bytes, BitmapSource Image)? Png(byte[] bytes)
+    {
+        try
+        {
+            using var input = new System.IO.MemoryStream(bytes, writable: false);
+            var frame = BitmapFrame.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            frame.Freeze();
+            if (bytes.Length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50) return (bytes, frame);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(frame);
+            using var output = new System.IO.MemoryStream();
+            encoder.Save(output);
+            return (output.ToArray(), frame);
+        }
+        catch (Exception error) when (error is System.IO.IOException or NotSupportedException or InvalidOperationException or ArgumentException or System.IO.FileFormatException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
     }
 
     // Words with a picture among them are not dragged away: the copy would carry the words alone.
