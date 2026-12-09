@@ -41,6 +41,7 @@ internal sealed record SettingsPalette(bool Dark, bool HighContrast = false, str
     public string Accent => HighContrast ? Hex(SystemColors.HighlightColor) : Dark ? "#88B0EE" : "#347BDF";
     public string HighlightText => HighContrast ? Hex(SystemColors.HighlightTextColor) : "#FFFFFF";
     public string NavSelectedText => HighContrast ? Hex(SystemColors.HighlightTextColor) : Primary;
+    public string NavHoverText => HighContrast ? Hex(SystemColors.HighlightTextColor) : Secondary;
     // Text that says something failed or is unavailable.
     public string Negative => HighContrast ? Hex(SystemColors.HotTrackColor) : Dark ? "#F0A6AA" : "#B12E3A";
     // Text and its dot for something to look at that still works, less well.
@@ -64,6 +65,7 @@ internal sealed record SettingsPalette(bool Dark, bool HighContrast = false, str
         Brush("SettingsAccentFill", HighContrast ? Hex(SystemColors.HighlightColor) : "#2374DE");
         Brush("SettingsHighlightText", HighlightText);
         Brush("SettingsNavSelectedText", NavSelectedText);
+        Brush("SettingsNavHoverText", NavHoverText);
         // A small label that is on (a category kept): the accent's text on a pale wash of it.
         Brush("SettingsAccentText", HighContrast ? Hex(SystemColors.HotTrackColor) : Accent);
         Brush("SettingsAccentTint", HighContrast ? Hex(SystemColors.WindowColor) : Dark ? "#24324A" : "#E4EEFC");
