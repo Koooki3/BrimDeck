@@ -64,6 +64,8 @@ public partial class MainWindow
     private readonly LyricHold _lyricHold = new();
     // Whether the collapsed row is showing a word-timed lyric, so the frame loop knows whose sweep to drive.
     private bool _karaokeCompact;
+    // Whether the sweep's frames run on the fast clock, as they do for the open page (KaraokeFrame).
+    private bool _karaokeFast;
     // The words of the line the lyric areas show, as the last position update gave them: a frame that finds other words knows
     // the next line has started (KaraokeFrame).
     private IReadOnlyList<LyricWord>? _karaokeWords;
@@ -1391,7 +1393,7 @@ public partial class MainWindow
         var targetMarquee = page ? _lyricCurrent : (_karaokeCompact ? _compactMarquee : null);
         if (Animates && track.State == MediaState.Playing && targetMarquee is not null && words is not null && MusicPresentationVisible
             && (sweep.Rate > 0 || !targetMarquee.SweepSettled))
-            RowFrames.Start(this, KaraokeFrame, KaraokeEvery);
+        { _karaokeFast = page; RowFrames.Start(this, KaraokeFrame, fast: page); }
         MusicIndicator.Visibility = !_expanded && EffectiveStyle == CompactStyle.Line && Settings.MusicIndicatorProgress && track.State != MediaState.Stopped && track.HasTimeline ? Visibility.Visible : Visibility.Collapsed;
         // Hidden, the bar keeps its last length: setting it four times a second laid the island out again for nothing.
         if (MusicIndicator.Visibility != Visibility.Visible) return;
@@ -1407,10 +1409,10 @@ public partial class MainWindow
     // MediaTrack.Position keeps extrapolating from the reported anchor, so sampling it per frame gives a continuous target.
     // It stops on its own once the line finishes sweeping (or during interludes); the 250 ms tick restarts it when the next
     // word or line starts.
-    // The sweep moves on every frame of the row clock (30 a second). The collapsed lyric repaints only the band the edge crossed
-    // since its last frame (MusicMarquee.PaintKaraokeBand), and none when the edge moved less than a quarter pixel.
-    // 15 a second at first, then 10 (2026-12-08); the user chose 30 (2026-12-10).
-    private const int KaraokeEvery = 1;
+    // The sweep moves 60 times a second on the open page (the fast row clock) and 30 times a second in the collapsed row, on
+    // every frame of the row clock. The collapsed lyric repaints only the band the edge crossed since its last frame
+    // (MusicMarquee.PaintKaraokeBand), and none when the edge moved less than a quarter pixel; the page's line only moves its
+    // sweep's brush. 15 a second at first, then 10 (2026-12-08); the user chose 30 collapsed and 60 open (2026-12-10).
     private bool KaraokeFrame(double now)
     {
         if (_mediaTrack is not { } track || track.State != MediaState.Playing || !Animates || !MusicPresentationVisible) return false;
@@ -1419,7 +1421,10 @@ public partial class MainWindow
         // Nothing on screen would take this sample: stop the frame loop instead of burning frames on a hidden
         // or non-lyric row. The 250 ms position tick starts it again when a target becomes visible.
         if (target is null) return false;
-        if (now - _karaokeFrameAt < .014) return true;
+        // The panel opened or closed while the sweep moved: carry on at the rate of the lyric now on show.
+        if (page != _karaokeFast) { _karaokeFast = page; RowFrames.Start(this, KaraokeFrame, fast: page); }
+        // A tick that comes right after the last one (a late tick and the one on time) moves nothing anyone would see.
+        if (now - _karaokeFrameAt < .008) return true;
         _karaokeFrameAt = now;
         var (words, sweep) = _lyrics.Karaoke(track, DateTimeOffset.UtcNow, _lyricHold, Settings.MusicSimulatedKaraoke);
         // The next line started between position updates (TickMusic, at most four a second): move the lines on now. Its words
