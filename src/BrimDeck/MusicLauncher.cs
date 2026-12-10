@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BrimDeck.Core;
@@ -28,7 +27,6 @@ internal static class MusicLauncher
     private static IReadOnlyList<MusicPlayerTarget>? _players;
     private static long _playersAt = long.MinValue / 2;
     private static Task<IReadOnlyList<MusicPlayerTarget>>? _loading;
-    private static int _generation;
     private const long CacheFor = 300_000;
 
     public static Task<IReadOnlyList<MusicPlayerTarget>> DetectAsync()
@@ -39,77 +37,42 @@ internal static class MusicLauncher
             if (_loading is not null) return _loading;
             var done = new TaskCompletionSource<IReadOnlyList<MusicPlayerTarget>>(TaskCreationOptions.RunContinuationsAsynchronously);
             _loading = done.Task;
-            _ = LoadAsync(done, _generation);
+            _ = LoadAsync(done);
             return done.Task;
         }
     }
 
-    private static async Task LoadAsync(TaskCompletionSource<IReadOnlyList<MusicPlayerTarget>> done, int generation)
+    private static async Task LoadAsync(TaskCompletionSource<IReadOnlyList<MusicPlayerTarget>> done)
     {
         try
         {
             var players = await Task.Run(DetectAsyncCore).ConfigureAwait(false);
-            lock (Gate)
-            {
-                if (generation == _generation) { _players = players; _playersAt = Environment.TickCount64; _loading = null; }
-            }
+            lock (Gate) { _players = players; _playersAt = Environment.TickCount64; _loading = null; }
             done.TrySetResult(players);
         }
         catch (Exception ex)
         {
-            lock (Gate) if (generation == _generation) _loading = null;
+            lock (Gate) _loading = null;
             done.TrySetException(ex);
         }
     }
 
     private static async Task<IReadOnlyList<MusicPlayerTarget>> DetectAsyncCore()
     {
-        var chosen = (Application.Current as App)?.Settings?.MusicPlayerPaths;
         var players = new List<MusicPlayerTarget>(5);
-        if (PlayerPath(MusicPlayerKind.Netease, chosen, NeteaseProcess.FindInstalled) is { } netease)
+        if (TryFind(NeteaseProcess.FindInstalled) is { } netease)
             players.Add(new(MusicPlayerKind.Netease, netease, null));
-        if (PlayerPath(MusicPlayerKind.QqMusic, chosen, QqMusicInstall.FindExecutable) is { } qq)
+        if (TryFind(QqMusicInstall.FindExecutable) is { } qq)
             players.Add(new(MusicPlayerKind.QqMusic, qq, null));
-        if (PlayerPath(MusicPlayerKind.Kugou, chosen, () => KugouInstall.Find()?.Launcher) is { } kugou)
+        if (TryFind(() => KugouInstall.Find()?.Launcher) is { } kugou)
             players.Add(new(MusicPlayerKind.Kugou, kugou, null));
-        if (PlayerPath(MusicPlayerKind.SodaMusic, chosen, SodaMusicInstall.FindExecutable) is { } soda)
+        if (TryFind(SodaMusicInstall.FindExecutable) is { } soda)
             players.Add(new(MusicPlayerKind.SodaMusic, soda, null));
-        string? apple = Chosen(chosen, MusicPlayerKind.AppleMusic);
-        if (apple is null)
-            try { apple = await AppleMusicInstall.FindAppUserModelIdAsync().ConfigureAwait(false); } catch { }
+        string? apple = null;
+        try { apple = await AppleMusicInstall.FindAppUserModelIdAsync().ConfigureAwait(false); } catch { }
         if (apple is not null)
             players.Add(new(MusicPlayerKind.AppleMusic, null, apple));
         return players;
-    }
-
-    // A path chosen in settings takes the place of the detected one while its file is there; a file since moved or deleted
-    // falls back to the detection, so a wrong path never hides a player that is installed.
-    private static string? PlayerPath(MusicPlayerKind kind, IReadOnlyDictionary<string, string>? chosen, Func<string?> detect)
-        => Chosen(chosen, kind) is { } path && File.Exists(path) ? path : TryFind(detect);
-
-    // The path the user chose for this player, if any. Apple Music's is its application id, not a file.
-    private static string? Chosen(IReadOnlyDictionary<string, string>? chosen, MusicPlayerKind kind)
-        => chosen is not null && chosen.TryGetValue(kind.ToString(), out var path) && !string.IsNullOrWhiteSpace(path) ? path.Trim() : null;
-
-    // What the automatic detection finds for one player, for the settings' path box: the player's program, or Apple Music's
-    // application id. Null when nothing was found.
-    public static Task<string?> FindPathAsync(MusicPlayerKind kind) => Task.Run(async () =>
-    {
-        switch (kind)
-        {
-            case MusicPlayerKind.Netease: return TryFind(NeteaseProcess.FindInstalled)?.Trim();
-            case MusicPlayerKind.QqMusic: return TryFind(QqMusicInstall.FindExecutable)?.Trim();
-            case MusicPlayerKind.Kugou: return TryFind(() => KugouInstall.Find()?.Launcher)?.Trim();
-            case MusicPlayerKind.SodaMusic: return TryFind(SodaMusicInstall.FindExecutable)?.Trim();
-            default:
-                try { return (await AppleMusicInstall.FindAppUserModelIdAsync().ConfigureAwait(false))?.Trim(); } catch { return null; }
-        }
-    });
-
-    // A path changed in settings is used from the next detection's start, not after the cache's five minutes.
-    public static void Invalidate()
-    {
-        lock (Gate) { _generation++; _players = null; _playersAt = long.MinValue / 2; _loading = null; }
     }
 
     // The full name the tooltip and screen reader use, in the current language.

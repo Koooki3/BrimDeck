@@ -69,7 +69,6 @@ public static class Profiles
         nameof(DeckSettings.ClickThrough), nameof(DeckSettings.ClickThroughByRule), nameof(DeckSettings.ClickThroughPanel), nameof(DeckSettings.ClickThroughKeyboard),
         nameof(DeckSettings.NeteaseAutoFullControl), nameof(DeckSettings.NeteaseFullControl),
         nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl), nameof(DeckSettings.IgnoredMediaApps),
-        nameof(DeckSettings.MusicPlayerPaths),
         nameof(DeckSettings.Display), nameof(DeckSettings.DisplayMonitors),
         nameof(DeckSettings.WeatherCities), nameof(DeckSettings.WeatherSelected), nameof(DeckSettings.Weather),
         nameof(DeckSettings.ClipboardRecord), nameof(DeckSettings.ClipboardCopyNotice), nameof(DeckSettings.ClipboardClickCopyOnly), nameof(DeckSettings.ClipboardExcluded), nameof(DeckSettings.ClipboardKeepHistory),

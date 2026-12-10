@@ -80,7 +80,6 @@ public partial class MainWindow
     // The players installed on this PC, listed while nothing plays (MusicLauncher); null until the first detection ends.
     private IReadOnlyList<MusicPlayerTarget>? _musicLaunchers;
     private bool _musicLaunchersLoading;
-    private int _musicLaunchersVersion;
     private TextBlock? _musicLauncherNote;
     private readonly Dictionary<MediaCommand, (MusicControlButton Button, string Icon)> _musicControlButtons = new();
     // The transport button the pointer last clicked, and when (Environment.TickCount64): only its own new glyph grows into place
@@ -647,26 +646,14 @@ public partial class MainWindow
     {
         if (_musicLaunchersLoading) return;
         _musicLaunchersLoading = true;
-        int version = _musicLaunchersVersion;
         IReadOnlyList<MusicPlayerTarget> players;
         try { players = await MusicLauncher.DetectAsync(); }
         catch { players = []; }
         _musicLaunchersLoading = false;
         if (_app.Exiting) return;
-        if (version != _musicLaunchersVersion) { _ = LoadMusicLaunchersAsync(); return; }
         _musicLaunchers = players;
         _musicRenderKey = "";
         if (IsMusicPage) _ = Dispatcher.BeginInvoke(new Action(RenderMusic));
-    }
-
-    // 设置里改了播放器的启动路径：丢掉检测结果与正在进行的检测，空音乐页重建时按新的路径重新列出。
-    internal void MusicPlayersChanged()
-    {
-        _musicLaunchersVersion++;
-        _musicLaunchers = null;
-        MusicLauncher.Invalidate();
-        _musicRenderKey = "";
-        if (IsMusicPage) RenderMusic();
     }
 
     private Button MusicLauncherTile(MusicPlayerTarget player)

@@ -48,8 +48,6 @@ No setup is needed. Soda Music uses Windows media controls itself, and BrimDeck 
 
 While nothing is playing, the music page lists the players installed on this PC (NetEase Cloud Music, QQ Music, KuGou Music, Soda Music and Apple Music) under "Nothing is playing"; select one to open it. BrimDeck only opens the program and sends no playback command: whether the player resumes its last song or starts playing is up to the player's own settings.
 
-If a detected path is wrong, open the player's row in Settings › Players to change it, or select Detect to look again.
-
 When no player is found, the page shows the plain message as before.
 
 ## Several players and ignored apps

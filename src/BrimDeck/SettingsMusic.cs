@@ -414,13 +414,14 @@ public sealed partial class SettingsWindow
         }
         else icon = new Border { Child = MusicVisuals.Icon("music", 20, UI.Brush(TextSecondary)), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(icon);
-        bool open = kind != MusicPlayerKind.AppleMusic && _playerOpen.Contains(kind);
+        bool details = kind is MusicPlayerKind.Netease or MusicPlayerKind.Kugou;
+        bool open = details && _playerOpen.Contains(kind);
         void Flip() { if (!_playerOpen.Remove(kind)) _playerOpen.Add(kind); ShowPage(_page); }
         var title = TextLine(name, 13, TextPrimary); title.TextTrimming = TextTrimming.CharacterEllipsis; title.VerticalAlignment = VerticalAlignment.Center; title.ToolTip = name;
         var heading = new DockPanel { LastChildFill = false };
         title.MaxWidth = 200;
         heading.Children.Add(title);
-        if (kind != MusicPlayerKind.AppleMusic)
+        if (details)
         {
             var arrow = ChevronButton(Loc.T("展开：", "Open: ") + name, Flip);
             PointArrow(arrow, open); arrow.Margin = new Thickness(2, 0, 0, 0);
@@ -463,8 +464,8 @@ public sealed partial class SettingsWindow
         toggle.Unchecked += (_, _) => Change(s => s.AppleMusicFullControl = false);
         return (toggle, null);
     }
-    // The settings under a player's row: a paragraph, and NetEase's two extra switches. Indented under the name, divided
-    // like the page's rows.
+    // The settings under a player's row: NetEase's extra switch, or KuGou's note. Indented under the name, divided like the
+    // page's rows.
     private FrameworkElement PlayerDetails(MusicPlayerKind kind)
     {
         var holder = new Border { Margin = new Thickness(32, 0, 0, 8) };
@@ -474,7 +475,6 @@ public sealed partial class SettingsWindow
             if (panel.Children.Count > 0) panel.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
             panel.Children.Add(row);
         }
-        Add(PlayerPathRow(kind));
         switch (kind)
         {
             case MusicPlayerKind.Netease:
@@ -506,75 +506,6 @@ public sealed partial class SettingsWindow
         toggle.Checked += (_, _) => changed(true); toggle.Unchecked += (_, _) => changed(false);
         var about = TextLine(description, 11, TextTertiary); about.TextWrapping = TextWrapping.Wrap;
         return Row(title, toggle, about);
-    }
-    // The player's program path: the path the detection found, typed over by the user when needed, and Detect looking again.
-    private FrameworkElement PlayerPathRow(MusicPlayerKind kind)
-    {
-        string self = kind.ToString();
-        string saved = S.MusicPlayerPaths.GetValueOrDefault(self) ?? "";
-        var box = new TextBox
-        {
-            Style = (Style)FindResource("SettingsField"), Height = 31, FontSize = 12.5,
-            Padding = new Thickness(10, 0, 10, 0), VerticalContentAlignment = VerticalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, IsEnabled = S.MusicPage, Text = saved
-        };
-        AutomationProperties.SetName(box, MusicLauncher.FullName(kind) + " · " + Loc.T("启动路径", "Program path"));
-        var detect = ActionButton(Loc.T("自动检测", "Detect"), () => { });
-        detect.Margin = new Thickness(6, 0, 20, 0); detect.VerticalAlignment = VerticalAlignment.Center;
-        string detected = "";
-        void Save(string path)
-        {
-            path = path.Trim();
-            if (string.Equals(path, saved, StringComparison.Ordinal)) return;
-            Change(s =>
-            {
-                if (path.Length == 0) s.MusicPlayerPaths.Remove(self);
-                else s.MusicPlayerPaths[self] = path;
-            });
-            saved = path;
-            foreach (var deck in ((App)Application.Current).Decks) deck.MusicPlayersChanged();
-        }
-        void Commit()
-        {
-            string text = box.Text.Trim();
-            // 自动填入的检测结果不算自定义路径：用户没有改动它就不保存。
-            if (saved.Length == 0 && text.Length > 0 && string.Equals(text, detected, StringComparison.OrdinalIgnoreCase)) return;
-            Save(text);
-        }
-        box.LostKeyboardFocus += (_, _) => Commit();
-        box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-        // 重新检测，并把结果写进设置：点击的意图就是覆盖手动填写的路径。
-        async void Detect()
-        {
-            detect.IsEnabled = false; detect.Content = Loc.T("检测中…", "Detecting…");
-            try
-            {
-                if (await MusicLauncher.FindPathAsync(kind) is not { } path) return;
-                box.Text = path; detected = path; Save(path);
-            }
-            finally { detect.IsEnabled = S.MusicPage; detect.Content = Loc.T("自动检测", "Detect"); }
-        }
-        detect.Click += (_, _) => Detect();
-        // 展开时把检测到的路径填进输入框；用户没有改动它就不会保存。
-        _ = Fill();
-        async Task Fill()
-        {
-            if (saved.Length > 0) return;
-            if (await MusicLauncher.FindPathAsync(kind) is not { } path || box.IsKeyboardFocusWithin) return;
-            if (saved.Length > 0 || box.Text.Length > 0) return;
-            box.Text = path; detected = path;
-        }
-        // 标题占自身宽度，输入框填满中间，自动检测贴在行尾。
-        var row = new Grid { MinHeight = 44 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = SettingLabel(Loc.T("启动路径", "Program path"));
-        label.VerticalAlignment = VerticalAlignment.Center; label.Margin = new Thickness(0, 0, 12, 0);
-        row.Children.Add(label);
-        Grid.SetColumn(box, 1); row.Children.Add(box);
-        Grid.SetColumn(detect, 2); row.Children.Add(detect);
-        return row;
     }
     // Whether the ignored apps are shown under their row, kept while the row is rebuilt after an app is added or removed.
     private bool _ignoredOpen;
