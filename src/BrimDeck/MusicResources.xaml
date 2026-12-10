@@ -45,4 +45,27 @@
       </Grid>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <!-- A player on the empty music page: its icon, opening the program when clicked. -->
+  <Style x:Key="MusicLauncherTile" TargetType="Button">
+    <Setter Property="Width" Value="46"/><Setter Property="Height" Value="46"/>
+    <Setter Property="Margin" Value="4"/><Setter Property="Padding" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource PanelFill}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource PanelPopupBorder}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource PanelWideKeyboardFocus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+              CornerRadius="{DynamicResource PanelR12}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource PanelFillSelected}"/>
+          <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource PanelAccent}"/>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.7"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
 </ResourceDictionary>

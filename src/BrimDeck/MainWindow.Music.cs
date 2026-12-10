@@ -77,6 +77,11 @@ public partial class MainWindow
     private Canvas? _musicControls;
     private Button? _musicFullControl;
     private TextBlock? _musicSmtcHint;
+    // The players installed on this PC, listed while nothing plays (MusicLauncher); null until the first detection ends.
+    private IReadOnlyList<MusicPlayerTarget>? _musicLaunchers;
+    private bool _musicLaunchersLoading;
+    private int _musicLaunchersVersion;
+    private TextBlock? _musicLauncherNote;
     private readonly Dictionary<MediaCommand, (MusicControlButton Button, string Icon)> _musicControlButtons = new();
     // The transport button the pointer last clicked, and when (Environment.TickCount64): only its own new glyph grows into place
     // (motion-review F10, GlyphGrowth).
@@ -646,6 +651,88 @@ public partial class MainWindow
         shift.BeginAnimation(TranslateTransform.YProperty, rise);
         titles.BeginAnimation(OpacityProperty, fade);
     }
+    // What the empty page lists: the players found on this PC, in the order the launcher detects them. A detection that is
+    // running leaves the page as it is until it ends, when the page is built again with the players.
+    private string MusicLauncherKey => _musicLaunchers is null ? "?"
+        : string.Join(",", _musicLaunchers.Select(player => player.Kind));
+
+    // The players found on this PC, in the order the launcher detects them, take the empty page's top spot; a detection that is
+    // running leaves the page as it is until it ends, when the page is built again with the players. Returns whether the tiles were added.
+    private bool AddMusicLaunchers(StackPanel empty)
+    {
+        if (_musicLaunchers is null) { _ = LoadMusicLaunchersAsync(); return false; }
+        if (_musicLaunchers.Count == 0) return false;
+        var tiles = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        foreach (var player in _musicLaunchers) tiles.Children.Add(MusicLauncherTile(player));
+        empty.Children.Add(tiles);
+        // A failed open reports it here; there is no idle caption below the tiles.
+        _musicLauncherNote = UI.Text("", 10.5, Look.Tertiary);
+        _musicLauncherNote.TextAlignment = TextAlignment.Center;
+        _musicLauncherNote.HorizontalAlignment = HorizontalAlignment.Center;
+        _musicLauncherNote.Margin = new Thickness(0, 8, 0, 0);
+        _musicLauncherNote.Visibility = Visibility.Collapsed;
+        empty.Children.Add(_musicLauncherNote);
+        return true;
+    }
+
+    private async Task LoadMusicLaunchersAsync()
+    {
+        if (_musicLaunchersLoading) return;
+        _musicLaunchersLoading = true;
+        int version = _musicLaunchersVersion;
+        IReadOnlyList<MusicPlayerTarget> players;
+        try { players = await MusicLauncher.DetectAsync(); }
+        catch { players = []; }
+        _musicLaunchersLoading = false;
+        if (_app.Exiting || version != _musicLaunchersVersion) return;
+        _musicLaunchers = players;
+        _musicRenderKey = "";
+        if (IsMusicPage) RenderMusic();
+    }
+
+    // 设置里改了播放器的启动路径：丢掉检测结果与正在进行的检测，空音乐页重建时按新的路径重新列出。
+    internal void MusicPlayersChanged()
+    {
+        _musicLaunchersVersion++;
+        _musicLaunchers = null;
+        MusicLauncher.Invalidate();
+        _musicRenderKey = "";
+        if (IsMusicPage) RenderMusic();
+    }
+
+    private Button MusicLauncherTile(MusicPlayerTarget player)
+    {
+        Image? icon = MusicLauncher.Art(player.Kind) is { } art
+            ? new Image { Source = art, Width = 34, Height = 34, Stretch = Stretch.Uniform }
+            : null;
+        // 128 像素的图标画到 34 DIP：不交给 WPF 最好的缩小滤波器就会发虚带锯齿。
+        if (icon is not null) RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
+        string opens = Loc.T("打开", "Open ") + MusicLauncher.FullName(player.Kind);
+        var tile = new Button { Style = (Style)FindResource("MusicLauncherTile"), Content = icon, ToolTip = opens };
+        AutomationProperties.SetName(tile, opens);
+        tile.Click += async (_, _) => await OpenMusicPlayer(player, tile);
+        return tile;
+    }
+
+    // Opening only starts the player. Whether it resumes its last song is the player's own setting; nothing here tells it to play.
+    private async Task OpenMusicPlayer(MusicPlayerTarget player, Button tile)
+    {
+        if (!tile.IsEnabled) return;
+        tile.IsEnabled = false;
+        var result = await MusicLauncher.LaunchAsync(player);
+        if (!tile.IsLoaded) return;
+        tile.IsEnabled = true;
+        if (!result.Ok) ShowMusicLauncherError(result.Error);
+    }
+
+    private void ShowMusicLauncherError(string? error)
+    {
+        if (_musicLauncherNote is null) return;
+        _musicLauncherNote.Text = Loc.T("无法打开播放器：", "Could not open the player: ") + (error ?? Loc.T("未知错误", "unknown error"));
+        _musicLauncherNote.Foreground = UI.Brush("#E58C8C");
+        _musicLauncherNote.Visibility = Visibility.Visible;
+    }
+
     private void RenderMusic()
     {
         // Defer building the expanded Music page while the panel is collapsed; SyncMusicWash flushes _musicStale on expand.
@@ -691,7 +778,7 @@ public partial class MainWindow
         bool splitLyrics = Settings.MusicLyricsLayout == MusicLyricsLayout.Columns && !bare;
         bool lyricColumn = splitLyrics && (lyricsArea || message.Length > 0);
         bool albumPending = (splitLyrics || bare) && track is not null && AlbumPending(track);
-string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry}|{kugouEntry}|{_media?.RestartingNetease}|{_media?.RestartingKugou}|{track?.State}|{track?.CanToggle}|{track?.CanPrevious}|{track?.CanNext}|{track?.CanSeek}|{track?.CanRepeat}|{track?.CanShuffle}|{track?.Shuffle}|{track?.Repeat}|{track?.CanLike}|{track?.Liked}|{track?.HasTimeline}|{timeline}|{playerLyrics}|{hasPlayerLyric}|{_lyricsState}|{w}|{h}|{LyricsForm(_lyrics).GetHashCode()}|{(track is null ? false : LyricsAwaitTimeline(track))}|{_mediaCover?.GetHashCode()}|{_media?.Error}|{_media?.KugouError}|{Settings.LyricsEnabled}|{Settings.MusicPageCover}|{Settings.MusicLyricsLayout}|{Settings.MusicLyricsAlign}|{Settings.MusicCaptionOrder}|{Settings.EqualizerColor}|{Settings.EqualizerCustomColor}|{Settings.MusicLyricColor}|{Settings.MusicLyricCustomColor}|{Settings.MusicEqualizerBars}|{Settings.UiFont}|{Loc.Language}|{animate}";
+string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry}|{kugouEntry}|{_media?.RestartingNetease}|{_media?.RestartingKugou}|{track?.State}|{track?.CanToggle}|{track?.CanPrevious}|{track?.CanNext}|{track?.CanSeek}|{track?.CanRepeat}|{track?.CanShuffle}|{track?.Shuffle}|{track?.Repeat}|{track?.CanLike}|{track?.Liked}|{track?.HasTimeline}|{timeline}|{playerLyrics}|{hasPlayerLyric}|{_lyricsState}|{w}|{h}|{LyricsForm(_lyrics).GetHashCode()}|{(track is null ? false : LyricsAwaitTimeline(track))}|{_mediaCover?.GetHashCode()}|{_media?.Error}|{_media?.KugouError}|{Settings.LyricsEnabled}|{Settings.MusicPageCover}|{Settings.MusicLyricsLayout}|{Settings.MusicLyricsAlign}|{Settings.MusicCaptionOrder}|{Settings.EqualizerColor}|{Settings.EqualizerCustomColor}|{Settings.MusicLyricColor}|{Settings.MusicLyricCustomColor}|{Settings.MusicEqualizerBars}|{Settings.UiFont}|{MusicLauncherKey}|{Loc.Language}|{animate}";
         if (_musicRenderKey == key) { UpdateMusicPosition(); return; }
         _musicRenderKey = key;
         // Lyrics that arrive after the song, or come and go with the player's line, only fade in their own lines (lyricsArrive):
@@ -733,11 +820,15 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         {
             MusicContent.Children.Clear(); _musicControls = null; _musicFullControl = null; _musicSmtcHint = null; _musicControlButtons.Clear();
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = Math.Max(200, w - 60) };
-            var icon = MusicVisuals.Icon("music", 26, look: Look); icon.Margin = new Thickness(0, 0, 0, 8); empty.Children.Add(icon);
-            empty.Children.Add(UI.Fixed(Loc.T("没有正在播放的媒体", "Nothing is playing"), 14, 22, Look.Secondary));
+            // The installed players take the top spot that the music icon used to hold; without any, the icon stays in its place.
+            if (!AddMusicLaunchers(empty))
+            {
+                var icon = MusicVisuals.Icon("music", 26, look: Look); icon.HorizontalAlignment = HorizontalAlignment.Center; empty.Children.Add(icon);
+            }
+            var idle = UI.Fixed(Loc.T("没有正在播放的媒体", "Nothing is playing"), 14, 22, Look.Secondary); idle.HorizontalAlignment = HorizontalAlignment.Center; idle.Margin = new Thickness(0, 10, 0, 0); empty.Children.Add(idle);
             if (_media?.Error is { } error)
             {
-                var hint = UI.Line(error, 11.5, Look.Tertiary); hint.TextWrapping = TextWrapping.Wrap; hint.TextAlignment = TextAlignment.Center; empty.Children.Add(hint);
+                var hint = UI.Line(error, 11.5, Look.Tertiary); hint.TextWrapping = TextWrapping.Wrap; hint.TextAlignment = TextAlignment.Center; hint.HorizontalAlignment = HorizontalAlignment.Center; empty.Children.Add(hint);
             }
             MusicContent.Children.Add(empty); _handover.Release(empty, motion); return;
         }

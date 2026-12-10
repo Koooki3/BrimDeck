@@ -752,6 +752,10 @@ public sealed class DeckSettings
     public bool KugouFullControl { get; set; }
     // Enables Apple Music's full control when BrimDeck starts, without the entry and its explanation.
     public bool AppleMusicFullControl { get; set; }
+    // Music players' own program paths, by player (MusicPlayerKind as its name): for an installation the detection misses or a
+    // portable copy. A path takes the place of the detected one; empty means the detected path is used. Apple Music's is its
+    // application id, which its tile starts through the shell.
+    public Dictionary<string, string> MusicPlayerPaths { get; set; } = new(StringComparer.Ordinal);
     // Applications whose playback is not shown: their songs stay off the panel and out of the source menu.
     public List<IgnoredMediaApp> IgnoredMediaApps { get; set; } = [];
     public DefaultDeckPage DefaultPage { get; set; }
@@ -1265,6 +1269,7 @@ public sealed class DeckSettings
         copy.NoticeApps = (NoticeApps ?? []).Select(rule => rule.Copy()).ToList();
         copy.NoticeStyles = (NoticeStyles ?? new()).Copy();
         copy.IgnoredMediaApps = [.. IgnoredMediaApps ?? []];
+        copy.MusicPlayerPaths = new(MusicPlayerPaths ?? [], StringComparer.Ordinal);
         copy.DeviceChoices = [.. (DeviceChoices ?? []).Select(device => device.Copy())];
         copy.WeatherCities = [.. (WeatherCities ?? []).Select(city => city with { })];
         copy.Weather = (Weather ?? new()).Copy();
@@ -1467,6 +1472,8 @@ public sealed class DeckSettings
         IgnoredMediaApps = (IgnoredMediaApps ?? []).OfType<IgnoredMediaApp>().Where(app => !string.IsNullOrWhiteSpace(app.AppId))
             .Select(app => new IgnoredMediaApp(app.AppId.Trim(), (app.Name ?? "").Trim(), (app.Path ?? "").Trim()))
             .DistinctBy(app => app.AppId, StringComparer.OrdinalIgnoreCase).Take(AppPresets.MaximumIgnoredMediaApps).ToList();
+        MusicPlayerPaths = (MusicPlayerPaths ?? []).Where(pair => pair.Key is { Length: > 0 } && !string.IsNullOrWhiteSpace(pair.Value))
+            .GroupBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Last().Value.Trim(), StringComparer.Ordinal);
         DisplayMonitors = (DisplayMonitors ?? []).OfType<ChosenDisplay>().Where(d => !string.IsNullOrWhiteSpace(d.Id))
             .Select(d => d with { Id = d.Id.Trim(), Name = (d.Name ?? "").Trim() }).DistinctBy(d => d.Id).ToList();
         if (Display == DisplayPlacement.Chosen && DisplayMonitors.Count == 0) Display = DisplayPlacement.Primary;

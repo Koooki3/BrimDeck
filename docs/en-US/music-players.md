@@ -44,6 +44,12 @@ Full control makes KuGou open a local debugging port. Read [Data and privacy](pr
 
 No setup is needed. Soda Music uses Windows media controls itself, and BrimDeck reads the track from them and controls playback through them. While it plays, BrimDeck reads Soda Music's play queue file on this PC to find the number of the song that is playing, asks Soda Music for that song's word-by-word lyrics, and uses them before the other lyrics sources; see [Data and privacy](privacy.md) for what is read.
 
+## Opening a player while nothing plays
+
+While nothing is playing, the music page lists the players installed on this PC (NetEase Cloud Music, QQ Music, KuGou Music, Soda Music and Apple Music) under "Nothing is playing"; select one to open it. BrimDeck only opens the program and sends no playback command: whether the player resumes its last song or starts playing is up to the player's own settings.
+
+When no player is found, the page shows the plain message as before.
+
 ## Several players and ignored apps
 
 - When several players are playing or paused, switch between them or pin one in the source menu at the top right of the music page.
