@@ -325,17 +325,12 @@ public partial class MainWindow
         // Which pages stand in the switch follows the room left of the clock (FitPageSwitch); the capsule goes under the chosen one.
         PlaceClock();
         PlacePageCapsule();
-        // With the entry switched on the source menu has one more row. Without a source that row stands alone in the button.
-        bool entry = FullControlEntryShown, alone = entry && _mediaTrack is null;
-        MediaSourceButton.Visibility = IsMusicPage && (_mediaTrack is not null || entry) ? Visibility.Visible : Visibility.Collapsed;
-        MediaSourceButton.IsEnabled = !alone || _media?.RestartingNetease != true;
-        // An open menu keeps its rows; only the entry's availability follows the restart.
-        if (MediaSourceButton.ContextMenu is { IsOpen: true } open)
-            foreach (var item in open.Items.OfType<MenuItem>().Where(item => Equals(item.Tag, "action"))) item.IsEnabled = _media?.RestartingNetease != true;
-        AutomationProperties.SetName(MediaSourceButton, alone ? FullControlButtonLabel : Loc.T("切换播放来源", "Switch playback source"));
-        MediaSourceLabel.Text = _mediaTrack is { } playing ? Loc.Label(playing.Source) : alone ? FullControlButtonLabel : "";
+        // The source button follows the playing source; with nothing playing there is nothing to switch.
+        MediaSourceButton.Visibility = IsMusicPage && _mediaTrack is not null ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(MediaSourceButton, Loc.T("切换播放来源", "Switch playback source"));
+        MediaSourceLabel.Text = _mediaTrack is { } playing ? Loc.Label(playing.Source) : "";
         MediaSourcePin.Visibility = _pinnedMedia is not null && _pinnedMedia == _mediaTrack?.Id ? Visibility.Visible : Visibility.Collapsed;
-        MediaSourceChevron.Visibility = _mediaTrack is not null && (_mediaTracks.Count > 1 || entry) ? Visibility.Visible : Visibility.Collapsed;
+        MediaSourceChevron.Visibility = _mediaTrack is not null && _mediaTracks.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
     }
     private void MediaChanged()
     {
@@ -542,28 +537,10 @@ public partial class MainWindow
     }
     // The heart of a liked song, in the theme's color for it (NetEase Cloud Music's red in the dark theme).
     private string LikedColor => Look.Hex("liked");
-    internal static string FullControlEntryLabel => Loc.T("网易云音乐 · 完整控制", "NetEase Cloud Music · Full control");
-    // Alone in the toolbar the entry has at most 150 DIP; the full English name would lose "Full control" to the ellipsis.
-    internal static string FullControlButtonLabel => Loc.T("网易云音乐 · 完整控制", "NetEase full control");
-    private bool FullControlEntryShown => Settings.NeteaseFullControlEntry && _media?.NeteaseInstalled == true;
-    // Started from the source menu or the lone button. Only the disabled entry shows that it is under way;
-    // neither progress nor a failure is reported, and a later click is ignored until it ends.
-    private async Task StartNeteaseFullControl()
-    {
-        if (_media is not { RestartingNetease: false } media) return;
-        var action = !media.NeteaseRunning ? NeteaseControlAction.Start : media.NeteaseFullControl ? NeteaseControlAction.Reconnect : NeteaseControlAction.Restart;
-        var dialog = new NeteaseControlWindow(Settings.Theme, action) { Owner = this };
-        if (dialog.ShowModal() != true || _media != media || media.RestartingNetease) return;
-        var pending = media.EnableFullControlAsync(quiet: true);
-        _musicRenderKey = ""; RenderPageSwitch(); if (IsMusicPage) RenderMusic();
-        await pending;
-        if (_media != media) return;
-        _musicRenderKey = ""; RenderPageSwitch(); if (IsMusicPage) RenderMusic();
-    }
     private void MediaSource_Click(object sender, RoutedEventArgs e)
     {
         if (MediaSourceButton.ContextMenu?.IsOpen == true) { CloseSourceMenu(); return; }
-        if (_mediaTrack is null) { if (FullControlEntryShown) _ = StartNeteaseFullControl(); return; }
+        if (_mediaTrack is null) return;
         var menu = new ContextMenu { Style = (Style)FindResource("MediaSourceMenu") };
         menu.SetValue(SuppressToolTipsProperty, true);
         foreach (var track in _mediaTracks)
@@ -588,15 +565,6 @@ public partial class MainWindow
             // The pin button marks its click handled, so MenuItem neither selects the row nor closes the menu.
             item.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler((_, e) => { e.Handled = true; ToggleSourcePin(menu, item, track.Id); }));
             item.Click += (_, _) => _media?.Select(track.Id); menu.Items.Add(item);
-        }
-        if (FullControlEntryShown)
-        {
-            menu.Items.Add(new Separator { Style = (Style)FindResource("MediaSourceMenuSeparator") });
-            var label = new BrowserLabel { Text = FullControlEntryLabel, FontSize = 12.5, Foreground = UI.Brush(Look.Primary), TextWrapping = TextWrapping.NoWrap,
-                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-            var entry = new MenuItem { Style = (Style)FindResource("MediaSourceMenuItem"), Header = label, Tag = "action", IsEnabled = _media?.RestartingNetease != true };
-            AutomationProperties.SetName(entry, FullControlEntryLabel);
-            entry.Click += (_, _) => { CloseSourceMenu(); _ = StartNeteaseFullControl(); }; menu.Items.Add(entry);
         }
         ShowToolbarMenu(MediaSourceButton, menu);
     }

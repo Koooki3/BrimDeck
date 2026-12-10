@@ -740,8 +740,6 @@ public sealed class DeckSettings
     // The music page's current lyric, its color chosen as the equalizer's is (EqualizerColor): White is the theme's primary text color.
     public ClockColor MusicLyricColor { get; set; } = ClockColor.Cover;
     public string MusicLyricCustomColor { get; set; } = ClockColors.DefaultCustom;
-    // Offers "网易云音乐 · 完整控制" in the source menu, or alone in its place when nothing plays.
-    public bool NeteaseFullControlEntry { get; set; }
     // Restarts a player started the normal way with full control, without asking again; switching it on asks once.
     public bool NeteaseAutoFullControl { get; set; }
     // NetEase Cloud Music's full control, which the user confirmed when switching it on: its libcef.dll is kept changed, also after
