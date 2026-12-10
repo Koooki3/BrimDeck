@@ -250,9 +250,12 @@ public sealed class IslandBorder : Border
         if (w <= 0 || h <= 0 || Inset > 0) return false;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
-        double sh = Math.Clamp(ShoulderRadius, 0, Math.Min(w / 4, h / 2));
-        double capL = Math.Max(sh, Math.Max(CornerRadius.TopLeft, CornerRadius.BottomLeft)) + Math.Max(0, RimWidth);
-        double capR = Math.Max(sh, Math.Max(CornerRadius.TopRight, CornerRadius.BottomRight)) + Math.Max(0, RimWidth);
+        if (OutlineFrame.Of(w, h, ShoulderRadius, CornerRadius, 0) is not { } f) return false;
+        // Each cap must hold every curve of its side. With shoulders the side edge stands at x = Shoulder and the bottom corner
+        // curves from there, so the curves reach Shoulder + Bl, not the larger of the two: a cap of only the larger left the
+        // rectangle's square corner showing past the rounded bottom corner.
+        double capL = f.Left + Math.Max(f.Bl, f.Shoulder > 0 ? 0 : f.Tl) + Math.Max(0, RimWidth);
+        double capR = (f.W - f.Right) + Math.Max(f.Br, f.Shoulder > 0 ? 0 : f.Tr) + Math.Max(0, RimWidth);
         // Snap cap boundaries up to exact whole device pixels so there is zero subpixel seam against the center rect.
         capL = Math.Ceiling(capL * dpi) / dpi;
         capR = Math.Ceiling(capR * dpi) / dpi;

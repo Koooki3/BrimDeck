@@ -145,8 +145,11 @@ public sealed class CompactShadowView : FrameworkElement
         int radius = Math.Max(0, (int)Math.Round((Math.Sqrt(4.0 * sigma * sigma + 1.0) - 1.0) * 0.5));
         int pad = radius * 3 + 2;
         double inset = Math.Max(1.0, dpi);
-        double maxCorner = Math.Max(Math.Max(tlQ, trQ), Math.Max(blQ, brQ));
-        int capShape = Math.Max(4, (int)Math.Ceiling(Math.Max(maxCorner, shQ) + inset + 2));
+        // Each cap must hold every curve of its side. With shoulders the side edge stands at x = shoulder and the bottom corner
+        // curves from there, so the curves reach shoulder + corner; a cap of only the larger of the two let the middle span, which
+        // leaves out the shadow under an opaque island, start inside the bottom corner and cut a notch out of its shadow.
+        double sideCurve = Math.Max(Math.Max(blQ, brQ), shQ > 0 ? 0 : Math.Max(tlQ, trQ));
+        int capShape = Math.Max(4, (int)Math.Ceiling(shQ + sideCurve + inset + 2));
         // For tall surfaces (expanded panel and expand/collapse animations), use a height-independent 9-slice
         // so height animations never re-blur on the UI thread. Collapsed bars (hPx <= 2*capShape+4) use exact 3-slice.
         bool nineSlice = hPx > capShape * 2 + 4;
