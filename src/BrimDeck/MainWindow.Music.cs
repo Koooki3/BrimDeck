@@ -652,10 +652,11 @@ public partial class MainWindow
         try { players = await MusicLauncher.DetectAsync(); }
         catch { players = []; }
         _musicLaunchersLoading = false;
-        if (_app.Exiting || version != _musicLaunchersVersion) return;
+        if (_app.Exiting) return;
+        if (version != _musicLaunchersVersion) { _ = LoadMusicLaunchersAsync(); return; }
         _musicLaunchers = players;
         _musicRenderKey = "";
-        if (IsMusicPage) RenderMusic();
+        if (IsMusicPage) _ = Dispatcher.BeginInvoke(new Action(RenderMusic));
     }
 
     // 设置里改了播放器的启动路径：丢掉检测结果与正在进行的检测，空音乐页重建时按新的路径重新列出。
@@ -677,6 +678,7 @@ public partial class MainWindow
         if (icon is not null) RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
         string opens = Loc.T("打开", "Open ") + MusicLauncher.FullName(player.Kind);
         var tile = new Button { Style = (Style)FindResource("MusicLauncherTile"), Content = icon, ToolTip = opens };
+        tile.SetValue(SuppressToolTipsProperty, false);
         AutomationProperties.SetName(tile, opens);
         tile.Click += async (_, _) => await OpenMusicPlayer(player, tile);
         return tile;
@@ -687,6 +689,7 @@ public partial class MainWindow
     {
         if (!tile.IsEnabled) return;
         tile.IsEnabled = false;
+        if (_musicLauncherNote is not null) _musicLauncherNote.Visibility = Visibility.Collapsed;
         var result = await MusicLauncher.LaunchAsync(player);
         if (!tile.IsLoaded) return;
         tile.IsEnabled = true;

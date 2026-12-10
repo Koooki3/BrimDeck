@@ -561,6 +561,7 @@ public sealed partial class SettingsWindow
         {
             if (saved.Length > 0) return;
             if (await MusicLauncher.FindPathAsync(kind) is not { } path || box.IsKeyboardFocusWithin) return;
+            if (saved.Length > 0 || box.Text.Length > 0) return;
             box.Text = path; detected = path;
         }
         // 标题占自身宽度，输入框填满中间，自动检测贴在行尾。

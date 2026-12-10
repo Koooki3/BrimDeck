@@ -28,6 +28,7 @@ internal static class MusicLauncher
     private static IReadOnlyList<MusicPlayerTarget>? _players;
     private static long _playersAt = long.MinValue / 2;
     private static Task<IReadOnlyList<MusicPlayerTarget>>? _loading;
+    private static int _generation;
     private const long CacheFor = 300_000;
 
     public static Task<IReadOnlyList<MusicPlayerTarget>> DetectAsync()
@@ -38,22 +39,25 @@ internal static class MusicLauncher
             if (_loading is not null) return _loading;
             var done = new TaskCompletionSource<IReadOnlyList<MusicPlayerTarget>>(TaskCreationOptions.RunContinuationsAsynchronously);
             _loading = done.Task;
-            _ = LoadAsync(done);
+            _ = LoadAsync(done, _generation);
             return done.Task;
         }
     }
 
-    private static async Task LoadAsync(TaskCompletionSource<IReadOnlyList<MusicPlayerTarget>> done)
+    private static async Task LoadAsync(TaskCompletionSource<IReadOnlyList<MusicPlayerTarget>> done, int generation)
     {
         try
         {
             var players = await Task.Run(DetectAsyncCore).ConfigureAwait(false);
-            lock (Gate) { _players = players; _playersAt = Environment.TickCount64; _loading = null; }
+            lock (Gate)
+            {
+                if (generation == _generation) { _players = players; _playersAt = Environment.TickCount64; _loading = null; }
+            }
             done.TrySetResult(players);
         }
         catch (Exception ex)
         {
-            lock (Gate) _loading = null;
+            lock (Gate) if (generation == _generation) _loading = null;
             done.TrySetException(ex);
         }
     }
@@ -105,7 +109,7 @@ internal static class MusicLauncher
     // A path changed in settings is used from the next detection's start, not after the cache's five minutes.
     public static void Invalidate()
     {
-        lock (Gate) { _players = null; _playersAt = long.MinValue / 2; }
+        lock (Gate) { _generation++; _players = null; _playersAt = long.MinValue / 2; _loading = null; }
     }
 
     // The full name the tooltip and screen reader use, in the current language.
