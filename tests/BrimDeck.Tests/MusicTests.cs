@@ -301,9 +301,12 @@ internal static class MusicTests
     private static void MarqueeAndTitle(Action<string, bool> check)
     {
         var title = new MarqueeCycle(48, 24, 6, .05);
-        double finished = MarqueeCycle.Laps * title.Period;
+        int laps = MemoryPlan.Balanced.ScrollLaps;
+        double finished = laps * title.Period;
         check("MarqueeCycle stops at its starting position after the final lap",
-            !title.Done(finished - .01) && title.Done(finished) && title.Shift(title.Played(finished)) == 0);
+            !title.Done(finished - .01, laps) && title.Done(finished, laps) && title.Shift(title.Played(finished, laps)) == 0);
+        check("MarqueeCycle counts the laps it is given: one lap ends after one period",
+            !title.Done(title.Period - .01, 1) && title.Done(title.Period, 1) && !title.Done(title.Period, 3) && title.Played(title.Period, 1) == 0);
 
         const double room = 258, scale = 1.5;
         check("MusicTitleFit scrolls only on visible overflow and ignores NaN measurements",

@@ -242,7 +242,7 @@ public sealed class IslandBorder : Border
 
     // Fast path for a settled solid opaque surface: splits the wide capsule/notch into two small rounded end caps
     // plus an opaque axis-aligned center rectangle (with axis-aligned top/bottom rim rectangles). This eliminates
-    // per-frame Bezier StreamGeometry and Ring tessellation across the interior where all 30 FPS compact animations
+    // per-frame Bezier StreamGeometry and Ring tessellation across the interior where all the row clock's compact animations
     // live, and lets WPF's opaque-occluder pass skip shadow/hover blending behind the center span.
     private bool TryDrawSettledSolid(DrawingContext dc, Geometry outline)
     {

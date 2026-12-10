@@ -347,12 +347,14 @@ internal static class CompactStacks
         return StreamedGeometry.From(new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-width, -height, 3 * width, 3 * height)), hole));
     }
 
-    // Pre-rendered frozen sprite ring for the 30 FPS working spinner: eliminates per-frame vector arc tessellation and
-    // stroke expansion in wpfgfx while preserving exact 30 FPS smooth rotation (33 frames per 1.1 s cycle, ~150 KB shared).
+    // Pre-rendered frozen sprite ring for the working spinner: eliminates per-frame vector arc tessellation and stroke expansion
+    // in wpfgfx. A turn takes 1.1 s: 33 pictures (~150 KB shared) give a new one on every frame at 30 frames a second, and every
+    // other frame at 15; at 60 (MemoryPlan.AgentFrames) it takes 66, so each frame still turns it. A change of the mode takes the
+    // other set at the next frame.
     private sealed class SpinnerSprite : FrameworkElement
     {
-        private const int FrameCount = 33;
-        private static readonly Dictionary<(int Px, int StrokeQ, uint Argb), BitmapSource[]> Cache = [];
+        private static int FrameCount => RowFrames.Plan.AgentFrames >= 60 ? 66 : 33;
+        private static readonly Dictionary<(int Px, int StrokeQ, uint Argb, int Count), BitmapSource[]> Cache = [];
         private readonly double _size, _stroke;
         private readonly Color _color;
         private readonly ImageDrawing _drawing = new();
@@ -373,8 +375,10 @@ internal static class CompactStacks
         public void SetPhase(double phase)
         {
             if (_frames is null) return;
-            int idx = (int)(phase * FrameCount) % FrameCount;
-            if (idx < 0) idx += FrameCount;
+            int count = FrameCount;
+            if (_frames.Length != count) { _frames = FramesFor(_size, _stroke, _color, _dpi, count); _index = -1; }
+            int idx = (int)(phase * count) % count;
+            if (idx < 0) idx += count;
             if (idx == _index) return;
             _index = idx;
             _drawing.ImageSource = _frames[idx];
@@ -394,33 +398,33 @@ internal static class CompactStacks
             if (_frames is null || _dpi != dpi)
             {
                 _dpi = dpi;
-                _frames = FramesFor(_size, _stroke, _color, dpi);
+                _frames = FramesFor(_size, _stroke, _color, dpi, FrameCount);
                 _drawing.Rect = new Rect(0, 0, _frames[0].PixelWidth / dpi, _frames[0].PixelHeight / dpi);
-                int idx = _index >= 0 ? _index % FrameCount : 0;
+                int idx = _index >= 0 ? _index % _frames.Length : 0;
                 _index = idx;
                 _drawing.ImageSource = _frames[idx];
             }
             dc.DrawDrawing(_drawing);
         }
 
-        private static BitmapSource[] FramesFor(double size, double stroke, Color color, double dpi)
+        private static BitmapSource[] FramesFor(double size, double stroke, Color color, double dpi, int count)
         {
             int px = Math.Max(4, (int)Math.Ceiling(size * dpi));
             int strokeQ = Math.Max(1, (int)Math.Round(stroke * dpi * 4));
             uint argb = ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
-            var key = (px, strokeQ, argb);
+            var key = (px, strokeQ, argb, count);
             if (Cache.TryGetValue(key, out var frames)) return frames;
             if (Cache.Count >= 24) Cache.Clear();
-            frames = new BitmapSource[FrameCount];
+            frames = new BitmapSource[count];
             double radius = (size - stroke) * 0.5 * dpi;
             double halfStroke = stroke * 0.5 * dpi;
             double center = size * 0.5 * dpi;
             const double sweep = Math.PI * 0.5; // 0.25 of a full circle (UI.ShareArc(.25, ...))
             var buf = new byte[px * px * 4];
-            for (int f = 0; f < FrameCount; f++)
+            for (int f = 0; f < count; f++)
             {
                 // Matches UI.ShareArc starting at -pi/2 (12 o'clock) + clockwise rotation.
-                double start = -Math.PI * 0.5 + (2 * Math.PI * f) / FrameCount;
+                double start = -Math.PI * 0.5 + (2 * Math.PI * f) / count;
                 double end = start + sweep;
                 double sx = center + radius * Math.Cos(start), sy = center + radius * Math.Sin(start);
                 double ex = center + radius * Math.Cos(end), ey = center + radius * Math.Sin(end);
@@ -472,10 +476,11 @@ internal static class CompactStacks
     }
 
     // Drives the visible repeating collapsed-row animations (agent spinners, waiting pulses, ringing calls) on the row clock
-    // (RowFrames) at its 30 frames a second, on the frames the bars and the scrolling text also take, instead of per-element WPF
-    // RepeatBehavior.Forever AnimationClocks, which woke MediaContext at the display's refresh rate. The spinner turns 12° a
-    // frame. It ran at 15 frames a second for a while; the user chose 30 again (2026-12-08). Nothing runs when nothing is visible
-    // or the display is off.
+    // (RowFrames) at the memory mode's MemoryPlan.AgentFrames (15, 30 or 60 a second), on the frames the bars and the scrolling
+    // text also take, instead of per-element WPF RepeatBehavior.Forever AnimationClocks, which woke MediaContext at the display's
+    // refresh rate. At 30 the spinner turns 12° a frame. Each frame makes the layered window compose again, so the rate is what the
+    // spinners cost: 15 a second used about 3.5 points of a core less than 30, and 60 about 4 more (2026-12-10). Nothing runs
+    // when nothing is visible or the display is off.
     private sealed class DrivenMotion(FrameworkElement element, Action<double> step, Action reset)
     {
         private bool _running, _watchingDisplay;
@@ -495,14 +500,14 @@ internal static class CompactStacks
         }
         private void Update()
         {
-            bool run = element.IsVisible && element.IsLoaded && !Native.DisplayPower.Off;
+            bool run = element.IsVisible && element.IsLoaded && !Native.DisplayPower.Unseen;
             if (run == _running) return;
             _running = run;
             if (run)
             {
                 _start = Eased.Now;
                 step(0);
-                RowFrames.Start(this, Advance);
+                RowFrames.Start(this, Advance, static plan => plan.AgentFrames);
             }
             else
             {

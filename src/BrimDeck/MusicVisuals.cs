@@ -376,7 +376,7 @@ internal sealed class MusicMarquee : FrameworkElement
     private double _fontSize = 11.5, _overflow, _fadeWidth = -1;
     private FormattedText? _formatted;
     // The scroll's cycle (MarqueeCycle), null until the text first scrolls. The rests are waited out on a timer (_turn), and the
-    // text moves only while it glides, on the shared row clock (RowFrames, 30 frames a second): WPF animation clocks for the
+    // text moves only while it glides, on the shared row clock (RowFrames, MemoryPlan.GlideFrames): WPF animation clocks for the
     // glide made the layered window compose at the display's refresh rate. _since is when the scroll last went on (Eased.Now),
     // NaN while it is held; _elapsed is how long the cycle had then run in all, not wrapped, so its laps can be counted
     // (MarqueeCycle.Done).
@@ -385,7 +385,8 @@ internal sealed class MusicMarquee : FrameworkElement
     private bool _gliding;
     private double _since = double.NaN, _elapsed;
     private bool _scrolling, _running, _hovered, _rested;
-    // With Laps set (the collapsed row's title), the text scrolls that many whole cycles and then rests at its start until the
+    // With Laps set (the collapsed row's title), the text scrolls the memory mode's laps (MemoryPlan.ScrollLaps), counted again at
+    // each turn so a change of the mode applies to a scroll under way, and then rests at its start until the
     // text changes or Replay is called; Rested starts it there. Without (the open page's lyric), it scrolls for as long as it may.
     public bool Laps { get; init; }
     public bool Rested { get => _rested; init => _rested = value; }
@@ -1044,8 +1045,9 @@ internal sealed class MusicMarquee : FrameworkElement
         _elapsed = played; if (_running) _since = now;
         _turn ??= new PromptTimer(Dispatcher, Turn);
         // Its laps done, the text rests at its start with no timer left.
-        bool done = Laps && _running && cycle.Done(played);
-        if (done) at = cycle.Played(played);
+        int laps = RowFrames.Plan.ScrollLaps;
+        bool done = Laps && _running && cycle.Done(played, laps);
+        if (done) at = cycle.Played(played, laps);
         Place(cycle, at);
         if (done)
         {
@@ -1073,7 +1075,7 @@ internal sealed class MusicMarquee : FrameworkElement
     {
         if (_gliding) return;
         _gliding = true;
-        RowFrames.Start(this, Glide);
+        RowFrames.Start(this, Glide, static plan => plan.GlideFrames);
     }
     private void StopGlide()
     {
@@ -1219,7 +1221,7 @@ internal abstract class GlideCarousel : Grid
     internal const double StartHold = GlideCycle.StartHold, EndHold = GlideCycle.EndHold, Speed = GlideCycle.Speed, Fade = GlideCycle.Fade, FadeEdge = 3;
     private FrameworkElement? _strip;
     // The cycle (GlideCycle), null while there is no travel. The rests are waited out on a timer (_turn), and the strip moves only
-    // while it glides or fades back to the start, on the shared row clock (RowFrames, 30 frames a second). WPF animation clocks for
+    // while it glides or fades back to the start, on the shared row clock (RowFrames, MemoryPlan.GlideFrames). WPF animation clocks for
     // those moves made the layered windows compose at the display's refresh rate: a notch too narrow for its readings glides them
     // most of the time, and with three displays at 144 and 165 Hz that kept about 16% of a core busy with the song paused
     // (2026-12-08). _since is when the cycle last went on (Eased.Now), NaN while it is held; _elapsed is where it stood then.
@@ -1254,7 +1256,9 @@ internal abstract class GlideCarousel : Grid
     // Starts the cycle that moves the strip (with a TranslateTransform) left by travel and back; up when vertical.
     protected void Glide(FrameworkElement strip, double travel, TimeSpan elapsed, bool animate, bool vertical = false, double discreteStep = 0)
     {
-        _strip = strip; _discrete = !animate; _discreteStep = Math.Max(0, discreteStep); _elapsed = elapsed;
+        // The memory mode may leave out the glide (MemoryPlan.CarouselGlides): the strip then jumps as it does without animations.
+        // A change of the mode reaches it as any change of the settings does, by the row being built again.
+        _strip = strip; _discrete = !animate || !RowFrames.Plan.CarouselGlides; _discreteStep = Math.Max(0, discreteStep); _elapsed = elapsed;
         _axis = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
         Loaded += (_, _) => Update();
         Unloaded += (_, _) => Update();
@@ -1341,7 +1345,7 @@ internal abstract class GlideCarousel : Grid
             if (Clip is not null) Clip = null;
             if (!ReferenceEquals(OpacityMask, _edgeMask)) OpacityMask = _edgeMask;
         }
-        RowFrames.Start(this, Frame);
+        RowFrames.Start(this, Frame, static plan => plan.GlideFrames);
     }
     private void StopFrames()
     {

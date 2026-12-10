@@ -408,23 +408,24 @@ public partial class MainWindow : Window
         else if (!run && _seconds.IsEnabled) _seconds.Stop();
     }
     // A notice can cover this panel while its Window remains visible.
-    private bool SurfaceOnScreen => HoverZone.IsVisible && !DisplayPower.Off && !IsSuppressed;
-    // Hidden, display off, pass-through without drag relay, or held open by a preview: the surface cannot be hovered,
+    private bool SurfaceOnScreen => HoverZone.IsVisible && !DisplayPower.Unseen && !IsSuppressed;
+    // Hidden, display off or session locked, pass-through without drag relay, or held open by a preview: the surface cannot be hovered,
     // so pointer polling stops instead of waking up on every monitor.
     private void UpdatePointerTracking()
     {
         bool passIdle = ClickThrough && !_expanded && _app.DropHelper is null && !_moveArmed;
-        bool run = _trackPointer && !IsSuppressed && !DisplayPower.Off && !passIdle && !(_preview && _previewExpanded);
+        bool run = _trackPointer && !IsSuppressed && !DisplayPower.Unseen && !passIdle && !(_preview && _previewExpanded);
         if (run && !_pointerTrack.IsEnabled) { _pointerTrack.Interval = TimeSpan.FromMilliseconds(TrackNear); _pointerTrack.Start(); }
         else if (!run && _pointerTrack.IsEnabled) { _pointerTrack.Stop(); HideHoverFrame(); }
     }
-    // Called from App when session display power state toggles: pause/resume pointer polling and background usage sync.
+    // Called from App when the display goes off or on, or the session locks or unlocks (DisplayPower.Unseen): pause/resume
+    // pointer polling and background usage sync.
     internal void OnDisplayPowerChanged()
     {
         UpdatePointerTracking();
         if (_lead is null)
         {
-            if (DisplayPower.Off) _refresh.Stop();
+            if (DisplayPower.Unseen) _refresh.Stop();
             else ApplySyncSchedule();
         }
     }

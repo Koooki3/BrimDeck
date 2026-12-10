@@ -38,15 +38,15 @@ public partial class MainWindow
     // Asked whenever the panel opens, closes, changes page or is hidden, and whenever the collapsed row is built.
     private void UpdateMonitorDemand()
     {
-        // Nothing is read for a display that is off (DisplayPower), nor for a row whose readings got no room (RenderCompactMusic).
-        // A page left open while the display is off stays as it was (its card, the list held under the pointer); it only stops
-        // being read, and takes the current readings when the display is back.
+        // Nothing is read while the screen is unseen (the display off or the session locked, DisplayPower.Unseen), nor for a row
+        // whose readings got no room (RenderCompactMusic). A page left open meanwhile stays as it was (its card, the list held under
+        // the pointer); it only stops being read, and takes the current readings when the screen is seen again.
         bool shown = _expanded && IsMonitorPage && IsVisible && !IsSuppressed;
-        bool page = shown && !DisplayPower.Off;
+        bool page = shown && !DisplayPower.Unseen;
         // A row whose chosen readings all wait for their first figures has no width, yet must be read for them (StripAwaits). A row
         // only hidden for now (the panel open) keeps its temperatures read while the sampler runs (App.UpdateMonitorExtras). A row
         // whose only chosen reading is the battery reads the devices (UpdateDevicesDemand), not the system.
-        bool heldStrip = StripNeedsSystem && (_compactStrip is not null || StripAwaits()) && IsVisible && !IsSuppressed && !DisplayPower.Off && EffectiveStyle != CompactStyle.Line;
+        bool heldStrip = StripNeedsSystem && (_compactStrip is not null || StripAwaits()) && IsVisible && !IsSuppressed && !DisplayPower.Unseen && EffectiveStyle != CompactStyle.Line;
         // A notice covers the row for a few seconds only: the row keeps being read under it, so it shows current figures again as the
         // notice goes instead of dashes while a paused sampler starts over. It takes no readings while covered (MonitorUpdated), only
         // the newest one as it shows again.
@@ -116,7 +116,7 @@ public partial class MainWindow
             if (admitted || _islandCovered) return;
             // A row still waiting for its first figures stops asking for readings once its sensors turn out to be missing.
             if (_compactStrip is null) { if (EffectiveStyle != CompactStyle.Line) UpdateMonitorDemand(); return; }
-            UpdateCompactStrips(snapshot, MonitorMotion && Settings.CompactSmoothing != CompactSmoothing.Off); return;
+            UpdateCompactStrips(snapshot, MonitorMotion && _app.MemoryPlan.Smoothing != CompactSmoothing.Off); return;
         }
         if (!IsMonitorPage || _monitorView is null) return;
         if (Settings.ExpandedCustomCards)

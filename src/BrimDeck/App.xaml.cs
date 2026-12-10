@@ -179,6 +179,8 @@ public partial class App : Application
         _clipboardNotices = new ClipboardNotices(this);
         Shelf.CopyCaptured += _clipboardNotices.Observe;
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();
+        // The row's motion follows the memory mode from the first row built (ApplyMemoryMode applies the rest of the mode later).
+        RowFrames.Use(MemoryPlan);
         Deck = new MainWindow(this); MainWindow = Deck;
         Displays = Native.Displays.Current(); AssignDisplays();
         // From here each step is on its own (Step): the app keeps running after an error at the start, and one step failing
@@ -201,7 +203,7 @@ public partial class App : Application
             DisplayPower.Install(Dispatcher);
             DisplayPower.Changed += UpdateDeviceDemand;
             DisplayPower.Changed += UpdateMonitorSettingsDemand;
-            DisplayPower.Changed += DisplayPowerTrim;
+            DisplayPower.Changed += OnUnseenChanged;
             DisplayPower.Changed += UpdateRuleTimerForDisplay;
             DisplayPower.Changed += UpdateDisplayPowerForDecks;
             InstallMemorySessionWatch();
@@ -555,7 +557,7 @@ public partial class App : Application
     private readonly Dictionary<MainWindow, ExpandedDemand> _pageDemands = [];
     private ExpandedDemand _lastPageDemand;
     private bool _monitorSettingsDrives;
-    private bool FindDrivesForLayout => _monitorSettingsDrives && !DisplayPower.Off;
+    private bool FindDrivesForLayout => _monitorSettingsDrives && !DisplayPower.Unseen;
     internal void WatchMonitorGridDrives(bool open)
     {
         if (_monitorSettingsDrives == open) return;
@@ -588,7 +590,7 @@ public partial class App : Application
         Monitor ??= CreateMonitor();
         // What is read besides the usage is set before the sampler starts, so its first collection already holds it.
         UpdateMonitorExtras();
-        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(Settings.MonitorInterval, _presentingMonitor.Count > 0), listing, immediate: lingered);
+        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(_presentingMonitor.Count > 0), listing, immediate: lingered);
     }
     private SystemSampler CreateMonitor()
     {

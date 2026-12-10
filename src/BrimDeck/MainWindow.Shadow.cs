@@ -250,7 +250,7 @@ public sealed class CompactShadowView : FrameworkElement
         var midBmp = Slice(sampleW / 2, 1);
         var rightBmp = Slice(sampleW - capTotal, capTotal);
         // For opaque islands, split the 1px middle slice into just the halo above (y < topHole) and below (y >= botHole),
-        // skipping the occluded interior strip where all 30 FPS compact content lives.
+        // skipping the occluded interior strip where all the moving compact content lives.
         int topHole = Math.Clamp(pad - depthQ + 2, 0, sampleH);
         int botHole = Math.Clamp(pad - depthQ + hPx - 2, topHole, sampleH);
         BitmapSource? midTop = topHole > 0 ? Slice(sampleW / 2, 1, 0, topHole) : null;

@@ -64,8 +64,8 @@ public partial class MainWindow
     private readonly LyricHold _lyricHold = new();
     // Whether the collapsed row is showing a word-timed lyric, so the frame loop knows whose sweep to drive.
     private bool _karaokeCompact;
-    // Whether the sweep's frames run on the fast clock, as they do for the open page (KaraokeFrame).
-    private bool _karaokeFast;
+    // Whether the sweep's frames run at the open page's rate rather than the collapsed row's (KaraokeFrame).
+    private bool _karaokePage;
     // The words of the line the lyric areas show, as the last position update gave them: a frame that finds other words knows
     // the next line has started (KaraokeFrame).
     private IReadOnlyList<LyricWord>? _karaokeWords;
@@ -1393,7 +1393,7 @@ public partial class MainWindow
         var targetMarquee = page ? _lyricCurrent : (_karaokeCompact ? _compactMarquee : null);
         if (Animates && track.State == MediaState.Playing && targetMarquee is not null && words is not null && MusicPresentationVisible
             && (sweep.Rate > 0 || !targetMarquee.SweepSettled))
-        { _karaokeFast = page; RowFrames.Start(this, KaraokeFrame, fast: page); }
+        { _karaokePage = page; RowFrames.Start(this, KaraokeFrame, page ? PageKaraokeRate : RowKaraokeRate); }
         MusicIndicator.Visibility = !_expanded && EffectiveStyle == CompactStyle.Line && Settings.MusicIndicatorProgress && track.State != MediaState.Stopped && track.HasTimeline ? Visibility.Visible : Visibility.Collapsed;
         // Hidden, the bar keeps its last length: setting it four times a second laid the island out again for nothing.
         if (MusicIndicator.Visibility != Visibility.Visible) return;
@@ -1409,10 +1409,12 @@ public partial class MainWindow
     // MediaTrack.Position keeps extrapolating from the reported anchor, so sampling it per frame gives a continuous target.
     // It stops on its own once the line finishes sweeping (or during interludes); the 250 ms tick restarts it when the next
     // word or line starts.
-    // The sweep moves 60 times a second on the open page (the fast row clock) and 30 times a second in the collapsed row, on
-    // every frame of the row clock. The collapsed lyric repaints only the band the edge crossed since its last frame
-    // (MusicMarquee.PaintKaraokeBand), and none when the edge moved less than a quarter pixel; the page's line only moves its
-    // sweep's brush. 15 a second at first, then 10 (2026-12-08); the user chose 30 collapsed and 60 open (2026-12-10).
+    // The sweep moves as often as the memory mode sets, on the open page (MemoryPlan.PageKaraokeFrames: 30, 60, 60) and in the
+    // collapsed row (RowKaraokeFrames: 15, 30, 60). The collapsed lyric repaints only the band the edge crossed since its last
+    // frame (MusicMarquee.PaintKaraokeBand), and none when the edge moved less than a quarter pixel; the page's line only moves its
+    // sweep's brush. 15 a second at first, then 10 (2026-12-08); the user chose 30 collapsed and 60 open (2026-12-10), which the
+    // balanced mode keeps.
+    private static readonly Func<MemoryPlan, int> PageKaraokeRate = static plan => plan.PageKaraokeFrames, RowKaraokeRate = static plan => plan.RowKaraokeFrames;
     private bool KaraokeFrame(double now)
     {
         if (_mediaTrack is not { } track || track.State != MediaState.Playing || !Animates || !MusicPresentationVisible) return false;
@@ -1422,7 +1424,7 @@ public partial class MainWindow
         // or non-lyric row. The 250 ms position tick starts it again when a target becomes visible.
         if (target is null) return false;
         // The panel opened or closed while the sweep moved: carry on at the rate of the lyric now on show.
-        if (page != _karaokeFast) { _karaokeFast = page; RowFrames.Start(this, KaraokeFrame, fast: page); }
+        if (page != _karaokePage) { _karaokePage = page; RowFrames.Start(this, KaraokeFrame, page ? PageKaraokeRate : RowKaraokeRate); }
         // A tick that comes right after the last one (a late tick and the one on time) moves nothing anyone would see.
         if (now - _karaokeFrameAt < .008) return true;
         _karaokeFrameAt = now;
@@ -1513,7 +1515,7 @@ public partial class MainWindow
     }
     // The color taken from the playing song's cover; null without one, or when the cover gave no color.
     internal Color? CoverColor => _mediaCover is not null && _mediaTrack is { State: not MediaState.Stopped } ? _coverAccent : null;
-    // The collapsed title: it scrolls its laps once per text (MarqueeCycle.Laps).
+    // The collapsed title: it scrolls its laps once per text (MemoryPlan.ScrollLaps).
     private MusicMarquee CompactTitle(string text, double width, CompactMusicLayout layout)
     {
         var title = new MusicMarquee { Text = text, Width = width, Height = layout.TextHeight, FontSize = layout.TextFont, EdgeWidth = layout.TextEdge,
@@ -1919,9 +1921,12 @@ public partial class MainWindow
     // The collapsed bars: while a song is playing, or at all times when chosen (EqualizerAlways — then system sound while idle).
     private bool CompactEqualizerShown => Settings.ShowsEqualizer(EffectiveStyle) && (Settings.EqualizerAlways || MusicAudioActive);
     // While bars move, the music ticks on the row clock (RowFrames), in the frames the scrolling text and the agents' spinners
-    // take: the bars' own 33 ms timer added compositions of the layered window between theirs.
+    // take: the bars' own 33 ms timer added compositions of the layered window between theirs. They move as often as the memory
+    // mode sets, collapsed (MemoryPlan.RowBarsFrames: 15, 15, 30) and on the open page (PageBarsFrames: 15, 30, 60).
     private bool _musicFrames;
-    private int _musicFramesEvery;
+    // Whether the bars' frames run at the open page's rate rather than the collapsed row's.
+    private bool _musicFramesPage;
+    private static readonly Func<MemoryPlan, int> PageBarsRate = static plan => plan.PageBarsFrames, RowBarsRate = static plan => plan.RowBarsFrames;
     private bool MusicFrame(double now)
     {
         if (_musicFrames) TickMusic();
@@ -1945,7 +1950,7 @@ public partial class MainWindow
         _compactMarquee?.SetScrolling(TextScrolls && MusicAudioActive && SurfaceOnScreen && !_expanded && EffectiveStyle != CompactStyle.Line);
         UpdateLyricScrolling();
         UpdateQuotaCarousel();
-        // When always-on system bars are silent and settled at rest, pause the 30 Hz timer; AudioLevelMeter.SoundResumed wakes it.
+        // When always-on system bars are silent and settled at rest, pause their frames; AudioLevelMeter.SoundResumed wakes them.
         bool systemActive = systemVisible && (_media?.AudioIdle != true || _compactEqualizer?.IsAtRest != true);
         bool needed = SurfaceOnScreen && (MusicAudioActive && (musicVisible || progressVisible) || animations && systemActive);
         // Frame-rate ticks only drive visible equalizer bars; the line indicator's progress moves a pixel every few seconds.
@@ -1953,8 +1958,8 @@ public partial class MainWindow
         if (needed && bars)
         {
             _musicTick.Stop();
-            int every = _expanded ? 1 : 2;
-            if (!_musicFrames || _musicFramesEvery != every) { _musicFrames = true; _musicFramesEvery = every; _lastMusicTick = DateTimeOffset.UtcNow; RowFrames.Start(_musicTick, MusicFrame, every); }
+            bool page = _expanded;
+            if (!_musicFrames || _musicFramesPage != page) { _musicFrames = true; _musicFramesPage = page; _lastMusicTick = DateTimeOffset.UtcNow; RowFrames.Start(_musicTick, MusicFrame, page ? PageBarsRate : RowBarsRate); }
         }
         else if (needed)
         {
@@ -1968,7 +1973,7 @@ public partial class MainWindow
     private void UpdateLyricScrolling()
     {
         bool open = TextScrolls
-            && IsVisible && !IsSuppressed && !DisplayPower.Off && _expanded && IsMusicPage;
+            && IsVisible && !IsSuppressed && !DisplayPower.Unseen && _expanded && IsMusicPage;
         _lyricCurrent?.SetScrolling(false); _musicTitle?.SetScrolling(open);
     }
     // The carousel runs its own timer and WPF animation; it only needs to know when it may move.
@@ -1981,7 +1986,7 @@ public partial class MainWindow
         foreach (var reading in _columnReadings) reading.SetRunning(running, _pointerInside);
         foreach (var carousel in _columnQuotaCarousels.Values) carousel.SetRunning(running, _pointerInside);
     }
-    // With the display off (and the session unlocked), nothing of the music is seen: the bars stop and the audio levels are not read.
+    // With the display off or the session locked, nothing of the music is seen: the bars stop and the audio levels are not read.
     private bool MusicPresentationVisible => SurfaceOnScreen && _mediaTrack is { State: not MediaState.Stopped }
         && (_expanded ? IsMusicPage : (Settings.ShowsMusic(EffectiveStyle) || _compactEqualizer is not null));
     // The bars seen with a song: the music page's, or the collapsed row's.
@@ -1991,7 +1996,8 @@ public partial class MainWindow
     // The collapsed bars shown at all times read the whole system's sound while no song plays.
     private bool SystemLevelsVisible => !_expanded && SurfaceOnScreen
         && Settings.EqualizerAlways && _compactEqualizer is not null && !MusicAudioActive;
-    // The display went off or came back on (DisplayPower): what runs only to be seen stops or starts again.
+    // The display went off or came back on, or the session locked or unlocked (DisplayPower.Unseen): what runs only to be seen
+    // stops or starts again.
     private void UpdateVisibleClocks() { ApplySecondClock(); ResumeAgentClock(); }
     private void DisplayPowerChanged() { UpdateMusicTimer(); UpdateMonitorDemand(); UpdateVisibleClocks(); }
     private bool MusicAudioActive => _mediaTrack is { State: MediaState.Playing };

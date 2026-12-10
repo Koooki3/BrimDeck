@@ -221,7 +221,7 @@ public partial class MainWindow
     // Every strip of the collapsed readings takes the new reading: the row's one, or the column's (one per reading).
     private void UpdateCompactStrips(MonitorSnapshot? snapshot, bool motion)
     {
-        _compactStrip?.Update(snapshot, motion, (int)Settings.CompactSmoothing);
-        foreach (var strip in _columnStrips) if (!ReferenceEquals(strip, _compactStrip)) strip.Update(snapshot, motion, (int)Settings.CompactSmoothing);
+        _compactStrip?.Update(snapshot, motion);
+        foreach (var strip in _columnStrips) if (!ReferenceEquals(strip, _compactStrip)) strip.Update(snapshot, motion);
     }
 }

@@ -231,15 +231,16 @@ internal sealed class MonitorStrip : RasterTextElement
         public readonly bool Moving(double now) => _has && _value.Moving(now);
     }
     private Smooth[] _cores = [];
-    // The values ease on the shared row clock (RowFrames) at the chosen frame rate so every compact animation
-    // composes in the same frame instead of waking wpfgfx between RowFrames ticks.
+    // The values ease on the shared row clock (RowFrames) at the memory mode's frame rate (MemoryPlan.Smoothing) so every compact
+    // animation composes in the same frame instead of waking wpfgfx between RowFrames ticks. A mode without smoothing eases
+    // nothing (the panel passes no motion); an ease already under way when the mode changes to it ends at 10 frames a second.
     private bool _easingOn;
-    private int _easeEvery = 3;
+    private static readonly Func<MemoryPlan, int> EaseRate = static plan => Math.Max((int)CompactSmoothing.Ten, (int)plan.Smoothing);
     private void StartEasing()
     {
         if (_easingOn || !IsVisible) return;
         _easingOn = true;
-        RowFrames.Start(this, EaseFrame, _easeEvery);
+        RowFrames.Start(this, EaseFrame, EaseRate);
     }
     private void StopEasing()
     {
@@ -260,7 +261,7 @@ internal sealed class MonitorStrip : RasterTextElement
     // in its own DrawingVisual and each animated part (core columns, CPU/Mem/GPU dial arcs) lives in its own DrawingVisual:
     // - A 1-second reading update only re-opens the 1-2 items whose formatted text/color actually changed (unchanged items
     //   like Battery/PowerGlyphs.CornerPlug, Totals, or idle Drives cost zero UI work and zero wpfgfx dirty area).
-    // - A 10 FPS easing tick only re-opens whichever individual dial arc or core bar changed its quantized step, keeping
+    // - An easing tick only re-opens whichever individual dial arc or core bar changed its quantized step, keeping
     //   the wpfgfx dirty rect to ~16x16 DIP instead of the entire MonitorStrip width.
     private enum Layer { All, Steady, Moving }
     private readonly DrawingVisual[] _steadyVisuals;
@@ -306,11 +307,10 @@ internal sealed class MonitorStrip : RasterTextElement
         return widths;
     }
 
-    // frames: the frames a second the dials and the core columns are drawn at while they ease (CompactSmoothing).
-    public void Update(MonitorSnapshot? snapshot, bool motion, int frames)
+    // motion: the dials and the core columns ease to the reading, at the frames a second the memory mode sets (MemoryPlan.Smoothing).
+    public void Update(MonitorSnapshot? snapshot, bool motion)
     {
         _snapshot = snapshot;
-        _easeEvery = Math.Max(1, (int)Math.Round(RowFrames.Rate / Math.Max(1, frames)));
         var s = snapshot;
         double now = Eased.Now;
         bool moving = false;
