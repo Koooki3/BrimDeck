@@ -1407,10 +1407,10 @@ public partial class MainWindow
     // MediaTrack.Position keeps extrapolating from the reported anchor, so sampling it per frame gives a continuous target.
     // It stops on its own once the line finishes sweeping (or during interludes); the 250 ms tick restarts it when the next
     // word or line starts.
-    // The sweep moves on every third frame of the row clock (10 a second): each of its frames composes the lyric's whole area
-    // again, under it the island's surface, its cover backdrop and its shadow. 15 a second at first; the user chose 10
-    // (2026-12-08).
-    private const int KaraokeEvery = 3;
+    // The sweep moves on every frame of the row clock (30 a second). The collapsed lyric repaints only the band the edge crossed
+    // since its last frame (MusicMarquee.PaintKaraokeBand), and none when the edge moved less than a quarter pixel.
+    // 15 a second at first, then 10 (2026-12-08); the user chose 30 (2026-12-10).
+    private const int KaraokeEvery = 1;
     private bool KaraokeFrame(double now)
     {
         if (_mediaTrack is not { } track || track.State != MediaState.Playing || !Animates || !MusicPresentationVisible) return false;
