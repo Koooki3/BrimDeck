@@ -650,7 +650,7 @@ public static partial class SettingsCatalog
 
             GroupEntry("music.players.fullControl", PageMusicPlayers, "播放器增强控制（网易云 / Cloudy / 酷狗 / Apple Music）", "Enhanced player control (NetEase / Cloudy / KuGou / Apple Music)",
                 [
-                    nameof(DeckSettings.NeteaseFullControlEntry), nameof(DeckSettings.NeteaseAutoFullControl),
+                    nameof(DeckSettings.NeteaseAutoFullControl),
                     nameof(DeckSettings.NeteaseFullControl), nameof(DeckSettings.CloudyFullControl),
                     nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl)
                 ], kind: SettingControlKind.Composite, level: SettingLevel.Expert,
@@ -659,7 +659,7 @@ public static partial class SettingsCatalog
                 kwZh: ["网易云", "Cloudy", "酷狗", "QQ音乐", "汽水音乐", "Apple Music", "完整控制", "喜欢", "红心"],
                 kwEn: ["netease", "cloudy", "kugou", "apple music", "qq music", "full control"],
                 resetPolicy: ResetPolicy.PageConfirmOnly,
-                isModified: s => s.NeteaseFullControlEntry || s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl),
+                isModified: s => s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl),
 
             GroupEntry("music.gestures.controls", PageMusicGestures, "音乐拖动与触控板手势", "Music drag & touchpad gestures",
                 [
