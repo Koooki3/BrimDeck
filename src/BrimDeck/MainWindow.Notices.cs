@@ -379,7 +379,11 @@ public partial class MainWindow
             return;
         }
         var (picked, filter) = NoticePageFocus.Settle(center.Hub.Notices, _noticeFocus, _openingFocus, NoticeFilter, _freshNotices, Row);
-        _noticeFocus = picked; _noticeUnread = filter.UnreadOnly; _noticeFamily = filter.Family;
+        _noticeFocus = picked;
+        // Opening for a notice the family chosen does not list moves to "全部", whose own "未读" is turned off as Settle turned the
+        // family's off: when that notice is not unread.
+        if (filter.Family != _noticeFamily) { _noticeFamily = filter.Family; if (picked is not null && !_freshNotices.Contains(picked)) NoticeUnread = false; }
+        else NoticeUnread = filter.UnreadOnly;
         // A search that would hide the notice the panel opened for closes.
         if (filter.Query != NoticeQuery) ResetNoticeSearch();
     }
@@ -566,7 +570,7 @@ public partial class MainWindow
     // (_freshNotices): it decides which rows have a dot, which their keys hold (RowKey), and which rows the unread list holds,
     // which UpdateNoticeRows compares; in the key, the page coming back into view after new notices had been seen was built whole.
     private string NoticePageKey(NoticeCenter center) => NoticePageKey(center, FocusedNotice(center));
-    private string NoticePageKey(NoticeCenter center, Notice? focus) => string.Join('|', center.Paused, center.Quiet, center.Epoch, _noticeUnread, focus?.Id,
+    private string NoticePageKey(NoticeCenter center, Notice? focus) => string.Join('|', center.Paused, center.Quiet, center.Epoch, NoticeUnread, _sessionRank, focus?.Id,
         Loc.Language, center.WindowsState, DateTime.Today, _noticeSyncSaid,
         _noticeFamily, string.Join(',', ShownFamilies(center)), _turnsOf, _turnShown);
 
@@ -827,7 +831,14 @@ public partial class MainWindow
     // The notice put in front (by a click in the list, or from the island); the list shows only unread ones, from each start on,
     // until "未读" is clicked off, so that a notice read leaves the list.
     private string? _noticeFocus;
-    private bool _noticeUnread = true;
+    // "未读": "Agent" keeps its own, off as BrimDeck starts, so that its sessions all show; the other families share one, on as
+    // BrimDeck starts. Each lasts in memory: closing the panel or choosing another family and coming back keeps it.
+    private bool _noticeUnread = true, _agentsUnread;
+    private bool NoticeUnread
+    {
+        get => _noticeFamily == NoticeFamily.Agents ? _agentsUnread : _noticeUnread;
+        set { if (_noticeFamily == NoticeFamily.Agents) _agentsUnread = value; else _noticeUnread = value; }
+    }
 
     // How many of the listed rows the list shows: a page as the page comes into view, a page more each time it is scrolled to its
     // end (ShowMoreNotices). The rows shown (built, or still to build) and the filter they were listed under.
@@ -943,7 +954,7 @@ public partial class MainWindow
         // A sender that waits for an answer (an approval, a question) comes before the newest notice, the newest of them first.
         if (notices.FirstOrDefault(n => n.Awaited && center.Awaits(n)) is { } waiting) return Shown(waiting);
         // Then the newest: under "Agent" the most urgent session, else the newest notice or session.
-        var newestSession = sessions.Values.OrderBy(s => _noticeFamily == NoticeFamily.Agents ? SessionRank(s) : 0).ThenByDescending(s => s.UpdatedAt).FirstOrDefault();
+        var newestSession = sessions.Values.Where(s => _noticeFamily != NoticeFamily.Agents || ShownRank(s)).OrderBy(s => _noticeFamily == NoticeFamily.Agents ? SessionRank(s) : 0).ThenByDescending(s => s.UpdatedAt).FirstOrDefault();
         var newest = notices.FirstOrDefault(n => SessionOfHook(n, sessions) is null);
         if (newestSession is not null && (newest is null || _noticeFamily == NoticeFamily.Agents || newestSession.UpdatedAt > newest.ReceivedAt)) return SessionNotice(newestSession);
         return newest ?? (notices.Count > 0 ? notices[0] : null);
@@ -1045,7 +1056,7 @@ public partial class MainWindow
             _freshNotices = _freshNotices.Where(id => !read.Contains(id)).ToHashSet();
             _readOnPage.Clear();
         }
-        _noticeUnread = true;
+        NoticeUnread = true;
         RenderNotices();
     }
 
@@ -1819,7 +1830,9 @@ public partial class MainWindow
         if (holdHeight > 0 && batches.Pending) list.MinHeight = holdHeight;
         if (listed.Count == 0)
         {
-            var none = UI.Fixed(searching ? NothingFound(family, label) : _noticeUnread ? (family == NoticeFamily.Agents ? Loc.T("没有未读的会话", "No unread sessions") : Loc.T("没有未读的通知", "No unread notices")) : NothingListed(family), 12, 18, UI.Tertiary);
+            string nothing = searching ? NothingFound(family, label) : family == NoticeFamily.Agents && _sessionRank is { } rank ? NoSessionsIn(rank, NoticeUnread)
+                : NoticeUnread ? (family == NoticeFamily.Agents ? Loc.T("没有未读的会话", "No unread sessions") : Loc.T("没有未读的通知", "No unread notices")) : NothingListed(family);
+            var none = UI.Fixed(nothing, 12, 18, UI.Tertiary);
             none.TextTrimming = TextTrimming.CharacterEllipsis;
             none.Margin = new Thickness(8, 6, 0, 0); list.Children.Add(none);
             // Nothing in one family: the same words looked for in every notice, the query kept.

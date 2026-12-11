@@ -109,13 +109,14 @@ public partial class MainWindow
         foreach (var (key, session) in sessions)
         {
             if (filter.UnreadOnly && !_sessionsUnread.GetValueOrDefault(key).Listed) continue;
+            if (filter.Family == NoticeFamily.Agents && !ShownRank(session)) continue;
             var notice = SessionNotice(session);
             if (terms.Count > 0 && !NoticeSearch.Matches(notice, terms, filter.CodesHidden)) continue;
             if (!_sessionPlaces.TryGetValue(key, out var place)) _sessionPlaces[key] = place = (SessionRank(session), session.UpdatedAt.UtcTicks);
             listed.Add((notice, place.Rank, place.Time));
         }
         if (filter.Family == NoticeFamily.Agents)
-            return [.. listed.OrderBy(s => s.Rank).ThenByDescending(s => s.Time).Select(s => s.Notice), .. heads];
+            return [.. listed.OrderBy(s => s.Rank).ThenByDescending(s => s.Time).Select(s => s.Notice), .. StatesChosen ? [] : heads];
         // Both are newest first: the sessions go in among the notices by time.
         var merged = new List<Notice>(heads.Count + listed.Count);
         var queue = new Queue<(Notice Notice, int Rank, long Time)>(listed.OrderByDescending(s => s.Time));
@@ -353,27 +354,59 @@ public partial class MainWindow
 
     // ----- The list's head and the turns -----
 
-    // Under the head of "Agent": how many sessions are in each state, in the states' colors; only states that have any.
-    private static FrameworkElement SessionSummary(IEnumerable<AgentSession> sessions)
+    // The state chosen in the head of "Agent" (a SessionRank from 0 to 3), or none. "Agent" then lists only the sessions in it, not
+    // the agents' notices of no session; it lasts in memory, as "未读" does.
+    private int? _sessionRank;
+
+    private bool StatesChosen => _noticeFamily == NoticeFamily.Agents && _sessionRank is not null;
+
+    private bool ShownRank(AgentSession session) => _sessionRank is not { } rank || SessionRank(session) == rank;
+
+    // The states counted in the head, in their order (SessionRank) and colors.
+    private static (string Text, string Color) RankWord(int rank) => rank switch
     {
-        var line = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+        0 => (Loc.T("待处理", "waiting"), WaitColor),
+        1 => (AgentStateName(AgentState.Working), WorkColor),
+        2 => (AgentStateName(AgentState.Done), CallColor),
+        _ => (AgentStateName(AgentState.Idle), UI.Tertiary)
+    };
+
+    // What the list says when a chosen state has no session to list.
+    private static string NoSessionsIn(int rank, bool unread)
+    {
+        string text = RankWord(rank).Text;
+        return unread ? Loc.T($"没有未读的{text}会话", $"No unread {text.ToLowerInvariant()} sessions") : Loc.T($"没有{text}的会话", $"No {text.ToLowerInvariant()} sessions");
+    }
+
+    // Under the head of "Agent": how many sessions are in each state, in the states' colors; only states that have any, and the
+    // one chosen. A click on a state lists only its sessions, a click on it again all of them; the chosen one keeps the selected
+    // fill, as "未读" does. The words keep their place: each state's fill reaches 4 beyond them on each side.
+    private FrameworkElement SessionSummary(IEnumerable<AgentSession> sessions)
+    {
+        var line = new WrapPanel { Margin = new Thickness(-4, 2, 0, 0) };
         DockPanel.SetDock(line, System.Windows.Controls.Dock.Top);
         var all = sessions.ToList();
-        (string Text, string Color, int Count)[] groups =
-        [
-            (Loc.T("待处理", "waiting"), WaitColor, all.Count(s => SessionRank(s) == 0)),
-            (AgentStateName(AgentState.Working), WorkColor, all.Count(s => SessionRank(s) == 1)),
-            (AgentStateName(AgentState.Done), CallColor, all.Count(s => SessionRank(s) == 2)),
-            (AgentStateName(AgentState.Idle), UI.Tertiary, all.Count(s => SessionRank(s) == 3))
-        ];
         var spoken = new List<string>();
-        foreach (var (text, color, count) in groups)
+        for (int rank = 0; rank <= 3; rank++)
         {
-            if (count == 0) continue;
-            var item = DotWords($"{count} {text}", 11, 16, color, UI.Secondary, 4);
-            item.Margin = new Thickness(0, 0, 10, 0);
-            line.Children.Add(item);
-            spoken.Add($"{count} {text}");
+            int count = all.Count(s => SessionRank(s) == rank);
+            bool on = _sessionRank == rank;
+            if (count == 0 && !on) continue;
+            var (text, color) = RankWord(rank);
+            string words = $"{count} {text}";
+            var item = DotWords(words, 11, 16, color, on ? Look.Primary : UI.Secondary, 4);
+            var face = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(4, 1, 4, 1), Background = on ? UI.Brush(Look.FillSelected) : Brushes.Transparent, Child = item };
+            var button = new Button { Content = face, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 2, 0), FocusVisualStyle = (Style)Application.Current.FindResource("PanelKeyboardFocus"), Template = NoticeButtonTemplate };
+            Feel(button, (over, down) => face.Background = down ? UI.Brush(Look.Hex("pressed")) : on ? UI.Brush(Look.FillSelected) : over ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent);
+            int chosen = rank;
+            button.Click += (_, _) => { _shownFilter = null; ChangeNoticeList(() => _sessionRank = on ? null : chosen); };
+            if (rank == 3)
+                button.ToolTip = Loc.T("已完成超过 10 分钟、运行中超过 30 分钟无响应，以及已停止或尚未收到指令的会话。超过 24 小时无响应后不再计入。",
+                    "Finished over 10 minutes ago, silent for 30 minutes while working, stopped, or not prompted yet. After 24 hours of silence it is no longer counted.");
+            AutomationProperties.SetName(button, words);
+            if (on) AutomationProperties.SetItemStatus(button, Loc.T("已选中", "Selected"));
+            line.Children.Add(button);
+            spoken.Add(words);
         }
         AutomationProperties.SetName(line, string.Join(", ", spoken));
         return line;

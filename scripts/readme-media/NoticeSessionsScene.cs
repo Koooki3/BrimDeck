@@ -120,11 +120,17 @@ internal sealed partial class Renderer
         await Shot("sessions-agents-520", 520, 300);
         // The narrowest page: "未读" off, on, and on with every session read.
         await Shot("sessions-agents-440", 440, 300);
-        Set("_noticeUnread", true);
+        Set("_agentsUnread", true);
         await Shot("sessions-agents-440-unread", 440, 300);
         Program.Call(_deck, "MarkScopeRead", [Type.GetType("BrimDeck.NoticeCenter, BrimDeck")!], Program.GetProperty(app, "Notices"));
         await Shot("sessions-agents-440-unread-none", 440, 300);
-        Set("_noticeUnread", false);
+        Set("_agentsUnread", false);
+        // A state chosen in the head: only its sessions; a state with none left still shows, chosen, with its count 0.
+        Set("_sessionRank", (int?)1);
+        await Shot("sessions-agents-working", 520, 300);
+        Set("_sessionRank", (int?)3);
+        await Shot("sessions-agents-idle", 520, 300);
+        Set("_sessionRank", null);
 
         // Many sessions, one with a long name and a long folder.
         Make();
