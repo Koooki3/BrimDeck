@@ -157,6 +157,9 @@ public static class AgentHook
             || evt == "userpromptsubmit" && Text(input, "transcript_path") is null && Text(input, "prompt") is { } asked && asked.StartsWith("This is an app-generated request", StringComparison.Ordinal)))
             return new();
         if (format is AgentHookFormats.Kimi or AgentHookFormats.Trae) return Watched(scope, evt, input);
+        // CodeAgent names a subagent's own tool calls by the subagent (session_id is its agent_id; its approvals still name the
+        // parent, 2026-12-11): they are no session of their own, and the parent's events tell how it goes.
+        if (format == AgentHookFormats.Claude && Text(input, "agent_id") is { Length: > 0 } agent && agent == session) return new();
         string? tool = Tool(input);
         var args = Arguments(input);
         switch (evt)

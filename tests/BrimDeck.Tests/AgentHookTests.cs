@@ -258,6 +258,14 @@ internal static partial class AgentHookTests
             && Claude("""{"hook_event_name":"SessionEnd","session_id":"s1"}""").Report?.State == "ended"
             && Claude("""{"hook_event_name":"Stop"}""").Report is null && Claude("[]").Report is null);
 
+        // CodeAgent: a subagent's tool calls name the subagent as their session; its approval names the parent. Claude Code and
+        // Qoder name the parent throughout, with agent_id beside it.
+        var codeAgent = (string json) => AgentHook.Plan(AgentHookFormats.Claude, "codeagent", "CodeAgent", Input(json), chinese: true);
+        check("Hook plan: a subagent's own calls (session_id == agent_id) are no session; the parent's approval and calls still are",
+            codeAgent("""{"hook_event_name":"PostToolUse","session_id":"abae9b0119cdd827f","agent_id":"abae9b0119cdd827f","agent_type":"general-purpose","tool_name":"Bash","tool_input":{"command":"echo ok"}}""") is { Report: null, Notice: null, Ask: null }
+            && codeAgent("""{"hook_event_name":"PermissionRequest","session_id":"b64f4af9","agent_id":"abae9b0119cdd827f","tool_name":"Bash","tool_input":{"command":"echo ok"}}""") is { Ask: not null, Report.Session: "b64f4af9" }
+            && Claude("""{"hook_event_name":"PostToolUse","session_id":"s1","agent_id":"a61c8c","tool_name":"Bash","tool_input":{"command":"echo ok"}}""").Report is { Session: "s1", State: "working" });
+
         var approval = Claude("""
             {"hook_event_name":"PermissionRequest","session_id":"s1","cwd":"C:\\x\\app","tool_name":"Bash","tool_input":{"command":"dotnet test","description":"Run the tests"},
             "permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"dotnet test"}],"behavior":"allow","destination":"localSettings"}]}
