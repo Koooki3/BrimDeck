@@ -40,6 +40,13 @@ internal static class NoticeReboundTests
             && returnOver > 4 && returnOver <= NoticeRebound.MaxReturnOvershootDip + 0.05
             && glideOver > 0 && glideOver <= NoticeRebound.MaxUpdateOvershootDip + 0.05
             && scaledOver > NoticeRebound.MaxEnterOvershootDip && scaledOver <= NoticeRebound.MaxEnterOvershootDip * 1.5 + 0.05
-            && NoticeRebound.EnterAmplitude(200, 210, 1) == NoticeRebound.BackAmplitude);
+            && NoticeRebound.EnterAmplitude(200, 210, 1) == 0
+            && NoticeRebound.PeakOvershoot(474, 551, NoticeRebound.EnterAmplitude(474, 551, 1.25)) == 551
+            && NoticeRebound.EnterAmplitude(200, 300, 1) == NoticeRebound.BackAmplitude);
+
+        var shake = Enumerable.Range(0, 121).Select(i => NoticeRebound.ShakeAt(i / 120.0)).ToArray();
+        check("Rebound: the shake starts and ends in place, reaches its swings and never goes past them",
+            shake[0] == 0 && shake[^1] == 0 && Math.Abs(NoticeRebound.ShakeAt(1.0 / 6) + 1) < 1e-9 && Math.Abs(NoticeRebound.ShakeAt(2.0 / 6) - 1) < 1e-9
+            && shake.All(x => Math.Abs(x) <= 1 + 1e-9));
     }
 }

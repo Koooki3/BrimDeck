@@ -21,6 +21,17 @@ public static class NoticeRebound
     public const double ShakeDip = 3.0;
     public static readonly double[] ShakeSwings = [-1, 1, -.75, .5, -.25, 0];
 
+    // Where the shake is at p (0 to 1 of ShakeSeconds), as a share of its reach: from one swing to the next on a sine ease.
+    public static double ShakeAt(double p)
+    {
+        if (!(p > 0)) return 0;
+        if (p >= 1) return ShakeSwings[^1];
+        double at = p * ShakeSwings.Length;
+        int i = (int)at;
+        double from = i == 0 ? 0 : ShakeSwings[i - 1], to = ShakeSwings[i];
+        return from + (to - from) * (1 - Math.Cos(Math.PI * (at - i))) / 2;
+    }
+
     // A notice updated in place glides to its new width.
     public const double UpdateGlideSeconds = 0.32;
     public const double GlowDelay = 0.16;
@@ -39,6 +50,9 @@ public static class NoticeRebound
     public const double MaxEnterOvershootDip = 16.0;
     public const double MaxReturnOvershootDip = 7.0;
     public const double MaxUpdateOvershootDip = 9.0;
+    // A spring that would overshoot by less than this lands without overshooting: a few pixels out and back, a pixel a frame in
+    // the spring's slow tail, read as the island trembling as it came to rest.
+    public const double MinOvershootDip = 8.0;
     // The widest the spring may reach over the notice's width, which the window leaves room for.
     public const double MaxPeakRoomFactor = 1.12;
     public const double MinShrinkBase = 32.0;
@@ -75,14 +89,16 @@ public static class NoticeRebound
     }
 
     // The amplitude at which the spring overshoots toWidth by at most maxOvershootDip (at the display's scale): baseAmplitude
-    // when that already does.
+    // when that already does; none when it would overshoot by less than MinOvershootDip.
     public static double EffectiveAmplitude(double fromWidth, double toWidth, double baseAmplitude, double maxOvershootDip, double scale = 1)
     {
         double delta = toWidth - fromWidth;
         if (delta <= 0 || baseAmplitude <= 0) return baseAmplitude;
         double cap = maxOvershootDip * Math.Max(0.5, scale);
         if (cap <= 0) return 0;
-        if (PeakOvershoot(fromWidth, toWidth, baseAmplitude) - toWidth <= cap) return baseAmplitude;
+        double over = PeakOvershoot(fromWidth, toWidth, baseAmplitude) - toWidth;
+        if (over < MinOvershootDip * Math.Max(0.5, scale)) return 0;
+        if (over <= cap) return baseAmplitude;
         double lo = 0, hi = baseAmplitude;
         for (int i = 0; i < 16; i++)
         {

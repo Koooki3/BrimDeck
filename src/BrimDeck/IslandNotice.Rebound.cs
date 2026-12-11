@@ -104,10 +104,7 @@ internal sealed partial class IslandNotice
     // a notice without the rebound fades its words in itself (Begin), and stopping its motion must not leave them unseen.
     private void ClearReboundMotion()
     {
-        _widthGen++;
-        _reboundBody.BeginAnimation(WidthProperty, null);
-        _reboundShadeGrid.BeginAnimation(WidthProperty, null);
-        _reboundGlowGrid.BeginAnimation(WidthProperty, null);
+        ClearReboundWidths();
         ClearReboundGlow();
         ClearReboundShake();
     }
@@ -208,12 +205,27 @@ internal sealed partial class IslandNotice
         return (innerCap, Math.Max(16, innerCap * 1.125));
     }
 
-    private static DoubleAnimationUsingKeyFrames MakeTwoStageWidthAnim(double from, double pinch, double to, double contractSec, double reboundSec, IEasingFunction reboundEase, double extraPad = 0)
+    // The pinch (a cubic ease) and then the spring to the width.
+    private DoubleAnimationUsingKeyFrames MakeTwoStageWidthAnim(double from, double pinch, double to, double contractSec, double reboundSec, IEasingFunction reboundEase, double extraPad = 0)
+        => SnappedWidths(t => t < contractSec ? from + (pinch - from) * CubicInOutEase.Ease(t / contractSec)
+            : pinch + (to - pinch) * reboundEase.Ease(Math.Min(1, (t - contractSec) / reboundSec)), contractSec + reboundSec, extraPad);
+
+    // A width that moves on whole device pixels, a step a frame, and only by two pixels at a time, so that it keeps the evenness
+    // of the island's and stays centred on the same pixel. Left to the layout, each end was rounded on its own: in the slow tail of
+    // the spring the ends stepped a pixel to and fro, one and then the other, and the island trembled as it came to rest.
+    private DoubleAnimationUsingKeyFrames SnappedWidths(Func<double, double> widthAt, double seconds, double extraPad)
     {
+        double px = _dpi > 0 ? _dpi : 1;
+        long even = (long)Math.Round(_restIsland.Width * px, MidpointRounding.AwayFromZero) % 2;
+        int rate = Math.Max(30, Motion.FrameRate), frames = (int)Math.Ceiling(seconds * rate);
         var anim = new DoubleAnimationUsingKeyFrames();
-        anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(Math.Max(1, from + extraPad), KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(Math.Max(1, pinch + extraPad), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(contractSec)), CubicInOutEase));
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(Math.Max(1, to + extraPad), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(contractSec + reboundSec)), reboundEase));
+        for (int i = 0; i <= frames; i++)
+        {
+            double t = Math.Min(seconds, (double)i / rate), at = widthAt(t) * px;
+            double n = Math.Round(at);
+            if ((long)n % 2 != even) n += at >= n ? 1 : -1;
+            anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(Math.Max(1, n / px + extraPad), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(t))));
+        }
         return Paced(anim);
     }
 
@@ -224,8 +236,8 @@ internal sealed partial class IslandNotice
             EasingFunction = easing
         });
 
-    private static DoubleAnimation MakeGlideAnim(double from, double to, IEasingFunction spring)
-        => Paced(new DoubleAnimation(from, to, TimeSpan.FromSeconds(NoticeRebound.UpdateGlideSeconds)) { EasingFunction = spring });
+    private DoubleAnimationUsingKeyFrames MakeGlideAnim(double from, double to, IEasingFunction spring)
+        => SnappedWidths(t => from + (to - from) * spring.Ease(t / NoticeRebound.UpdateGlideSeconds), NoticeRebound.UpdateGlideSeconds, 0);
 
     private static DoubleAnimationUsingKeyFrames MakeGlowOpacityAnim(double delaySec, double peakScale)
     {
@@ -265,10 +277,19 @@ internal sealed partial class IslandNotice
     private void StartReboundEnter()
     {
         double fromW = LiveReboundWidth();
+        // A notice that came while the last one sprang back: the island's own content, part faded in, fades out again as it pinches.
+        double back = _returnImage.Visibility == Visibility.Visible && _returnImage.Source is not null ? _returnImage.Opacity : 0;
         ClearReboundMotion();
         ClearReboundFades();
-        ClearReturnSnapshot();
         int widths = _widthGen, fades = _fadeGen;
+        if (back > .001)
+        {
+            _returnImage.Opacity = back;
+            var away = MakeFadeAnim(back, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase);
+            away.Completed += (_, _) => { if (fades == _fadeGen) ClearReturnSnapshot(); };
+            _returnImage.BeginAnimation(OpacityProperty, away);
+        }
+        else ClearReturnSnapshot();
         _reboundHost.Visibility = Visibility.Visible;
         AttachContentHost(true);
         DressReboundVisuals();
@@ -345,15 +366,21 @@ internal sealed partial class IslandNotice
         if (_item is { IsNotice: true }) Center.Playing(_deck, TimeSpan.FromSeconds(Math.Max(NoticeRebound.ShakeSeconds, lit) / Pace + Rest));
     }
 
-    // The shake: the island moves to either side a few times, less each time, and comes to rest where it was.
+    // The shake: the island moves to either side a few times, less each time, and comes to rest where it was (NoticeRebound.ShakeAt).
+    // It steps on whole device pixels, one step a frame: moved by a fraction of a pixel, the pictures cut in three (the shadow,
+    // the backlight) showed their seams as thin lines across the island's ends, the full height of the backlight.
     private void ShakeReboundIsland()
     {
         ClearReboundShake();
-        double reach = NoticeRebound.ShakeDip * _shape.Scale, step = NoticeRebound.ShakeSeconds / NoticeRebound.ShakeSwings.Length;
+        double px = _dpi > 0 ? _dpi : 1, reach = NoticeRebound.ShakeDip * _shape.Scale;
+        int rate = Math.Max(30, Motion.FrameRate), frames = (int)Math.Ceiling(NoticeRebound.ShakeSeconds * rate);
         var anim = new DoubleAnimationUsingKeyFrames();
-        anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        for (int i = 0; i < NoticeRebound.ShakeSwings.Length; i++)
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(NoticeRebound.ShakeSwings[i] * reach, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(step * (i + 1))), SineInOutEase));
+        for (int i = 0; i <= frames; i++)
+        {
+            double t = Math.Min(NoticeRebound.ShakeSeconds, (double)i / rate);
+            double x = Math.Round(NoticeRebound.ShakeAt(t / NoticeRebound.ShakeSeconds) * reach * px) / px;
+            anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(x, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(t))));
+        }
         _shake.BeginAnimation(TranslateTransform.XProperty, Paced(anim));
     }
 
@@ -388,13 +415,18 @@ internal sealed partial class IslandNotice
             _reboundGlowGrid.BeginAnimation(WidthProperty, MakeGlideAnim(double.IsFinite(glowFrom) ? glowFrom : fromPadded, padded, spring));
     }
 
-    // Stops the widths' animations alone (StartReboundGlide).
+    // Stops the widths' animations alone (StartReboundGlide), holding the widths they have reached: let go, a width went back to
+    // where it was before the animation, and a notice that came while the last one sprang back first jumped to the last one's
+    // width in a single frame.
     private void ClearReboundWidths()
     {
         _widthGen++;
-        _reboundBody.BeginAnimation(WidthProperty, null);
-        _reboundShadeGrid.BeginAnimation(WidthProperty, null);
-        _reboundGlowGrid.BeginAnimation(WidthProperty, null);
+        foreach (var element in new FrameworkElement[] { _reboundBody, _reboundShadeGrid, _reboundGlowGrid })
+        {
+            double reached = element.Width;
+            element.BeginAnimation(WidthProperty, null);
+            if (double.IsFinite(reached) && reached > 0) element.Width = reached;
+        }
     }
 
     // The shown notice changed in place (Update): its content is laid out again, and the island follows the width it now asks for.

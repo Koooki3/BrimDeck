@@ -255,10 +255,11 @@ internal sealed partial class IslandNotice : Window
 
     private void Begin(bool continuing, int generation)
     {
-        ClearReturnSnapshot();
         _shape = _deck.Collapsed;
         _frame = _deck.Frame;
         bool nextRebound = UsesRebound(Played, PartOf(_item) is not null);
+        // The island's own content coming back as the last notice sprang back fades out as the next one springs in (StartReboundEnter).
+        if (!(continuing && _reboundUsed && nextRebound)) ClearReturnSnapshot();
         bool relayout = !continuing || _reboundUsed || nextRebound;
         if (continuing && relayout)
         {
@@ -289,10 +290,7 @@ internal sealed partial class IslandNotice : Window
                     {
                         _deck.SetIslandCovered(true);
                         _reboundShadow.Opacity = 1;
-                        if (_reboundUsed) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, () =>
-                        {
-                            if (generation == _generation && _item is not null && _part is null) StartMotion();
-                        });
+                        if (_reboundUsed) StartReboundAfterFrames(generation);
                     }
                     else
                     {
@@ -310,8 +308,13 @@ internal sealed partial class IslandNotice : Window
         _buttons.Opacity = 0;
         if (_reboundUsed)
         {
-            // Over an island already covered the rebound starts at once; else once the island is (above).
-            if (!_awaitingStart) StartMotion();
+            // Over an island already covered (a notice that follows another) the rebound starts once the new layout has been drawn;
+            // else once the island is covered (above).
+            if (!_awaitingStart)
+            {
+                _awaitingStart = true;
+                StartReboundAfterFrames(generation);
+            }
         }
         else
         {
@@ -449,6 +452,16 @@ internal sealed partial class IslandNotice : Window
         // where the window then lay, for its first frame.
         AfterFrames(HandFrames, () => { if (_item is null && !_leaving && _stage.Opacity == 0) Hide(); });
     }
+
+    // The rebound starts two frames on, once the frames that lay the window out anew or uncover the island have been drawn: those
+    // take this thread several display frames in software, and the motion's clock, started with them, ran on meanwhile, so that
+    // its first frame on the screen was already halfway into the pinch and the island seemed to jump to a new width.
+    private void StartReboundAfterFrames(int generation)
+        => AfterFrames(2, () =>
+        {
+            if (generation == _generation && _item is not null && _part is null && _awaitingStart) StartMotion();
+            else if (generation == _generation) _awaitingStart = false;
+        });
 
     // How many display frames one window waits for the other to have drawn the island when they hand it over.
     private const int HandFrames = 3;
