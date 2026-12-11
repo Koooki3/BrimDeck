@@ -37,13 +37,19 @@ internal static class SodaMusicInstall
         if (uninstall is null) return null;
         foreach (var name in uninstall.GetSubKeyNames())
         {
-            using var entry = uninstall.OpenSubKey(name);
-            if (entry?.GetValue("DisplayName") is not string display) continue;
-            if (!display.Contains("SodaMusic", StringComparison.OrdinalIgnoreCase) && !display.Contains("汽水", StringComparison.OrdinalIgnoreCase)) continue;
-            if (Checked(entry.GetValue("DisplayIcon") as string) is { } icon) return icon;
-            if (entry.GetValue("InstallLocation") is string { Length: > 0 } folder)
-                foreach (var executable in Executables)
-                    if (Checked(Located(folder, executable)) is { } located) return located;
+            // One entry that cannot be read (another program's, refused by its ACL) is skipped: the running program and the
+            // folders looked at after this list still name Soda Music.
+            try
+            {
+                using var entry = uninstall.OpenSubKey(name);
+                if (entry?.GetValue("DisplayName") is not string display) continue;
+                if (!display.Contains("SodaMusic", StringComparison.OrdinalIgnoreCase) && !display.Contains("汽水", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Checked(entry.GetValue("DisplayIcon") as string) is { } icon) return icon;
+                if (entry.GetValue("InstallLocation") is string { Length: > 0 } folder)
+                    foreach (var executable in Executables)
+                        if (Checked(Located(folder, executable)) is { } located) return located;
+            }
+            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
         }
         return null;
     }
@@ -107,10 +113,20 @@ internal static class SodaMusicInstall
         {
             int comma = value.LastIndexOf(',');
             if (comma > 0 && int.TryParse(value[(comma + 1)..].Trim(), out _)) value = value[..comma];
+            value = value.Trim().Trim('"');
+            // A bare value may be the program's path (one whose folder is named with ".exe" in it) or a command with arguments:
+            // the whole value is taken when it names the program, and only a command is cut at its program.
+            if (At(value) is { } whole) return whole;
             int exe = value.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
             if (exe >= 0) value = value[..(exe + 4)];
             value = value.Trim().Trim('"');
         }
+        return At(value);
+    }
+
+    // The program that path names, when it is one of Soda Music's and its file is there.
+    private static string? At(string value)
+    {
         if (value.Length == 0) return null;
         try { value = Path.GetFullPath(value); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }

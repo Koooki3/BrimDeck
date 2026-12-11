@@ -893,8 +893,11 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         // The like button needs full control; the entry asks for it, so the two never show together. When there is no like,
         // the speaker takes that slot rather than being pushed to the right edge, where it would cover the entry and leave a
         // wide gap after the transport. The clamp still keeps it inside the body on the narrowest panel.
+        // The slot on that side carries the heart, or the repeat switch where the player keeps two switches (SeparateModes):
+        // the speaker goes after whichever of them shows, so neither is covered.
         bool likeShown = !showSmtcHint && track is { CanLike: true };
-        double volumeX = Math.Min(likeShown ? likeX + c.Mode + layout.ControlGap : likeX, layout.BodyWidth - c.Mode / 2 - 8);
+        bool rightSlot = likeShown || !showSmtcHint && track is { SeparateModes: true };
+        double volumeX = Math.Min(rightSlot ? likeX + c.Mode + layout.ControlGap : likeX, layout.BodyWidth - c.Mode / 2 - 8);
         if (_musicVolume is null)
         {
             var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
@@ -1105,14 +1108,14 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         PaintVolumeIcon(muted ? 0 : (_volumeLevel ?? 0)); UpdateVolumeLever();
     }
 
-    // The mute the session holds afterwards, or null when it could not be written.
+    // The mute the session holds afterwards, or null when it could not be written. A mute the held session no longer takes (its
+    // device has gone) is written once more through a session looked up anew, with the same value asked for.
     private bool? SetMuted(bool muted)
     {
-        if (_volumeHandle is { } held) return held.TrySetMuted(muted);
-        if (_volumeWatch is { } watch) return watch.TrySetMuted(muted);
-        if (_media?.CurrentOwner is not { } owner) return null;
-        using var volume = PlayerVolume.Open(owner);
-        return volume?.TrySetMuted(muted);
+        if ((_volumeHandle ?? _volumeWatch)?.TrySetMuted(muted) is { } written) return written;
+        StopVolumeWatch();
+        using var fresh = OpenVolume();
+        return fresh?.TrySetMuted(muted);
     }
 
     // The level and mute of the session that is playing: the player's own, not the system's. Read when the page comes into
@@ -1285,7 +1288,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             // Turning the level up or down also lifts a mute, as the system's own mixer does; one that is already off is not
             // written again, so a turn costs one write rather than two.
             bool muted = _volumeMuted;
-            if (muted && device.TrySetMuted(false) is true) muted = false;
+            if (muted && device.TrySetMuted(false) is { } stillMuted) muted = stillMuted;
             float? written = device.TrySetLevel(level);
             if (written is null)
             {
@@ -1296,9 +1299,9 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
                 opened?.Dispose(); opened = null;
                 var fresh = OpenVolume();
                 if (fresh is null) return;
-                // The mute lifted above was lifted on that same dead session, so this one is lifted too: a turn that lands on the
-                // new session still comes out audible.
-                if (_volumeMuted && fresh.TrySetMuted(false) is true) muted = false;
+                // The mute lifted above was lifted on that same dead session: this one is lifted too, and its own answer is what
+                // the speaker shows, so a turn that lands here comes out audible and is not reported as muted.
+                if (fresh.TrySetMuted(false) is { } freshMuted) muted = freshMuted;
                 written = fresh.TrySetLevel(level);
                 if (_volumeDragging) { _volumeHandle?.Dispose(); _volumeHandle = fresh; }
                 else fresh.Dispose();

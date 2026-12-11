@@ -78,18 +78,27 @@ internal sealed class PlayerVolume : IVolumeLevel
     public bool Muted => Playing.SimpleAudioVolume.Mute;
 
     // Written through one session and read back through it, so the speaker shows the level the mixer settled on rather than
-    // the one the pointer asked for.
+    // the one the pointer asked for. The session that is playing is looked for inside the catch too: a device that has gone
+    // makes the lookup itself throw, which is a failed write like any other, not an exception for the caller.
     public float? TrySetLevel(float level)
     {
-        var volume = Playing.SimpleAudioVolume;
-        try { volume.Volume = Math.Clamp(level, 0f, 1f); return volume.Volume; }
+        try
+        {
+            var volume = Playing.SimpleAudioVolume;
+            volume.Volume = Math.Clamp(level, 0f, 1f);
+            return volume.Volume;
+        }
         catch { return null; }
     }
 
     public bool? TrySetMuted(bool muted)
     {
-        var volume = Playing.SimpleAudioVolume;
-        try { volume.Mute = muted; return volume.Mute; }
+        try
+        {
+            var volume = Playing.SimpleAudioVolume;
+            volume.Mute = muted;
+            return volume.Mute;
+        }
         catch { return null; }
     }
 

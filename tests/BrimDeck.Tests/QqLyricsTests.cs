@@ -68,7 +68,7 @@ internal static class QqLyricsTests
                 words is [{ Count: 5 } first] && first.Time == 48 && sweep.Sung is > 0 and < 5 && sweep.Rate > 0);
             // The bar's pointer and the lyrics it looks at read one frame: a clip position finds its line through the same shift.
             check("QQ preview places a bar position on the clip's own line",
-                result.IndexAt(playing, 10) == 1 && result.IndexAt(result with { QqPreviewStart = null }, 10) == -1);
+                result.IndexAt(playing, 10) == 1 && (result with { QqPreviewStart = null }).IndexAt(playing, 10) == -1);
         }
 
         bool previewRejected = true;
