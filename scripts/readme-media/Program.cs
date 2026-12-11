@@ -219,6 +219,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notice-edges")) await NoticeEdgesScene();
             // The music backdrop behind the collapsed notch and the open Music page on every edge; for checking.
             if (scenes.Contains("music-wash-edges")) await MusicWashEdgesScene();
+            // The empty music page's player tiles and the players' settings; for checking, not for the README.
+            if (scenes.Contains("music-launchers")) await MusicLaunchersScene();
             // The row of the notices' "Apps" settings that says brim is not on PATH, in each of its states; for checking.
             if (scenes.Contains("brim-path")) await BrimPathScene();
             // The AI coding tools' settings page with its switches for answering on the island; for checking.

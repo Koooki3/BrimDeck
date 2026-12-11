@@ -547,8 +547,8 @@ public partial class MainWindow
         // An icon of up to 88 pixels (MusicLauncher.Art) drawn at 34 DIP: without WPF's best downscale filter it looks soft and steps along its edges.
         if (icon is not null) RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
         string opens = Loc.T("打开", "Open ") + MusicLauncher.FullName(player.Kind);
-        var tile = new Button { Style = (Style)FindResource("MusicLauncherTile"), Content = icon, ToolTip = opens };
-        tile.SetValue(SuppressToolTipsProperty, false);
+        // The icon says which player it opens: no tooltip, as on the rest of the music page; screen readers still hear the name.
+        var tile = new Button { Style = (Style)FindResource("MusicLauncherTile"), Content = icon };
         AutomationProperties.SetName(tile, opens);
         tile.Click += async (_, _) => await OpenMusicPlayer(player, tile);
         return tile;

@@ -508,18 +508,13 @@ public sealed partial class SettingsWindow
         stack.Children.Add(detailView);
         return stack;
     }
-    // The word for a player that needs nothing set, on a chip drawn as a chosen segment that takes no press.
+    // The words for a player that needs nothing set, plain text in the switches' column, its right edge on theirs.
     private FrameworkElement SettledNote()
     {
-        var chip = new Border
-        {
-            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(8, 4, 8, 4),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 20, 0), IsHitTestVisible = false, Child = TextLine(Loc.T("无需设置", "No setup required"), 12, TextSecondary)
-        };
-        chip.SetResourceReference(Border.BackgroundProperty, "SettingsFillSelected");
-        chip.SetResourceReference(Border.BorderBrushProperty, "SettingsInputBorder");
-        return chip;
+        var note = TextLine(Loc.T("无需设置", "No setup required"), 12, TextSecondary);
+        note.HorizontalAlignment = HorizontalAlignment.Right; note.VerticalAlignment = VerticalAlignment.Center;
+        note.Margin = new Thickness(0, 0, 20, 0);
+        return note;
     }
     // Apple Music's full control: the switch against the same setting as before.
     private (CheckBox Toggle, TextBlock? Status) AppleMusicSwitch(string name)
