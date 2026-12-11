@@ -119,6 +119,10 @@ internal sealed partial class IslandNotice : Window
             _stage.Children.Add(layer.Element);
         }
         foreach (var layer in new[] { _shade, _glowWide, _glowCore, _bloomWide, _bloomMiddle, _bloomSmall, _edge }) layer.Shown = 0;
+        _reboundShadowGrid = MakeSliceGrid(out _shadowLeft, out _shadowMid, out _shadowRight);
+        _reboundShadowGrid.VerticalAlignment = VerticalAlignment.Top;
+        _reboundShadowGrid.HorizontalAlignment = HorizontalAlignment.Center;
+        _reboundShadowGrid.Visibility = Visibility.Collapsed;
         _reboundShadeGrid = MakeSliceGrid(out _shadeLeft, out _shadeMid, out _shadeRight);
         _reboundShadeGrid.VerticalAlignment = VerticalAlignment.Top;
         _reboundShadeGrid.HorizontalAlignment = HorizontalAlignment.Center;
@@ -136,7 +140,7 @@ internal sealed partial class IslandNotice : Window
         _reboundInner.Children.Add(_reboundContentSlot);
         _reboundInner.Children.Add(_returnImage);
         _reboundBody.Child = _reboundInner;
-        _reboundHost.Children.Add(_reboundShadow);
+        _reboundHost.Children.Add(_reboundShadowGrid);
         _reboundHost.Children.Add(_reboundShadeGrid);
         _reboundHost.Children.Add(_reboundGlowGrid);
         _reboundHost.Children.Add(_reboundBody);
@@ -396,7 +400,7 @@ internal sealed partial class IslandNotice : Window
             _island = ReboundRect(_currentWidth);
             _reboundBody.Width = _currentWidth;
             _reboundBody.SettledClip = true;
-            if (_reboundShadow.Visibility == Visibility.Visible) _reboundShadow.Width = _currentWidth;
+            _reboundShadowGrid.Width = Padded(_currentWidth);
         }
     }
 
@@ -607,9 +611,7 @@ internal sealed partial class IslandNotice : Window
             _reboundBody.Height = _restIsland.Height;
             _reboundBody.Margin = new Thickness(0, _restIsland.Y, 0, 0);
             _reboundBody.SettledClip = !preserveWidth && Math.Abs(_currentWidth - _targetWidth) < 0.5;
-            _reboundShadow.Width = _currentWidth;
-            _reboundShadow.Height = _restIsland.Height;
-            _reboundShadow.Margin = new Thickness(0, _restIsland.Y, 0, 0);
+            _reboundShadowGrid.Height = stage.Height;
             _reboundShadeGrid.Height = stage.Height;
             _reboundGlowGrid.Height = stage.Height;
             _shadow.Shown = 0;
@@ -764,7 +766,7 @@ internal sealed partial class IslandNotice : Window
         _reboundGlowWidePen = null;
         _reboundGlowCorePen = null;
         _reboundEdgePens = null;
-        ClearReboundSlices();
+        ClearReboundSlices(shadow: false);
         foreach (var layer in new[] { _glowWide, _glowCore, _bloomWide, _bloomMiddle, _bloomSmall, _edge }) layer.InvalidateVisual();
     }
 
@@ -880,7 +882,7 @@ internal sealed partial class IslandNotice : Window
                 _reboundHost.Visibility = Visibility.Visible;
                 _reboundBody.Width = _restIsland.Width;
                 _reboundBody.SettledClip = true;
-                if (_reboundShadow.Visibility == Visibility.Visible) _reboundShadow.Width = _restIsland.Width;
+                _reboundShadowGrid.Width = Padded(_restIsland.Width);
                 _returnImage.BeginAnimation(OpacityProperty, null);
                 _returnImage.Opacity = 1;
                 _returnImage.Visibility = Visibility.Visible;
