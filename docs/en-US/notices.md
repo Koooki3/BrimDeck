@@ -47,7 +47,7 @@ Each notice shows on the island at one level. The levels are fixed; they cannot 
 |---|---|
 | Subtle | Brief notices from BrimDeck itself (track changes, clipboard, quota and device batteries), agents' "Text only" notices, plug-ins and `-l plain`. Its motion (None / Rebound) and display time can be set under Settings › Notices › General; with Rebound on, the notch or capsule pinches slightly and springs to the notice's width. Indicator bars and single-slot notices keep their original look. |
 | Flash | Used by apps' notices. Settings › Notices › General lets you choose Motion (None / Liquid / Rebound) and toggle Glow independently (Rebound combines cleanly with Glow), alongside display time and sound. On the indicator the glow is its breathing bloom. |
-| Stay | Used by calls, ringing alarms, event reminders and approvals waiting for you. Supports None, Liquid or Rebound motion with Glow and sound until handled or the longest stay ends, playing again about every 3 seconds. With Rebound, the island springs to the notice's width once and stays there, and only the glow flashes again. The glow can be set to another color. |
+| Stay | Used by calls, ringing alarms, event reminders and approvals waiting for you. Supports None, Liquid or Rebound motion with Glow and sound until handled or the longest stay ends, playing again about every 3 seconds. With Rebound, the island springs to the notice's width once and stays there, then gives a slight shake about every 3 seconds; with Glow on, the glow flashes between the shakes. Rebound works without Glow. The glow can be set to another color. |
 
 With an app's "Island" switch off on the "Apps" page, its notices only go to the notice history and do not show on the island.
 

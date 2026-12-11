@@ -15,6 +15,12 @@ public static class NoticeRebound
     public const double ReturnContractSeconds = 0.17;
     public const double ReturnReboundSeconds = 0.43;
 
+    // A notice that stays shakes now and then (a few swings to either side, less each time, ending where it was), as far as
+    // ShakeDip at most, over ShakeSeconds.
+    public const double ShakeSeconds = 0.42;
+    public const double ShakeDip = 3.0;
+    public static readonly double[] ShakeSwings = [-1, 1, -.75, .5, -.25, 0];
+
     // A notice updated in place glides to its new width.
     public const double UpdateGlideSeconds = 0.32;
     public const double GlowDelay = 0.16;
@@ -36,7 +42,8 @@ public static class NoticeRebound
     // The widest the spring may reach over the notice's width, which the window leaves room for.
     public const double MaxPeakRoomFactor = 1.12;
     public const double MinShrinkBase = 32.0;
-    public const double DefaultMaxBase = 460.0;
+    // The widest a notice grows, as a share of the monitor's width.
+    public const double MostOfScreen = 0.75;
 
     // The width the island pinches in to: the narrower of the two widths, less 14 percent, at most MaxShrinkDip less.
     public static double ContractWidth(double fromWidth, double targetWidth, double scale)

@@ -146,7 +146,8 @@ internal static class NoticeLevelTests
             && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Line) == NoticeEffect.Brighten
             && unlit.NoticeStyles.Text is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: false }
             && unlit.NoticeStyles.Flash is { EffectiveMotion: NoticeShapeMotion.None, Liquid: false, Light: false }
-            && unlit.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: true }
+            && unlit.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: false }
+            && NoticeLevels.Effect(NoticeLevel.Persistent, false, IslandForm.Capsule, light: false, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Rebound
             && ReferenceEquals(NoticeLevelStyles.Of(NoticeLevel.Plain, ownRule, unlit.NoticeStyles), unlit.NoticeStyles.Text));
     }
 

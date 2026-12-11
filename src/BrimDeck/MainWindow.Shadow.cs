@@ -50,6 +50,19 @@ public sealed class CompactShadowView : FrameworkElement
         InvalidateVisual();
     }
 
+    // Casts the shadow another view casts, in its colors (a notice that takes the island over: IslandNotice).
+    internal void CopyFrom(CompactShadowView other)
+    {
+        if (_color == other._color && _blur == other._blur && _depth == other._depth && _shadowOpacity == other._shadowOpacity
+            && _occludeInterior == other._occludeInterior) return;
+        _color = other._color;
+        _blur = other._blur;
+        _depth = other._depth;
+        _shadowOpacity = other._shadowOpacity;
+        _occludeInterior = other._occludeInterior;
+        InvalidateVisual();
+    }
+
     internal void SyncShape(CornerRadius corners, double shoulder)
     {
         if (_corners == corners && _shoulder == shoulder) return;

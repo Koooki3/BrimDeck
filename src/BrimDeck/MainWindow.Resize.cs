@@ -108,8 +108,9 @@ public partial class MainWindow
         if (_moveArmed) { ShowMoveGrips(); return; }
         // Under mouse pass-through the grips are not offered, nor the open panel's or the collapsed ones when the settings turn
         // them off; the resize shortcut still works.
+        // A notice covering the island takes the collapsed ones away (SetIslandCovered): dragging them would resize the island under it.
         var form = PanelGrips && !PanelIgnoresPointer ? ResizeGripLayer.Form.Panel
-            : CompactResizable && !ClickThrough && Settings.GripDoubleClick != GripDoubleClick.Off || Resizing && _resizeCompact ? ResizeGripLayer.Form.Compact : ResizeGripLayer.Form.None;
+            : CompactResizable && !_islandCovered && !ClickThrough && Settings.GripDoubleClick != GripDoubleClick.Off || Resizing && _resizeCompact ? ResizeGripLayer.Form.Compact : ResizeGripLayer.Form.None;
         if (Resizing && !_resizeCompact) form = ResizeGripLayer.Form.Panel;
         _grips.Show(form, IslandBox(), GripHeaderHeight, PanelRadius, EffectiveStyle == CompactStyle.Line);
         if (form == ResizeGripLayer.Form.None && _hoverEdge != ResizeEdges.None && !Dragging && !Lifting) SetHoverEdge(ResizeEdges.None);

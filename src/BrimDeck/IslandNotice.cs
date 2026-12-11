@@ -119,10 +119,10 @@ internal sealed partial class IslandNotice : Window
             _stage.Children.Add(layer.Element);
         }
         foreach (var layer in new[] { _shade, _glowWide, _glowCore, _bloomWide, _bloomMiddle, _bloomSmall, _edge }) layer.Shown = 0;
-        _reboundShadowGrid = MakeSliceGrid(out _shadowLeft, out _shadowMid, out _shadowRight);
-        _reboundShadowGrid.VerticalAlignment = VerticalAlignment.Top;
-        _reboundShadowGrid.HorizontalAlignment = HorizontalAlignment.Center;
-        _reboundShadowGrid.Visibility = Visibility.Collapsed;
+        // The shadow keeps the island's width, as the island's own does (MainWindow.xaml: IslandShadow, under a nearest-neighbour host).
+        _reboundHost.RenderTransform = _shake;
+        _reboundShadow.SetBinding(WidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth)) { Source = _reboundBody });
+        RenderOptions.SetBitmapScalingMode(_reboundShadow, BitmapScalingMode.NearestNeighbor);
         _reboundShadeGrid = MakeSliceGrid(out _shadeLeft, out _shadeMid, out _shadeRight);
         _reboundShadeGrid.VerticalAlignment = VerticalAlignment.Top;
         _reboundShadeGrid.HorizontalAlignment = HorizontalAlignment.Center;
@@ -140,7 +140,7 @@ internal sealed partial class IslandNotice : Window
         _reboundInner.Children.Add(_reboundContentSlot);
         _reboundInner.Children.Add(_returnImage);
         _reboundBody.Child = _reboundInner;
-        _reboundHost.Children.Add(_reboundShadowGrid);
+        _reboundHost.Children.Add(_reboundShadow);
         _reboundHost.Children.Add(_reboundShadeGrid);
         _reboundHost.Children.Add(_reboundGlowGrid);
         _reboundHost.Children.Add(_reboundBody);
@@ -283,11 +283,12 @@ internal sealed partial class IslandNotice : Window
             _awaitingStart = cover && _reboundUsed;
             if (cover)
             {
-                AfterFrames(_reboundUsed ? 2 : HandFrames, () =>
+                AfterFrames(HandFrames, () =>
                 {
                     if (generation == _generation && _item is not null && _part is null)
                     {
                         _deck.SetIslandCovered(true);
+                        _reboundShadow.Opacity = 1;
                         if (_reboundUsed) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, () =>
                         {
                             if (generation == _generation && _item is not null && _part is null) StartMotion();
@@ -400,7 +401,6 @@ internal sealed partial class IslandNotice : Window
             _island = ReboundRect(_currentWidth);
             _reboundBody.Width = _currentWidth;
             _reboundBody.SettledClip = true;
-            _reboundShadowGrid.Width = Padded(_currentWidth);
         }
     }
 
@@ -416,6 +416,8 @@ internal sealed partial class IslandNotice : Window
         StopMotion(resetRebound: true, keepReturn: reveal && instantReveal);
         _leaving = false;
         _deck.SetIslandCovered(false, reveal, instantReveal);
+        // The island casts its shadow again: the frames this window still shows its picture over it cast none.
+        _reboundShadow.Opacity = 0;
         ClearContent();
         _buttons.Children.Clear();
         if (!reveal) { Empty(); return; }
@@ -611,7 +613,11 @@ internal sealed partial class IslandNotice : Window
             _reboundBody.Height = _restIsland.Height;
             _reboundBody.Margin = new Thickness(0, _restIsland.Y, 0, 0);
             _reboundBody.SettledClip = !preserveWidth && Math.Abs(_currentWidth - _targetWidth) < 0.5;
-            _reboundShadowGrid.Height = stage.Height;
+            // Over the island the notice takes over, the island's shadow shows until the island is covered (Begin): cast by both,
+            // it would darken for the frames they overlap.
+            _reboundShadow.Height = _restIsland.Height;
+            _reboundShadow.Margin = new Thickness(0, _restIsland.Y, 0, 0);
+            _reboundShadow.Opacity = _deck.IslandCovered ? 1 : 0;
             _reboundShadeGrid.Height = stage.Height;
             _reboundGlowGrid.Height = stage.Height;
             _shadow.Shown = 0;
@@ -766,7 +772,7 @@ internal sealed partial class IslandNotice : Window
         _reboundGlowWidePen = null;
         _reboundGlowCorePen = null;
         _reboundEdgePens = null;
-        ClearReboundSlices(shadow: false);
+        ClearReboundSlices();
         foreach (var layer in new[] { _glowWide, _glowCore, _bloomWide, _bloomMiddle, _bloomSmall, _edge }) layer.InvalidateVisual();
     }
 
@@ -814,11 +820,11 @@ internal sealed partial class IslandNotice : Window
     // A short rest after a notice's motion before the next notice may take the island with its own.
     private const double Rest = .25;
 
-    // replay: a staying notice plays again (_replay); one shown with the rebound and the backlight then only flashes its backlight.
+    // replay: a staying notice plays again (_replay); one shown with the rebound then shakes in its place (ReplayRebound).
     private void StartMotion(bool replay = false)
     {
-        if (replay && _reboundUsed && _reboundPhase != ReboundPhase.Exit && MotionAllowed && Played == NoticeEffect.ReboundGlow
-            && UsesRebound(NoticeEffect.ReboundGlow, _part is not null)) { ReplayReboundGlow(); return; }
+        if (replay && _reboundUsed && _reboundPhase != ReboundPhase.Exit && Played is var again && again == _effect
+            && UsesRebound(again, _part is not null)) { ReplayRebound(); return; }
         StopMotion(resetRebound: false);
         _awaitingStart = false;
         _replay.Stop();
@@ -885,7 +891,6 @@ internal sealed partial class IslandNotice : Window
                 _reboundHost.Visibility = Visibility.Visible;
                 _reboundBody.Width = _restIsland.Width;
                 _reboundBody.SettledClip = true;
-                _reboundShadowGrid.Width = Padded(_restIsland.Width);
                 _returnImage.BeginAnimation(OpacityProperty, null);
                 _returnImage.Opacity = 1;
                 _returnImage.Visibility = Visibility.Visible;

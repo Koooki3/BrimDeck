@@ -289,6 +289,8 @@ public partial class MainWindow
         bool wasCovered = _islandCovered;
         _islandCovered = covered;
         HoverZone.Visibility = covered ? Visibility.Hidden : Visibility.Visible;
+        // A notice over the island offers no resize handles: they would resize the island underneath it (UpdateGrips).
+        if (wasCovered != covered) UpdateGrips();
         if (covered) return;
         if (wasCovered && !_expanded && SurfaceOnScreen) RefreshCompactCounts();
         // The width the content asked for while the notice showed (FitCompactToContent) is taken once this call is done: it is
@@ -305,6 +307,19 @@ public partial class MainWindow
         bool fade = reveal && !instantReveal && Soft.Enabled && !_expanded && !_poweringOff && !BootHoldsPointer;
         if (fade) Animate(Compact, OpacityProperty, 1, IslandNotice.FadeIn, new Track(0, 1), Soft.Out);
         else SetImmediate(Compact, OpacityProperty, 1d);
+    }
+
+    // The panel opens over a notice that sprang to a width of its own (IslandNotice.CoveringWidth): the island takes that width,
+    // round the same middle, so that the panel grows from the island as it showed. Its own content, faded for the notice, stays
+    // out: it would show for the first frames at a width it was not laid out for.
+    private void TakeNoticeWidth(double width)
+    {
+        double from = Island.ActualWidth;
+        if (!(width > 0) || !double.IsFinite(width) || !(from > 0) || Math.Abs(width - from) < .5) return;
+        double left = Math.Clamp(HoverZone.Margin.Left + (from - width) / 2, 0, Math.Max(0, FrameWidth - width));
+        SetImmediate(Island, WidthProperty, width);
+        SetImmediate(HoverZone, MarginProperty, new Thickness(left, 0, 0, 0));
+        SetImmediate(Compact, OpacityProperty, 0d);
     }
 
     internal System.Windows.Media.Imaging.BitmapSource? CaptureCompactSnapshot(double dpi)

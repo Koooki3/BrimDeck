@@ -1044,8 +1044,14 @@ public partial class MainWindow : Window
         if (expanded && !_expanded && !_preview) ApplyDefaultMusicPage();
         // A hand-over cut short by closing the panel leaves nothing behind for the next opening.
         if (expanded && !_expanded) _handover.Drop();
-        // Opening over a notice: the notice goes in the same frame and the panel grows from the island, which kept its outline.
-        if (expanded && !_expanded && !instant && !_preview) _noticeWindow?.HandOver();
+        // Opening over a notice: the notice goes in the same frame and the panel grows from the island, which kept its outline,
+        // or, for a notice that sprang to a width of its own (the rebound), from the island at that width.
+        if (expanded && !_expanded && !instant && !_preview && _noticeWindow is { } notice)
+        {
+            double? shown = notice.CoveringWidth;
+            notice.HandOver();
+            if (shown is { } width) TakeNoticeWidth(width);
+        }
         if (expanded) _noticeWindow?.Abort();
         bool wasExpanded = _expanded;
         // An ordinary panel comes in front of the other windows while it is open (DeckSettings.AlwaysOnTop). Compared with the

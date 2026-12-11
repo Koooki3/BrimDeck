@@ -46,7 +46,7 @@ public sealed class NoticeStyle
 
     internal void Normalize() => Normalize(allowLiquid: true, allowLight: true, requireVisual: false);
 
-    // requireVisual: a look that stays needs something that repeats, the backlight or the liquid (NoticeLevels.Effect).
+    // requireVisual: a look that stays needs something that plays again: the backlight, the liquid, or the rebound (which shakes).
     internal void Normalize(bool allowLiquid, bool allowLight, bool requireVisual)
     {
         Seconds = Step(Seconds);
@@ -54,7 +54,7 @@ public sealed class NoticeStyle
         if (!Enum.IsDefined(motion)) motion = NoticeShapeMotion.None;
         if (!allowLiquid && motion == NoticeShapeMotion.Liquid) motion = NoticeShapeMotion.None;
         if (!allowLight) Light = false;
-        if (requireVisual && motion != NoticeShapeMotion.Liquid && !Light) Light = true;
+        if (requireVisual && motion == NoticeShapeMotion.None && !Light) Light = true;
         Motion = motion;
         Liquid = motion == NoticeShapeMotion.Liquid;
         var color = (Color ?? "").Trim();

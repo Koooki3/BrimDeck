@@ -46,7 +46,8 @@ public static class NoticeLevels
             return !subdued && motion == NoticeShapeMotion.Rebound ? NoticeEffect.Rebound : NoticeEffect.Still;
         }
         // A notice that stays plays something that repeats: the backlight, or the liquid. With the rebound it springs in once and
-        // keeps its width while the backlight flashes again (the indicator has no rebound: the backlight alone).
+        // keeps its width, then shakes now and then, the backlight (when on) flashing between the shakes (the indicator has no
+        // rebound: the backlight alone).
         if (effective == NoticeLevel.Persistent)
         {
             var stay = motion ?? (liquid is false ? NoticeShapeMotion.None : NoticeShapeMotion.Liquid);
