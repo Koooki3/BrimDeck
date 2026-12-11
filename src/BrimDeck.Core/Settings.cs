@@ -1038,6 +1038,10 @@ public sealed class DeckSettings
     public bool CapsuleNotices { get; set; }
     // The coding agents found on this PC the last time the settings looked (AgentHarnesses ids), listed again without looking.
     public List<string> AgentHarnessesFound { get; set; } = [];
+    // The coding agents found inside WSL distributions the last time the settings looked.
+    public List<BrimDeck.Core.Agents.WslAgentEntry> AgentWslFound { get; set; } = [];
+    // When true, looking for WSL coding agents only scans distributions enabled under Notices > WSL (default: scan all installed).
+    public bool AgentWslEnabledOnly { get; set; } = true;
     // The coding agents (AgentHarnesses ids) whose approvals, and whose questions, are answered on the island although the tool
     // then shows no prompt of its own while the island waits (AgentHarness.HoldsApprovals, HoldsQuestions). A tool not listed
     // asks in its own window as it always does, and the island only tells that it waits.
@@ -1304,6 +1308,7 @@ public sealed class DeckSettings
         copy.ClockGradient = [.. ClockGradient ?? [.. ClockColors.Sunset]];
         copy.DisplayMonitors = [.. DisplayMonitors ?? []];
         copy.AgentHarnessesFound = [.. AgentHarnessesFound ?? []];
+        copy.AgentWslFound = [.. (AgentWslFound ?? []).Select(entry => entry with { })];
         copy.AgentApprovalsHeld = [.. AgentApprovalsHeld ?? []];
         copy.AgentQuestionsHeld = [.. AgentQuestionsHeld ?? []];
         copy.AgentHarnessesSeen = [.. AgentHarnessesSeen ?? []];
@@ -1328,6 +1333,9 @@ public sealed class DeckSettings
     public void Normalize()
     {
         AgentHarnessesFound = [.. (AgentHarnessesFound ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
+        AgentWslFound = [.. (AgentWslFound ?? [])
+            .Where(e => e is { HarnessId.Length: > 0, Distro.Length: > 0, Home.Length: > 0 } && e.Home.StartsWith('/'))
+            .DistinctBy(e => e.Key, StringComparer.Ordinal)];
         AgentApprovalsHeld = [.. (AgentApprovalsHeld ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
         AgentQuestionsHeld = [.. (AgentQuestionsHeld ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
         AgentHarnessesSeen = [.. (AgentHarnessesSeen ?? []).Where(id => id is { Length: > 0 }).Distinct(StringComparer.Ordinal)];
@@ -1573,10 +1581,10 @@ public sealed class DeckSettings
             rule.AccentColor = AppPresets.NormalizeColor(rule.AccentColor);
             // The levels are fixed: a level chosen before only says whether the notices show on the island.
             rule.Level = rule.Level == NoticeLevel.Silent ? NoticeLevel.Silent : NoticeLevel.Auto;
-            rule.Styles?.Normalize();
+            rule.Styles?.Normalize(own: true);
             // Looks put aside are only kept while the general ones are followed.
             if (rule.Styles is not null) rule.SavedStyles = null;
-            rule.SavedStyles?.Normalize();
+            rule.SavedStyles?.Normalize(own: true);
         }
         if (!NoticeClockUnlisted)
         {

@@ -26,15 +26,23 @@ public sealed partial class SettingsWindow
     // The applications whose own looks are open under their row.
     private readonly HashSet<string> _noticeAppsOpen = new(StringComparer.Ordinal);
 
-    private static string LevelTitle(NoticeLevel level) => level == NoticeLevel.Persistent ? Loc.T("常驻", "Stay") : Loc.T("闪动", "Flash");
+    private static string LevelTitle(NoticeLevel level) => level switch
+    {
+        NoticeLevel.Plain => Loc.T("轻提示", "Subtle"),
+        NoticeLevel.Persistent => Loc.T("常驻", "Stay"),
+        _ => Loc.T("闪动", "Flash")
+    };
 
     // A level's group title on the General page: its name and which notices use it.
-    private static string LevelHeading(NoticeLevel level) => level == NoticeLevel.Persistent
-        ? Loc.T("常驻 · 来电、提醒等需要处理的通知，处理前持续提示", "Stay · calls, reminders and other notices that need handling, shown until handled")
-        : Loc.T("闪动 · 新消息等普通通知，提示一次后恢复原样", "Flash · everyday notices such as new messages, shown once");
+    private static string LevelHeading(NoticeLevel level) => level switch
+    {
+        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等提示，以及 Agent、插件和命令行的仅文字提示，简短显示后恢复原样",
+            "Subtle · track changes, clipboard, quota and device batteries, and text-only notices from agents, plug-ins and the command line, shown briefly"),
+        NoticeLevel.Persistent => Loc.T("常驻 · 来电、提醒等需要处理的通知，处理前持续提示", "Stay · calls, reminders and other notices that need handling, shown until handled"),
+        _ => Loc.T("闪动 · 新消息等普通通知，提示一次后恢复原样", "Flash · everyday notices such as new messages, shown once")
+    };
 
-    // The levels whose looks the settings offer; level 1 is BrimDeck's own and looks the same always.
-    private static readonly NoticeLevel[] Levels = [NoticeLevel.Glow, NoticeLevel.Persistent];
+    private static readonly NoticeLevel[] Levels = [NoticeLevel.Plain, NoticeLevel.Glow, NoticeLevel.Persistent];
 
     // ----- General -----
 
@@ -97,28 +105,88 @@ public sealed partial class SettingsWindow
                     "Works only when the panel opens on hover. While a notice shows, hovering the notch or capsule does not open the panel, so its \"Open\" button can be clicked to open the app. Hovering opens the panel again once the notice is gone.")));
     }
 
-    // The General page's rows of one level's look (style): the effect, the backlight's color, how long level 2 stays or level 3's
-    // longest stay (the same for every application), and the sound. The application's icon always shows, at every level. edit
-    // saves a change to the look; the rows stay as they are, so the control just used keeps its place and focus. name tells the
-    // rows of the two levels apart for screen readers and the segment groups.
+    // The General page's rows of one level's look (style): the motion, the optional backlight & its color, how long level 1/2
+    // stays or level 3's longest stay (the same for every application), and the sound for levels 2 and 3. edit saves a change
+    // to the look; the rows stay as they are, so the control just used keeps its place and focus. name tells the rows of the
+    // levels apart for screen readers and the segment groups.
     private List<FrameworkElement> LevelRows(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string name)
     {
+        if (level == NoticeLevel.Plain)
+        {
+            var chosenMotion = style.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.Rebound : NoticeShapeMotion.None;
+            return
+            [
+                NoticeChoice<NoticeShapeMotion>(Loc.T("形态", "Motion"), "NoticeMotion" + name, chosenMotion,
+                    [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))],
+                    value => edit(s => { s.Motion = value; s.Liquid = false; s.Light = false; }), Loc.IsEnglish ? 180 : 150,
+                    () => Loc.T("设为“回弹”时，刘海或胶囊会先轻缩再随内容弹性展开（指示条或仅占单个部件位置的提示保持原样）。",
+                        "With Rebound on, the notch or capsule pinches slightly and springs to the notice's width (not used for the indicator bar or single-slot notices).")),
+                StepsRow(Loc.T("停留时间", "Shown for"), style.Seconds, NoticeStyle.SecondsSteps, Loc.T(" 秒", " s"), value => edit(s => s.Seconds = value))
+            ];
+        }
+
+        bool stay = level == NoticeLevel.Persistent;
+        var colors = LightRow(style, edit, name);
+        var (motion, glow) = MotionAndGlow(level, style, edit, Loc.T("形态", "Motion"), "NoticeMotion" + name, LevelTitle(level) + " · " + Loc.T("辉光", "Glow"),
+            colors, stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 270 : 240));
+
         var rows = new List<FrameworkElement>
         {
-            // The backlight, the liquid, or both (NoticeStyle.Liquid and Light).
-            NoticeChoice<(bool Liquid, bool Light)>(Loc.T("效果", "Effect"), "NoticeEffect" + name, (style.Liquid, style.Light || !style.Liquid),
-                [((false, true), Loc.T("辉光", "Glow")), ((true, false), Loc.T("液态", "Liquid")), ((true, true), Loc.T("辉光 + 液态", "Glow + liquid"))],
-                // "Glow + liquid" needs a little more to stay on one line.
-                value => edit(s => { s.Liquid = value.Liquid; s.Light = value.Light; }), Loc.IsEnglish ? 312 : 280),
-            LightRow(style, edit, name)
+            Row(Loc.T("形态", "Motion"), motion),
+            Row(Loc.T("辉光", "Glow"), glow),
+            colors
         };
-        if (level != NoticeLevel.Persistent)
+        if (!stay)
             rows.Add(StepsRow(Loc.T("停留时间", "Shown for"), style.Seconds, NoticeStyle.SecondsSteps, Loc.T(" 秒", " s"), value => edit(s => s.Seconds = value)));
         else
             rows.Add(SliderRow(Loc.T("最长停留", "Stays at most"), S.NoticeStaySeconds, DeckSettings.MinNoticeStay, DeckSettings.MaxNoticeStay, 10, Loc.T(" 秒", " s"),
                 value => Change(s => s.NoticeStaySeconds = (int)Math.Round(value))));
         rows.Add(SoundRow(level, style, edit, name));
         return rows;
+    }
+
+
+    // A look's motion (none, the liquid, or the rebound; a look that stays has no rebound) and its backlight's switch, shared by
+    // the General page (LevelRows) and the looks of their own (LookForm). A look that stays needs one of the two: turning the
+    // last one off turns the other on. colors (the backlight's color) shows while the backlight is on. title names the motion's
+    // segments and group their radio group; glowName names the switch for screen readers.
+    private (Border Motion, CheckBox Glow) MotionAndGlow(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string title, string group,
+        string glowName, FrameworkElement colors, double width)
+    {
+        bool stay = level == NoticeLevel.Persistent;
+        var current = stay && style.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : style.EffectiveMotion;
+        (NoticeShapeMotion Value, string Label)[] options = stay
+            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
+            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
+        bool light = stay && current == NoticeShapeMotion.None || style.Light;
+        colors.Visibility = light ? Visibility.Visible : Visibility.Collapsed;
+        CheckBox? glow = null;
+        // Set while a control is changed from here, whose own handler then does nothing.
+        bool syncing = false;
+        var motion = NoticeSegments(title, group, current, options, value =>
+        {
+            if (syncing) return;
+            current = value;
+            bool forceLight = stay && value == NoticeShapeMotion.None && glow?.IsChecked != true;
+            edit(s => { s.Motion = value; s.Liquid = value == NoticeShapeMotion.Liquid; if (forceLight) s.Light = true; });
+            if (!forceLight || glow is null) return;
+            syncing = true; glow.IsChecked = true; syncing = false;
+            colors.Visibility = Visibility.Visible;
+        }, width);
+        glow = NoticeToggle(glowName, light, on =>
+        {
+            if (syncing) return;
+            bool forceLiquid = stay && !on && current == NoticeShapeMotion.None;
+            edit(s => { s.Light = on; if (forceLiquid) { s.Motion = NoticeShapeMotion.Liquid; s.Liquid = true; } });
+            colors.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (!forceLiquid || motion.Child is not UniformGrid grid) return;
+            current = NoticeShapeMotion.Liquid;
+            syncing = true;
+            for (int i = 0; i < options.Length && i < grid.Children.Count; i++)
+                if (grid.Children[i] is RadioButton button) button.IsChecked = options[i].Value == current;
+            syncing = false;
+        });
+        return (motion, glow);
     }
 
     // The sound of level 2 (played once) or level 3 (a loop): none, a built-in sound of the level's kind, a file in the sounds
@@ -681,7 +749,7 @@ public sealed partial class SettingsWindow
                 {
                     EditRule(key, name, r =>
                     {
-                        if (own) { r.Styles = r.SavedStyles ?? S.NoticeStyles.Copy(); r.SavedStyles = null; }
+                        if (own) { r.Styles = r.SavedStyles ?? S.NoticeStyles.CopyForApp(); r.SavedStyles = null; }
                         else { r.SavedStyles = r.Styles; r.Styles = null; }
                     });
                     foreach (var line in _noticeStatusLines.ToList()) line();
