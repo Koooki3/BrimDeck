@@ -73,7 +73,7 @@ internal sealed class AgentCenter
         var before = _sessions.Find(harness, id);
         if (_sessions.Apply(message, DateTimeOffset.UtcNow)) Changed?.Invoke();
         var session = _sessions.Find(harness, id);
-        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) _notices.MarkAgentSeen(harness);
+        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness, message.Distro);
         // Every new prompt shows, with its words, when the tool's style shows it (NoticeCenter.PostAgentPrompt). A tool that tells
         // the same prompt again within its turn (Antigravity, with each call of the model) shows it once. A session not known
         // before says it started, with no prompt, and a terminal may open one long before the user types: its start shows with its
@@ -109,9 +109,10 @@ internal sealed class AgentCenter
     private async void ReadTitle(AgentSession session)
     {
         if (!_titling.Add(session.Key)) return;
+        string? localTranscript = IsLocalDrivePath(session.Transcript) ? session.Transcript : null;
         try
         {
-            var title = await Task.Run(() => AgentTitles.Read(session.Harness, session.Id, session.Transcript));
+            var title = await Task.Run(() => AgentTitles.Read(session.Harness, session.Id, localTranscript));
             if (_sessions.Titled(session.Harness, session.Id, title)) Changed?.Invoke();
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
@@ -123,6 +124,7 @@ internal sealed class AgentCenter
 
     private async void ReadPrompt(AgentSession session)
     {
+        if (!IsLocalDrivePath(session.Transcript)) return;
         string key = session.Key;
         var turn = session.Turns[^1].StartedAt;
         if (_promptRead.TryGetValue(key, out var read) && read == turn) return;
@@ -144,14 +146,26 @@ internal sealed class AgentCenter
         Changed?.Invoke();
     }
 
+    // A tool of the catalog that reports a session is connected: the settings remember it (DeckSettings.AgentHarnessesSeen) until
+    // its hooks are installed again, updated or removed. Saved once per tool (and per WSL distribution), not with every report.
+    private void Seen(string harness, string? distro)
+    {
+        if (AgentHarnesses.Find(harness) is null) return;
+        string key = string.IsNullOrWhiteSpace(distro) ? harness : WslAgentHarnesses.SeenKey(distro.Trim(), harness);
+        _notices.MarkAgentSeen(key);
+    }
+
+    private static bool IsLocalDrivePath(string? file)
+        => file is { Length: > 3 } && char.IsAsciiLetter(file[0]) && file[1] == ':' && file[2] is ('\\' or '/');
+
     // Starts reading the session's transcript from its end. Only a file on a local drive is read: a path inside a WSL
     // distribution is none of Windows', and a network path is never opened on a sender's word.
     private void Follow(AgentSession session)
     {
         _tails.Remove(session.Key);
-        if (session.Transcript is not { Length: > 3 } file || !char.IsAsciiLetter(file[0]) || file[1] != ':' || file[2] is not ('\\' or '/')) return;
-        long length = AgentTranscripts.Length(file);
-        if (length >= 0) _tails[session.Key] = new TranscriptTail(file, length);
+        if (!IsLocalDrivePath(session.Transcript)) return;
+        long length = AgentTranscripts.Length(session.Transcript!);
+        if (length >= 0) _tails[session.Key] = new TranscriptTail(session.Transcript!, length);
     }
 
     private async Task ReadTranscriptsAsync()
