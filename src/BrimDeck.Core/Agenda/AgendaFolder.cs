@@ -36,7 +36,9 @@ public sealed record AgendaFolderWrite(IReadOnlyList<AgendaFileOp> Failed, bool 
 // time and size of each file as last read or written (stamps) tell a change made by someone else from one's own. All calls run
 // one at a time (a lock); they run off the UI thread. A Seq is given to each call, in order, so the caller can tell a scan taken
 // before a write from one taken after it.
-public sealed class AgendaFolder(string dataFolder)
+// mustExist: the folder holding "agenda" is one the user chose (About › 数据存储); while it is missing (a drive not plugged in)
+// nothing is read or made, so no empty planner starts in its place, and the caller tries again later.
+public sealed class AgendaFolder(string dataFolder, bool mustExist = false)
 {
     public const string FolderName = "agenda", Events = "events", Todos = "todos", Notes = "notes", Meta = ".brimdeck";
     private const string IndexName = "index.json", StateName = "state.json";
@@ -75,6 +77,7 @@ public sealed class AgendaFolder(string dataFolder)
             string? keptAs = null;
             try
             {
+                if (mustExist && !Directory.Exists(DataFolder)) return new(AgendaReadState.Unavailable, [], null, null, null, false, false, seq);
                 if (!Directory.Exists(RootPath))
                 {
                     var legacy = new AgendaStore(DataFolder).Read(now);

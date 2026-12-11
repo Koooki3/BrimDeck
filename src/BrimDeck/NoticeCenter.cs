@@ -109,8 +109,8 @@ internal sealed partial class NoticeCenter : IDisposable
         Hub = new NoticeHub(key => _app.Settings.NoticeRule(key), key => _app.Settings.NoticeReceives(key));
         Sounds = new NoticeSoundPlayer(() => SoundFolder, () => _app.Settings.NoticeSoundVolume, Log);
         // Banners an earlier version turned off and could not give back before it stopped (NoticeBanners); the ledger lives in the
-        // data folder, next to settings.json, and is gone once everything in it is restored.
-        string dataFolder = app.Store.DirectoryPath;
+        // default data folder (it stays there when the data moves, DataHome.StaysHome) and is gone once everything in it is restored.
+        string dataFolder = DataHome.Default;
         _ = Task.Run(() =>
         {
             try { NoticeBannerRegistry.RestoreAll(dataFolder); }
@@ -1226,7 +1226,7 @@ internal sealed partial class NoticeCenter : IDisposable
         lock (LogGate)
         try
         {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "notices.log");
+            var path = Path.Combine(DataHome.Root, "notices.log");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             if (File.Exists(path) && new FileInfo(path).Length > 256 * 1024) File.Move(path, path + ".old", true);
             File.AppendAllText(path, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}] {ApplicationVersion.Current} {entry}");
@@ -1318,8 +1318,13 @@ internal sealed partial class NoticeCenter : IDisposable
         {
             // Old files still being removed go first (Remove): the folder may be the one they are removed from.
             await _deleting;
+            bool apart = DataHome.KeptApart(DataPart.Notices);
+            string chosen = DataHome.Folder(DataPart.Notices);
             read = await Task.Run(() =>
             {
+                // Kept in a folder the user chose (About › 数据存储) that is not there now (a drive not plugged in): nothing is made in
+                // its place; it is read once it is back (the maintenance tick tries again while Unavailable).
+                if (apart && !Directory.Exists(chosen)) return (NoticeStorage.FolderTrust.Unreachable, NoticeHistoryState.Unavailable, new List<Notice>(), new List<NoticeKnownApp>(), new List<AgentSession>());
                 var trust = check ? NoticeStorage.Prepare(history.DirectoryPath) : NoticeStorage.FolderTrust.Trusted;
                 closable = trust == NoticeStorage.FolderTrust.Shared && NoticeStorage.Closable(history.DirectoryPath);
                 if (trust != NoticeStorage.FolderTrust.Trusted) return (trust, NoticeHistoryState.Refused, new List<Notice>(), new List<NoticeKnownApp>(), new List<AgentSession>());

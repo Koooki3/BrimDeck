@@ -37,7 +37,14 @@ BrimDeck reads only the sign-in state and usage records that apps already keep. 
 
 ## Files stored on this PC
 
-Files are stored in `%LOCALAPPDATA%\BrimDeck`:
+Files are stored in `%LOCALAPPDATA%\BrimDeck` by default. In Settings › About › Data storage you can move the data folder elsewhere, and keep the events and to-dos, the clipboard history, the notice history, update downloads, custom themes and settings backups each in a folder of its own; BrimDeck keeps the data in a subfolder named `BrimDeck` inside the folder you choose. To move, BrimDeck closes, copies and checks every file, switches to the new place, then deletes the files in the old place (you can keep them); if the move fails, the data stays where it was. Wherever the data is, two files always stay in `%LOCALAPPDATA%\BrimDeck`: `data-location.json` (where the data folder and each part kept elsewhere are, and old files a move could not delete; paths only) and `notice-banners.json` in the table below. Uninstalling with user data deleted also deletes the data moved elsewhere.
+
+| File | Contents |
+| --- | --- |
+| `data-location.json` | Where the data folder and each part kept elsewhere are; after a move, the paths of files in the old place that could not be deleted, and why. Absent while everything is in the default place |
+| `data-move.json`, `data-move-result.json` | A move's request and result while it runs, with the old and new places and the name of a file that failed only; deleted once BrimDeck opens again and reads the result |
+
+Apart from those two rows, the files below are kept in the data folder (a part kept elsewhere in the folder chosen for it):
 
 | File | Contents |
 | --- | --- |

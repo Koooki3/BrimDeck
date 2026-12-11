@@ -27,7 +27,7 @@ internal static class AgentIconCopies
     // Tests set their own folder.
     public static string Folder
     {
-        get => s_folder ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "agent-icons");
+        get => s_folder ??= Path.Combine(Core.DataHome.Root, "agent-icons");
         set => s_folder = value;
     }
 

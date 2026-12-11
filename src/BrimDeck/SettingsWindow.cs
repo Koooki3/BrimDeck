@@ -1239,6 +1239,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
             Row(Loc.T("交流", "Community"),Link(Loc.T("查看交流方式 ↗", "Join the community ↗"),Loc.T(
                 "https://github.com/MoFeng2223/BrimDeck/blob/main/README.zh-CN.md#%E4%BA%A4%E6%B5%81",
                 "https://github.com/MoFeng2223/BrimDeck/blob/main/README.md#community"))));
+        DataStorage();
     }
 
     // External links are plain text, so their right edge lines up with the values in the rows above.

@@ -25,6 +25,12 @@ internal sealed class ShelfService : IDisposable
     private readonly DispatcherTimer _save;
     private ClipboardWatch? _watch;
     private bool _unreadable;
+    // Kept in a folder the user chose (DataHome) that is not there now, such as a drive not plugged in: nothing is recorded or
+    // saved, so no empty history is written over the one in that folder. It is looked for every half minute and read once back.
+    private readonly bool _apart;
+    private readonly DispatcherTimer _lookForFolder;
+    public bool Offline { get; private set; }
+    public event Action? OfflineChanged;
     public ShelfData Data { get; private set; } = new();
     // A copy was recorded, an entry changed, files were added: the panels show the page again.
     public event Action? Changed;
@@ -43,10 +49,13 @@ internal sealed class ShelfService : IDisposable
     }
     private Func<DeckSettings> _settings = () => new();
 
-    public ShelfService(string folder, Dispatcher dispatcher)
+    public ShelfService(string folder, Dispatcher dispatcher) : this(folder, dispatcher, false) { }
+    public ShelfService(string folder, Dispatcher dispatcher, bool apart)
     {
         _folder = folder; _file = Path.Combine(folder, "shelf.dat"); _pictures = Path.Combine(folder, "shelf");
-        _dispatcher = dispatcher;
+        _dispatcher = dispatcher; _apart = apart;
+        _lookForFolder = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(30) };
+        _lookForFolder.Tick += (_, _) => LookForFolder();
         _save = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(600) };
         _save.Tick += (_, _) => { _save.Stop(); Save(); };
         // The history kept past an exit is looked over every ten minutes for what has grown older than its length.
@@ -79,6 +88,7 @@ internal sealed class ShelfService : IDisposable
 
     private void Copied(ClipCopy copy)
     {
+        if (Offline) return;
         if (BrimDeck.Core.ClipboardSync.LanClipboardLink.ContainsInvitation(copy.Text)) return;
         var now = DateTimeOffset.Now;
         ClipEntry entry;
@@ -492,6 +502,11 @@ internal sealed class ShelfService : IDisposable
     // ---- Saving ----
     private void Load()
     {
+        if (_apart && !Directory.Exists(_folder))
+        {
+            Offline = true; Data = new(); _lookForFolder.Start();
+            return;
+        }
         try
         {
             if (!File.Exists(_file)) return;
@@ -525,6 +540,19 @@ internal sealed class ShelfService : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
     public void QueueSave() { _save.Stop(); _save.Start(); }
+
+    private void LookForFolder()
+    {
+        bool there;
+        try { there = Directory.Exists(_folder); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { there = false; }
+        if (!there) return;
+        _lookForFolder.Stop();
+        Offline = false;
+        Load();
+        if (_applied && _settings().ClipboardKeepHistory) Expire(raise: false);
+        OfflineChanged?.Invoke();
+        Changed?.Invoke();
+    }
     // The list is turned into bytes here, on the thread that changes it, so what is written is whole; the writing itself is done
     // on a worker thread, one write after another, so a later save never lands before an earlier one. wait: written before this
     // returns (leaving BrimDeck).
@@ -532,7 +560,7 @@ internal sealed class ShelfService : IDisposable
     public void Save(bool wait = false)
     {
         _save.Stop();
-        if (_unreadable) return;
+        if (_unreadable || Offline) return;
         var bytes = Data.Serialize();
         _writing = _writing.ContinueWith(_ => Write(bytes), TaskScheduler.Default);
         if (wait)
@@ -753,5 +781,5 @@ internal sealed class ShelfService : IDisposable
         });
     }
 
-    public void Dispose() { _expire.Stop(); _watch?.Dispose(); _watch = null; _pasteHelper?.Dispose(); _pasteHelper = null; }
+    public void Dispose() { _expire.Stop(); _lookForFolder.Stop(); _watch?.Dispose(); _watch = null; _pasteHelper?.Dispose(); _pasteHelper = null; }
 }

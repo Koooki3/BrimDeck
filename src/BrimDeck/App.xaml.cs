@@ -118,8 +118,14 @@ public partial class App : Application
             Shutdown(); return;
         }
         SetCurrentProcessExplicitAppUserModelID("BrimDeck.Desktop");
+        // While the data is being moved (DataMover) BrimDeck stays closed; the move opens it when it ends.
+        if (DataMover.Running) { Shutdown(); return; }
+        // Where the data is (About › 数据存储). A data folder that cannot be reached is asked about before anything is read, so
+        // that no empty data is started somewhere else.
+        DataHome.Load();
+        if (!DataStartup.Reachable()) { Shutdown(); return; }
         RecordCrashes();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck");
+        var folder = DataHome.Root;
         // 和风密钥存在 DPAPI 的 secrets.dat 里，与设置分开存放，所以先接上密钥存储再读设置。
         Secrets = new ProviderSecrets(folder);
         WeatherSecrets.Use(Secrets);
@@ -155,7 +161,7 @@ public partial class App : Application
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         Prices = new Pricing(folder);
-        Updates = new AppUpdates(BrimDeck.Updates.GitHubUpdates.Create(folder), folder);
+        Updates = new AppUpdates(BrimDeck.Updates.GitHubUpdates.Create(DataHome.Folder(DataPart.Updates)), folder);
         MiMo = new MiMoAccount(folder);
         DoubaoQuota = new DoubaoQuotaAccount(folder);
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
@@ -164,7 +170,7 @@ public partial class App : Application
         Notices = new NoticeCenter(this);
         Agents = new AgentCenter(Notices);
         Mail = new MailCenter(this);
-        Agenda = new AgendaCenter(Store.DirectoryPath, Dispatcher);
+        Agenda = new AgendaCenter(DataHome.Folder(DataPart.Agenda), Dispatcher, DataHome.KeptApart(DataPart.Agenda));
         // A source read in the background (Qoder) that ended after its round asks for another round to show it; the first reading
         // of a source always does, a later one only while the panel syncs by itself. That round only shows the result: it does
         // not start the Antigravity CLI again.
@@ -175,7 +181,7 @@ public partial class App : Application
         });
         LastSeen = new UsageLastSeen(Path.Combine(folder, UsageLastSeen.FileName));
         WindowDrags = new WindowDrags();
-        Shelf = new ShelfService(folder, Dispatcher); Shelf.Apply(Settings);
+        Shelf = new ShelfService(DataHome.Folder(DataPart.Shelf), Dispatcher, DataHome.KeptApart(DataPart.Shelf)); Shelf.Apply(Settings);
         _clipboardNotices = new ClipboardNotices(this);
         Shelf.CopyCaptured += _clipboardNotices.Observe;
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();
@@ -224,9 +230,32 @@ public partial class App : Application
             _settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
             _listener = ThreadPool.RegisterWaitForSingleObject(_settingsEvent, (_, _) => Dispatcher.BeginInvoke(ShowFromRelaunch), null, Timeout.Infinite, false);
         });
+        // After a data move (DataMover) the About page says how it went; files an earlier move could not delete are tried again.
+        Dispatcher.BeginInvoke(() => Step(AfterDataMove), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         if (e.Args.Contains("--settings")) OpenSettings();
         // An update that kept this version says why on the About page.
         else if (Updates.RestartFailed) OpenUpdateSettings();
+    }
+    private void AfterDataMove()
+    {
+        if (Exiting) return;
+        if (DataMover.TakeResult() is { Cancelled: false } moved)
+        {
+            ShowSettings(false);
+            _settingsWindow?.ShowDataMoveResult(moved);
+            return;
+        }
+        if (DataHome.Places.Leftover is not { } leftover) return;
+        _ = Task.Run(() =>
+        {
+            var left = DataMove.DeleteAgain(leftover);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (DataHome.Places.Leftover != leftover) return;
+                try { DataHome.Save(DataHome.Places with { Leftover = left.Count > 0 ? leftover with { Files = left } : null }); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            });
+        });
     }
     // A resident app must not vanish without a trace. Unhandled errors are appended to crash.log in the data folder;
     // errors on the UI thread are logged and the app keeps running, and unobserved task errors are only logged.
@@ -240,7 +269,7 @@ public partial class App : Application
     private Action<object>? _recordCrash;
     private void RecordCrashes()
     {
-        var log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "crash.log");
+        var log = Path.Combine(DataHome.Root, "crash.log");
         void Write(object error)
         {
             try

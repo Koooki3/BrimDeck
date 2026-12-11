@@ -250,6 +250,9 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notice-apps")) await NoticeAppsScene();
             // The notices' "通用" page and the group titles' spacing on several pages; for checking.
             if (scenes.Contains("notice-general-check")) await NoticeGeneralCheckScene();
+            // About › 数据存储 with the data moved, parts kept apart (one unreachable) and files left behind, and the windows of a
+            // move: its progress and the question at start when the data folder cannot be reached; for checking.
+            if (scenes.Contains("data-storage")) await DataStorageScene();
             // The apps page with applications' "提示样式" open at three widths; for checking.
             if (scenes.Contains("notice-own-looks")) await NoticeOwnLooksScene();
             // The windows that ask before DingTalk's and WeChat's messages are read, beside NetEase's full control; for checking.
