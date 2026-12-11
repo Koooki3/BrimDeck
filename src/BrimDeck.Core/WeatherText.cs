@@ -364,14 +364,15 @@ public static class WeatherText
         if (superseded.Count > 0)
             live.RemoveAll(w => !string.IsNullOrWhiteSpace(w.Id) && superseded.Contains(w.Id.Trim()));
 
-        // Deduplicate semantically identical alerts (same type + tone + sender), keeping the newest/longest-running one.
+        // Deduplicate only identical alerts (same type + tone + sender + effective/expiry window), preserving distinct
+        // time windows (e.g. an active alert now and a separate upcoming alert hours later from the same issuer).
         var deduped = new List<WarningItem>(live.Count);
-        var byKey = new Dictionary<(string Type, WarningTone Tone, string Sender), int>();
+        var byKey = new Dictionary<(string Type, WarningTone Tone, string Sender, DateTimeOffset? EffectiveAt, DateTimeOffset? ExpireTime), int>();
         foreach (var w in live)
         {
             string t = (w.Type ?? "").Trim();
             if (t.Length == 0) { deduped.Add(w); continue; }
-            var key = (t.ToLowerInvariant(), Tone(w), (w.Sender ?? "").Trim().ToLowerInvariant());
+            var key = (t.ToLowerInvariant(), Tone(w), (w.Sender ?? "").Trim().ToLowerInvariant(), w.EffectiveAt, w.ExpireTime);
             if (!byKey.TryGetValue(key, out int idx))
             {
                 byKey[key] = deduped.Count;
@@ -380,9 +381,7 @@ public static class WeatherText
             else
             {
                 var prev = deduped[idx];
-                bool newer = (w.IssuedAt ?? DateTimeOffset.MinValue) > (prev.IssuedAt ?? DateTimeOffset.MinValue)
-                    || ((w.IssuedAt ?? DateTimeOffset.MinValue) == (prev.IssuedAt ?? DateTimeOffset.MinValue)
-                        && (w.ExpireTime ?? DateTimeOffset.MaxValue) > (prev.ExpireTime ?? DateTimeOffset.MaxValue));
+                bool newer = (w.IssuedAt ?? DateTimeOffset.MinValue) > (prev.IssuedAt ?? DateTimeOffset.MinValue);
                 if (newer) deduped[idx] = w;
             }
         }

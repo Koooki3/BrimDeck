@@ -182,7 +182,8 @@ internal sealed partial class WeatherView : Grid
             int found = Array.FindIndex(active, w =>
                 string.Equals(WeatherText.WarningName(w), title, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
-            if (found >= 0) idx = found;
+            if (found < 0) return false;
+            idx = found;
         }
         _warning = idx;
         _dotMode = DotRightMode.Warning;
@@ -367,7 +368,7 @@ internal sealed partial class WeatherView : Grid
             bool countdownTick = activeWarnings.Any(w =>
                 (w.EffectiveAt is { } eff && eff > now && eff - now <= TimeSpan.FromMinutes(60))
                 || (w.ExpireTime is { } exp && exp > now && exp - now <= TimeSpan.FromMinutes(30)));
-            string warnSig = string.Join(",", activeWarnings.Select(w => w.Id + ":" + w.Level));
+            string warnSig = string.Join(",", activeWarnings.Select(w => w.Id + ":" + w.Level + ":" + WeatherText.WarningStatusText(w, now)));
             string minuteBucket = countdownTick ? now.ToString("mm", CultureInfo.InvariantCulture) : "";
             timed = string.Join('/', now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture), Outdated(s), Unreachable(s) ? Age(s) : "",
                 warnSig, minuteBucket, string.Concat(sentences),
@@ -496,6 +497,7 @@ internal sealed partial class WeatherView : Grid
         FrameworkElement below;
         var now = Now(s);
         var activeWarnings = WeatherText.Active(s.Warnings, now, s.FetchedAt);
+        if (activeWarnings.Length == 0) _warning = null;
         if (!low) below = Pane(s, _width, left);
         else if (_warning is not null && activeWarnings.Length > 0) below = BuildWarningPane(activeWarnings, now, () => { _warning = null; Show(force: true); });
         else if (activeWarnings.Length > 0 || left < CellsHeight(false)) below = Hints(s, now, _width, 1, compact: true);

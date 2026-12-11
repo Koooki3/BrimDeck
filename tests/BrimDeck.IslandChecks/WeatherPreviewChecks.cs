@@ -33,9 +33,17 @@ internal static class WeatherPreviewChecks
             live.Release(Changed);
 
             WeatherLive.FromDetails(city, key.Source, new WeatherSnapshot { Current = new() { ObservedAt = now, Temperature = 17 } });
+            // An older observation carrying an authoritative warning update must keep the newer live temperature/timestamp.
+            WeatherLive.FromDetails(city, key.Source, new WeatherSnapshot
+            {
+                FetchedAt = now,
+                Current = new() { ObservedAt = now.AddMinutes(-15), Temperature = 12 },
+                Warnings = [new WarningItem { Id = "w-old-obs", Type = "暴雨", Level = "red", ExpireTime = now.AddHours(3) }],
+                Sources = new Dictionary<string, string> { [nameof(WeatherDomain.Warning)] = "hefeng" }
+            });
             live = WeatherLive.Acquire(key, () => throw new InvalidOperationException("Preview needs no live refresh."), Changed);
-            if (live.Latest is not { Temperature: 17 })
-                throw new InvalidOperationException("The collapsed bar did not pick up the newer reading.");
+            if (live.Latest is not { Temperature: 17, Warning.Tone: WarningTone.Red } || live.Latest.At != now)
+                throw new InvalidOperationException("Older observation overwrote newer live reading or failed to merge warning update.");
             live.Release(Changed);
             if (WeatherLive.ForPreview(key) is not { Temperature: 17 } ||
                 WeatherLive.ForPreview(key with { City = null }) is not { Temperature: 17 })
@@ -53,8 +61,10 @@ internal static class WeatherPreviewChecks
 
             CheckForecast();
             CheckDotMatrixCompactAndTransparency(pngOut);
+            VerifyWarningReaderAndLiveDigest();
             Console.WriteLine("PASS: stale observations use only a matching cached hour and fresh observations take priority.");
             Console.WriteLine("PASS: dot-matrix weather renders hourly strip and translucent palette cleanly across compact height and 90% transparency.");
+            Console.WriteLine("PASS: warning reader 440 DIP zh/en layout, keyboard focusability, OpenWarningFor fallback, and WeatherLive warning expiry checks passed.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -223,6 +233,76 @@ internal static class WeatherPreviewChecks
             enc.Save(fs);
             Console.WriteLine($"SAVED {pngOut} ({rtb.PixelWidth}x{rtb.PixelHeight})");
         }
+    }
+
+    private static void VerifyWarningReaderAndLiveDigest()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.FromHours(8));
+        var blueShort = new WarningItem { Id = "w-blue", Type = "大风", Level = "blue", ExpireTime = t0.AddMinutes(5) };
+        var redLong = new WarningItem { Id = "w-red", Type = "暴雨", Level = "red", ExpireTime = t0.AddHours(4) };
+        var digest = WeatherLive.DigestOf([blueShort, redLong], t0, t0);
+        if (digest is null || digest.Count != 2 || digest.Tone != WarningTone.Red || digest.NextExpireAt != t0.AddMinutes(5))
+            throw new InvalidOperationException("DigestOf did not capture combined red+blue warnings with earliest expiry");
+        var afterBlue = WeatherLive.ResolveWarning(digest, t0.AddMinutes(6));
+        if (afterBlue is null || afterBlue.Count != 1 || afterBlue.Tone != WarningTone.Red || afterBlue.NextExpireAt != t0.AddHours(4))
+            throw new InvalidOperationException("ResolveWarning dropped active red warning when earlier blue warning expired");
+        if (WeatherLive.ResolveWarning(digest, t0.AddHours(4).AddMinutes(1)) is not null)
+            throw new InvalidOperationException("ResolveWarning did not clear after all warnings expired");
+
+        var xiaomiNoExp = new WarningItem { Id = "weathercn:101-1-寒潮blue", Type = "寒潮", Level = "blue" };
+        var xDigest = WeatherLive.DigestOf([xiaomiNoExp], t0, t0);
+        if (xDigest is null || WeatherLive.ResolveWarning(xDigest, t0.AddHours(11)) is null
+            || WeatherLive.ResolveWarning(xDigest, t0.AddHours(12).AddMinutes(1)) is not null)
+            throw new InvalidOperationException("ResolveWarning did not enforce 12h offline expiry for warnings without ExpireTime");
+
+        var settings = new DeckSettings();
+        var look = new PanelLook(null);
+        look.Use(settings, reload: true);
+        var fakeApp = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
+        SetAutoProp(fakeApp, "Settings", settings);
+        var deck = (MainWindow)RuntimeHelpers.GetUninitializedObject(typeof(MainWindow));
+        SetField(deck, "_app", fakeApp);
+        SetField(deck, "_ownLook", look);
+        var view = new WeatherView(fakeApp, deck);
+        var warnings = new[]
+        {
+            new WarningItem { Id = "w1", Type = "暴雨", Title = "Severe Thunderstorm Warning", Level = "red", ExpireTime = t0.AddHours(4) },
+            new WarningItem { Id = "w2", Type = "大风", Title = "High Wind Warning", Level = "orange", ExpireTime = t0.AddHours(5) },
+            new WarningItem { Id = "w3", Type = "雷电", Title = "Flash Flood Watch", Level = "yellow", ExpireTime = t0.AddHours(6) },
+            new WarningItem { Id = "w4", Type = "寒潮", Title = "Winter Weather Advisory", Level = "blue", ExpireTime = t0.AddHours(7) }
+        };
+        var prevLang = Loc.Language;
+        try
+        {
+            foreach (string lang in new[] { Loc.Chinese, Loc.English })
+            {
+                Loc.Use(lang);
+                var head = (Grid)view.WarningHead(warnings, 1, () => { });
+                head.Measure(new Size(200, 30));
+                head.Arrange(new Rect(0, 0, 200, 30));
+                head.UpdateLayout();
+                var buttons = FindDescendants<Button>(head).ToList();
+                if (buttons.Count < 7 || buttons.Any(b => !b.Focusable))
+                    throw new InvalidOperationException($"WarningHead ({lang}) nav buttons not all keyboard-focusable (count={buttons.Count})");
+                var left = (FrameworkElement)head.Children[0];
+                var right = (FrameworkElement)head.Children[1];
+                double leftRight = left.TransformToAncestor(head).Transform(new Point(left.ActualWidth, 0)).X;
+                double rightLeft = right.TransformToAncestor(head).Transform(new Point(0, 0)).X;
+                if (leftRight > rightLeft + 0.5)
+                    throw new InvalidOperationException($"WarningHead ({lang}) overlap at 200 DIP: left.Right={leftRight:F1} > right.Left={rightLeft:F1}");
+            }
+        }
+        finally
+        {
+            Loc.Use(prevLang);
+        }
+
+        var snap = new WeatherSnapshot { Name = "Test", FetchedAt = t0, Warnings = [.. warnings] };
+        SetField(view, "_snapshot", snap);
+        if (view.OpenWarningFor("NonExistent Warning Title"))
+            throw new InvalidOperationException("OpenWarningFor returned true for an unmatched non-empty title");
+        if (!view.OpenWarningFor(null))
+            throw new InvalidOperationException("OpenWarningFor(null) did not open the first active warning");
     }
 
     private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject

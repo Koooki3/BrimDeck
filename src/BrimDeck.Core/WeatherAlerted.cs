@@ -69,7 +69,17 @@ public static class WeatherAlerted
         string site,
         WarningItem warning,
         DateTimeOffset now)
+        => See(record, tones, site, warning, now, out _);
+
+    public static WarningSeen See(
+        IDictionary<string, DateTimeOffset> record,
+        IDictionary<string, WarningTone>? tones,
+        string site,
+        WarningItem warning,
+        DateTimeOffset now,
+        out bool mutated)
     {
+        mutated = false;
         string key = Key(site, warning);
         var currentTone = WeatherText.Tone(warning);
         DateTimeOffset? known = record.TryGetValue(key, out var existing) && existing >= now ? existing : null;
@@ -86,6 +96,7 @@ public static class WeatherAlerted
                 DateTimeOffset nextUntil = Until(warning, oldUntil, now);
                 record[key] = nextUntil;
                 if (tones is not null) tones[key] = currentTone;
+                mutated = true;
                 if (escalated) return WarningSeen.New;
                 return nextUntil > oldUntil ? WarningSeen.Extended : WarningSeen.Known;
             }
@@ -98,12 +109,18 @@ public static class WeatherAlerted
             DateTimeOffset nextUntil = Until(warning, known, now);
             record[key] = nextUntil;
             tones[key] = currentTone;
+            mutated = true;
             return WarningSeen.New;
         }
 
         DateTimeOffset until = Until(warning, known, now);
         var seen = See(record, key, until, now);
-        if (tones is not null) tones[key] = currentTone;
+        if (seen != WarningSeen.Known) mutated = true;
+        if (tones is not null && (!tones.TryGetValue(key, out var storedTone) || storedTone != currentTone))
+        {
+            tones[key] = currentTone;
+            mutated = true;
+        }
         return seen;
     }
 }

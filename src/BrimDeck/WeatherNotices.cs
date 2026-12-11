@@ -121,19 +121,19 @@ internal static class WeatherNotices
             bool changed = first;
             foreach (var warning in WeatherText.Active(warnings, now, fetchedAt))
             {
-                var seen = WeatherAlerted.See(record.Warnings, record.WarningTones, site, warning, now);
-                if (seen == WarningSeen.Known) continue;
-                changed = true;
-                if (seen == WarningSeen.Extended || first) continue;
+                var seen = WeatherAlerted.See(record.Warnings, record.WarningTones, site, warning, now, out bool mutated);
+                if (mutated) changed = true;
+                if (seen != WarningSeen.New || first) continue;
                 string identity = WeatherAlerted.Key(site, warning);
                 var key = "weather:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
                 var tone = WeatherText.Tone(warning);
+                string eventId = $"{key}:{(int)tone}";
                 string body = BuildNoticeBody(warning, now);
                 pending.Add(new NoticeInput
                 {
                     Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"),
                     IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Warning),
-                    InstanceKey = key, EventId = key,
+                    InstanceKey = key, EventId = eventId,
                     Title = WeatherText.WarningName(warning), Body = body, Context = city.Brief,
                     Category = NoticeCategory.Warning, Level = NoticeLevel.Glow, CreatedAt = now,
                     Glow = Swatch(tone), Ink = Ink(tone)

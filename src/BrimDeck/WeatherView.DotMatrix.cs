@@ -200,14 +200,14 @@ internal sealed partial class WeatherView
                     : (topWarn.Text.Length > 0 ? topWarn.Text : chipName)
             };
             System.Windows.Automation.AutomationProperties.SetName(warnPill, chipName + chipCount + " · " + Loc.T("查看预警详情", "View warning details"));
-            void ToggleWarnChip()
+            void ToggleWarnChip(bool fromKeyboard)
             {
-                if (_dotMode == DotRightMode.Warning) { _dotMode = DotRightMode.Forecast; _warning = null; }
-                else { _dotMode = DotRightMode.Warning; _warning = 0; }
+                if (_dotMode == DotRightMode.Warning) { _dotMode = DotRightMode.Forecast; _warning = null; _pendingWarningFocus = null; }
+                else { _dotMode = DotRightMode.Warning; _warning = 0; _pendingWarningFocus = fromKeyboard ? "back" : null; }
                 Show(force: true);
             }
-            warnPill.MouseLeftButtonUp += (_, e) => { ToggleWarnChip(); e.Handled = true; };
-            warnPill.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { ToggleWarnChip(); e.Handled = true; } };
+            warnPill.MouseLeftButtonUp += (_, e) => { ToggleWarnChip(fromKeyboard: false); e.Handled = true; };
+            warnPill.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { ToggleWarnChip(fromKeyboard: true); e.Handled = true; } };
             skyLayer.Children.Add(warnPill);
         }
 

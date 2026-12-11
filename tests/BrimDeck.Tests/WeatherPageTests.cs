@@ -157,7 +157,11 @@ static class WeatherPageTests
         var offlineXiaomi = new WarningItem { Id = "weathercn:101-1-寒潮blue", Type = "寒潮", Level = "blue" };
         var activeDedup = WeatherText.Active([oldSup, newSup, upcoming, expiring, new WarningItem { Id = "hf-2-dup", Type = "暴雨", Level = "orange", IssuedAt = Now.AddMinutes(-30), ExpireTime = Now.AddHours(6) }], Now, Now);
         var offlineExpired = WeatherText.Active([offlineXiaomi], Now, Now.AddHours(-13));
-        check("P4: warning naming, 7 hazard icons, lifecycle status, supersedes/dedup/offline expiry, and NoticeGlyphs",
+        // Distinct effective time windows from the same sender/type/level must both be preserved (active ahead of upcoming).
+        var winNow = new WarningItem { Id = "nws-now", Type = "Flood Watch", Level = "yellow", Sender = "NWS Seattle", IssuedAt = Now.AddHours(-2), EffectiveAt = Now.AddHours(-1), ExpireTime = Now.AddHours(2) };
+        var winLater = new WarningItem { Id = "nws-later", Type = "Flood Watch", Level = "yellow", Sender = "NWS Seattle", IssuedAt = Now.AddMinutes(-5), EffectiveAt = Now.AddHours(3), ExpireTime = Now.AddHours(8) };
+        var distinctWindows = WeatherText.Active([winLater, winNow], Now, Now);
+        check("P4: warning naming, 7 hazard icons, lifecycle status, supersedes/dedup/distinct windows/offline expiry, and NoticeGlyphs",
             WeatherText.WarningName(blackWarn) == "暴雨黑色预警" && WeatherText.WarningName(whiteWarn) == "台风白色预警"
             && WeatherText.WarningName(noLevelWarn) == "大风预警"
             && WeatherText.WarningIcon(blackWarn) == WarningIconFamily.Rain
@@ -171,6 +175,7 @@ static class WeatherPageTests
             && WeatherText.WarningStatusText(upcoming, Now).Contains("后生效", StringComparison.Ordinal)
             && WeatherText.WarningStatusText(expiring, Now).Contains("后解除", StringComparison.Ordinal)
             && activeDedup.Select(w => w.Id).SequenceEqual(["hf-2", "hf-up", "hf-exp"])
+            && distinctWindows.Select(w => w.Id).SequenceEqual(["nws-now", "nws-later"])
             && offlineExpired.Length == 0
             && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, "glyph:warning") == BrimDeck.Core.Notices.NoticeGlyph.Warning
             && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, BrimDeck.Core.Notices.NoticeGlyphs.GlyphRef(BrimDeck.Core.Notices.NoticeGlyph.Warning)) == BrimDeck.Core.Notices.NoticeGlyph.Warning);
@@ -229,15 +234,27 @@ static class WeatherPageTests
         var hf3Up = new WarningItem { Id = "hf-102", Type = "暴雨", Level = "orange", SupersedesId = "hf-101", ExpireTime = Now.AddHours(8) };
         var nwsMod = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.100", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "moderate", ExpireTime = Now.AddHours(4) };
         var nwsSev = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.101", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "severe", ExpireTime = Now.AddHours(6) };
-        var s1 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf1, Now);
-        var s2 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2Same, Now.AddMinutes(30));
-        var s3 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf3Up, Now.AddHours(1));
-        var n1 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsMod, Now);
-        var n2 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsSev, Now.AddMinutes(30));
-        check("P4b: HeFeng supersedes transfers same-level updates and re-alerts on upgrade; NWS severity escalation re-alerts",
-            s1 == WarningSeen.New && s2 == WarningSeen.Extended && s3 == WarningSeen.New
-            && !lifRec.ContainsKey("id:1|hf-100") && lifRec.ContainsKey("id:1|hf-102")
-            && n1 == WarningSeen.New && n2 == WarningSeen.New && lifTones["id:2|nws|Wind Advisory|NWS Seattle WA"] == WarningTone.Orange);
+        var s1 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf1, Now, out bool m1);
+        var hf2SameExp = new WarningItem { Id = "hf-100b", Type = "暴雨", Level = "yellow", SupersedesId = "hf-100", ExpireTime = Now.AddHours(4) };
+        var s2SameExp = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2SameExp, Now.AddMinutes(10), out bool m2SameExp);
+        var hf2SameExt = new WarningItem { Id = "hf-101", Type = "暴雨", Level = "yellow", SupersedesId = "hf-100b", ExpireTime = Now.AddHours(6) };
+        var s2 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2SameExt, Now.AddMinutes(30), out bool m2);
+        var s3 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf3Up, Now.AddHours(1), out bool m3);
+        var n1 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsMod, Now, out _);
+        var n2 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsSev, Now.AddMinutes(30), out _);
+        // Backfilling missing WarningTones on an existing known record must still signal mutated=true so persistence saves it.
+        var backfillRec = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) { [WeatherAlerted.Key("id:3", nwsMod)] = Now.AddHours(4) };
+        var backfillTones = new Dictionary<string, WarningTone>(StringComparer.Ordinal);
+        var bfSeen = WeatherAlerted.See(backfillRec, backfillTones, "id:3", nwsMod, Now, out bool bfMutated);
+        var bfSeen2 = WeatherAlerted.See(backfillRec, backfillTones, "id:3", nwsMod, Now, out bool bfMutated2);
+        check("P4b: HeFeng supersedes transfers same-level updates (persisting Known mutations), backfills tones, and re-alerts on upgrades",
+            s1 == WarningSeen.New && m1
+            && s2SameExp == WarningSeen.Known && m2SameExp
+            && s2 == WarningSeen.Extended && m2
+            && s3 == WarningSeen.New && m3
+            && !lifRec.ContainsKey("id:1|hf-100") && !lifRec.ContainsKey("id:1|hf-100b") && lifRec.ContainsKey("id:1|hf-102")
+            && n1 == WarningSeen.New && n2 == WarningSeen.New && lifTones["id:2|nws|Wind Advisory|NWS Seattle WA"] == WarningTone.Orange
+            && bfSeen == WarningSeen.Known && bfMutated && bfSeen2 == WarningSeen.Known && !bfMutated2);
     }
 
     private static void English(Action<string, bool> check)
