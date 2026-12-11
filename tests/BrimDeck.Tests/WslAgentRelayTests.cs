@@ -137,7 +137,8 @@ internal static class WslAgentRelayTests
             start.Code == 0 && prompt.Code == 0 && session is { State: AgentState.Working, Prompt: "中文 prompt 🚀", Project: "demo" });
         var end = await Brim(agent.Sender("{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"cc-w\",\"cwd\":\"/home/u/demo\",\"reason\":\"exit\"}"), "hook", "claude");
         lock (sessions) session = sessions.Find("claude", "cc-w");
-        check("WSL agent: the session's end through the agent removes it", end.Code == 0 && session is null && agent.Relayed.Count >= 3);
+        // An ended session stays as one idle row (AgentSessions.Apply), as one that ends through the pipe.
+        check("WSL agent: the session's end through the agent leaves it idle", end.Code == 0 && session is { State: AgentState.Idle } && agent.Relayed.Count >= 3);
     }
 
     // An agent of an earlier BrimDeck, which refuses agent messages: the hook still exits 0 at once and prints nothing, and
