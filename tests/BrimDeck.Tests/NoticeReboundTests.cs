@@ -1,5 +1,7 @@
 using BrimDeck.Core.Notices;
 
+// The rebound's widths (NoticeRebound): the island plays them with WPF's animations, whose ease out of the pinch is BackEase,
+// the curve BackEaseOut follows, so the overshoot capped here is the one that plays.
 internal static class NoticeReboundTests
 {
     public static void Run(Action<string, bool> check)
@@ -19,8 +21,11 @@ internal static class NoticeReboundTests
         double peakWide = NoticeRebound.PeakOvershoot(pinched, 280);
         double peakFromWide = NoticeRebound.PeakOvershoot(140, 110);
         double backMid = NoticeRebound.BackEaseOut(0.6);
-        check("Rebound: BackEaseOut hits endpoints and overshoots gently only when rebounding above start",
-            Math.Abs(NoticeRebound.BackEaseOut(0) - 0) < 1e-9
+        // WPF's BackEase, EaseOut: 1 - f(1 - p), f(t) = t³ - t·a·sin(πt).
+        static double Wpf(double p, double a) { double t = 1 - p; return 1 - (t * t * t - t * a * Math.Sin(Math.PI * t)); }
+        check("Rebound: BackEaseOut is WPF's BackEase out, hits its ends, and overshoots only when springing wider",
+            Enumerable.Range(0, 21).All(i => Math.Abs(NoticeRebound.BackEaseOut(i / 20.0, .34) - Wpf(i / 20.0, .34)) < 1e-12)
+            && Math.Abs(NoticeRebound.BackEaseOut(0) - 0) < 1e-9
             && Math.Abs(NoticeRebound.BackEaseOut(1) - 1) < 1e-9
             && backMid > 1.05 && backMid < 1.12
             && peakWide > 280
@@ -28,33 +33,13 @@ internal static class NoticeReboundTests
 
         double enterOver = NoticeRebound.PeakOvershoot(130, 400, NoticeRebound.EnterAmplitude(130, 400, 1)) - 400;
         double returnOver = NoticeRebound.PeakOvershoot(103, 300, NoticeRebound.ReturnAmplitude(103, 300, 1)) - 300;
-        check("Rebound: Enter and small-to-wide status bar return overshoots are DIP-capped",
+        double glideOver = NoticeRebound.PeakOvershoot(120, 420, NoticeRebound.GlideAmplitude(120, 420, 1)) - 420;
+        double scaledOver = NoticeRebound.PeakOvershoot(130, 600, NoticeRebound.EnterAmplitude(130, 600, 1.5)) - 600;
+        check("Rebound: the overshoots of the entrance, the return and a glide stay within their DIPs at the display's scale",
             enterOver > 12 && enterOver <= NoticeRebound.MaxEnterOvershootDip + 0.05
-            && returnOver > 4 && returnOver <= NoticeRebound.MaxReturnOvershootDip + 0.05);
-
-        double enterMidRebound = NoticeRebound.WidthAt(NoticeRebound.ContractSeconds + NoticeRebound.ReboundSeconds * 0.6, 140, pinched, 280, returning: false);
-        double exitPinched = NoticeRebound.ContractWidth(280, 140, 1);
-        check("Rebound: WidthAt traces enter and return endpoints, pinch minimum, and capped overshoot",
-            Math.Abs(NoticeRebound.WidthAt(0, 140, pinched, 280, returning: false) - 140) < 1e-6
-            && Math.Abs(NoticeRebound.WidthAt(NoticeRebound.ContractSeconds, 140, pinched, 280, returning: false) - pinched) < 1e-6
-            && enterMidRebound > 280 && enterMidRebound <= 280 + NoticeRebound.MaxEnterOvershootDip + 0.05
-            && Math.Abs(NoticeRebound.WidthAt(NoticeRebound.EnterTotal, 140, pinched, 280, returning: false) - 280) < 1e-6
-            && Math.Abs(NoticeRebound.WidthAt(0, 280, exitPinched, 140, returning: true) - 280) < 1e-6
-            && Math.Abs(NoticeRebound.WidthAt(NoticeRebound.ReturnContractSeconds, 280, exitPinched, 140, returning: true) - exitPinched) < 1e-6
-            && Math.Abs(NoticeRebound.WidthAt(NoticeRebound.ExitTotal, 280, exitPinched, 140, returning: true) - 140) < 1e-6);
-
-        check("Rebound: GlideWidthAt, ContentOpacityAt, ReturnContentOpacityAt, and GlowTimeAt follow tuned pacing",
-            Math.Abs(NoticeRebound.GlideWidthAt(0, 180, 260) - 180) < 1e-6
-            && Math.Abs(NoticeRebound.GlideWidthAt(NoticeRebound.UpdateGlideSeconds, 180, 260) - 260) < 1e-6
-            && NoticeRebound.ContentOpacityAt(0.10, returning: false) == 0
-            && NoticeRebound.ContentOpacityAt(0.28, returning: false) > 0 && NoticeRebound.ContentOpacityAt(0.28, returning: false) < 1
-            && NoticeRebound.ContentOpacityAt(NoticeRebound.ContentFadeInStart + NoticeRebound.ContentFadeInDuration, returning: false) == 1
-            && NoticeRebound.ContentOpacityAt(0, returning: true) == 1
-            && NoticeRebound.ContentOpacityAt(NoticeRebound.ExitFadeSeconds, returning: true) == 0
-            && NoticeRebound.ReturnContentOpacityAt(0.17) == 0
-            && NoticeRebound.ReturnContentOpacityAt(0.26) > 0 && NoticeRebound.ReturnContentOpacityAt(0.26) < 1
-            && NoticeRebound.ReturnContentOpacityAt(NoticeRebound.ReturnFadeInStart + NoticeRebound.ReturnFadeInDuration) == 1
-            && NoticeRebound.GlowTimeAt(0.05) == 0
-            && Math.Abs(NoticeRebound.GlowTimeAt(0.20) - (0.20 - NoticeRebound.GlowDelay)) < 1e-9);
+            && returnOver > 4 && returnOver <= NoticeRebound.MaxReturnOvershootDip + 0.05
+            && glideOver > 0 && glideOver <= NoticeRebound.MaxUpdateOvershootDip + 0.05
+            && scaledOver > NoticeRebound.MaxEnterOvershootDip && scaledOver <= NoticeRebound.MaxEnterOvershootDip * 1.5 + 0.05
+            && NoticeRebound.EnterAmplitude(200, 210, 1) == NoticeRebound.BackAmplitude);
     }
 }

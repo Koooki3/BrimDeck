@@ -64,30 +64,36 @@ public sealed class NoticeStyle
 }
 
 // The three levels' looks: 轻提示 (Plain), 闪动 (Glow) and 常驻 (Persistent). Call: an incoming call's look, which stays as level 3
-// does; only an application's own looks have one (a chat's "来电"), null shows calls as Stay.
+// does; only an application's own looks have one (a chat's "来电"), null shows calls as Stay. Text: level 1's look, the
+// settings' own only (Of reads the settings' always): an application's own looks have none, so they save none.
 public sealed class NoticeLevelStyles
 {
     private static NoticeStyle DefaultText() => new() { Motion = NoticeShapeMotion.None, Light = false };
 
-    public NoticeStyle Text { get; set; } = DefaultText();
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NoticeStyle? Text { get; set; } = DefaultText();
     public NoticeStyle Flash { get; set; } = new();
     public NoticeStyle Stay { get; set; } = new() { Motion = NoticeShapeMotion.Liquid, Liquid = true };
     public NoticeStyle? Call { get; set; }
 
     // The look of a level; Lively, the older name of level 2, is Flash.
-    public NoticeStyle For(NoticeLevel level) => level switch { NoticeLevel.Plain => Text, NoticeLevel.Persistent => Stay, _ => Flash };
+    public NoticeStyle For(NoticeLevel level) => level switch { NoticeLevel.Plain => Text ??= DefaultText(), NoticeLevel.Persistent => Stay, _ => Flash };
 
     // An incoming call's look: its own while set, else level 3's.
     public NoticeStyle ForCall() => Call ?? Stay;
 
-    public NoticeLevelStyles Copy() => new() { Text = Text.Copy(), Flash = Flash.Copy(), Stay = Stay.Copy(), Call = Call?.Copy() };
+    public NoticeLevelStyles Copy() => new() { Text = Text?.Copy(), Flash = Flash.Copy(), Stay = Stay.Copy(), Call = Call?.Copy() };
 
-    internal void Normalize()
+    // An application's own looks, from these: without level 1's.
+    public NoticeLevelStyles CopyForApp() { var copy = Copy(); copy.Text = null; return copy; }
+
+    // own: an application's own looks, which keep no look for level 1.
+    internal void Normalize(bool own = false)
     {
-        Text ??= DefaultText();
+        if (own) Text = null;
+        else (Text ??= DefaultText()).Normalize(allowRebound: true, allowLiquid: false, allowLight: false, requireVisual: false);
         Flash ??= new();
         Stay ??= new() { Motion = NoticeShapeMotion.Liquid, Liquid = true };
-        Text.Normalize(allowRebound: true, allowLiquid: false, allowLight: false, requireVisual: false);
         Flash.Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
         Stay.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
         Call?.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
@@ -97,7 +103,7 @@ public sealed class NoticeLevelStyles
     // application's own while it has one, else the settings'. A call that stays (level 3) shows with the call's look.
     public static NoticeStyle Of(NoticeLevel level, NoticeAppRule? rule, NoticeLevelStyles settings, bool call = false)
     {
-        if (level == NoticeLevel.Plain) return settings.Text;
+        if (level == NoticeLevel.Plain) return settings.For(NoticeLevel.Plain);
         var styles = rule?.Styles ?? settings;
         return call && level == NoticeLevel.Persistent ? styles.ForCall() : styles.For(level);
     }

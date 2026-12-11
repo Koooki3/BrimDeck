@@ -739,7 +739,7 @@ internal sealed partial class NoticeCenter : IDisposable
     // A track change shows only if nothing else does right now. True when it shows.
     public bool TryTrack(MainWindow deck, TimeSpan duration)
     {
-        var style = Settings.NoticeStyles.Text;
+        var style = Settings.NoticeStyles.For(NoticeLevel.Plain);
         var shown = style.Seconds > 0 ? TimeSpan.FromSeconds(style.Seconds) : duration;
         var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = shown, Level = NoticeLevel.Plain, Style = style }, DateTimeOffset.UtcNow);
         Apply(changes);

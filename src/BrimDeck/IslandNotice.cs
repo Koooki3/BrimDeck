@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -9,7 +8,6 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
 using BrimDeck.Core.Notices;
@@ -24,8 +22,8 @@ namespace BrimDeck;
 //
 // How much of that plays follows the notice's level (NoticeLevels.Effect): a plain one only shows its words (the indicator, which
 // has none, lights up once), a glowing one flashes the backlight without moving the outline (the indicator breathes), a lively
-// one moves as well, one set to the liquid alone moves without the light, and one that stays until handled plays its motion
-// again every few seconds.
+// one moves as well, one set to the liquid alone moves without the light, one set to the rebound pinches in and springs to the
+// width its words ask for (IslandNotice.Rebound.cs), and one that stays until handled plays its motion again every few seconds.
 //
 // The window lies over the island with room around it for the ripples and the backlight, and is shown only while a notice is.
 // While it shows, the island underneath is hidden (MainWindow.SetIslandCovered) and drawn here in the same outline and material.
@@ -72,15 +70,6 @@ internal sealed partial class IslandNotice : Window
     // opacity is the notice's fade. The rebound's slot for the content and the pointer's area round the buttons take the same
     // opacity, as the buttons' own opacity is their fade too.
     private readonly Canvas _contentLayer = new() { IsHitTestVisible = false };
-    private readonly Image _returnImage = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0, Stretch = Stretch.Fill, Visibility = Visibility.Collapsed, RenderTransformOrigin = new Point(.5, .5) };
-    // Native retained-mode rebound visual tree: uses WPF's IslandBorder + storyboard clock instead of per-frame DrawingVisual redraws.
-    private readonly Grid _reboundHost = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed, UseLayoutRounding = true };
-    private readonly IslandBorder _reboundShadow = new() { IsHitTestVisible = false, Inset = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed };
-    private readonly IslandBorder _reboundBody = new() { IsHitTestVisible = false, ClipToBounds = true, MaterialOpacity = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
-    private readonly Grid _reboundInner = new() { IsHitTestVisible = false };
-    private readonly Grid _reboundContentSlot = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Grid _reboundShadeGrid, _reboundGlowGrid, _reboundEdgeGrid;
-    private readonly Image _shadeLeft, _shadeMid, _shadeRight, _glowLeft, _glowMid, _glowRight, _edgeLeft, _edgeMid, _edgeRight;
     // The notice's buttons (BuildButtons), inside the pointer's area: the pointer on one is still on the notice.
     private readonly Canvas _buttons = new() { RenderTransformOrigin = new Point(.5, .5) };
     private readonly PromptTimer _hoverOpen, _replay;
@@ -98,104 +87,6 @@ internal sealed partial class IslandNotice : Window
     private Color _light = GlowColor;
     private bool _leaving, _arrivedUnderPointer, _held, _awaitingStart;
     private int _generation;
-
-    private enum ReboundPhase { None, Enter, Glide, Exit }
-    private ReboundPhase _reboundPhase;
-    private bool _reboundUsed;
-    private Rect _restMonitor, _restIsland;
-    private double _cx, _currentWidth, _fromWidth, _pinchedWidth, _targetWidth;
-    private int _exitGeneration, _reboundAnimGen;
-    private double _sliceDpi = 1, _slicePad;
-    private ReboundSlice? _sliceShade, _sliceGlow, _sliceEdge;
-    private (IslandForm Form, double H, double Sh, double Tr, double Br, double Dpi, double StageH, double RestY, Color Light, Color EdgeColor)? _sliceGlowKey;
-    private (NoticeLook Look, bool SeeThrough)? _reboundShadowKey;
-
-    private static IEasingFunction MakeBackEaseOut(double amplitude)
-        => Freeze(new BackEase { Amplitude = amplitude, EasingMode = EasingMode.EaseOut });
-    private static readonly IEasingFunction CubicInOutEase = Freeze(new CubicEase { EasingMode = EasingMode.EaseInOut });
-    private static readonly IEasingFunction CubicOutEase = Freeze(new CubicEase { EasingMode = EasingMode.EaseOut });
-    private static readonly IEasingFunction SineInOutEase = Freeze(new SineEase { EasingMode = EasingMode.EaseInOut });
-
-    private sealed record ReboundSlice(BitmapSource Left, BitmapSource Mid, BitmapSource Right, double CapDip, double PadDip);
-
-    private static int _cachedRefreshRate;
-    static IslandNotice() => Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => _cachedRefreshRate = 0;
-
-    [StructLayout(LayoutKind.Explicit, Size = 292)]
-    private struct DwmTimingInfo
-    {
-        [FieldOffset(0)] public uint Size;
-        [FieldOffset(4)] public uint RateNumerator;
-        [FieldOffset(8)] public uint RateDenominator;
-    }
-    [DllImport("dwmapi")] private static extern int DwmGetCompositionTimingInfo(IntPtr window, ref DwmTimingInfo info);
-
-    private static int ReboundFrameRate()
-    {
-        if (_cachedRefreshRate > 0) return _cachedRefreshRate;
-        double hertz = 0;
-        var info = new DwmTimingInfo { Size = 292 };
-        if (DwmGetCompositionTimingInfo(IntPtr.Zero, ref info) == 0 && info.RateDenominator > 0)
-            hertz = info.RateNumerator / (double)info.RateDenominator;
-        int fps = hertz >= 24 && hertz <= 500 ? (int)Math.Round(hertz) : 60;
-        return _cachedRefreshRate = Math.Clamp(fps, 60, 240);
-    }
-
-    private void ClearReturnSnapshot()
-    {
-        _returnImage.BeginAnimation(OpacityProperty, null);
-        _returnImage.Source = null;
-        _returnImage.Opacity = 0;
-        _returnImage.Clip = null;
-        _returnImage.Visibility = Visibility.Collapsed;
-    }
-
-    private void ClearReboundSlices()
-    {
-        _sliceShade = null;
-        _sliceGlow = null;
-        _sliceEdge = null;
-        _sliceGlowKey = null;
-    }
-
-    private void AttachContentHost(bool rebound)
-    {
-        Panel target = rebound ? _reboundContentSlot : _contentLayer;
-        if (ReferenceEquals(VisualTreeHelper.GetParent(_content), target)) return;
-        if (VisualTreeHelper.GetParent(_content) is Panel current) current.Children.Remove(_content);
-        target.Children.Add(_content);
-    }
-
-    private double LiveReboundWidth()
-    {
-        double w = _reboundBody.Width;
-        return double.IsFinite(w) && w > 0 ? w : (_currentWidth > 0 ? _currentWidth : _restIsland.Width);
-    }
-
-    private void ClearReboundAnimations()
-    {
-        _reboundAnimGen++;
-        _reboundBody.BeginAnimation(WidthProperty, null);
-        _reboundShadow.BeginAnimation(WidthProperty, null);
-        _reboundShadeGrid.BeginAnimation(WidthProperty, null);
-        _reboundShadeGrid.BeginAnimation(OpacityProperty, null);
-        _reboundGlowGrid.BeginAnimation(WidthProperty, null);
-        _reboundGlowGrid.BeginAnimation(OpacityProperty, null);
-        _reboundEdgeGrid.BeginAnimation(OpacityProperty, null);
-        _content.BeginAnimation(OpacityProperty, null);
-        _buttons.BeginAnimation(OpacityProperty, null);
-        _returnImage.BeginAnimation(OpacityProperty, null);
-    }
-
-    private bool UsesRebound(NoticeEffect effect, bool hasPart)
-        => MotionAllowed && effect is NoticeEffect.Rebound or NoticeEffect.ReboundGlow
-           && Form is IslandForm.Notch or IslandForm.Capsule && !hasPart && !_frame.Across;
-
-    private Rect ReboundRect(double width)
-    {
-        double w = Math.Max(1, width);
-        return new Rect(_cx - w / 2, _restIsland.Y, w, _restIsland.Height);
-    }
 
     // The motion: its model, what of it plays and for how long, when it started, the factor from its design size to DIPs, and the
     // shapes it draws each frame.
@@ -365,7 +256,12 @@ internal sealed partial class IslandNotice : Window
         _frame = _deck.Frame;
         bool nextRebound = UsesRebound(Played, PartOf(_item) is not null);
         bool relayout = !continuing || _reboundUsed || nextRebound;
-        if (continuing && relayout) StopMotion(resetRebound: false);
+        if (continuing && relayout)
+        {
+            // The next notice's rebound starts from the width this one shows, in the middle of its motion too.
+            if (_reboundUsed) _currentWidth = LiveReboundWidth();
+            StopMotion(resetRebound: false);
+        }
         if (relayout)
         {
             Layout(preserveWidth: continuing && _reboundUsed);
@@ -376,9 +272,13 @@ internal sealed partial class IslandNotice : Window
             Place();
             if (VisualTreeHelper.GetDpi(this).DpiScaleX != _dpi) Dress();
             NoticeNative.BringToTop(new WindowInteropHelper(this).Handle);
-            if (!continuing && _part is null)
+            // The two windows reach the screen on frames of their own: the island underneath is hidden only once this window has
+            // drawn the same island over it, so no frame shows neither. In a part's place the island stays. A notice that follows
+            // one withdrawn before it covered the island (Present during the rebound's leaving) covers it as a new one does.
+            bool cover = _part is null && !_deck.IslandCovered;
+            _awaitingStart = cover && _reboundUsed;
+            if (cover)
             {
-                _awaitingStart = _reboundUsed;
                 AfterFrames(_reboundUsed ? 2 : HandFrames, () =>
                 {
                     if (generation == _generation && _item is not null && _part is null)
@@ -405,7 +305,8 @@ internal sealed partial class IslandNotice : Window
         _buttons.Opacity = 0;
         if (_reboundUsed)
         {
-            if (continuing) StartMotion();
+            // Over an island already covered the rebound starts at once; else once the island is (above).
+            if (!_awaitingStart) StartMotion();
         }
         else
         {
@@ -488,6 +389,7 @@ internal sealed partial class IslandNotice : Window
         _buttons.BeginAnimation(OpacityProperty, null);
         _content.Opacity = 1;
         _buttons.Opacity = 1;
+        _buttons.IsHitTestVisible = true;
         if (_reboundUsed)
         {
             _currentWidth = _targetWidth;
@@ -648,6 +550,8 @@ internal sealed partial class IslandNotice : Window
         var slotPart = PartOf(_item);
         bool rebound = UsesRebound(Played, slotPart is not null);
         _reboundUsed = rebound;
+        // A rebound takes the whole island: the part the notice before took must not narrow what is measured (BuildContentCore).
+        if (rebound) _part = null;
         _targetWidth = rebound ? MeasureTargetWidth(island, scale, monitor) : island.Width;
         double reboundSide = ReboundSidePad();
         Rect stage;
@@ -712,7 +616,9 @@ internal sealed partial class IslandNotice : Window
         }
         else
         {
-            ClearReboundAnimations();
+            ClearReboundMotion();
+            // The rebound leaves its buttons out of the pointer's reach while they fade (StartReboundEnter, StartExitRebound).
+            _buttons.IsHitTestVisible = true;
             _reboundHost.Visibility = Visibility.Collapsed;
             AttachContentHost(false);
             _shadow.Shown = 1;
@@ -729,27 +635,6 @@ internal sealed partial class IslandNotice : Window
             _content.Clip = clip;
         }
         _still = null; _rest = null; _restRim = null; _sampled = null; _edgeBrushes = null; _rimBrush = null; _gradient = null;
-    }
-
-    private double ReboundSidePad()
-        => Math.Max(36 * _k, (_look.ShadowBlur + _look.ShadowDepth + 12) * Math.Max(1, _k));
-
-    private double MeasureTargetWidth(Rect restMonitor, double scale, DipRect monitor)
-    {
-        double dpi = scale > 0 ? scale : 1;
-        double cxMon = restMonitor.X + restMonitor.Width / 2;
-        double sidePad = ReboundSidePad() + 4;
-        double maxSymmetric = 2 * Math.Min(cxMon - sidePad, monitor.Width - sidePad - cxMon);
-        double minWidth = Math.Max(72 * _shape.Scale, _shape.BottomRadius * 2 + 18 * _shape.Scale);
-        double maxWidth = Math.Min(maxSymmetric / NoticeRebound.MaxPeakRoomFactor, Math.Max(restMonitor.Width, NoticeRebound.DefaultMaxBase * _shape.Scale));
-        double desired = BuildContentCore(maxWidth, measureOnly: true, out bool withIcon);
-        if (withIcon) minWidth = Math.Max(minWidth, 2 * _shape.Inset + Math.Round(20 * _shape.Scale) + Math.Round(8 * _shape.Scale) + 48 * _shape.Scale);
-        double clamped = NoticeRebound.TargetWidth(desired, minWidth, maxWidth, restMonitor.Width);
-        double restPx = Math.Round(restMonitor.Width * dpi, MidpointRounding.AwayFromZero);
-        double targetPx = Math.Ceiling(clamped * dpi - 1e-6);
-        if ((long)targetPx % 2 != (long)restPx % 2) targetPx += 1;
-        if (targetPx / dpi > maxWidth && targetPx >= 2) targetPx -= 2;
-        return Math.Max(1, targetPx / dpi);
     }
 
     // The island on the device pixels the island underneath is drawn on. Its edges in DIPs fall between pixels at a display scale
@@ -830,52 +715,6 @@ internal sealed partial class IslandNotice : Window
         if (_shape is not null && _reboundUsed) DressReboundVisuals();
         foreach (var layer in Layers) layer.Fit(dpi, _stageRect.Width, _stageRect.Height);
         Redraw();
-    }
-
-    private void DressReboundVisuals()
-    {
-        var corners = new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius);
-        _reboundBody.Background = Fill;
-        _reboundBody.Gradient = _look.Gradient;
-        _reboundBody.Pattern = _look.Pattern;
-        _reboundBody.RimBrush = Rim;
-        _reboundBody.RimWidth = _look.RimWidth;
-        _reboundBody.SurfaceOpacity = _surfaceOpacity;
-        _reboundBody.MaterialOpacity = 1;
-        _reboundBody.CornerRadius = corners;
-        _reboundBody.ShoulderRadius = _shape.Shoulder;
-        _reboundBody.TopRimOpacity = Form == IslandForm.Notch && IslandBorder.IsTopDocked(_shape.Shoulder, corners) ? 0 : 1;
-
-        var shadowKey = (_look, SeeThrough);
-        bool hasShadow = _look.ShadowOpacity > 0 && !_look.HighContrast && !SeeThrough;
-        if (_reboundShadowKey != shadowKey)
-        {
-            _reboundShadowKey = shadowKey;
-            _reboundShadow.Effect = hasShadow
-                ? new DropShadowEffect
-                {
-                    Color = _look.Shadow,
-                    BlurRadius = Math.Max(0, _look.ShadowBlur),
-                    ShadowDepth = _look.ShadowDepth,
-                    Direction = 270,
-                    Opacity = _look.ShadowOpacity,
-                    RenderingBias = RenderingBias.Performance
-                }
-                : null;
-        }
-        if (hasShadow)
-        {
-            _reboundShadow.Background = Fill;
-            _reboundShadow.RimWidth = 0;
-            _reboundShadow.MaterialOpacity = 0;
-            _reboundShadow.CornerRadius = corners;
-            _reboundShadow.ShoulderRadius = _shape.Shoulder;
-            _reboundShadow.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            _reboundShadow.Visibility = Visibility.Collapsed;
-        }
     }
 
     // Assigning an Effect again replaces its rendering resource, including when the next notice uses the same material and scale.
@@ -1011,286 +850,6 @@ internal sealed partial class IslandNotice : Window
         if (_item is { IsNotice: true }) Center.Playing(_deck, TimeSpan.FromSeconds(_length / Pace + Rest));
     }
 
-    private static DoubleAnimationUsingKeyFrames MakeTwoStageWidthAnim(double from, double pinch, double to, double contractSec, double reboundSec, IEasingFunction reboundEase, double extraPad = 0)
-    {
-        var anim = new DoubleAnimationUsingKeyFrames();
-        anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(Math.Max(1, from + extraPad), KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(Math.Max(1, pinch + extraPad), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(contractSec)), CubicInOutEase));
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(Math.Max(1, to + extraPad), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(contractSec + reboundSec)), reboundEase));
-        Timeline.SetDesiredFrameRate(anim, ReboundFrameRate());
-        return anim;
-    }
-
-    private static DoubleAnimation MakeFadeAnim(double from, double to, double durationSec, double delaySec, IEasingFunction easing)
-    {
-        var anim = new DoubleAnimation(from, to, TimeSpan.FromSeconds(Math.Max(0.001, durationSec)))
-        {
-            BeginTime = delaySec > 0 ? TimeSpan.FromSeconds(delaySec) : TimeSpan.Zero,
-            EasingFunction = easing
-        };
-        Timeline.SetDesiredFrameRate(anim, ReboundFrameRate());
-        return anim;
-    }
-
-    private static DoubleAnimationUsingKeyFrames MakeGlowOpacityAnim(double delaySec, double peakScale)
-    {
-        var anim = new DoubleAnimationUsingKeyFrames { BeginTime = delaySec > 0 ? TimeSpan.FromSeconds(delaySec) : TimeSpan.Zero };
-        ReadOnlySpan<(double T, double V)> keys = [(0, 0), (.12, 1), (.30, .12), (.42, 1), (.75, 0)];
-        foreach (var (t, v) in keys)
-        {
-            var kt = KeyTime.FromTimeSpan(TimeSpan.FromSeconds(t));
-            anim.KeyFrames.Add(t == 0
-                ? new DiscreteDoubleKeyFrame(0, kt)
-                : new EasingDoubleKeyFrame(v * peakScale, kt, SineInOutEase));
-        }
-        Timeline.SetDesiredFrameRate(anim, ReboundFrameRate());
-        return anim;
-    }
-
-    private void StartReboundEnter()
-    {
-        double fromW = LiveReboundWidth();
-        ClearReboundAnimations();
-        ClearReturnSnapshot();
-        int gen = _reboundAnimGen;
-        _reboundHost.Visibility = Visibility.Visible;
-        AttachContentHost(true);
-        DressReboundVisuals();
-        _shadow.Shown = 0;
-        _reboundPhase = ReboundPhase.Enter;
-        _reboundBody.SettledClip = false;
-        _fromWidth = fromW;
-        _pinchedWidth = NoticeRebound.ContractWidth(fromW, _targetWidth, _shape.Scale);
-
-        var spring = MakeBackEaseOut(NoticeRebound.EnterAmplitude(_pinchedWidth, _targetWidth, _shape.Scale));
-        var bodyAnim = MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring);
-        bool shadowVisible = _reboundShadow.Visibility == Visibility.Visible;
-        DoubleAnimationUsingKeyFrames? shadowAnim = shadowVisible
-            ? MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring)
-            : null;
-
-        _content.Opacity = 0;
-        _buttons.Opacity = 0;
-        _buttons.IsHitTestVisible = false;
-        var contentFade = MakeFadeAnim(0, 1, NoticeRebound.ContentFadeInDuration, NoticeRebound.ContentFadeInStart, CubicOutEase);
-        var buttonsFade = MakeFadeAnim(0, 1, NoticeRebound.ContentFadeInDuration, NoticeRebound.ContentFadeInStart, CubicOutEase);
-        buttonsFade.Completed += (_, _) => { if (gen == _reboundAnimGen) _buttons.IsHitTestVisible = true; };
-
-        bool glow = _effect == NoticeEffect.ReboundGlow;
-        DoubleAnimationUsingKeyFrames? glowOpacityAnim = null;
-        if (glow)
-        {
-            EnsureReboundGlowSlices();
-            double extraPad = 2 * _slicePad;
-            _reboundShadeGrid.Visibility = _sliceShade is not null ? Visibility.Visible : Visibility.Collapsed;
-            _reboundGlowGrid.Visibility = _sliceGlow is not null ? Visibility.Visible : Visibility.Collapsed;
-            _reboundEdgeGrid.Visibility = _sliceEdge is not null ? Visibility.Visible : Visibility.Collapsed;
-
-            _reboundShadeGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring, extraPad));
-            _reboundGlowGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring, extraPad));
-
-            double shadePeak = ShadeMost * new ThemeColor(255, _light.R, _light.G, _light.B).Luminance;
-            glowOpacityAnim = MakeGlowOpacityAnim(NoticeRebound.GlowDelay, 1);
-            _reboundGlowGrid.BeginAnimation(OpacityProperty, glowOpacityAnim);
-            _reboundShadeGrid.BeginAnimation(OpacityProperty, MakeGlowOpacityAnim(NoticeRebound.GlowDelay, shadePeak));
-            _reboundEdgeGrid.BeginAnimation(OpacityProperty, MakeGlowOpacityAnim(NoticeRebound.GlowDelay, EdgeLight().Strength));
-        }
-        else
-        {
-            _reboundShadeGrid.Opacity = 0; _reboundShadeGrid.Visibility = Visibility.Collapsed;
-            _reboundGlowGrid.Opacity = 0; _reboundGlowGrid.Visibility = Visibility.Collapsed;
-            _reboundEdgeGrid.Opacity = 0; _reboundEdgeGrid.Visibility = Visibility.Collapsed;
-        }
-
-        void HideGlowLayers()
-        {
-            _reboundShadeGrid.BeginAnimation(OpacityProperty, null); _reboundShadeGrid.Opacity = 0; _reboundShadeGrid.Visibility = Visibility.Collapsed;
-            _reboundGlowGrid.BeginAnimation(OpacityProperty, null); _reboundGlowGrid.Opacity = 0; _reboundGlowGrid.Visibility = Visibility.Collapsed;
-            _reboundEdgeGrid.BeginAnimation(OpacityProperty, null); _reboundEdgeGrid.Opacity = 0; _reboundEdgeGrid.Visibility = Visibility.Collapsed;
-        }
-
-        void OnWidthCompleted(object? _, EventArgs __)
-        {
-            if (gen != _reboundAnimGen) return;
-            _reboundPhase = ReboundPhase.None;
-            _currentWidth = _targetWidth;
-            _island = ReboundRect(_targetWidth);
-            _reboundBody.BeginAnimation(WidthProperty, null);
-            _reboundBody.Width = _targetWidth;
-            _reboundBody.SettledClip = true;
-            if (_reboundShadow.Visibility == Visibility.Visible)
-            {
-                _reboundShadow.BeginAnimation(WidthProperty, null);
-                _reboundShadow.Width = _targetWidth;
-            }
-            if (glowOpacityAnim is null) HideGlowLayers();
-        }
-
-        bodyAnim.Completed += OnWidthCompleted;
-        if (glowOpacityAnim is not null)
-            glowOpacityAnim.Completed += (_, _) => { if (gen == _reboundAnimGen) HideGlowLayers(); };
-
-        _reboundBody.BeginAnimation(WidthProperty, bodyAnim);
-        if (shadowAnim is not null) _reboundShadow.BeginAnimation(WidthProperty, shadowAnim);
-        _content.BeginAnimation(OpacityProperty, contentFade);
-        _buttons.BeginAnimation(OpacityProperty, buttonsFade);
-    }
-
-    private void StartReboundGlide()
-    {
-        double fromW = LiveReboundWidth();
-        ClearReboundAnimations();
-        int gen = _reboundAnimGen;
-        _reboundPhase = ReboundPhase.Glide;
-        _reboundBody.SettledClip = false;
-        _fromWidth = fromW;
-        _pinchedWidth = _targetWidth;
-        _content.Opacity = 1;
-        _buttons.Opacity = 1;
-        _buttons.IsHitTestVisible = true;
-
-        var spring = MakeBackEaseOut(NoticeRebound.GlideAmplitude(fromW, _targetWidth, _shape.Scale));
-        var anim = new DoubleAnimation(fromW, _targetWidth, TimeSpan.FromSeconds(NoticeRebound.UpdateGlideSeconds)) { EasingFunction = spring };
-        Timeline.SetDesiredFrameRate(anim, ReboundFrameRate());
-        DoubleAnimation? shadowAnim = null;
-        if (_reboundShadow.Visibility == Visibility.Visible)
-        {
-            shadowAnim = new DoubleAnimation(fromW, _targetWidth, TimeSpan.FromSeconds(NoticeRebound.UpdateGlideSeconds)) { EasingFunction = spring };
-            Timeline.SetDesiredFrameRate(shadowAnim, ReboundFrameRate());
-        }
-        anim.Completed += (_, _) =>
-        {
-            if (gen != _reboundAnimGen) return;
-            _reboundPhase = ReboundPhase.None;
-            _currentWidth = _targetWidth;
-            _island = ReboundRect(_targetWidth);
-            _reboundBody.BeginAnimation(WidthProperty, null);
-            _reboundBody.Width = _targetWidth;
-            _reboundBody.SettledClip = true;
-            if (_reboundShadow.Visibility == Visibility.Visible)
-            {
-                _reboundShadow.BeginAnimation(WidthProperty, null);
-                _reboundShadow.Width = _targetWidth;
-            }
-        };
-        _reboundBody.BeginAnimation(WidthProperty, anim);
-        if (shadowAnim is not null) _reboundShadow.BeginAnimation(WidthProperty, shadowAnim);
-    }
-
-    private void UpdateReboundLayout()
-    {
-        if (!UsesRebound(Played, PartOf(_item) is not null)) { Present(_item!); return; }
-        var (_, _, scale) = WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen();
-        var monitor = _deck.MonitorBoundsDip;
-        double nextTarget = MeasureTargetWidth(_restMonitor, scale, monitor);
-        double liveW = LiveReboundWidth();
-        double exitPinch = NoticeRebound.ContractWidth(nextTarget, _restIsland.Width, _shape.Scale);
-        double exitPeak = NoticeRebound.PeakOvershoot(exitPinch, _restIsland.Width, NoticeRebound.ReturnAmplitude(exitPinch, _restIsland.Width, _shape.Scale));
-        double glidePeak = nextTarget > liveW ? NoticeRebound.PeakOvershoot(liveW, nextTarget, NoticeRebound.GlideAmplitude(liveW, nextTarget, _shape.Scale)) : nextTarget;
-        double neededHalf = Math.Max(Math.Max(glidePeak, exitPeak), Math.Max(nextTarget, liveW)) / 2 + ReboundSidePad();
-        if (_cx - neededHalf < 0 || _cx + neededHalf > _stageRect.Width)
-        {
-            _currentWidth = liveW;
-            Layout(preserveWidth: true);
-            Dress();
-            NoticeNative.BringToTop(new WindowInteropHelper(this).Handle);
-        }
-        else
-        {
-            _targetWidth = nextTarget;
-            double tx = _cx - _targetWidth / 2;
-            Canvas.SetLeft(_hit, tx); _hit.Width = _targetWidth;
-            _buttons.Width = _targetWidth;
-            _content.Width = _targetWidth;
-        }
-        BuildContent();
-        if (_awaitingStart) return;
-        if (Math.Abs(_targetWidth - liveW) > 1 && _reboundPhase != ReboundPhase.Enter)
-        {
-            StartReboundGlide();
-        }
-        else if (_reboundPhase == ReboundPhase.None)
-        {
-            _currentWidth = _targetWidth;
-            _island = ReboundRect(_currentWidth);
-            _content.Opacity = 1;
-            _buttons.Opacity = 1;
-            _reboundBody.Width = _targetWidth;
-            _reboundBody.SettledClip = true;
-            if (_reboundShadow.Visibility == Visibility.Visible) _reboundShadow.Width = _targetWidth;
-        }
-    }
-
-    private void StartExitRebound(int generation)
-    {
-        _liquid = null;
-        _exitGeneration = generation;
-        double liveW = LiveReboundWidth();
-        double glow0 = _reboundGlowGrid.Visibility == Visibility.Visible ? _reboundGlowGrid.Opacity : 0;
-        double shade0 = _reboundShadeGrid.Visibility == Visibility.Visible ? _reboundShadeGrid.Opacity : 0;
-        double edge0 = _reboundEdgeGrid.Visibility == Visibility.Visible ? _reboundEdgeGrid.Opacity : 0;
-        double content0 = _content.Opacity;
-        double buttons0 = _buttons.Opacity;
-        ClearReboundAnimations();
-        int gen = _reboundAnimGen;
-
-        _buttons.IsHitTestVisible = false;
-        var snap = _deck.CaptureCompactSnapshot(SliceDpi);
-        _returnImage.Source = snap;
-        _returnImage.Opacity = 0;
-        _returnImage.Clip = null;
-        if (snap is not null && _restIsland.Width > 0 && _restIsland.Height > 0)
-        {
-            _returnImage.Width = _restIsland.Width;
-            _returnImage.Height = _restIsland.Height;
-            _returnImage.RenderTransform = Mirrors(_frame) ? FlipY : Transform.Identity;
-            _returnImage.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            _returnImage.Visibility = Visibility.Collapsed;
-        }
-
-        _reboundPhase = ReboundPhase.Exit;
-        _reboundBody.SettledClip = false;
-        _fromWidth = liveW;
-        _targetWidth = _restIsland.Width;
-        _pinchedWidth = NoticeRebound.ContractWidth(liveW, _targetWidth, _shape.Scale);
-
-        var spring = MakeBackEaseOut(NoticeRebound.ReturnAmplitude(_pinchedWidth, _targetWidth, _shape.Scale));
-        var bodyAnim = MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring);
-        DoubleAnimationUsingKeyFrames? shadowAnim = _reboundShadow.Visibility == Visibility.Visible
-            ? MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring)
-            : null;
-        var contentFade = MakeFadeAnim(content0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase);
-        var buttonsFade = MakeFadeAnim(buttons0, 0, Math.Min(0.09, NoticeRebound.ExitFadeSeconds), 0, CubicInOutEase);
-
-        if (glow0 > 0.001 || shade0 > 0.001 || edge0 > 0.001)
-        {
-            double extraPad = 2 * _slicePad;
-            _reboundGlowGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring, extraPad));
-            _reboundShadeGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring, extraPad));
-            _reboundGlowGrid.BeginAnimation(OpacityProperty, MakeFadeAnim(glow0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase));
-            _reboundShadeGrid.BeginAnimation(OpacityProperty, MakeFadeAnim(shade0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase));
-            _reboundEdgeGrid.BeginAnimation(OpacityProperty, MakeFadeAnim(edge0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase));
-        }
-
-        bodyAnim.Completed += (_, _) =>
-        {
-            if (gen != _reboundAnimGen) return;
-            bool hasReturn = _returnImage.Source is not null;
-            StopMotion(resetRebound: true, keepReturn: hasReturn);
-            if (generation == _generation && _item is null) Finish(reveal: true, instantReveal: hasReturn);
-        };
-
-        _reboundBody.BeginAnimation(WidthProperty, bodyAnim);
-        if (shadowAnim is not null) _reboundShadow.BeginAnimation(WidthProperty, shadowAnim);
-        _content.BeginAnimation(OpacityProperty, contentFade);
-        _buttons.BeginAnimation(OpacityProperty, buttonsFade);
-        if (_returnImage.Source is not null)
-            _returnImage.BeginAnimation(OpacityProperty, MakeFadeAnim(0, 1, NoticeRebound.ReturnFadeInDuration, NoticeRebound.ReturnFadeInStart, CubicOutEase));
-    }
-
     // One display frame of the motion; false once it has played.
     private bool Step(double now)
     {
@@ -1304,7 +863,7 @@ internal sealed partial class IslandNotice : Window
     private void StopMotion(bool resetRebound = true, bool keepReturn = false)
     {
         _awaitingStart = false;
-        ClearReboundAnimations();
+        ClearReboundMotion();
         bool hadLiquid = _liquid is not null;
         _liquid = null;
         _reboundPhase = ReboundPhase.None;
@@ -1322,6 +881,7 @@ internal sealed partial class IslandNotice : Window
                 _reboundBody.Width = _restIsland.Width;
                 _reboundBody.SettledClip = true;
                 if (_reboundShadow.Visibility == Visibility.Visible) _reboundShadow.Width = _restIsland.Width;
+                _returnImage.BeginAnimation(OpacityProperty, null);
                 _returnImage.Opacity = 1;
                 _returnImage.Visibility = Visibility.Visible;
             }
@@ -1347,46 +907,6 @@ internal sealed partial class IslandNotice : Window
         }
         foreach (var layer in new[] { _shadow, _shade, _glowWide, _glowCore, _edge }) layer.SetCacheAllowed(true);
         if (hadLiquid) Paint();
-    }
-
-    internal void PreviewReboundFrame(double width, double contentOpacity, double returnOpacity, double glowOpacity)
-    {
-        _reboundUsed = true;
-        ClearReboundAnimations();
-        _reboundHost.Visibility = Visibility.Visible;
-        AttachContentHost(true);
-        DressReboundVisuals();
-        _shadow.Shown = 0;
-        _currentWidth = width;
-        _island = ReboundRect(width);
-        _reboundBody.SettledClip = false;
-        _reboundBody.Width = width;
-        if (_reboundShadow.Visibility == Visibility.Visible) _reboundShadow.Width = width;
-        _content.Opacity = contentOpacity;
-        if (_returnImage.Source is not null)
-        {
-            _returnImage.Visibility = returnOpacity > 0 ? Visibility.Visible : Visibility.Collapsed;
-            _returnImage.Opacity = returnOpacity;
-        }
-        if (glowOpacity > 0)
-        {
-            EnsureReboundGlowSlices();
-            double padW = width + 2 * _slicePad;
-            _reboundShadeGrid.Width = padW;
-            _reboundGlowGrid.Width = padW;
-            _reboundShadeGrid.Opacity = glowOpacity * ShadeMost * new ThemeColor(255, _light.R, _light.G, _light.B).Luminance;
-            _reboundGlowGrid.Opacity = glowOpacity;
-            _reboundEdgeGrid.Opacity = glowOpacity * EdgeLight().Strength;
-            _reboundShadeGrid.Visibility = _sliceShade is not null ? Visibility.Visible : Visibility.Collapsed;
-            _reboundGlowGrid.Visibility = _sliceGlow is not null ? Visibility.Visible : Visibility.Collapsed;
-            _reboundEdgeGrid.Visibility = _sliceEdge is not null ? Visibility.Visible : Visibility.Collapsed;
-        }
-        else
-        {
-            _reboundShadeGrid.Opacity = 0; _reboundShadeGrid.Visibility = Visibility.Collapsed;
-            _reboundGlowGrid.Opacity = 0; _reboundGlowGrid.Visibility = Visibility.Collapsed;
-            _reboundEdgeGrid.Opacity = 0; _reboundEdgeGrid.Visibility = Visibility.Collapsed;
-        }
     }
 
     // How strong the shade is at its darkest, under the backlight and under the indicator's bloom.
@@ -1543,51 +1063,10 @@ internal sealed partial class IslandNotice : Window
         return _rest = Freeze(outline);
     }
 
-    private Pen? _rimPen, _shadePen, _reboundGlowWidePen, _reboundGlowCorePen;
-    private Pen[]? _reboundEdgePens;
-    private Brush? _reboundNotchMask;
+    private Pen? _rimPen, _shadePen;
 
     private Pen RimPen() => _rimPen ??= Freeze(new Pen(Rim, _look.RimWidth * 2) { LineJoin = PenLineJoin.Round });
     private Pen ShadePen() => _shadePen ??= Freeze(new Pen(Brushes.Black, 4 * _k) { LineJoin = PenLineJoin.Round });
-
-    private Brush ReboundNotchMask()
-        => _reboundNotchMask ??= Freeze(new LinearGradientBrush(Colors.Transparent, Colors.Black,
-            new Point(0, _k), new Point(0, Math.Max(2 * _k, _shape.Shoulder * 7 / 16))) { MappingMode = BrushMappingMode.Absolute });
-
-    private static LinearGradientBrush RelativeFade((double Offset, double Alpha)[] stops, Color color, double strength)
-    {
-        var brush = new LinearGradientBrush { MappingMode = BrushMappingMode.RelativeToBoundingBox, StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
-        foreach (var (offset, alpha) in stops) brush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(alpha * strength * 255), color.R, color.G, color.B), offset));
-        brush.Freeze();
-        return brush;
-    }
-
-    private Pen ReboundGlowPen(bool wide, bool notch)
-    {
-        ref Pen? slot = ref (wide ? ref _reboundGlowWidePen : ref _reboundGlowCorePen);
-        if (slot is not null) return slot;
-        (double, double)[] stops = notch ? [(0, .6), (.06, .72), (.28, 1), (.72, 1), (.94, .72), (1, .6)] : [(0, .6), (.12, .78), (.32, 1), (.68, 1), (.88, .78), (1, .6)];
-        double width = (notch ? (wide ? 12 : 3.8) : (wide ? 10 : 3.4)) * _k;
-        return slot = Freeze(new Pen(RelativeFade(stops, _light, 1), width) { LineJoin = PenLineJoin.Round });
-    }
-
-    private Pen[] ReboundEdgePens(bool notch)
-    {
-        if (_reboundEdgePens is not null) return _reboundEdgePens;
-        var (color, _) = EdgeLight();
-        (double, double)[] stops = notch ? [(0, .6), (.06, .72), (.28, 1), (.72, 1), (.94, .72), (1, .6)] : [(0, .6), (.12, .78), (.32, 1), (.68, 1), (.88, .78), (1, .6)];
-        ReadOnlySpan<double> depths = [6.0, 4.5, 3.2, 2.1, 1.2, 0.6];
-        var pens = new Pen[depths.Length];
-        double outer = 0;
-        for (int i = 0; i < depths.Length; i++)
-        {
-            double target = EdgeMost * Math.Exp(-Math.Pow(depths[i] / 2.2, 1.3));
-            double alpha = 1 - (1 - target) / (1 - outer);
-            outer = target;
-            pens[i] = Freeze(new Pen(RelativeFade(stops, color, alpha), 2 * depths[i] * _k) { LineJoin = PenLineJoin.Round });
-        }
-        return _reboundEdgePens = pens;
-    }
 
     // The line the rim is drawn along: the outline at rest, without its top edge where that lies against the screen's edge (the
     // notch), as the island leaves it out (IslandBorder.IsTopDocked).
@@ -1608,174 +1087,6 @@ internal sealed partial class IslandNotice : Window
     {
         if (_reboundUsed || _shadow.Effect is null || Form == IslandForm.Line || _part is not null) return;
         drawing.DrawGeometry(Fill, null, RestOutline());
-    }
-
-    private double SliceDpi => _sliceDpi > 0 ? _sliceDpi : (_dpi > 0 ? _dpi : 1);
-
-    private static Grid MakeSliceGrid(out Image left, out Image mid, out Image right)
-    {
-        var grid = new Grid { IsHitTestVisible = false };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        left = new Image { Stretch = Stretch.Fill, SnapsToDevicePixels = true };
-        mid = new Image { Stretch = Stretch.Fill, SnapsToDevicePixels = true };
-        right = new Image { Stretch = Stretch.Fill, SnapsToDevicePixels = true };
-        RenderOptions.SetBitmapScalingMode(left, BitmapScalingMode.NearestNeighbor);
-        RenderOptions.SetBitmapScalingMode(mid, BitmapScalingMode.Linear);
-        RenderOptions.SetBitmapScalingMode(right, BitmapScalingMode.NearestNeighbor);
-        Grid.SetColumn(left, 0); Grid.SetColumn(mid, 1); Grid.SetColumn(right, 2);
-        grid.Children.Add(left); grid.Children.Add(mid); grid.Children.Add(right);
-        return grid;
-    }
-
-    private static void ApplySliceToGrid(Image left, Image mid, Image right, ReboundSlice? slice)
-    {
-        if (slice is null) return;
-        if (!ReferenceEquals(left.Source, slice.Left))
-        {
-            left.Source = slice.Left;
-            left.Width = slice.PadDip + slice.CapDip;
-            mid.Source = slice.Mid;
-            right.Source = slice.Right;
-            right.Width = slice.CapDip + slice.PadDip;
-        }
-    }
-
-    private void EnsureReboundGlowSlices()
-    {
-        if (Form == IslandForm.Line || _shape is null || _stageRect.Height <= 0 || _restIsland.Height <= 0) return;
-        double dpi = SliceDpi;
-        var edgeColor = EdgeLight().Color;
-        var key = (Form, _restIsland.Height, _shape.Shoulder, _shape.TopRadius, _shape.BottomRadius, dpi, _stageRect.Height, _restIsland.Y, _light, edgeColor);
-        if (_sliceGlowKey != key)
-        {
-            ClearReboundSlices();
-            _sliceGlowKey = key;
-        }
-        double innerCap = Form == IslandForm.Notch ? _shape.Shoulder + _shape.BottomRadius + 2 : Math.Max(_shape.TopRadius, _shape.BottomRadius) + 2;
-        double midRef = Math.Max(16, innerCap * 1.125);
-        double pad = ReboundSidePad();
-        double h = _restIsland.Height;
-        var corners = new CornerRadius(_shape.TopRadius, _shape.TopRadius, _shape.BottomRadius, _shape.BottomRadius);
-        bool docked = IslandBorder.IsTopDocked(_shape.Shoulder, corners);
-        bool notch = Form == IslandForm.Notch;
-
-        if (_sliceShade is null)
-        {
-            var shadeBlur = new BlurEffect { Radius = 5.5 * 3 * _k, RenderingBias = RenderingBias.Quality };
-            _sliceShade = BakeSlice(pad, innerCap, midRef, _stageRect.Height, _restIsland.Y, shadeBlur, (dc, refW) =>
-            {
-                var outline = IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners);
-                dc.DrawGeometry(Brushes.Black, ShadePen(), outline);
-            });
-        }
-        if (_sliceGlow is null)
-        {
-            var glowBlur = new BlurEffect { Radius = 3.2 * 3 * _k, RenderingBias = RenderingBias.Quality };
-            _sliceGlow = BakeCombinedGlowSlice(pad, innerCap, midRef, _stageRect.Height, _restIsland.Y, glowBlur,
-                (dc, refW) =>
-                {
-                    var stroke = notch && docked ? IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners, openTop: true) : IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners);
-                    if (notch) dc.PushOpacityMask(ReboundNotchMask());
-                    dc.DrawGeometry(null, ReboundGlowPen(wide: true, notch), stroke);
-                    if (notch) dc.Pop();
-                },
-                (dc, refW) =>
-                {
-                    var stroke = notch && docked ? IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners, openTop: true) : IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners);
-                    if (notch) dc.PushOpacityMask(ReboundNotchMask());
-                    dc.DrawGeometry(null, ReboundGlowPen(wide: false, notch), stroke);
-                    if (notch) dc.Pop();
-                });
-        }
-        if (_sliceEdge is null)
-        {
-            double inset = EdgeInset * _k;
-            var pens = ReboundEdgePens(notch);
-            _sliceEdge = BakeSlice(0, innerCap, midRef, h, 0, null, (dc, refW) =>
-            {
-                var insetOutline = IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners, insetBy: inset);
-                var stroke = notch && docked ? IslandBorder.BuildOutline(refW, h, _shape.Shoulder, corners, insetBy: inset, openTop: true) : insetOutline;
-                dc.PushClip(insetOutline);
-                if (notch) dc.PushOpacityMask(ReboundNotchMask());
-                foreach (var pen in pens) dc.DrawGeometry(null, pen, stroke);
-                if (notch) dc.Pop();
-                dc.Pop();
-            });
-        }
-        _slicePad = _sliceGlow?.PadDip ?? 0;
-        ApplySliceToGrid(_shadeLeft, _shadeMid, _shadeRight, _sliceShade);
-        ApplySliceToGrid(_glowLeft, _glowMid, _glowRight, _sliceGlow);
-        ApplySliceToGrid(_edgeLeft, _edgeMid, _edgeRight, _sliceEdge);
-    }
-
-    private ReboundSlice BakeSlice(double padDip, double innerCapDip, double midRefDip, double totalHeightDip, double drawY, Effect? effect, Action<DrawingContext, double> draw)
-    {
-        double dpi = SliceDpi;
-        int padPx = padDip > 0 ? (int)Math.Ceiling(padDip * dpi) : 0;
-        int capPx = Math.Max(2, (int)Math.Ceiling(innerCapDip * dpi));
-        int midRefPx = Math.Max(8, (int)Math.Ceiling(midRefDip * dpi));
-        if (midRefPx % 2 != 0) midRefPx++;
-        double pad = padPx / dpi, cap = capPx / dpi, midRef = midRefPx / dpi;
-        double refW = 2 * cap + midRef, totalW = refW + 2 * pad;
-        int totalPxW = 2 * padPx + 2 * capPx + midRefPx;
-        int totalPxH = Math.Max(1, (int)Math.Ceiling(totalHeightDip * dpi));
-        double totalH = totalPxH / dpi;
-        var host = new Canvas { Width = totalW, Height = totalH, Background = Brushes.Transparent };
-        host.Children.Add(new SliceElement(totalW, totalH, pad, drawY, refW, draw) { Width = totalW, Height = totalH, Effect = effect });
-        return FinishBakeSlice(host, dpi, totalW, totalH, totalPxW, totalPxH, padPx, capPx, midRefPx, pad, cap);
-    }
-
-    private ReboundSlice BakeCombinedGlowSlice(double padDip, double innerCapDip, double midRefDip, double totalHeightDip, double drawY, Effect wideEffect, Action<DrawingContext, double> drawWide, Action<DrawingContext, double> drawCore)
-    {
-        double dpi = SliceDpi;
-        int padPx = padDip > 0 ? (int)Math.Ceiling(padDip * dpi) : 0;
-        int capPx = Math.Max(2, (int)Math.Ceiling(innerCapDip * dpi));
-        int midRefPx = Math.Max(8, (int)Math.Ceiling(midRefDip * dpi));
-        if (midRefPx % 2 != 0) midRefPx++;
-        double pad = padPx / dpi, cap = capPx / dpi, midRef = midRefPx / dpi;
-        double refW = 2 * cap + midRef, totalW = refW + 2 * pad;
-        int totalPxW = 2 * padPx + 2 * capPx + midRefPx;
-        int totalPxH = Math.Max(1, (int)Math.Ceiling(totalHeightDip * dpi));
-        double totalH = totalPxH / dpi;
-        var host = new Canvas { Width = totalW, Height = totalH, Background = Brushes.Transparent };
-        host.Children.Add(new SliceElement(totalW, totalH, pad, drawY, refW, drawWide) { Width = totalW, Height = totalH, Effect = wideEffect });
-        host.Children.Add(new SliceElement(totalW, totalH, pad, drawY, refW, drawCore) { Width = totalW, Height = totalH });
-        return FinishBakeSlice(host, dpi, totalW, totalH, totalPxW, totalPxH, padPx, capPx, midRefPx, pad, cap);
-    }
-
-    private static ReboundSlice FinishBakeSlice(Canvas host, double dpi, double totalW, double totalH, int totalPxW, int totalPxH, int padPx, int capPx, int midRefPx, double pad, double cap)
-    {
-        host.Measure(new Size(totalW, totalH));
-        host.Arrange(new Rect(0, 0, totalW, totalH));
-        host.UpdateLayout();
-        var bmp = new RenderTargetBitmap(totalPxW, totalPxH, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
-        bmp.Render(host);
-        bmp.Freeze();
-
-        int leftW = padPx + capPx;
-        int midW = Math.Max(2, midRefPx / 2);
-        int midX = leftW + (midRefPx - midW) / 2;
-        int rightX = leftW + midRefPx;
-        int rightW = leftW;
-        static CroppedBitmap Crop(BitmapSource src, Int32Rect rect) { var c = new CroppedBitmap(src, rect); c.Freeze(); return c; }
-        return new ReboundSlice(
-            Crop(bmp, new Int32Rect(0, 0, leftW, totalPxH)),
-            Crop(bmp, new Int32Rect(midX, 0, midW, totalPxH)),
-            Crop(bmp, new Int32Rect(rightX, 0, rightW, totalPxH)),
-            cap, pad);
-    }
-
-    private sealed class SliceElement(double totalW, double totalH, double padX, double drawY, double refW, Action<DrawingContext, double> draw) : FrameworkElement
-    {
-        protected override void OnRender(DrawingContext dc)
-        {
-            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, totalW, totalH));
-            dc.PushTransform(new TranslateTransform(padX, drawY));
-            draw(dc, refW);
-            dc.Pop();
-        }
     }
 
     // The island at rest. What the liquid pushes out of it is drawn over its edge (DrawParts), so it is not drawn again while
@@ -2154,9 +1465,10 @@ internal sealed partial class IslandNotice : Window
     // The icon and the words, laid out inside the island's content area at the island's scale: together at the left, in the middle
     // or at the right of it (Align) when they fit. Words longer than the area start at the left and scroll through once they have
     // been read from the start, and start again; without animations they end in an ellipsis.
-    private void BuildContent() => BuildContentCore(_reboundUsed ? _targetWidth : _island.Width, measureOnly: false, out _);
+    private void BuildContent() => BuildContentCore(_reboundUsed ? _targetWidth : _island.Width, measureOnly: false, out _, out _);
 
-    private double BuildContentCore(double layoutWidth, bool measureOnly, out bool usedIcon)
+    // measureOnly: lays nothing out and returns the width the content asks for, with the room its buttons take (buttons).
+    private double BuildContentCore(double layoutWidth, bool measureOnly, out bool usedIcon, out double buttons)
     {
         if (!measureOnly)
         {
@@ -2164,7 +1476,7 @@ internal sealed partial class IslandNotice : Window
             _buttons.Children.Clear();
             _announced = null;
         }
-        usedIcon = false;
+        usedIcon = false; buttons = 0;
         if (_item is null || Form == IslandForm.Line) return 0;
         double scale = _shape.Scale, inset = _shape.Inset, available = Math.Max(0, layoutWidth - 2 * inset);
         // In a part's place the words have the part's width, from its left; a part narrower than the icon and a few words leaves
@@ -2178,7 +1490,7 @@ internal sealed partial class IslandNotice : Window
         }
         double plate = Math.Round(20 * scale), gap = Math.Round(8 * scale);
         // The buttons take their room at the right; the words have what is left.
-        double buttonsUsed = BuildButtons(scale, inset, available, measureOnly);
+        double buttonsUsed = buttons = BuildButtons(scale, inset, available, measureOnly);
         available = Math.Max(0, available - buttonsUsed);
         // A call's ringing time, or what a coding agent waits for, at the right (IslandNotice.Marks.cs).
         double trailingUsed = BuildTrailing(scale, origin + inset, available, gap, measureOnly);
@@ -2194,7 +1506,9 @@ internal sealed partial class IslandNotice : Window
         double viewport = Math.Max(0, available - plate - gap);
         line.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = line.DesiredSize.Width;
-        if (measureOnly) return 2 * inset + buttonsUsed + trailingUsed + (withIcon ? plate + gap : 0) + Math.Ceiling(width) + 2 * scale;
+        // With buttons, the room left of them is at least the words' room, or they would not show (NoticeActions.Fit).
+        double words = (withIcon ? plate + gap : 0) + Math.Ceiling(width) + 2 * scale;
+        if (measureOnly) return 2 * inset + buttonsUsed + Math.Max(trailingUsed + words, buttonsUsed > 0 ? NoticeActions.WordsRoom * scale : 0);
         var icon = withIcon ? Plate(plate) : new Canvas();
         // The icon is centred on the island's midline, on a whole device pixel, and the words by their ink as drawn (CompactLine.Centre):
         // centred by their line box, which holds the font's ascent and descent, Chinese stood two device pixels low.

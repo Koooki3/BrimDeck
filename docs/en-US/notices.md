@@ -45,7 +45,7 @@ Each notice shows on the island at one level. The levels are fixed; they cannot 
 
 | Level | What shows |
 |---|---|
-| Subtle | Brief notices from BrimDeck itself (track changes, clipboard, quota and device batteries), plug-ins and `-l plain`. Its motion (None / Rebound) and display time can be set under Settings › Notices › General; with Rebound on, the notch or capsule pinches slightly and springs to the notice's width. Indicator bars and single-slot notices keep their original look. |
+| Subtle | Brief notices from BrimDeck itself (track changes, clipboard, quota and device batteries), agents' "Text only" notices, plug-ins and `-l plain`. Its motion (None / Rebound) and display time can be set under Settings › Notices › General; with Rebound on, the notch or capsule pinches slightly and springs to the notice's width. Indicator bars and single-slot notices keep their original look. |
 | Flash | Used by apps' notices. Settings › Notices › General lets you choose Motion (None / Liquid / Rebound) and toggle Glow independently (Rebound combines cleanly with Glow), alongside display time and sound. On the indicator the glow is its breathing bloom. |
 | Stay | Used by calls, ringing alarms, event reminders and approvals waiting for you. Supports None or Liquid motion with Glow and sound until handled or the longest stay ends, playing again about every 3 seconds. The glow can be set to another color. |
 

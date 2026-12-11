@@ -36,7 +36,8 @@ public sealed partial class SettingsWindow
     // A level's group title on the General page: its name and which notices use it.
     private static string LevelHeading(NoticeLevel level) => level switch
     {
-        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等内置提示，简短提醒后恢复原样", "Subtle · track changes, clipboard, quota and device battery notices from BrimDeck, shown briefly"),
+        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等提示，以及 Agent、插件和命令行的仅文字提示，简短显示后恢复原样",
+            "Subtle · track changes, clipboard, quota and device batteries, and text-only notices from agents, plug-ins and the command line, shown briefly"),
         NoticeLevel.Persistent => Loc.T("常驻 · 来电、提醒等需要处理的通知，处理前持续提示", "Stay · calls, reminders and other notices that need handling, shown until handled"),
         _ => Loc.T("闪动 · 新消息等普通通知，提示一次后恢复原样", "Flash · everyday notices such as new messages, shown once")
     };
@@ -125,56 +126,14 @@ public sealed partial class SettingsWindow
         }
 
         bool stay = level == NoticeLevel.Persistent;
-        var currentMotion = stay && style.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : style.EffectiveMotion;
-        (NoticeShapeMotion Value, string Label)[] options = stay
-            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
-            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
-        bool currentLight = stay && currentMotion == NoticeShapeMotion.None ? true : style.Light;
-
         var colors = LightRow(style, edit, name);
-        colors.Visibility = currentLight ? Visibility.Visible : Visibility.Collapsed;
-
-        CheckBox? lightToggle = null;
-        Border? motionSegments = null;
-        bool syncing = false;
-
-        void SyncMotionButtons(NoticeShapeMotion m)
-        {
-            if (motionSegments?.Child is not UniformGrid grid) return;
-            syncing = true;
-            for (int i = 0; i < options.Length && i < grid.Children.Count; i++)
-                if (grid.Children[i] is RadioButton rb) rb.IsChecked = options[i].Value == m;
-            syncing = false;
-        }
-
-        motionSegments = NoticeSegments<NoticeShapeMotion>(Loc.T("形态", "Motion"), "NoticeMotion" + name, currentMotion, options, value =>
-        {
-            if (syncing) return;
-            bool forceLight = stay && value == NoticeShapeMotion.None && !(lightToggle?.IsChecked == true);
-            edit(s => { s.Motion = value; s.Liquid = value == NoticeShapeMotion.Liquid; if (forceLight) s.Light = true; });
-            if (forceLight && lightToggle is not null)
-            {
-                syncing = true;
-                lightToggle.IsChecked = true;
-                syncing = false;
-                colors.Visibility = Visibility.Visible;
-            }
-        }, stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 270 : 240));
-
-        lightToggle = NoticeToggle(LevelTitle(level) + " · " + Loc.T("辉光", "Glow"), currentLight, on =>
-        {
-            if (syncing) return;
-            bool forceLiquid = stay && !on && motionSegments.Child is UniformGrid g && g.Children.Count > 0 && g.Children[0] is RadioButton { IsChecked: true };
-            var nextMotion = forceLiquid ? NoticeShapeMotion.Liquid : (NoticeShapeMotion?)null;
-            edit(s => { s.Light = on; if (forceLiquid) { s.Motion = NoticeShapeMotion.Liquid; s.Liquid = true; } });
-            if (nextMotion is { } m) SyncMotionButtons(m);
-            colors.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        });
+        var (motion, glow) = MotionAndGlow(level, style, edit, Loc.T("形态", "Motion"), "NoticeMotion" + name, LevelTitle(level) + " · " + Loc.T("辉光", "Glow"),
+            colors, stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 270 : 240));
 
         var rows = new List<FrameworkElement>
         {
-            Row(Loc.T("形态", "Motion"), motionSegments),
-            Row(Loc.T("辉光", "Glow"), lightToggle),
+            Row(Loc.T("形态", "Motion"), motion),
+            Row(Loc.T("辉光", "Glow"), glow),
             colors
         };
         if (!stay)
@@ -184,6 +143,50 @@ public sealed partial class SettingsWindow
                 value => Change(s => s.NoticeStaySeconds = (int)Math.Round(value))));
         rows.Add(SoundRow(level, style, edit, name));
         return rows;
+    }
+
+
+    // A look's motion (none, the liquid, or the rebound; a look that stays has no rebound) and its backlight's switch, shared by
+    // the General page (LevelRows) and the looks of their own (LookForm). A look that stays needs one of the two: turning the
+    // last one off turns the other on. colors (the backlight's color) shows while the backlight is on. title names the motion's
+    // segments and group their radio group; glowName names the switch for screen readers.
+    private (Border Motion, CheckBox Glow) MotionAndGlow(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string title, string group,
+        string glowName, FrameworkElement colors, double width)
+    {
+        bool stay = level == NoticeLevel.Persistent;
+        var current = stay && style.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : style.EffectiveMotion;
+        (NoticeShapeMotion Value, string Label)[] options = stay
+            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
+            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
+        bool light = stay && current == NoticeShapeMotion.None || style.Light;
+        colors.Visibility = light ? Visibility.Visible : Visibility.Collapsed;
+        CheckBox? glow = null;
+        // Set while a control is changed from here, whose own handler then does nothing.
+        bool syncing = false;
+        var motion = NoticeSegments(title, group, current, options, value =>
+        {
+            if (syncing) return;
+            current = value;
+            bool forceLight = stay && value == NoticeShapeMotion.None && glow?.IsChecked != true;
+            edit(s => { s.Motion = value; s.Liquid = value == NoticeShapeMotion.Liquid; if (forceLight) s.Light = true; });
+            if (!forceLight || glow is null) return;
+            syncing = true; glow.IsChecked = true; syncing = false;
+            colors.Visibility = Visibility.Visible;
+        }, width);
+        glow = NoticeToggle(glowName, light, on =>
+        {
+            if (syncing) return;
+            bool forceLiquid = stay && !on && current == NoticeShapeMotion.None;
+            edit(s => { s.Light = on; if (forceLiquid) { s.Motion = NoticeShapeMotion.Liquid; s.Liquid = true; } });
+            colors.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (!forceLiquid || motion.Child is not UniformGrid grid) return;
+            current = NoticeShapeMotion.Liquid;
+            syncing = true;
+            for (int i = 0; i < options.Length && i < grid.Children.Count; i++)
+                if (grid.Children[i] is RadioButton button) button.IsChecked = options[i].Value == current;
+            syncing = false;
+        });
+        return (motion, glow);
     }
 
     // The sound of level 2 (played once) or level 3 (a loop): none, a built-in sound of the level's kind, a file in the sounds
@@ -746,7 +749,7 @@ public sealed partial class SettingsWindow
                 {
                     EditRule(key, name, r =>
                     {
-                        if (own) { r.Styles = r.SavedStyles ?? S.NoticeStyles.Copy(); r.SavedStyles = null; }
+                        if (own) { r.Styles = r.SavedStyles ?? S.NoticeStyles.CopyForApp(); r.SavedStyles = null; }
                         else { r.SavedStyles = r.Styles; r.Styles = null; }
                     });
                     foreach (var line in _noticeStatusLines.ToList()) line();

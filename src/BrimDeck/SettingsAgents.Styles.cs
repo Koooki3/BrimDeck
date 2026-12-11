@@ -81,8 +81,8 @@ public sealed partial class SettingsWindow
         add.Margin = new Thickness(0, 0, -7, 0);
         // Each line short enough for the description's width (320), so that none breaks with a word or two left over.
         SectionTitle(Loc.T("提示样式", "Notice styles"), add, () => Loc.T(
-            "每个工具使用一个样式，新开启的工具使用“默认”。\n\n仅显示文字：显示几秒图标和文字，没有效果和声音。\n闪动：播放一次效果和提示音，随后恢复原样。\n常驻：留在岛上定时闪动，直到处理或超过最长停留时间。\n\n通用样式即通知“通用”页中闪动与常驻的设置。",
-            "Each tool uses one style; a tool just turned on uses “Default”.\n\nText only: the icon and words for a few seconds, no effect or sound.\nFlash: the effect and sound play once, then it goes back.\nStay: it stays and flashes until handled or the longest stay is over.\n\nThe general style is Flash and Stay on the notices’ “General” page."));
+            "每个工具使用一个样式，新开启的工具使用“默认”。\n\n仅显示文字：显示几秒图标和文字，没有声音，形态同通知的轻提示。\n闪动：播放一次效果和提示音，随后恢复原样。\n常驻：留在岛上定时闪动，直到处理或超过最长停留时间。\n\n通用样式即通知“通用”页中闪动与常驻的设置。",
+            "Each tool uses one style; a tool just turned on uses “Default”.\n\nText only: the icon and words for a few seconds, no sound; moves as Subtle does.\nFlash: the effect and sound play once, then it goes back.\nStay: it stays and flashes until handled or the longest stay is over.\n\nThe general style is Flash and Stay on the notices’ “General” page."));
 
         // Choosing a tab moves the selection among the tabs and slides the style's rows (StyleBody) over, the old ones leaving
         // toward the side of the tab left and the new ones coming in from the other; neither the tabs nor the page are built again.
@@ -586,58 +586,14 @@ public sealed partial class SettingsWindow
         // Each cell keeps the gap between the columns at its right, which the form's right margin takes back.
         var form = new UniformGrid { Columns = 2, Margin = new Thickness(MomentNameWidth + MomentGap, 2, MomentSampleWidth + MomentGap - 40, 4) };
         if (time is not null) form.Children.Add(time);
-        bool stay = level == NoticeLevel.Persistent;
-        var currentMotion = stay && look.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : look.EffectiveMotion;
-        (NoticeShapeMotion Value, string Label)[] options = stay
-            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
-            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
-        bool currentLight = stay && currentMotion == NoticeShapeMotion.None ? true : look.Light;
-
         string colorTitle = Loc.T("辉光颜色", "Glow color");
         var colors = LookCell(colorTitle, LightSwatches(look, edit, group, name + " " + colorTitle, appColor));
-        colors.Visibility = currentLight ? Visibility.Visible : Visibility.Collapsed;
+        string effect = Loc.T("形态", "Motion"), glowTitle = Loc.T("辉光", "Glow");
+        double motionWidth = level == NoticeLevel.Persistent ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 260 : 230);
+        var (motion, glow) = MotionAndGlow(level, look, edit, name + " " + effect, group + "Motion", name + " " + glowTitle, colors, motionWidth);
 
-        CheckBox? lightToggle = null;
-        Border? motionSegments = null;
-        bool syncing = false;
-
-        void SyncMotionButtons(NoticeShapeMotion m)
-        {
-            if (motionSegments?.Child is not UniformGrid grid) return;
-            syncing = true;
-            for (int i = 0; i < options.Length && i < grid.Children.Count; i++)
-                if (grid.Children[i] is RadioButton rb) rb.IsChecked = options[i].Value == m;
-            syncing = false;
-        }
-
-        string effect = Loc.T("形态", "Motion");
-        double motionWidth = stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 260 : 230);
-        motionSegments = NoticeSegments<NoticeShapeMotion>(name + " " + effect, group + "Motion", currentMotion, options, value =>
-        {
-            if (syncing) return;
-            bool forceLight = stay && value == NoticeShapeMotion.None && !(lightToggle?.IsChecked == true);
-            edit(own => { own.Motion = value; own.Liquid = value == NoticeShapeMotion.Liquid; if (forceLight) own.Light = true; });
-            if (forceLight && lightToggle is not null)
-            {
-                syncing = true;
-                lightToggle.IsChecked = true;
-                syncing = false;
-                colors.Visibility = Visibility.Visible;
-            }
-        }, motionWidth);
-
-        string glowTitle = Loc.T("辉光", "Glow");
-        lightToggle = NoticeToggle(name + " " + glowTitle, currentLight, on =>
-        {
-            if (syncing) return;
-            bool forceLiquid = stay && !on && motionSegments.Child is UniformGrid g && g.Children.Count > 0 && g.Children[0] is RadioButton { IsChecked: true };
-            edit(own => { own.Light = on; if (forceLiquid) { own.Motion = NoticeShapeMotion.Liquid; own.Liquid = true; } });
-            if (forceLiquid) SyncMotionButtons(NoticeShapeMotion.Liquid);
-            colors.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        });
-
-        form.Children.Add(LookCell(effect, motionSegments));
-        form.Children.Add(LookCell(glowTitle, lightToggle));
+        form.Children.Add(LookCell(effect, motion));
+        form.Children.Add(LookCell(glowTitle, glow));
         form.Children.Add(colors);
         string sound = Loc.T("提示音", "Sound");
         form.Children.Add(LookCell(sound, SoundCombo(level, look, edit, name + " " + sound, 160)));

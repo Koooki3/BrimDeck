@@ -163,10 +163,18 @@ internal static class NoticeLevelTests
         var back = store.Load();
         File.WriteAllText(store.FilePath, "{\"NoticesEnabled\":true,\"NoticeScreen\":1,\"NoticeDefaultLevel\":5,\"NoticeApps\":[{\"Key\":\"windows:X\",\"Muted\":true}]}");
         var old = store.Load();
-        var savedText = new DeckSettings { NoticeStyles = new() { Text = new() { Motion = NoticeShapeMotion.Rebound, Seconds = 4 } } };
+        var savedText = new DeckSettings
+        {
+            NoticeStyles = new() { Text = new() { Motion = NoticeShapeMotion.Rebound, Seconds = 4 } },
+            NoticeApps = [new() { Key = "windows:Own", Name = "Own", Styles = new() { Text = new() { Seconds = 9 } } }]
+        };
         var textStore = new SettingsStore(Path.Combine(root, "notice-text-style"), "1.4.1");
         textStore.Save(savedText);
         var loadedText = textStore.Load();
+        // An application's own looks keep no look for level 1 (NoticeLevelStyles.Text): none is saved for it.
+        string savedJson = File.ReadAllText(textStore.FilePath);
+        var ownJson = System.Text.Json.JsonDocument.Parse(savedJson).RootElement.GetProperty("NoticeApps")[0].GetProperty("Styles");
+        var forApp = loadedText.NoticeStyles.CopyForApp();
         File.WriteAllText(store.FilePath, "{\"NoticeStyles\":{\"Flash\":{\"Liquid\":true,\"Light\":false},\"Stay\":{\"Liquid\":false,\"Light\":true}}}");
         var legacyMotion = store.Load();
         check("Settings: normalizes app levels/stay bounds, round-trips globally, preserves Text style, and migrates legacy Liquid JSON",
@@ -175,6 +183,9 @@ internal static class NoticeLevelTests
             && back.NoticeStaySeconds == 120 && back.NoticeRule("windows:X")?.Level == NoticeLevel.Silent
             && old.NoticeStaySeconds == 60 && old.NoticeRule("windows:X") is { Level: NoticeLevel.Auto } && old.NoticeRule("windows:QQ") is not null
             && loadedText.NoticeStyles.Text is { EffectiveMotion: NoticeShapeMotion.Rebound, Seconds: 4, Light: false, Liquid: false }
+            && !ownJson.TryGetProperty("Text", out _) && loadedText.NoticeRule("windows:Own")?.Styles is { Text: null }
+            && forApp.Text is null && loadedText.NoticeStyles.Text is not null
+            && ReferenceEquals(NoticeLevelStyles.Of(NoticeLevel.Plain, loadedText.NoticeRule("windows:Own"), loadedText.NoticeStyles), loadedText.NoticeStyles.Text)
             && legacyMotion.NoticeStyles.Flash is { EffectiveMotion: NoticeShapeMotion.Liquid, Liquid: true, Light: false }
             && legacyMotion.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.None, Liquid: false, Light: true }
             && !Profiles.IsProfileKey(nameof(DeckSettings.NoticeStaySeconds)) && !Profiles.IsProfileKey(nameof(DeckSettings.NoticeStyles)));

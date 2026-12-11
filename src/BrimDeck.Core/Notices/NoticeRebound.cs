@@ -1,21 +1,27 @@
 namespace BrimDeck.Core.Notices;
 
-// Deterministic timing, width clamping, and spring curves for Rebound ("回弹") notices.
+// The rebound ("回弹") of a notice on the island: its timing, how far the island pinches in before it springs to the notice's
+// width, and how far that spring may overshoot. The island plays it with WPF's own animations (IslandNotice.Rebound.cs): a cubic
+// ease into the pinch, then BackEase out to the width. PeakOvershoot works out that ease's widest point to keep the overshoot
+// within a few DIPs and to make the window wide enough for it.
 public static class NoticeRebound
 {
+    // Entering: the pinch, then the spring to the notice's width.
     public const double ContractSeconds = 0.20;
     public const double ReboundSeconds = 0.46;
     public const double EnterTotal = ContractSeconds + ReboundSeconds;
 
+    // Leaving: the pinch, then the spring back to the island's own width.
     public const double ReturnContractSeconds = 0.17;
     public const double ReturnReboundSeconds = 0.43;
-    public const double ExitTotal = ReturnContractSeconds + ReturnReboundSeconds;
 
+    // A notice updated in place glides to its new width.
     public const double UpdateGlideSeconds = 0.32;
     public const double GlowDelay = 0.16;
     public const double ContentFadeInStart = 0.21;
     public const double ContentFadeInDuration = 0.17;
     public const double ExitFadeSeconds = 0.14;
+    // The island's own content (a picture of it) fades in while the island springs back.
     public const double ReturnFadeInStart = 0.18;
     public const double ReturnFadeInDuration = 0.17;
 
@@ -27,10 +33,12 @@ public static class NoticeRebound
     public const double MaxEnterOvershootDip = 16.0;
     public const double MaxReturnOvershootDip = 7.0;
     public const double MaxUpdateOvershootDip = 9.0;
+    // The widest the spring may reach over the notice's width, which the window leaves room for.
     public const double MaxPeakRoomFactor = 1.12;
     public const double MinShrinkBase = 32.0;
     public const double DefaultMaxBase = 460.0;
 
+    // The width the island pinches in to: the narrower of the two widths, less 14 percent, at most MaxShrinkDip less.
     public static double ContractWidth(double fromWidth, double targetWidth, double scale)
     {
         double safeScale = Math.Max(0.5, scale);
@@ -42,18 +50,14 @@ public static class NoticeRebound
     public static double TargetWidth(double contentWidth, double minWidth, double maxWidth, double restWidth)
         => maxWidth < minWidth ? Math.Max(1, restWidth) : Math.Clamp(contentWidth, minWidth, maxWidth);
 
+    // WPF's BackEase with EasingMode.EaseOut: 1 - f(1 - p), f(t) = t³ - t·amplitude·sin(πt).
     public static double BackEaseOut(double p, double amplitude = BackAmplitude)
     {
         double u = 1 - Math.Clamp(p, 0, 1);
         return 1 - (u * u * u - u * amplitude * Math.Sin(u * Math.PI));
     }
 
-    public static double CubicInOut(double p)
-    {
-        p = Math.Clamp(p, 0, 1);
-        return p < 0.5 ? 4 * p * p * p : 1 - Math.Pow(-2 * p + 2, 3) / 2;
-    }
-
+    // The widest the spring from pinchedWidth to targetWidth reaches.
     public static double PeakOvershoot(double pinchedWidth, double targetWidth, double amplitude = BackAmplitude)
     {
         double peak = Math.Max(pinchedWidth, targetWidth);
@@ -63,6 +67,8 @@ public static class NoticeRebound
         return peak;
     }
 
+    // The amplitude at which the spring overshoots toWidth by at most maxOvershootDip (at the display's scale): baseAmplitude
+    // when that already does.
     public static double EffectiveAmplitude(double fromWidth, double toWidth, double baseAmplitude, double maxOvershootDip, double scale = 1)
     {
         double delta = toWidth - fromWidth;
@@ -88,50 +94,4 @@ public static class NoticeRebound
 
     public static double GlideAmplitude(double fromWidth, double toWidth, double scale = 1)
         => EffectiveAmplitude(fromWidth, toWidth, UpdateAmplitude, MaxUpdateOvershootDip, scale);
-
-    public static double WidthAt(double t, double fromWidth, double pinchedWidth, double toWidth, bool returning, double scale = 1)
-    {
-        double contract = returning ? ReturnContractSeconds : ContractSeconds;
-        double rebound = returning ? ReturnReboundSeconds : ReboundSeconds;
-        if (t <= 0) return Math.Max(1, fromWidth);
-        if (t < contract) return Math.Max(1, fromWidth + (pinchedWidth - fromWidth) * CubicInOut(t / contract));
-        if (t < contract + rebound)
-        {
-            double amp = returning ? ReturnAmplitude(pinchedWidth, toWidth, scale) : EnterAmplitude(pinchedWidth, toWidth, scale);
-            return Math.Max(1, pinchedWidth + (toWidth - pinchedWidth) * BackEaseOut((t - contract) / rebound, amp));
-        }
-        return Math.Max(1, toWidth);
-    }
-
-    public static double GlideWidthAt(double t, double fromWidth, double toWidth, double scale = 1)
-    {
-        if (t <= 0) return Math.Max(1, fromWidth);
-        if (t >= UpdateGlideSeconds) return Math.Max(1, toWidth);
-        double amp = GlideAmplitude(fromWidth, toWidth, scale);
-        return Math.Max(1, fromWidth + (toWidth - fromWidth) * BackEaseOut(t / UpdateGlideSeconds, amp));
-    }
-
-    public static double ContentOpacityAt(double t, bool returning)
-    {
-        if (!returning)
-        {
-            if (t <= ContentFadeInStart) return 0;
-            if (t >= ContentFadeInStart + ContentFadeInDuration) return 1;
-            double p = (t - ContentFadeInStart) / ContentFadeInDuration;
-            return 1 - Math.Pow(1 - p, 3);
-        }
-        if (t <= 0) return 1;
-        if (t >= ExitFadeSeconds) return 0;
-        return 1 - CubicInOut(t / ExitFadeSeconds);
-    }
-
-    public static double ReturnContentOpacityAt(double t)
-    {
-        if (t <= ReturnFadeInStart) return 0;
-        if (t >= ReturnFadeInStart + ReturnFadeInDuration) return 1;
-        double p = (t - ReturnFadeInStart) / ReturnFadeInDuration;
-        return 1 - Math.Pow(1 - p, 3);
-    }
-
-    public static double GlowTimeAt(double t) => Math.Max(0, t - GlowDelay);
 }
