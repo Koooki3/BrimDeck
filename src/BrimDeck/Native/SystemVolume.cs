@@ -18,17 +18,25 @@ internal sealed class SystemVolume : IVolumeLevel
         catch { enumerator.Dispose(); return null; }
     }
 
-    // 0 to 1. A failed write leaves the level as it was.
-    public float Level
+    public float Level => _device.AudioEndpointVolume.MasterVolumeLevelScalar;
+
+    public bool Muted => _device.AudioEndpointVolume.Mute;
+
+    // The device holds the level in its own steps, so the value read back is the one it took.
+    public float? TrySetLevel(float level)
     {
-        get => _device.AudioEndpointVolume.MasterVolumeLevelScalar;
-        set { try { _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(value, 0f, 1f); } catch { } }
+        try
+        {
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(level, 0f, 1f);
+            return _device.AudioEndpointVolume.MasterVolumeLevelScalar;
+        }
+        catch { return null; }
     }
 
-    public bool Muted
+    public bool? TrySetMuted(bool muted)
     {
-        get => _device.AudioEndpointVolume.Mute;
-        set { try { _device.AudioEndpointVolume.Mute = value; } catch { } }
+        try { _device.AudioEndpointVolume.Mute = muted; return _device.AudioEndpointVolume.Mute; }
+        catch { return null; }
     }
 
     public void Dispose() { try { _device.Dispose(); } catch { } _enumerator.Dispose(); }

@@ -99,7 +99,8 @@ public partial class MainWindow
         if (_volumeDrag is { } volume)
         {
             double level = MusicGestures.VolumeLevel(volume.Start, volume.Sign, (volume.Horizontal ? point.X : point.Y) - volume.From);
-            volume.Device.Level = (float)level;
+            // The label names the level the device took, not only the one the finger asked for.
+            level = volume.Device.TrySetLevel((float)level) ?? level;
             ShowDragLabel(VolumeLabel(volume.Player, level), true);
         }
         else ShowDragAction(point);
@@ -169,7 +170,7 @@ public partial class MainWindow
             using var volume = _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
             if (volume is null) { FlashGestureLabel(PlayerVolumeMissing, false); return; }
             double level = MusicGestures.PlayerVolumeStepped(volume.Level, action);
-            volume.Level = (float)level;
+            level = volume.TrySetLevel((float)level) ?? level;
             FlashGestureLabel(VolumeLabel(true, level), true);
             return;
         }

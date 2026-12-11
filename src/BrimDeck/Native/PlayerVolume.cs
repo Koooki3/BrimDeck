@@ -7,10 +7,14 @@ namespace BrimDeck.Native;
 // A volume a music gesture adjusts (MainWindow.MusicGestures.cs): the system's (SystemVolume) or the current player's (PlayerVolume).
 internal interface IVolumeLevel : IDisposable
 {
-    // 0 to 1. A failed write leaves the level as it was.
-    float Level { get; set; }
+    // 0 to 1, as the session holds it.
+    float Level { get; }
     // Whether it is muted; the level itself is kept, so unmuting restores it.
-    bool Muted { get; set; }
+    bool Muted { get; }
+    // Writes answer with what the session holds afterwards: a level it clamped to its own steps, a mute it kept. Null when the
+    // write failed, so the caller shows what was taken rather than what was asked for.
+    float? TrySetLevel(float level);
+    bool? TrySetMuted(bool muted);
 }
 
 // The current player's own volume, as the system's volume mixer shows it: the volume of the audio session that is playing, on
@@ -66,19 +70,27 @@ internal sealed class PlayerVolume : IVolumeLevel
     // not playing to keeps the level the mixer holds for it.
     private AudioSessionControl Playing => _sessions.FirstOrDefault(s => s.State == AudioSessionState.AudioSessionStateActive) ?? _sessions[0];
 
-    // The level of the playing session. A failed write leaves the level as it was.
-    public float Level
-    {
-        get => Playing.SimpleAudioVolume.Volume;
-        set { try { Playing.SimpleAudioVolume.Volume = Math.Clamp(value, 0f, 1f); } catch { } }
-    }
+    // The level of the playing session.
+    public float Level => Playing.SimpleAudioVolume.Volume;
 
     // Whether the playing session is muted, as the system's volume mixer shows it: the level itself is kept, so unmuting
     // restores it.
-    public bool Muted
+    public bool Muted => Playing.SimpleAudioVolume.Mute;
+
+    // Written through one session and read back through it, so the speaker shows the level the mixer settled on rather than
+    // the one the pointer asked for.
+    public float? TrySetLevel(float level)
     {
-        get => Playing.SimpleAudioVolume.Mute;
-        set { try { Playing.SimpleAudioVolume.Mute = value; } catch { } }
+        var volume = Playing.SimpleAudioVolume;
+        try { volume.Volume = Math.Clamp(level, 0f, 1f); return volume.Volume; }
+        catch { return null; }
+    }
+
+    public bool? TrySetMuted(bool muted)
+    {
+        var volume = Playing.SimpleAudioVolume;
+        try { volume.Mute = muted; return volume.Mute; }
+        catch { return null; }
     }
 
     // Whether any of the sessions is still there: one that ended is expired and no longer tells of its volume.

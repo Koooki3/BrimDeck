@@ -1051,9 +1051,8 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         _volumeOpenAt = 0;
     }
 
-    // Read the level and mute back once after a write settles. The optimistic icon follows the pointer while a write is in
-    // flight; this corrects it to what the sessions actually hold, covering both a failed write and a notice lost to the
-    // suppression window. A fresh write restarts the wait, so a burst of wheel steps reads back just once.
+    // Read the level and mute back once a drag settles: a change arriving inside the suppression window is dropped, so the
+    // mixer may end on a different level than the one read at the drop. Writes read their own value back and need no wait.
     private void ScheduleVolumeReadBack()
     {
         if (_volumeReadBack is null)
@@ -1101,21 +1100,19 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     private void ToggleVolumeMute()
     {
         if (_volumeLevel is null) return;
-        bool muted = !_volumeMuted;
-        if (!SetMuted(muted)) return;
+        if (SetMuted(!_volumeMuted) is not { } muted) return;
         _volumeMuted = muted;
         PaintVolumeIcon(muted ? 0 : (_volumeLevel ?? 0)); UpdateVolumeLever();
-        ScheduleVolumeReadBack();
     }
 
-    private bool SetMuted(bool muted)
+    // The mute the session holds afterwards, or null when it could not be written.
+    private bool? SetMuted(bool muted)
     {
-        if (_volumeHandle is { } held) { try { held.Muted = muted; return true; } catch { } }
-        if (_volumeWatch is { } watch) { try { watch.Muted = muted; return true; } catch { } }
-        if (_media?.CurrentOwner is not { } owner) return false;
+        if (_volumeHandle is { } held) return held.TrySetMuted(muted);
+        if (_volumeWatch is { } watch) return watch.TrySetMuted(muted);
+        if (_media?.CurrentOwner is not { } owner) return null;
         using var volume = PlayerVolume.Open(owner);
-        if (volume is null) return false;
-        try { volume.Muted = muted; return true; } catch { return false; }
+        return volume?.TrySetMuted(muted);
     }
 
     // The level and mute of the session that is playing: the player's own, not the system's. Read when the page comes into
@@ -1274,24 +1271,22 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         WriteVolume((float)(1 - y / VolumeTrackHeight));
     }
 
-    // The lever's drag: its own reading first, so the bar follows the pointer even when the player cannot be written.
+    // The lever's drag: the player's level is written and the level it holds afterwards comes back, so the bar follows the
+    // pointer and still shows what the player took rather than what was asked for.
     private void WriteVolume(float level)
     {
+        using var opened = _volumeHandle is null && _volumeWatch is null && _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
+        IVolumeLevel? device = _volumeHandle;
+        device ??= _volumeWatch;
+        device ??= opened;
+        if (device is null) return;
         // Turning the level up or down also lifts a mute, as the system's own mixer does; one that is already off is not written
         // again, so a turn costs one write rather than two.
-        bool lift = _volumeMuted;
-        bool written = false;
-        if (_volumeHandle is { } held) { try { if (lift) held.Muted = false; held.Level = level; written = true; } catch { } }
-        else if (_volumeWatch is { } watch) { try { if (lift) watch.Muted = false; watch.Level = level; written = true; } catch { } }
-        else if (_media?.CurrentOwner is { } owner)
-        {
-            using var volume = PlayerVolume.Open(owner);
-            if (volume is not null) { try { if (lift) volume.Muted = false; volume.Level = level; written = true; } catch { } }
-        }
-        if (!written) return;
-        _volumeMuted = false; _volumeLevel = level;
-        PaintVolumeIcon(level); UpdateVolumeLever();
-        ScheduleVolumeReadBack();
+        bool muted = _volumeMuted;
+        if (muted && device.TrySetMuted(false) is true) muted = false;
+        if (device.TrySetLevel(level) is not { } held) return;
+        _volumeMuted = muted; _volumeLevel = held;
+        PaintVolumeIcon(muted ? 0 : held); UpdateVolumeLever();
     }
 
     private void UpdateVolumeLever()
