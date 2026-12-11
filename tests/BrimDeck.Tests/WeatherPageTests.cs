@@ -145,6 +145,35 @@ static class WeatherPageTests
         var snowOutlook = WeatherSummary.Outlook(snowMinSnap, Now);
         check("P1: exhaustive QWeather/CMA/FromText mappings, expanded WMO conditions, MoonPhase epoch, snow minutes, and JsonIgnore proxies",
             allQwMapped && qwSpecific && cmaMapped && fromTextOk && allConditionsOk && jsonClean && snowOutlook is { Raining: true, Snow: true });
+
+        // P4: unified warning naming, 7 hazard icon families, lifecycle status, supersedes/dedup/offline expiry, and NoticeGlyphs.Warning.
+        var blackWarn = new WarningItem { Id = "gd-1", Type = "暴雨", Level = "black" };
+        var whiteWarn = new WarningItem { Id = "gd-2", Type = "台风", Level = "white" };
+        var noLevelWarn = new WarningItem { Id = "no-lvl", Type = "大风", Level = "" };
+        var oldSup = new WarningItem { Id = "hf-1", Type = "暴雨", Level = "yellow", IssuedAt = Now.AddHours(-2), ExpireTime = Now.AddHours(4) };
+        var newSup = new WarningItem { Id = "hf-2", Type = "暴雨", Level = "orange", SupersedesId = "hf-1", IssuedAt = Now.AddMinutes(-10), ExpireTime = Now.AddHours(6) };
+        var upcoming = new WarningItem { Id = "hf-up", Type = "大风", Level = "orange", EffectiveAt = Now.AddMinutes(40), ExpireTime = Now.AddHours(5) };
+        var expiring = new WarningItem { Id = "hf-exp", Type = "雷电", Level = "yellow", ExpireTime = Now.AddMinutes(15) };
+        var offlineXiaomi = new WarningItem { Id = "weathercn:101-1-寒潮blue", Type = "寒潮", Level = "blue" };
+        var activeDedup = WeatherText.Active([oldSup, newSup, upcoming, expiring, new WarningItem { Id = "hf-2-dup", Type = "暴雨", Level = "orange", IssuedAt = Now.AddMinutes(-30), ExpireTime = Now.AddHours(6) }], Now, Now);
+        var offlineExpired = WeatherText.Active([offlineXiaomi], Now, Now.AddHours(-13));
+        check("P4: warning naming, 7 hazard icons, lifecycle status, supersedes/dedup/offline expiry, and NoticeGlyphs",
+            WeatherText.WarningName(blackWarn) == "暴雨黑色预警" && WeatherText.WarningName(whiteWarn) == "台风白色预警"
+            && WeatherText.WarningName(noLevelWarn) == "大风预警"
+            && WeatherText.WarningIcon(blackWarn) == WarningIconFamily.Rain
+            && WeatherText.WarningIcon(whiteWarn) == WarningIconFamily.Wind
+            && WeatherText.WarningIcon(expiring) == WarningIconFamily.Thunder
+            && WeatherText.WarningIcon(offlineXiaomi) == WarningIconFamily.Cold
+            && WeatherText.WarningIcon(new WarningItem { Type = "高温" }) == WarningIconFamily.Heat
+            && WeatherText.WarningIcon(new WarningItem { Type = "大雾" }) == WarningIconFamily.FogDust
+            && WeatherText.WarningIcon(new WarningItem { Type = "地质" }) == WarningIconFamily.Rain
+            && WeatherText.WarningIcon(new WarningItem { Type = "其他" }) == WarningIconFamily.Generic
+            && WeatherText.WarningStatusText(upcoming, Now).Contains("后生效", StringComparison.Ordinal)
+            && WeatherText.WarningStatusText(expiring, Now).Contains("后解除", StringComparison.Ordinal)
+            && activeDedup.Select(w => w.Id).SequenceEqual(["hf-2", "hf-up", "hf-exp"])
+            && offlineExpired.Length == 0
+            && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, "glyph:warning") == BrimDeck.Core.Notices.NoticeGlyph.Warning
+            && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, BrimDeck.Core.Notices.NoticeGlyphs.GlyphRef(BrimDeck.Core.Notices.NoticeGlyph.Warning)) == BrimDeck.Core.Notices.NoticeGlyph.Warning);
     }
 
     private static void Alerted(Action<string, bool> check)
@@ -191,6 +220,24 @@ static class WeatherPageTests
             && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddHours(20)), listedUntil.AddHours(20)) != WarningSeen.New
             && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddDays(3)), listedUntil.AddDays(3)) == WarningSeen.New
             && WeatherAlerted.Until(new WarningItem { ExpireTime = Now.AddHours(3) }, Now.AddDays(5), Now) == Now.AddHours(3));
+
+        // P4b: HeFeng supersedes transfer (same tone -> Known/Extended, upgraded tone -> New) and NWS severity escalation.
+        var lifRec = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var lifTones = new Dictionary<string, WarningTone>(StringComparer.Ordinal);
+        var hf1 = new WarningItem { Id = "hf-100", Type = "暴雨", Level = "yellow", ExpireTime = Now.AddHours(4) };
+        var hf2Same = new WarningItem { Id = "hf-101", Type = "暴雨", Level = "yellow", SupersedesId = "hf-100", ExpireTime = Now.AddHours(6) };
+        var hf3Up = new WarningItem { Id = "hf-102", Type = "暴雨", Level = "orange", SupersedesId = "hf-101", ExpireTime = Now.AddHours(8) };
+        var nwsMod = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.100", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "moderate", ExpireTime = Now.AddHours(4) };
+        var nwsSev = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.101", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "severe", ExpireTime = Now.AddHours(6) };
+        var s1 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf1, Now);
+        var s2 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2Same, Now.AddMinutes(30));
+        var s3 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf3Up, Now.AddHours(1));
+        var n1 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsMod, Now);
+        var n2 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsSev, Now.AddMinutes(30));
+        check("P4b: HeFeng supersedes transfers same-level updates and re-alerts on upgrade; NWS severity escalation re-alerts",
+            s1 == WarningSeen.New && s2 == WarningSeen.Extended && s3 == WarningSeen.New
+            && !lifRec.ContainsKey("id:1|hf-100") && lifRec.ContainsKey("id:1|hf-102")
+            && n1 == WarningSeen.New && n2 == WarningSeen.New && lifTones["id:2|nws|Wind Advisory|NWS Seattle WA"] == WarningTone.Orange);
     }
 
     private static void English(Action<string, bool> check)

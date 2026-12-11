@@ -27,8 +27,12 @@ public sealed class WarningItem
     // 发布单位（和风 senderName），来源没给时为空。
     public string Sender { get; set; } = "";
     public DateTimeOffset? IssuedAt { get; set; }
+    // 预警生效时间（和风 effectiveTime / NWS onset）；尚未生效时为 Upcoming，没有时按已生效处理。
+    public DateTimeOffset? EffectiveAt { get; set; }
     // 和风 expireTime：到点即失效；来源没给（null）时按仍有效处理。
     public DateTimeOffset? ExpireTime { get; set; }
+    // 更新/升级链上所取代的旧预警编号（和风 messageType.supersedes），没有时为空。
+    public string? SupersedesId { get; set; }
 }
 
 // 生活指数：和风的 type ID、名称、等级、类别与说明

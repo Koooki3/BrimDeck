@@ -5,6 +5,9 @@ namespace BrimDeck.Core;
 // The color group of a weather warning, from its color code or, without one, its severity.
 public enum WarningTone { Blue, Yellow, Orange, Red }
 
+// Semantic hazard family for warning badges and icons.
+public enum WarningIconFamily { Generic, Wind, Rain, Thunder, Cold, Heat, FogDust }
+
 // How the weather page and the collapsed part write the readings: condition names, temperatures in the chosen unit, wind, pressure,
 // distance, the UV and air quality levels, the moon phase, times, and the warnings' names. Chinese or English by the interface
 // language (Loc); every value a source did not give is null and is not written.
@@ -232,9 +235,28 @@ public static class WeatherText
         _ => WarningTone.Blue
     };
 
-    // A warning's name: "大风黄色预警" / "Yellow warning: Gale". The source's headline where it gave no event; the US National Weather
-    // Service's events ("Coastal Flood Warning", "Winter Storm Watch"), whatever word they end in, and any other event that names
-    // its own kind are their own name, in their own words, never given a color.
+    // Classifies a warning into one of 7 hazard families for visual badges and icons.
+    public static WarningIconFamily WarningIcon(WarningItem warning)
+    {
+        string text = ((warning.Type ?? "") + " " + (warning.Title ?? "")).ToLowerInvariant();
+        if (ContainsAny(text, "雷", "冰雹", "thunder", "lightning", "hail")) return WarningIconFamily.Thunder;
+        if (ContainsAny(text, "大风", "台风", "飓风", "龙卷", "阵风", "飑", "gale", "wind", "typhoon", "hurricane", "tornado", "squall", "tropical storm")) return WarningIconFamily.Wind;
+        if (ContainsAny(text, "暴雨", "降雨", "洪水", "内涝", "山洪", "地质", "泥石流", "积水", "rain", "flood", "tsunami", "surf", "rip current")) return WarningIconFamily.Rain;
+        if (ContainsAny(text, "寒潮", "暴雪", "降雪", "大雪", "结冰", "冰冻", "冻雨", "霜冻", "低温", "冷", "cold", "snow", "blizzard", "freeze", "frost", "ice", "winter", "avalanche")) return WarningIconFamily.Cold;
+        if (ContainsAny(text, "高温", "干旱", "热浪", "火险", "森林火", "草原火", "heat", "drought", "fire", "red flag")) return WarningIconFamily.Heat;
+        if (ContainsAny(text, "雾", "霾", "沙尘", "扬沙", "浮尘", "空气", "fog", "haze", "dust", "smoke", "air quality")) return WarningIconFamily.FogDust;
+        return WarningIconFamily.Generic;
+    }
+
+    private static bool ContainsAny(string haystack, params string[] needles)
+    {
+        foreach (var n in needles)
+            if (haystack.Contains(n, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    // A warning's name: "大风黄色预警" / "Yellow warning: Gale". Preserves Black/White color levels (HK/Macau/Guangdong)
+    // and avoids inventing a fake "蓝色预警" when the source gave no recognizable level.
     private static readonly string[] Kinds = ["Warning", "Watch", "Advisory", "Statement", "Emergency", "Alert", "Outlook", "Message"];
     public static string WarningName(WarningItem warning)
     {
@@ -243,10 +265,46 @@ public static class WeatherText
         if (WeatherAlerted.FromNws(warning) || Kinds.Any(kind => type.EndsWith(" " + kind, StringComparison.OrdinalIgnoreCase))) return type;
         // QWeather's Chinese event names already end in "预警" for a few kinds; the color word goes before it.
         if (type.EndsWith("预警", StringComparison.Ordinal)) type = type[..^2];
-        var tone = Tone(warning);
-        string color = tone switch { WarningTone.Yellow => "黄色", WarningTone.Orange => "橙色", WarningTone.Red => "红色", _ => "蓝色" };
-        string colorEn = tone switch { WarningTone.Yellow => "Yellow", WarningTone.Orange => "Orange", WarningTone.Red => "Red", _ => "Blue" };
-        return Loc.T(type + color + "预警", colorEn + " warning: " + type);
+        string raw = (warning.Level ?? "").Trim().ToLowerInvariant();
+        return raw switch
+        {
+            "black" => Loc.T(type + "黑色预警", "Black warning: " + type),
+            "white" => Loc.T(type + "白色预警", "White warning: " + type),
+            "red" or "purple" or "extreme" => Loc.T(type + "红色预警", "Red warning: " + type),
+            "orange" or "severe" => Loc.T(type + "橙色预警", "Orange warning: " + type),
+            "yellow" or "amber" or "moderate" => Loc.T(type + "黄色预警", "Yellow warning: " + type),
+            "blue" or "minor" => Loc.T(type + "蓝色预警", "Blue warning: " + type),
+            _ => Loc.T(type + "预警", "Warning: " + type)
+        };
+    }
+
+    // Concise lifecycle status label for a warning: Upcoming / ExpiringSoon / Active expiry clock.
+    public static string WarningStatusText(WarningItem warning, DateTimeOffset now)
+    {
+        if (warning.EffectiveAt is { } eff && eff > now)
+        {
+            var wait = eff - now;
+            if (wait.TotalMinutes < 60)
+            {
+                int mins = Math.Max(1, (int)Math.Ceiling(wait.TotalMinutes));
+                return Loc.T($"{mins} 分钟后生效", $"Starts in {mins}m");
+            }
+            int hrs = Math.Max(1, (int)Math.Round(wait.TotalHours));
+            return Loc.T($"约 {hrs} 小时后生效", $"Starts in {hrs}h");
+        }
+        if (warning.ExpireTime is { } exp && exp > now)
+        {
+            var left = exp - now;
+            if (left <= TimeSpan.FromMinutes(30))
+            {
+                int mins = Math.Max(1, (int)Math.Ceiling(left.TotalMinutes));
+                return Loc.T($"{mins} 分钟后解除", $"Ends in {mins}m");
+            }
+            var local = exp.ToOffset(now.Offset).DateTime;
+            string when = local.Date == now.DateTime.Date ? Clock(local) : local.ToString("M/d ", CultureInfo.InvariantCulture) + Clock(local);
+            return Loc.T($"有效至 {when}", $"Until {when}");
+        }
+        return "";
     }
 
     // Which service each part of the data came from, for the footer's tooltip, where it names one source only: one line for each
@@ -284,7 +342,55 @@ public static class WeatherText
         return paragraphs;
     }
 
-    // The warnings still in force, the most severe first.
+    // The warnings still in force, deduplicated and ordered by severity (Red > Orange > Yellow > Blue),
+    // with active warnings ahead of upcoming ones and newest first.
     public static WarningItem[] Active(IEnumerable<WarningItem> warnings, DateTimeOffset now)
-        => warnings.Where(warning => warning.ExpireTime is not { } expiry || expiry > now).OrderByDescending(Tone).ToArray();
+        => Active(warnings, now, fetchedAt: null);
+
+    public static WarningItem[] Active(IEnumerable<WarningItem> warnings, DateTimeOffset now, DateTimeOffset? fetchedAt)
+    {
+        var live = new List<WarningItem>();
+        foreach (var warning in warnings)
+        {
+            if (warning.ExpireTime is { } expiry && expiry <= now) continue;
+            // Warnings without an explicit expiry (Xiaomi) cannot linger indefinitely on an offline cached snapshot.
+            if (warning.ExpireTime is null && fetchedAt is { } fetched && now - fetched > TimeSpan.FromHours(12)) continue;
+            live.Add(warning);
+        }
+        if (live.Count == 0) return [];
+        var superseded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var w in live)
+            if (!string.IsNullOrWhiteSpace(w.SupersedesId)) superseded.Add(w.SupersedesId!.Trim());
+        if (superseded.Count > 0)
+            live.RemoveAll(w => !string.IsNullOrWhiteSpace(w.Id) && superseded.Contains(w.Id.Trim()));
+
+        // Deduplicate semantically identical alerts (same type + tone + sender), keeping the newest/longest-running one.
+        var deduped = new List<WarningItem>(live.Count);
+        var byKey = new Dictionary<(string Type, WarningTone Tone, string Sender), int>();
+        foreach (var w in live)
+        {
+            string t = (w.Type ?? "").Trim();
+            if (t.Length == 0) { deduped.Add(w); continue; }
+            var key = (t.ToLowerInvariant(), Tone(w), (w.Sender ?? "").Trim().ToLowerInvariant());
+            if (!byKey.TryGetValue(key, out int idx))
+            {
+                byKey[key] = deduped.Count;
+                deduped.Add(w);
+            }
+            else
+            {
+                var prev = deduped[idx];
+                bool newer = (w.IssuedAt ?? DateTimeOffset.MinValue) > (prev.IssuedAt ?? DateTimeOffset.MinValue)
+                    || ((w.IssuedAt ?? DateTimeOffset.MinValue) == (prev.IssuedAt ?? DateTimeOffset.MinValue)
+                        && (w.ExpireTime ?? DateTimeOffset.MaxValue) > (prev.ExpireTime ?? DateTimeOffset.MaxValue));
+                if (newer) deduped[idx] = w;
+            }
+        }
+
+        return deduped
+            .OrderByDescending(Tone)
+            .ThenBy(w => w.EffectiveAt is { } eff && eff > now ? 1 : 0)
+            .ThenByDescending(w => w.IssuedAt ?? DateTimeOffset.MinValue)
+            .ToArray();
+    }
 }

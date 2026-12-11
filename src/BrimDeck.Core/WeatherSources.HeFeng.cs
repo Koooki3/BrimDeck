@@ -103,7 +103,7 @@ public sealed class HeFengSource : IWeatherSource
             }, token)
             : Task.FromResult<WeatherPart?>(null);
         var warning = Want(WeatherDomain.Warning)
-            ? FetchParsedAsync(context, "v2|v7w|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weatheralert/v1/current/{context.Lat}/{context.Lon}?{lang}", ParseWarningV7, token)
+            ? FetchParsedAsync(context, "v3|v7w|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weatheralert/v1/current/{context.Lat}/{context.Lon}?{lang}", ParseWarningV7, token)
             : Task.FromResult<List<WarningItem>?>(null);
         var indices = Want(WeatherDomain.Indices)
             ? FetchParsedAsync(context, "v2|v7i|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/v7/indices/1d?location={loc}&type=0&{lang}", ParseIndicesV7, token)
@@ -657,9 +657,13 @@ public sealed class HeFengSource : IWeatherSource
             var result = new List<WarningItem>();
             foreach (var item in list.EnumerateArray())
             {
+                // 只收实际预警（过滤演习/测试/草稿）；未给出 status 字段时按有效处理。
+                if (Json.Text(item, "status") is { Length: > 0 } st && !st.Equals("actual", StringComparison.OrdinalIgnoreCase)) continue;
                 // messageType.code=cancel 是「撤销」而不是一条新预警：官方文档写明它的有效期只有 1 小时。
                 // 视图只按 expireTime 过滤，不过滤就会把已撤销的预警继续当成生效预警画一小时。
-                if (Json.Get(item, "messageType") is { } message && Json.Text(message, "code") is "cancel") continue;
+                var message = Json.Get(item, "messageType");
+                if (message is { } msg && Json.Text(msg, "code") is { } msgCode && msgCode.Equals("cancel", StringComparison.OrdinalIgnoreCase)) continue;
+                string? supersedes = message is { } sup ? Json.Text(sup, "supersedes") : null;
                 string type = Json.Text(item, "headline") ?? "";
                 if (Json.Get(item, "eventType") is { } evt) type = Json.Text(evt, "name") ?? type;
                 string level = Json.Text(item, "severity") ?? "";
@@ -675,8 +679,11 @@ public sealed class HeFengSource : IWeatherSource
                     Sender = Json.Text(item, "senderName") ?? "",
                     IssuedAt = Json.Text(item, "issuedTime") is { } issued
                         && DateTimeOffset.TryParse(issued, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at : null,
+                    EffectiveAt = (Json.Text(item, "effectiveTime") ?? Json.Text(item, "onsetTime")) is { } eff
+                        && DateTimeOffset.TryParse(eff, CultureInfo.InvariantCulture, DateTimeStyles.None, out var effAt) ? effAt : null,
                     ExpireTime = Json.Text(item, "expireTime") is { } expiry
-                        && DateTimeOffset.TryParse(expiry, CultureInfo.InvariantCulture, DateTimeStyles.None, out var expires) ? expires : null
+                        && DateTimeOffset.TryParse(expiry, CultureInfo.InvariantCulture, DateTimeStyles.None, out var expires) ? expires : null,
+                    SupersedesId = string.IsNullOrWhiteSpace(supersedes) ? null : supersedes.Trim()
                 });
             }
             // 空数组是一次有效回答（当前无预警），不能折叠成 null，否则聚合器分不清「没预警」和「没请求到」。

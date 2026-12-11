@@ -2227,7 +2227,7 @@ public partial class MainWindow
         if (!FillPlate(plate, notice))
             foreach (var reference in new[] { notice.IconRef, NoticeLetter.ShowsPicture(notice, Settings) ? notice.Picture : null })
             {
-                if (reference is null) continue;
+                if (reference is null || NoticeGlyphs.IsGlyphRef(reference)) continue;
                 if (!_waitingPlates.TryGetValue(reference, out var plates)) _waitingPlates[reference] = plates = [];
                 plates.Add((plate, notice));
             }

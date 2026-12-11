@@ -85,7 +85,7 @@ internal static class NoticeBadges
     // The application-type glyph for an application without an icon, or null when its type is unknown (the initial is shown).
     public static FrameworkElement? AppGlyph(Notice notice, double plateSize, Color appColor)
     {
-        if (NoticeGlyphs.App(notice.AppKey, notice.AppName, notice.Origin) is not { } glyph) return null;
+        if (NoticeGlyphs.Plate(notice) is not { } glyph) return null;
         var color = PanelTheme.ToColor(Colors.OnPlate(Theme(appColor)));
         var element = Glyph(glyph, Math.Round(plateSize * .66), color);
         element.HorizontalAlignment = HorizontalAlignment.Center; element.VerticalAlignment = VerticalAlignment.Center;
