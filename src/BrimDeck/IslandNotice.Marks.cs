@@ -54,10 +54,13 @@ internal sealed partial class IslandNotice
     // The words at the right of the content, left of the buttons: a ringing call's time (in the success color, counting) or
     // what an agent waits for (in the caution color). Returns the room they take with the gap before them; none when the words
     // would be left less than about four characters.
-    private double BuildTrailing(double scale, double left, double available, double gap)
+    private double BuildTrailing(double scale, double left, double available, double gap, bool measureOnly = false)
     {
-        _ringTime = null;
-        _ringClock?.Stop();
+        if (!measureOnly)
+        {
+            _ringTime = null;
+            _ringClock?.Stop();
+        }
         if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice || _part is not null) return 0;
         var look = PanelLook.Of(_deck);
         string text, color, widest;
@@ -78,6 +81,7 @@ internal sealed partial class IslandNotice
         measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = Math.Ceiling(measure.DesiredSize.Width) + 1;
         if (available - width - gap < 64 * scale) return 0;
+        if (measureOnly) return width + gap;
         words.Width = width;
         words.Measure(new Size(width, double.PositiveInfinity));
         Canvas.SetLeft(words, left + available - width);

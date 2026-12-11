@@ -264,6 +264,12 @@ public partial class MainWindow
     private bool BeginResize(bool compact)
     {
         RestoreFullWindowSize();
+        // A notice that shows on the island leaves it and waits for the resize to end (HoldsNotices), as for a move (EnterMoveMode).
+        if (compact)
+        {
+            if (_noticeWindow?.Item is { } shown) { _noticeWindow.HandOver(); ShowAfterBoot(shown); }
+            else if (NoticeCovering) _noticeWindow?.Abort();
+        }
         bool settling = SettlingHere(compact);
         if (_resizeSettling && !settling) { StopSpring(); FinishResize(); }
         if (!compact) { _monitorView?.CloseCard(); _detailPopup?.Close(); }
