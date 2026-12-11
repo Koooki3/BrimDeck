@@ -376,23 +376,22 @@ internal sealed partial class NoticeCenter : IDisposable
             if (message.Type == NoticeTypes.List) return Admit("pipe") ? new(ListReply(message)) : Refuse("rate-limited");
             if (message.Type != NoticeTypes.Notify) return Refuse("unknown-type");
             if (!Admit("pipe")) return Refuse("rate-limited");
-            var input = NoticeIntake.FromPipe(message);
-            // A coding agent's approval or question that its hook waits on (AgentShows.Wait; the hook asks no time of its own):
-            // only told, its hook hears at once that nobody waits and the tool asks in its own window; else the hook waits until
-            // it is answered, up to the longest time a sender may.
-            var agentWait = AgentShows.Wait(Settings, message, Settings.NoticeRule(input.AppKey));
-            if (agentWait?.Kind == AgentWaitKind.Tell) { AgentAsks.Tell(message); input = NoticeIntake.FromPipe(message); }
-            // A coding agent's hook names no icon: its notices carry the tool's own (AgentIcons).
-            if (input.IconRef is null && AgentIcons.ForNotice(input.ReplaceKey) is { } agentIcon) input = input with { IconRef = agentIcon };
+            var (input, agentWait) = AgentAsks.FromPipe(message, Settings, AgentIcons.ForNotice);
             var outcome = Receive(input);
             var reply = Reply(outcome, message.EventId);
             // The sender waits for how its notice ends (NoticeMessage.Wait): the connection is kept, and gets the result.
             if (!input.Awaited || outcome is not { Notice: { } notice, Receipt: NoticeReceipt.Accepted or NoticeReceipt.Updated }) return new(reply);
             reply.Waiting = true;
-            var wait = BeginWait(notice, agentWait is { Kind: AgentWaitKind.Answer } planned ? planned.For : null);
+            var wait = WaitAsPlanned(notice, agentWait);
             return new NoticePipeServer.Answer(reply, wait.Task, () => _dispatcher.BeginInvoke(() => Abandon(notice.Id, wait)));
         });
     }
+
+    // A sender's wait for the notice it sent, as AgentAsks planned it for a coding agent's ask (agentWait): a hook that is only
+    // told hears at once that nobody waits and its tool asks in its own window; else it waits until answered, up to the longest
+    // time a sender may. Any other sender waits as it asked.
+    private TaskCompletionSource<NoticeMessage> WaitAsPlanned(Notice notice, AgentWait? agentWait)
+        => BeginWait(notice, agentWait is { Kind: AgentWaitKind.Answer } planned ? planned.For : null);
 
     // ----- brim notify list and remove -----
 
@@ -601,12 +600,9 @@ internal sealed partial class NoticeCenter : IDisposable
     private void FromAgent(string distro, NoticeMessage message)
     {
         if (_disposed) return;
-        string? refusal = !_enabled ? "notices-off" : !Settings.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase) ? "distro-off" : NoticeProtocol.Validate(message);
-        if (refusal is not null)
+        if (NoticeIntake.RefusalFromAgent(message, _enabled, Settings.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase)) is { } refusal)
         {
-            // brim-notify inside the distribution waits for a reply through the agent: it hears why at once (core-M2).
-            if (message.Type is NoticeTypes.Notify or NoticeTypes.List or NoticeTypes.Remove && message.Origin == "cli" && message.EventId is { } id)
-                _wsl.Send(distro, NoticeProtocol.Reply(NoticeResults.Rejected, refusal, id));
+            if (NoticeIntake.AnswersFromAgent(message)) _wsl.Send(distro, NoticeProtocol.Reply(NoticeResults.Rejected, refusal, message.EventId));
             return;
         }
         bool server = _wsl.States.TryGetValue(distro, out var state) && state.State == WslAgentState.Server;
@@ -619,7 +615,7 @@ internal sealed partial class NoticeCenter : IDisposable
                     if (message.Origin == "cli" && message.EventId is { } refused) _wsl.Send(distro, NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", refused));
                     break;
                 }
-                var input = NoticeIntake.FromAgent(message, distro, server);
+                var (input, agentWait) = AgentAsks.FromAgent(message, distro, server, Settings, AgentIcons.ForNotice);
                 var outcome = Receive(input);
                 // brim-notify inside the distribution waits for this reply through the agent.
                 if (message.Origin == "cli" && message.EventId is { } id)
@@ -630,7 +626,7 @@ internal sealed partial class NoticeCenter : IDisposable
                     if (input.Awaited && outcome is { Notice: { } notice, Receipt: NoticeReceipt.Accepted or NoticeReceipt.Updated })
                     {
                         reply.Waiting = true;
-                        var wait = BeginWait(notice);
+                        var wait = WaitAsPlanned(notice, agentWait);
                         string key = distro + "\n" + id;
                         _agentWaits[key] = (notice.Id, wait);
                         _ = wait.Task.ContinueWith(done => _dispatcher.BeginInvoke(() =>
@@ -644,6 +640,14 @@ internal sealed partial class NoticeCenter : IDisposable
                     }
                     _wsl.Send(distro, reply);
                 }
+                break;
+            }
+            // A coding agent's report of its session (brim hook, brim agent report inside the distribution): taken by AgentCenter
+            // as one from the pipe is, and answered through the agent by the message's id. Its own count, as the pipe's.
+            case NoticeTypes.Agent:
+            {
+                var reply = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
+                if (message.Origin == "cli" && message.EventId is not null) _wsl.Send(distro, reply);
                 break;
             }
             // brim notify list and remove inside the distribution, answered through the agent by the message's id.
@@ -735,7 +739,9 @@ internal sealed partial class NoticeCenter : IDisposable
     // A track change shows only if nothing else does right now. True when it shows.
     public bool TryTrack(MainWindow deck, TimeSpan duration)
     {
-        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = duration, Level = NoticeLevel.Plain }, DateTimeOffset.UtcNow);
+        var style = Settings.NoticeStyles.For(NoticeLevel.Plain);
+        var shown = style.Seconds > 0 ? TimeSpan.FromSeconds(style.Seconds) : duration;
+        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = shown, Level = NoticeLevel.Plain, Style = style }, DateTimeOffset.UtcNow);
         Apply(changes);
         return Attention.Current(deck.NoticeLane) is { Kind: AttentionKind.Track };
     }
@@ -932,11 +938,14 @@ internal sealed partial class NoticeCenter : IDisposable
     // with a NoticeInput that names its Level and Align.
     public void SendTest(NoticeLevel level, NoticeAlign? align = null)
     {
+        bool plain = level == NoticeLevel.Plain;
         Receive(new NoticeInput
         {
             Origin = NoticeOrigin.Test, AppKey = TestAppKey, AppName = "BrimDeck", InstanceKey = "test:" + Guid.NewGuid().ToString("N"),
-            Title = Loc.T("通知测试", "Notice test"),
-            Body = Loc.T("通知会在岛上显示。鼠标移上去即可打开通知页。", "Notices show on the island. Rest the pointer on it to open the notices page."),
+            Title = plain ? Loc.T("轻提示示例", "Subtle notice") : Loc.T("通知测试", "Notice test"),
+            Body = plain
+                ? Loc.T("切歌、剪贴板、配额和设备电量提醒会按此样式显示。", "Track changes, clipboard, quota and battery notices show like this.")
+                : Loc.T("通知会在岛上显示。鼠标移上去即可打开通知页。", "Notices show on the island. Rest the pointer on it to open the notices page."),
             Category = NoticeCategory.Info, Level = level, Align = align
         });
     }

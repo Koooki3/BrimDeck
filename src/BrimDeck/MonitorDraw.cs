@@ -445,6 +445,17 @@ internal static class Motion
         CompositionTarget.Rendering += Tick;
     }
 
+    // The frames a second the motion draws at: the display's, or half of it above 180 Hz (Tick). WPF's own animations that play
+    // in place of a step (Timeline.DesiredFrameRate, IslandNotice's rebound) keep the same pace.
+    public static int FrameRate
+    {
+        get
+        {
+            if (!_pacingCached) { (_period, _every) = Pacing(); _pacingCached = true; }
+            return Math.Max(1, (int)Math.Round(1000 / (_period * _every)));
+        }
+    }
+
     // The display's refresh period in milliseconds, from the desktop compositor, and how many of its frames make one of ours.
     // DWM_TIMING_INFO is packed to the byte and 292 bytes long; only its refresh rate is read (a ratio, after the size).
     [StructLayout(LayoutKind.Explicit, Size = 292)]
