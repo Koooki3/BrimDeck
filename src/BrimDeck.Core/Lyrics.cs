@@ -56,9 +56,12 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     // The current line with up to before lines above it and after lines below it, in the order they are sung.
     // hold: keeps the line on show through a small step back of the position (LyricHold).
     public LyricWindow Around(MediaTrack track, DateTimeOffset now, int before, int after, LyricHold? hold = null)
+        => Around(track, track.Position(now), before, after, hold);
+    // position: where the song is, which the bar already shows a seek's target at while the player has not reported it.
+    public LyricWindow Around(MediaTrack track, TimeSpan position, int before, int after, LyricHold? hold = null)
     {
         if (!CanSynchronize(track)) return LyricWindow.Empty;
-        if (!QqPreview || !track.IsQqMusic) return Around(track.Position(now).TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), before, after, hold);
+        if (!QqPreview || !track.IsQqMusic) return Around(position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), before, after, hold);
         // A preview can start at zero or inside the song. QQ's actual current line and
         // full-song karaoke timestamp locate it without guessing from the clip metadata.
         string text = track.CurrentLyric ?? "";
@@ -115,11 +118,14 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     // line's own; a line without per-word times, or none yet (an instrumental, the start of a gap), returns no words: the
     // line is drawn whole. A paused song reports no rate: the sweep stays where the song does.
     public (IReadOnlyList<LyricWord>? Words, LyricSweep Sweep) Karaoke(MediaTrack track, DateTimeOffset now, LyricHold? hold = null, bool simulate = false)
+        => Karaoke(track, track.Position(now), hold, simulate);
+    // position: where the song is, which the bar already shows a seek's target at while the player has not reported it.
+    public (IReadOnlyList<LyricWord>? Words, LyricSweep Sweep) Karaoke(MediaTrack track, TimeSpan position, LyricHold? hold = null, bool simulate = false)
     {
         if (!CanSynchronize(track) || QqPreview && track.IsQqMusic) return (null, default);
-        var (words, sweep) = Karaoke(track.Position(now).TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), hold);
+        var (words, sweep) = Karaoke(position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), hold);
         if (words is null && simulate)
-            (words, sweep) = SimulatedKaraoke(track.Position(now).TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), track.Duration.TotalSeconds, hold);
+            (words, sweep) = SimulatedKaraoke(position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), track.Duration.TotalSeconds, hold);
         return (words, track.State == MediaState.Playing ? sweep : sweep with { Rate = 0 });
     }
     private readonly Dictionary<int, IReadOnlyList<LyricWord>> _simulatedWords = new();
@@ -159,11 +165,15 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
         _characterSeconds = (Lines, seconds);
         return seconds;
     }
-    public (IReadOnlyList<LyricWord>? Words, LyricSweep Sweep) Karaoke(double seconds, LyricHold? hold = null)
+    // A look at another time (the bar under the pointer) asks for the same sweep as playing does: a line without word times is
+    // simulated at the song's pace when simulate is set, over the song's own duration.
+    public (IReadOnlyList<LyricWord>? Words, LyricSweep Sweep) Karaoke(double seconds, LyricHold? hold = null, bool simulate = false, double duration = 0)
     {
         int index = FindIndex(seconds, hold);
-        if (index < 0 || index >= Lines.Count || Lines[index].Words is not { Count: > 0 } words) return (null, default);
-        return (words, Swept(words, seconds));
+        if (index < 0 || index >= Lines.Count) return (null, default);
+        if (Lines[index].Words is { Count: > 0 } words) return (words, Swept(words, seconds));
+        if (!simulate) return (null, default);
+        return SimulatedKaraoke(seconds, duration > 0 ? duration : Lines[^1].Seconds + 4.8, hold);
     }
     // A word covers its characters over the time it is sung — its own duration where the lyric gives one (yrc), otherwise
     // until the next word — so the sweep crosses the word a character at a time instead of lighting it whole. Before the

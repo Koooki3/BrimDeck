@@ -58,6 +58,15 @@ public partial class MainWindow
     private double _compactTextSlot, _karaokeFrameAt;
     private MediaTrack? _seekTrack;
     private readonly MediaSeekPreview _seekPreview = new();
+    // The time under the pointer while it rests on the progress bar: the lyrics show the line that time falls in, as a look
+    // at the song, and go back to the line playing when it leaves. The index is the line the time last fell in, so a move
+    // within one line does not lay the lyrics out again.
+    private double? _seekPreviewAt;
+    private int _seekPreviewIndex = -1;
+    // A seek that was just let go while the pointer still rests on the bar: the song plays from there and the lyrics follow it,
+    // until the pointer moves along the bar again, which is a deliberate look at other lines.
+    private bool _seekPreviewMuted;
+    private double _seekPreviewMutedX;
     // The collapsed lyric and the page's lines share one hold, so they never show different lines (LyricHold).
     private readonly LyricHold _lyricHold = new();
     // Whether the collapsed row is showing a word-timed lyric, so the frame loop knows whose sweep to drive.
@@ -730,7 +739,13 @@ public partial class MainWindow
     private void RenderMusic()
     {
         // Defer building the expanded Music page while the panel is collapsed; SyncMusicWash flushes _musicStale on expand.
-        if (!_expanded && !_preview) { _musicStale = true; ReleaseVolume(); SyncMusicWash(); return; }
+        if (!_expanded && !_preview)
+        {
+            _musicStale = true;
+            // The bar goes off screen with the page: a look at another line ends here, and the page comes back to the line playing.
+            _seekPreviewAt = null; _seekPreviewIndex = -1; _seekPreviewMuted = false; _lyricShown = "";
+            ReleaseVolume(); SyncMusicWash(); return;
+        }
         _musicStale = false;
         // Only a page that was on screen hands over; one that arrives by the page switch or with the panel opening comes in whole.
         bool shown = MusicContent.IsVisible && _expanded && !_preview;
@@ -961,7 +976,22 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             }), true);
             _musicSeek.AddHandler(MouseLeftButtonUpEvent, new MouseButtonEventHandler(async (_, _) => await CommitSeek()), true);
             _musicSeek.LostMouseCapture += async (_, _) => { if (_seeking && _musicSeek?.IsMouseCaptureWithin == false) await CommitSeek(); };
-            _musicSeek.ValueChanged += (_, _) => { if (!_updatingSeek && _seeking) UpdateSeekLabels(_musicSeek.Value); };
+            _musicSeek.ValueChanged += (_, _) => { if (!_updatingSeek && _seeking) { UpdateSeekLabels(_musicSeek.Value); PreviewSeekLyric(_musicSeek); } };
+            _musicSeek.MouseMove += (_, _) => PreviewSeekLyric(_musicSeek);
+            _musicSeek.MouseLeave += (_, _) => { _seekPreviewMuted = false; if (!_seeking) ClearSeekPreview(); };
+            // The wheel over the bar: the song moves five seconds a step and plays on from there, as a click on the bar does.
+            _musicSeek.MouseWheel += async (_, e) =>
+            {
+                e.Handled = true;
+                var seek = _musicSeek;
+                if (seek is null || _mediaTrack is not { CanSeek: true, HasTimeline: true } track) return;
+                double step = (e.Delta > 0 ? 5 : -5) / Math.Max(1, track.Duration.TotalSeconds);
+                _seekTrack = track; _seeking = true;
+                if (seek is MusicSeekSlider slider) slider.Seeking = true;
+                seek.Value = Math.Clamp(seek.Value + step, 0, 1);
+                UpdateSeekLabels(seek.Value);
+                await CommitSeek();
+            };
             _musicSeek.PreviewKeyUp += async (_, e) => { if (e.Key is Key.Left or Key.Right or Key.Home or Key.End or Key.PageDown or Key.PageUp) { _seekTrack = _mediaTrack; _seeking = true; await CommitSeek(); } };
             body.Children.Add(_musicSeek);
         }
@@ -1629,6 +1659,8 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     {
         if (seek != _musicSeek || _mediaTrack is not { CanSeek: true, HasTimeline: true }) return;
         if (!_seeking) { _seeking = true; _seekTrack = _mediaTrack; }
+        // A new drag looks at lines again, even when it starts right after the previous seek was let go over the bar.
+        _seekPreviewMuted = false;
         if (seek is MusicSeekSlider musicSeek) musicSeek.Seeking = true;
         UpdateSeekLabels(seek.Value);
     }
@@ -1637,13 +1669,20 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (!_seeking || _musicSeek is null) return;
         var track = _seekTrack; double value = _musicSeek.Value; _seeking = false; _seekTrack = null;
         if (_musicSeek is MusicSeekSlider musicSeek) musicSeek.Seeking = false;
+        var media = _media;
+        bool same = track is not null && track.Id == _mediaTrack?.Id && SameMediaSong(track, _mediaTrack);
+        // The target leads before the look ends: the lyrics stay on the line they were looking at and play on from there, rather
+        // than dropping back to where the player still reports for a frame.
+        var request = same && media is not null ? _seekPreview.Begin(track!, value, DateTimeOffset.UtcNow) : null;
+        ClearSeekPreview(instant: false);
+        // The pointer is still over the bar: the lyrics follow the song from here rather than looking at lines under it, until
+        // the pointer moves along the bar again.
+        _seekPreviewMuted = true; _seekPreviewMutedX = Mouse.GetPosition(_musicSeek).X;
         if (_musicSeek.IsMouseCaptured) _musicSeek.ReleaseMouseCapture();
-        if (track is null || track.Id != _mediaTrack?.Id || !SameMediaSong(track, _mediaTrack)) return;
-        if (_media is not null)
+        if (request is not null && track is not null && media is not null)
         {
-            var request = _seekPreview.Begin(track, value, DateTimeOffset.UtcNow);
             UpdateMusicPosition();
-            if (!await _media.SeekAsync(track, value) && _seekPreview.Cancel(request))
+            if (!await media.SeekAsync(track, value) && _seekPreview.Cancel(request))
             {
                 UpdateMusicPosition();
                 ShowMusicError(Loc.T("播放器未接受进度调整。", "The player did not accept the new position."));
@@ -1660,6 +1699,44 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (_musicInfo is not null) foreach (UIElement child in _musicInfo.Children) child.Visibility = ReferenceEquals(child, _musicMessage) ? Visibility.Visible : Visibility.Collapsed;
     }
     private static string MusicTime(TimeSpan time) => MusicSeekSlider.FormatTime(time);
+    // The pointer over the progress bar: the lyric line its time falls in is shown in the lyrics, lit in the accent so it reads
+    // as a look rather than the song having moved there. Only a new line lays the lyrics out again; a move within one changes
+    // nothing.
+    private void PreviewSeekLyric(Slider seek)
+    {
+        // The seek just let go holds the song: a pointer that stays put does not look at lines, but one that moves along the bar
+        // is looking again.
+        if (_seekPreviewMuted && Math.Abs(Mouse.GetPosition(seek).X - _seekPreviewMutedX) < 4) return;
+        _seekPreviewMuted = false;
+        if (seek is not MusicSeekSlider slider || _mediaTrack is not { HasTimeline: true } track || !_lyrics.Synced || _lyrics.Lines.Count == 0)
+        { ClearSeekPreview(); return; }
+        double fraction = slider.Seeking ? slider.Value : Math.Clamp(Mouse.GetPosition(slider).X / Math.Max(1, slider.ActualWidth), 0, 1);
+        double seconds = track.Duration.TotalSeconds * fraction;
+        int index = -1;
+        for (int i = 0; i < _lyrics.Lines.Count; i++) { if (_lyrics.Lines[i].Seconds > seconds) break; index = i; }
+        if (index < 0) { ClearSeekPreview(); return; }
+        if (index != _seekPreviewIndex)
+        {
+            _seekPreviewIndex = index; _seekPreviewAt = seconds;
+            UpdateMusicPosition();
+            return;
+        }
+        // The same line still follows the pointer, so each moment of it reads a little further; a step this small is not worth
+        // laying it out again.
+        if (_seekPreviewAt is { } last && Math.Abs(seconds - last) < .05) return;
+        _seekPreviewAt = seconds;
+        UpdateMusicPosition();
+    }
+
+    // The pointer left the bar: the lyrics go back to the line playing, at once, so the look does not read as a move of the song.
+    // A seek that was let go is a real move instead: its line slides in as any new line does.
+    private void ClearSeekPreview(bool instant = true)
+    {
+        if (_seekPreviewAt is null) return;
+        _seekPreviewAt = null; _seekPreviewIndex = -1;
+        if (instant) _lyricShown = "";
+        UpdateMusicPosition();
+    }
     private void UpdateSeekLabels(double fraction)
     {
         if (_mediaTrack is not { HasTimeline: true } track || _musicElapsed is null || _musicDuration is null) return;
@@ -1689,16 +1766,25 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (page && !_seeking && _musicSeek is not null) { _updatingSeek = true; _musicSeek.Value = track.Duration > TimeSpan.Zero ? position.TotalSeconds / track.Duration.TotalSeconds : 0; _updatingSeek = false; UpdateSeekLabels(_musicSeek.Value); }
         // How far the current line is sung (Karaoke): the lyric area lights each character up as it is sung, sweeping through
         // them, in the open page's line and in the collapsed row's middle text.
-        var (words, sweep) = _lyrics.Karaoke(track, now, _lyricHold, Settings.MusicSimulatedKaraoke);
+        // While the pointer rests on the progress bar, the lyrics show the line at its time rather than the one playing: a look
+        // at the song, with no sweep and no move, as no line has changed.
+        var preview = _seekPreviewAt;
+        var (words, sweep) = preview is { } at
+            ? _lyrics.Karaoke(at, null, Settings.MusicSimulatedKaraoke, track.Duration.TotalSeconds)
+            : _lyrics.Karaoke(track, position, _lyricHold, Settings.MusicSimulatedKaraoke);
         _karaokeWords = words;
         string currentLine;
         if (page && _lyricCurrent is not null)
         {
             // The current line and as many lines before and after it as the window has; before the timeline comes they stand at
-            // the song's start (LyricsAwaitTimeline, in CurrentLyricWindow).
-            var window = CurrentLyricWindow(track, _lyricBefore.Count, _lyricAfter.Count);
+            // the song's start (LyricsAwaitTimeline, in CurrentLyricWindow). A seek's target leads, as the bar's position does,
+            // until the player reports where it is.
+            var window = preview is { } seen
+                ? _lyrics.Around(seen, _lyricBefore.Count, _lyricAfter.Count)
+                : CurrentLyricWindow(track, position, _lyricBefore.Count, _lyricAfter.Count);
             currentLine = window.Current;
-            UpdateTimedLyrics(window.Current, window.Before, window.After, words, Animated(sweep));
+            // A look under the pointer rests at its own time: the sweep does not run on from there as a playing line's does.
+            UpdateTimedLyrics(window.Current, window.Before, window.After, words, preview is null ? Animated(sweep) : sweep with { Rate = 0 });
         }
         else currentLine = CurrentLyrics(track).Current;
         // While a track change's title shows in the lyric's place (_trackInPart), the line waits; the row is built again when it ends.
@@ -1747,6 +1833,8 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     private bool KaraokeFrame(double now)
     {
         if (_mediaTrack is not { } track || track.State != MediaState.Playing || !Animates || !MusicPresentationVisible) return false;
+        // Under the pointer the lines are a still look at another time: nothing in them is sung, so no frames are spent on them.
+        if (_seekPreviewAt is not null) return false;
         bool page = _expanded && IsMusicPage;
         var target = page ? _lyricCurrent : (_karaokeCompact ? _compactMarquee : null);
         // Nothing on screen would take this sample: stop the frame loop instead of burning frames on a hidden
@@ -1754,7 +1842,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (target is null) return false;
         if (now - _karaokeFrameAt < .014) return true;
         _karaokeFrameAt = now;
-        var (words, sweep) = _lyrics.Karaoke(track, DateTimeOffset.UtcNow, _lyricHold, Settings.MusicSimulatedKaraoke);
+        var (words, sweep) = _lyrics.Karaoke(track, _seekPreview.Position(track, DateTimeOffset.UtcNow), _lyricHold, Settings.MusicSimulatedKaraoke);
         // The next line started between position updates (TickMusic, at most four a second): move the lines on now. Its words
         // handed to the line still on show lit that line again from its first character until the update came.
         if (!ReferenceEquals(words, _karaokeWords)) { UpdateMusicPosition(); return words is not null; }
@@ -1832,12 +1920,12 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         return !track.HasTimeline && (track.TimelinePending || _timelineHold.Holds(now)) && now - _songChangedAt < LyricsWait
             && _lyrics.Synced && _lyrics.Lines.Count > 0;
     }
-    private LyricWindow CurrentLyricWindow(MediaTrack track, int before, int after)
+    private LyricWindow CurrentLyricWindow(MediaTrack track, TimeSpan position, int before, int after)
     {
         if (!NeedsLyrics || track.State == MediaState.Stopped) return LyricWindow.Empty;
         if (track.IsQqMusic && _lyrics.Lines.Count == 0 && !_lyrics.Instrumental) return LyricWindow.Only(track.CurrentLyric ?? "");
         if (LyricsAwaitTimeline(track)) return _lyrics.Around(0, before, after);
-        return _lyrics.Around(track, DateTimeOffset.UtcNow, before, after, _lyricHold);
+        return _lyrics.Around(track, position, before, after, _lyricHold);
     }
     // The color taken from the playing song's cover; null without one, or when the cover gave no color.
     internal Color? CoverColor => _mediaCover is not null && _mediaTrack is { State: not MediaState.Stopped } ? _coverAccent : null;
