@@ -9,17 +9,31 @@ internal interface IVolumeLevel : IDisposable
 {
     // 0 to 1. A failed write leaves the level as it was.
     float Level { get; set; }
+    // Whether it is muted; the level itself is kept, so unmuting restores it.
+    bool Muted { get; set; }
 }
 
-// The current player's own volume, as the system's volume mixer shows it: the volume of every audio session its processes have, on
-// every playback device, matched to the player as the level bars match it (AppIdentity.Plays). The system volume is left alone.
-// A player that has not opened an audio session yet, as one that has not played since it started, has none to adjust.
+// The current player's own volume, as the system's volume mixer shows it: the volume of the audio session that is playing, on
+// whichever playback device it plays to, matched to the player as the level bars match it (AppIdentity.Plays). The player's other
+// sessions, on the devices it is not playing to, are only listened to: each has its own level there, set in the mixer. The
+// system volume is left alone. A player that has not opened an audio session yet, as one that has not played since it started,
+// has none to adjust.
 internal sealed class PlayerVolume : IVolumeLevel
 {
     private readonly MMDeviceEnumerator _enumerator;
     private readonly List<MMDevice> _devices;
     private readonly List<AudioSessionControl> _sessions;
-    private PlayerVolume(MMDeviceEnumerator enumerator, List<MMDevice> devices, List<AudioSessionControl> sessions) { _enumerator = enumerator; _devices = devices; _sessions = sessions; }
+    private readonly SessionEvents _events;
+    private PlayerVolume(MMDeviceEnumerator enumerator, List<MMDevice> devices, List<AudioSessionControl> sessions)
+    {
+        _enumerator = enumerator; _devices = devices; _sessions = sessions; _events = new SessionEvents(this);
+        // The sessions tell of every change to their volume themselves: the player's own slider and the music gesture's drag are
+        // told the same way as this program's writes.
+        foreach (var session in sessions) { try { session.RegisterEventClient(_events); } catch { } }
+    }
+    // Raised on a session's own thread whenever any of them changes its volume, with that session's own level and mute state;
+    // the listener marshals it.
+    public event Action<float, bool>? Changed;
 
     // Null when the player has no audio session or the sessions cannot be read.
     public static PlayerVolume? Open(MediaAppOwner owner)
@@ -48,18 +62,40 @@ internal sealed class PlayerVolume : IVolumeLevel
         return null;
     }
 
-    // The level of the session that is playing, or of the first one when none is.
+    // The session that is playing, or the first one when none is: the player is read and written through it, so a device it is
+    // not playing to keeps the level the mixer holds for it.
+    private AudioSessionControl Playing => _sessions.FirstOrDefault(s => s.State == AudioSessionState.AudioSessionStateActive) ?? _sessions[0];
+
+    // The level of the playing session. A failed write leaves the level as it was.
     public float Level
     {
-        get => (_sessions.FirstOrDefault(s => s.State == AudioSessionState.AudioSessionStateActive) ?? _sessions[0]).SimpleAudioVolume.Volume;
-        set
+        get => Playing.SimpleAudioVolume.Volume;
+        set { try { Playing.SimpleAudioVolume.Volume = Math.Clamp(value, 0f, 1f); } catch { } }
+    }
+
+    // Whether the playing session is muted, as the system's volume mixer shows it: the level itself is kept, so unmuting
+    // restores it.
+    public bool Muted
+    {
+        get => Playing.SimpleAudioVolume.Mute;
+        set { try { Playing.SimpleAudioVolume.Mute = value; } catch { } }
+    }
+
+    // Whether any of the sessions is still there: one that ended is expired and no longer tells of its volume.
+    public bool Alive
+    {
+        get
         {
-            float level = Math.Clamp(value, 0f, 1f);
-            foreach (var session in _sessions) { try { session.SimpleAudioVolume.Volume = level; } catch { } }
+            foreach (var session in _sessions) { try { if (session.State != AudioSessionState.AudioSessionStateExpired) return true; } catch { } }
+            return false;
         }
     }
 
-    public void Dispose() => Release(_enumerator, _devices, _sessions);
+    public void Dispose()
+    {
+        foreach (var session in _sessions) { try { session.UnRegisterEventClient(_events); } catch { } }
+        Release(_enumerator, _devices, _sessions);
+    }
     private static void Release(MMDeviceEnumerator enumerator, List<MMDevice> devices, List<AudioSessionControl> sessions)
     {
         foreach (var session in sessions) { try { session.Dispose(); } catch { } }
@@ -67,5 +103,17 @@ internal sealed class PlayerVolume : IVolumeLevel
         foreach (var device in devices) { try { device.AudioSessionManager.Dispose(); device.Dispose(); } catch { } }
         devices.Clear();
         enumerator.Dispose();
+    }
+
+    // Only the volume is wanted; every other session notice is dropped.
+    private sealed class SessionEvents(PlayerVolume owner) : IAudioSessionEventsHandler
+    {
+        public void OnVolumeChanged(float volume, bool isMuted) => owner.Changed?.Invoke(volume, isMuted);
+        public void OnDisplayNameChanged(string displayName) { }
+        public void OnIconPathChanged(string iconPath) { }
+        public void OnChannelVolumeChanged(uint channelCount, IntPtr newChannelVolume, uint changedChannel) { }
+        public void OnGroupingParamChanged(ref Guid groupingId) { }
+        public void OnStateChanged(AudioSessionState state) { }
+        public void OnSessionDisconnected(AudioSessionDisconnectReason disconnectReason) { }
     }
 }

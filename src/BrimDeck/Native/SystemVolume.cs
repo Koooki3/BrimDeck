@@ -25,5 +25,11 @@ internal sealed class SystemVolume : IVolumeLevel
         set { try { _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(value, 0f, 1f); } catch { } }
     }
 
+    public bool Muted
+    {
+        get => _device.AudioEndpointVolume.Mute;
+        set { try { _device.AudioEndpointVolume.Mute = value; } catch { } }
+    }
+
     public void Dispose() { try { _device.Dispose(); } catch { } _enumerator.Dispose(); }
 }

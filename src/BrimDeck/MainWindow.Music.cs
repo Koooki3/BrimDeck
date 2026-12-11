@@ -85,6 +85,37 @@ public partial class MainWindow
     // The transport button the pointer last clicked, and when (Environment.TickCount64): only its own new glyph grows into place
     // (motion-review F10, GlyphGrowth).
     private (MediaCommand Id, long At)? _musicPointerClick;
+    // The player's own volume: the speaker at the right end of the transport row, the wheel over it, and the lever resting on
+    // it opens.
+    private MusicControlButton? _musicVolume;
+    private float? _volumeLevel;
+    private string _volumeIconKey = "";
+    private double _volumeSize;
+    private PanelLook _volumeLook = PanelTheme.Main;
+    private Popup? _volumePopup;
+    private Canvas? _volumeLever;
+    private Border? _volumeFill;
+    private System.Windows.Shapes.Ellipse? _volumeKnob;
+    private BrowserLabel? _volumeText;
+    // The lever's own hold on the player's sessions while it is dragged, so a move does not enumerate them again.
+    private IVolumeLevel? _volumeHandle;
+    // Hears the player's sessions change their volume, and whether they are muted.
+    private PlayerVolume? _volumeWatch;
+    // The player _volumeWatch holds the sessions of: another player (or none) replacing it lets the watch go (MediaChanged).
+    private MediaAppOwner? _volumeOwner;
+    private bool _volumeMuted;
+    // When a session was last looked for, apart from when the level was last read: a notice updates the latter, and would
+    // otherwise hold off looking again.
+    private long _volumeOpenAt;
+    // The lever's own pieces, so its arrow can turn around when the button sits too near the screen's top.
+    private bool _volumeLeverBelow;
+    private System.Windows.Shapes.Path? _volumeArrow;
+    private Border? _volumeBubble;
+    private StackPanel? _volumeStack;
+    // While the lever is under the pointer, the session's own notices must not read the level back over what the pointer writes.
+    private bool _volumeDragging;
+    private long _volumeIgnoreUntil;
+    private const double VolumeTrackHeight = 96, VolumeKnobSize = 12;
     private MusicEqualizer? _musicEqualizer, _compactEqualizer;
     private readonly double[] _flowLevels = new double[CompactMusicLayout.MaximumBars];
     private MusicMarquee? _compactMarquee;
@@ -150,6 +181,7 @@ public partial class MainWindow
         _coverFadeUnder = null; _coverFadeAt = 0; _musicCoverShown = null; _musicSong = null;
         _lastElapsedSec = _lastDurationSec = -1;
         _musicStale = true;
+        ReleaseVolume();
     }
     private void ApplyDefaultMusicPage()
     {
@@ -335,6 +367,10 @@ public partial class MainWindow
     {
         if (_media is null) return;
         _pinnedMedia = _media.Pinned;
+        // Another player took the place of the one being followed, or none is left: the watch holds that player's sessions, so
+        // it is let go here and looked up again for the current one when the page renders. Another song in the same player
+        // keeps the watch, as its sessions are the same.
+        if (_volumeWatch is not null && _volumeOwner != _media.CurrentOwner) StopVolumeWatch();
         ApplyMediaUpdate(_media.Current, _media.Tracks, _media.Cover);
     }
     private void ApplyMediaUpdate(MediaTrack? track, IReadOnlyList<MediaTrack> tracks, BitmapSource? cover, bool notice = true)
@@ -694,7 +730,7 @@ public partial class MainWindow
     private void RenderMusic()
     {
         // Defer building the expanded Music page while the panel is collapsed; SyncMusicWash flushes _musicStale on expand.
-        if (!_expanded && !_preview) { _musicStale = true; SyncMusicWash(); return; }
+        if (!_expanded && !_preview) { _musicStale = true; ReleaseVolume(); SyncMusicWash(); return; }
         _musicStale = false;
         // Only a page that was on screen hands over; one that arrives by the page switch or with the panel opening comes in whole.
         bool shown = MusicContent.IsVisible && _expanded && !_preview;
@@ -737,7 +773,19 @@ public partial class MainWindow
         bool lyricColumn = splitLyrics && (lyricsArea || message.Length > 0);
         bool albumPending = (splitLyrics || bare) && track is not null && AlbumPending(track);
 string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry}|{kugouEntry}|{_media?.RestartingNetease}|{_media?.RestartingKugou}|{track?.State}|{track?.CanToggle}|{track?.CanPrevious}|{track?.CanNext}|{track?.CanSeek}|{track?.CanRepeat}|{track?.CanShuffle}|{track?.Shuffle}|{track?.Repeat}|{track?.CanLike}|{track?.Liked}|{track?.HasTimeline}|{timeline}|{playerLyrics}|{hasPlayerLyric}|{_lyricsState}|{w}|{h}|{LyricsForm(_lyrics).GetHashCode()}|{(track is null ? false : LyricsAwaitTimeline(track))}|{_mediaCover?.GetHashCode()}|{_media?.Error}|{_media?.KugouError}|{Settings.LyricsEnabled}|{Settings.MusicPageCover}|{Settings.MusicLyricsLayout}|{Settings.MusicLyricsAlign}|{Settings.MusicCaptionOrder}|{Settings.EqualizerColor}|{Settings.EqualizerCustomColor}|{Settings.MusicLyricColor}|{Settings.MusicLyricCustomColor}|{Settings.MusicEqualizerBars}|{Settings.UiFont}|{MusicLauncherKey}|{Loc.Language}|{animate}";
-        if (_musicRenderKey == key) { UpdateMusicPosition(); return; }
+        // The page is otherwise the same, but the player's volume moves while the page is folded, where its notices only keep
+        // the state: the speaker and its lever are brought up to it here, as this is where the page comes back into view.
+        if (_musicRenderKey == key)
+        {
+            StartVolumeWatch();
+            if (_musicVolume is not null && _volumeSize > 0)
+            {
+                PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0);
+                _musicVolume.IsEnabled = _volumeLevel is not null;
+                UpdateVolumeLever();
+            }
+            UpdateMusicPosition(); return;
+        }
         _musicRenderKey = key;
         // Lyrics that arrive after the song, or come and go with the player's line, only fade in their own lines (lyricsArrive):
         // the form counts the lyric lines the room holds, not whether lyrics are there.
@@ -777,6 +825,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (track is null)
         {
             MusicContent.Children.Clear(); _musicControls = null; _musicFullControl = null; _musicSmtcHint = null; _musicControlButtons.Clear();
+            _musicVolume = null; if (_volumePopup is not null) _volumePopup.IsOpen = false;
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = Math.Max(200, w - 60) };
             // The installed players take the top spot that the music icon used to hold; without any, the icon stays in its place.
             if (!AddMusicLaunchers(empty))
@@ -975,6 +1024,30 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             PageHandover.Glide(button, Canvas.TopProperty, (c.Play - size) / 2 - 8, moves);
             AutomationProperties.SetName(button, name);
         }
+        // The player's own volume, at the right end of the transport row, one gap past the favourite like every other button:
+        // a speaker carrying one more wave for each level of three. The wheel over it turns the player's sessions down or up,
+        // and resting on it opens a lever. A panel too narrow to keep that gap puts it against the right edge instead.
+        double likeX = layout.TripletX + layout.TripletWidth + (layout.TripletX - layout.ModeX - c.Mode);
+        double volumeX = Math.Min(likeX + c.Mode + layout.ControlGap, layout.BodyWidth - c.Mode / 2 - 8);
+        if (_musicVolume is null)
+        {
+            var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
+            created.MouseWheel += (_, e) => { e.Handled = true; TurnVolume(e.Delta > 0 ? .03 : -.03); };
+            created.Click += (_, _) => ToggleVolumeMute();
+            created.MouseEnter += (_, _) => ShowVolumeLever(true);
+            created.MouseLeave += (_, _) => ShowVolumeLever(false);
+            AutomationProperties.SetName(created, Loc.T("音量", "Volume"));
+            _musicVolume = created; controls.Children.Add(created);
+        }
+        bool showVolume = !showSmtcHint && volumeX >= 0;
+        if (showVolume) StartVolumeWatch(); else StopVolumeWatch();
+        _volumeSize = c.Mode; _volumeLook = Look;
+        PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0, force: _musicVolume.Content is null);
+        _musicVolume.Width = _musicVolume.Height = c.Mode + 16;
+        _musicVolume.Visibility = showVolume ? Visibility.Visible : Visibility.Collapsed;
+        _musicVolume.IsEnabled = _volumeLevel is not null;
+        PageHandover.Glide(_musicVolume, Canvas.LeftProperty, volumeX - 8, glide);
+        PageHandover.Glide(_musicVolume, Canvas.TopProperty, (c.Play - c.Mode) / 2 - 8, glide);
         if (track is { SeparateModes: true })
         {
             // Two switches instead of the mode button: shuffle in its place left of previous, repeat in the heart's place
@@ -1073,6 +1146,264 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (_musicFullControl is not null) _musicFullControl.Visibility = entryLabel is not null ? Visibility.Visible : Visibility.Collapsed;
         MusicContent.Children.Insert(0, body); _handover.Release(body, motion); UpdateMusicPosition();
     }
+    // ----- The player's own volume -----
+
+    // The level also moves without the wheel or the lever: the player's own slider, the music gesture's drag, the system mixer.
+    // The sessions tell of every such change themselves (PlayerVolume.Changed), so nothing is polled; a player that has not
+    // opened a session yet is tried again when the page renders, once a second at most.
+    private void StartVolumeWatch()
+    {
+        // Already watching: still read once, as the page may have been folded while the level moved. A watch whose sessions have
+        // all expired tells of nothing more (its notices may have been missed), so it is let go and the sessions looked for again.
+        if (_volumeWatch is not null)
+        {
+            if (_volumeWatch.Alive) { ReadVolume(); return; }
+            StopVolumeWatch();
+        }
+        long now = Environment.TickCount64;
+        // A player that has opened no session yet is looked for again when the page renders, once a second at most.
+        if (now - _volumeOpenAt < 1000 || _media?.CurrentOwner is not { } owner) { _volumeLevel = null; _volumeMuted = false; return; }
+        _volumeOpenAt = now;
+        if ((_volumeWatch = PlayerVolume.Open(owner)) is null) { _volumeLevel = null; _volumeMuted = false; return; }
+        _volumeOwner = owner;
+        _volumeWatch.Changed += VolumeChanged;
+        ReadVolume();
+    }
+
+    private void StopVolumeWatch()
+    {
+        if (_volumeWatch is null) return;
+        _volumeWatch.Changed -= VolumeChanged;
+        _volumeWatch.Dispose(); _volumeWatch = null; _volumeOwner = null;
+        // Let go with the page: expanding looks for the sessions at once rather than waiting for the next second.
+        _volumeOpenAt = 0;
+    }
+
+    // The speaker's hold on the player's sessions, and its lever, let go: the page is folded or taken down, and both are found
+    // again when it comes back (StartVolumeWatch at the render, the lever on the next hover).
+    private void ReleaseVolume()
+    {
+        if (_volumePopup is { IsOpen: true } popup) popup.IsOpen = false;
+        StopVolumeWatch();
+    }
+
+    // A session changed its volume or its mute. What the speaker shows is read from the playing session rather than taken from
+    // the notice: the player also holds a silent session on another device, whose level is set apart in the mixer.
+    private void VolumeChanged(float volume, bool muted) => Dispatcher.BeginInvoke(() =>
+    {
+        if (_volumeWatch is null) return;
+        // The pointer is writing the level itself, or has just let go of it: the notices it caused are not read back.
+        if (_volumeDragging || _volumeHandle is not null || Environment.TickCount64 < _volumeIgnoreUntil) return;
+        // Kept whether or not the page shows, so unfolding it shows the level as it is now.
+        ReadVolume();
+        if (!MusicContent.IsVisible) return;
+        PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0); UpdateVolumeLever();
+    });
+
+    // A click on the speaker mutes the player, the next one lifts it: the level itself is never changed, so it comes back as it
+    // was, and the system's volume mixer shows the same mute.
+    private void ToggleVolumeMute()
+    {
+        if (_volumeLevel is null) return;
+        bool muted = !_volumeMuted;
+        if (!SetMuted(muted)) return;
+        _volumeMuted = muted;
+        PaintVolumeIcon(muted ? 0 : (_volumeLevel ?? 0)); UpdateVolumeLever();
+    }
+
+    private bool SetMuted(bool muted)
+    {
+        if (_volumeHandle is { } held) { try { held.Muted = muted; return true; } catch { } }
+        if (_volumeWatch is { } watch) { try { watch.Muted = muted; return true; } catch { } }
+        if (_media?.CurrentOwner is not { } owner) return false;
+        using var volume = PlayerVolume.Open(owner);
+        if (volume is null) return false;
+        try { volume.Muted = muted; return true; } catch { return false; }
+    }
+
+    // The level and mute of the session that is playing: the player's own, not the system's. Read when the page comes into
+    // view and when a session notifies of a change.
+    private void ReadVolume()
+    {
+        if (_volumeWatch is not null)
+        {
+            try { _volumeLevel = _volumeWatch.Level; _volumeMuted = _volumeWatch.Muted; return; }
+            catch { StopVolumeWatch(); }
+        }
+        if (_media?.CurrentOwner is not { } owner) { _volumeLevel = null; _volumeMuted = false; return; }
+        using var volume = PlayerVolume.Open(owner);
+        _volumeLevel = volume?.Level; _volumeMuted = volume?.Muted ?? false;
+    }
+
+    // The wheel over the speaker: a step of 3%, written to the session that is playing.
+    private void TurnVolume(double delta)
+    {
+        if (_volumeLevel is not { } current) return;
+        WriteVolume(Math.Clamp((float)(current + delta), 0f, 1f));
+    }
+
+    // The speaker, redrawn when its third of the level, its size or the look changes.
+    private void PaintVolumeIcon(float level, bool force = false)
+    {
+        int bars = level <= .001 ? 0 : level < .30 ? 1 : level < .70 ? 2 : 3;
+        string key = $"{bars}|{_volumeSize}|{_volumeLook.Generation}";
+        if (!force && key == _volumeIconKey && _musicVolume?.Content is not null) return;
+        _volumeIconKey = key;
+        if (_musicVolume is not null && _volumeSize > 0)
+            _musicVolume.Content = MusicVisuals.VolumeIcon(level, _volumeSize, UI.Brush(_volumeLook.Secondary), _volumeLook);
+    }
+
+    // Resting on the speaker opens a lever above it; leaving both gives the pointer a moment to reach the lever.
+    private void ShowVolumeLever(bool open)
+    {
+        if (_musicVolume is null) return;
+        if (open)
+        {
+            BuildVolumeLever();
+            if (_volumePopup is null) return;
+            PlaceVolumeLever();
+            _volumePopup.PlacementTarget = _musicVolume;
+            _volumePopup.IsOpen = true;
+            UpdateVolumeLever();
+            return;
+        }
+        var popup = _volumePopup; var target = _musicVolume;
+        if (popup is null || !popup.IsOpen) return;
+        _ = Task.Delay(180).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+        {
+            if (popup.IsOpen && !target.IsMouseOver && !popup.IsMouseOver) popup.IsOpen = false;
+        }));
+    }
+
+    // Above the button, or below it when the button is too near the screen's top: the arrow turns to point at it either way.
+    private void PlaceVolumeLever()
+    {
+        if (_musicVolume is null || _volumeStack is null || _volumeArrow is null || _volumeBubble is null) return;
+        _volumeStack.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        bool below = _musicVolume.PointToScreen(new Point(0, 0)).Y - _volumeStack.DesiredSize.Height - 28 < SystemParameters.WorkArea.Top;
+        if (below == _volumeLeverBelow) return;
+        _volumeLeverBelow = below;
+        _volumeStack.Children.Clear();
+        if (below)
+        {
+            _volumeArrow.Data = Geometry.Parse("M 0,7 L 10,0 L 20,7 Z");
+            _volumeArrow.Margin = new Thickness(0, 0, 0, -1);
+            _volumeStack.Children.Add(_volumeArrow); _volumeStack.Children.Add(_volumeBubble);
+        }
+        else
+        {
+            _volumeArrow.Data = Geometry.Parse("M 0,0 L 10,7 L 20,0 Z");
+            _volumeArrow.Margin = new Thickness(0, -1, 0, 0);
+            _volumeStack.Children.Add(_volumeBubble); _volumeStack.Children.Add(_volumeArrow);
+        }
+    }
+
+    private void BuildVolumeLever()
+    {
+        if (_volumePopup is not null) return;
+        var look = PanelTheme.Main;
+        // The knob's own radius is left free above and below the rail, so it is never cut by the bubble.
+        double top = VolumeKnobSize / 2;
+        var lever = new Canvas
+        {
+            Width = 24, Height = VolumeTrackHeight + VolumeKnobSize, HorizontalAlignment = HorizontalAlignment.Center,
+            Cursor = Cursors.Hand, Background = Brushes.Transparent
+        };
+        var rail = new Border { Width = 5, Height = VolumeTrackHeight, CornerRadius = new CornerRadius(2.5), Background = (Brush)FindResource("PanelSeekRail") };
+        Canvas.SetLeft(rail, 9.5); Canvas.SetTop(rail, top); lever.Children.Add(rail);
+        _volumeFill = new Border { Width = 5, CornerRadius = new CornerRadius(2.5), Background = _musicAccent };
+        Canvas.SetLeft(_volumeFill, 9.5); lever.Children.Add(_volumeFill);
+        // Added last, so the knob rides over the fill rather than under it.
+        _volumeKnob = new System.Windows.Shapes.Ellipse { Width = VolumeKnobSize, Height = VolumeKnobSize, Fill = (Brush)FindResource("PanelPrimary") };
+        Canvas.SetLeft(_volumeKnob, (24 - VolumeKnobSize) / 2); Canvas.SetTop(_volumeKnob, 0); lever.Children.Add(_volumeKnob);
+        lever.MouseLeftButtonDown += (_, e) =>
+        {
+            _volumeHandle = _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
+            _volumeDragging = true;
+            lever.CaptureMouse(); DragVolume(e);
+        };
+        lever.MouseMove += (_, e) => { if (lever.IsMouseCaptured) DragVolume(e); };
+        // Let go: the notices the writes caused are ignored for a moment, then the level is read once from the sessions, so the
+        // speaker shows what they actually hold rather than flickering through the levels the writes passed.
+        void Drop()
+        {
+            lever.ReleaseMouseCapture();
+            _volumeHandle?.Dispose(); _volumeHandle = null;
+            if (!_volumeDragging) return;
+            _volumeDragging = false; _volumeIgnoreUntil = Environment.TickCount64 + 250;
+            ReadVolume();
+            if (_volumeLevel is { } level) { PaintVolumeIcon(_volumeMuted ? 0 : level); UpdateVolumeLever(); }
+        }
+        lever.MouseLeftButtonUp += (_, _) => Drop();
+        lever.LostMouseCapture += (_, _) => Drop();
+        _volumeLever = lever;
+        _volumeText = new BrowserLabel { FontFamily = UI.TextFont, FontSize = 11, Foreground = UI.Brush(look.Primary), HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center };
+        var stack = new StackPanel { Width = 44, VerticalAlignment = VerticalAlignment.Bottom };
+        stack.Children.Add(lever); stack.Children.Add(_volumeText);
+        var bubble = new Border { Background = (Brush)FindResource("PanelBubble"), CornerRadius = new CornerRadius(10), Padding = new Thickness(0, 10, 0, 8), Child = stack };
+        // The bubble's own little arrow, pointing down at the speaker: the same fill, no line of its own, overlapping the bubble's
+        // bottom edge so the two read as one shape.
+        var arrow = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse("M 0,0 L 10,7 L 20,0 Z"), Fill = (Brush)FindResource("PanelBubble"), Width = 20, Height = 7,
+            Stretch = Stretch.Fill, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -1, 0, 0)
+        };
+        var content = new StackPanel { Width = 44, Background = Brushes.Transparent };
+        content.Children.Add(bubble); content.Children.Add(arrow);
+        content.MouseLeave += (_, _) => ShowVolumeLever(false);
+        _volumeBubble = bubble; _volumeStack = content; _volumeArrow = arrow;
+        _volumePopup = new Popup
+        {
+            Placement = PlacementMode.Custom, PlacementTarget = _musicVolume, StaysOpen = true, AllowsTransparency = true, Child = content
+        };
+        _volumePopup.CustomPopupPlacementCallback = (popupSize, targetSize, _) =>
+        {
+            // Centred on the button: above it, or below it when the screen's top leaves no room.
+            double x = (targetSize.Width - popupSize.Width) / 2;
+            return _volumeLeverBelow
+                ? [new CustomPopupPlacement(new Point(x, targetSize.Height + 4), PopupPrimaryAxis.None)]
+                : [new CustomPopupPlacement(new Point(x, -popupSize.Height - 4), PopupPrimaryAxis.None)];
+        };
+        _volumePopup.Opened += (_, _) => UpdateVolumeLever();
+    }
+
+    private void DragVolume(MouseEventArgs e)
+    {
+        if (_volumeLever is null) return;
+        double y = Math.Clamp(e.GetPosition(_volumeLever).Y - VolumeKnobSize / 2, 0, VolumeTrackHeight);
+        WriteVolume((float)(1 - y / VolumeTrackHeight));
+    }
+
+    // The lever's drag: its own reading first, so the bar follows the pointer even when the player cannot be written.
+    private void WriteVolume(float level)
+    {
+        // Turning the level up or down also lifts a mute, as the system's own mixer does; one that is already off is not written
+        // again, so a turn costs one write rather than two.
+        bool lift = _volumeMuted;
+        bool written = false;
+        if (_volumeHandle is { } held) { try { if (lift) held.Muted = false; held.Level = level; written = true; } catch { } }
+        else if (_volumeWatch is { } watch) { try { if (lift) watch.Muted = false; watch.Level = level; written = true; } catch { } }
+        else if (_media?.CurrentOwner is { } owner)
+        {
+            using var volume = PlayerVolume.Open(owner);
+            if (volume is not null) { try { if (lift) volume.Muted = false; volume.Level = level; written = true; } catch { } }
+        }
+        if (!written) return;
+        _volumeMuted = false; _volumeLevel = level;
+        PaintVolumeIcon(level); UpdateVolumeLever();
+    }
+
+    private void UpdateVolumeLever()
+    {
+        if (_volumeFill is null || _volumeKnob is null || _volumeText is null) return;
+        float level = Math.Clamp(_volumeLevel ?? 0, 0f, 1f);
+        double top = VolumeKnobSize / 2, filled = Math.Round(level * VolumeTrackHeight), height = Math.Max(1, filled);
+        _volumeFill.Height = height;
+        Canvas.SetTop(_volumeFill, top + VolumeTrackHeight - height);
+        Canvas.SetTop(_volumeKnob, Math.Clamp(top + VolumeTrackHeight - filled - VolumeKnobSize / 2, 0, VolumeTrackHeight));
+        _volumeText.Text = $"{Math.Round(level * 100)}%";
+    }
+
     private double MusicEqualizerWidth(MusicMetrics c) => MusicTitleFit.EqualizerWidth(c.Equalizer, Settings.MusicEqualizerBars);
     // The open page's title: one MusicMarquee, the collapsed row's, so a title that does not fit its room scrolls the same way. Its
     // name for screen readers is the whole title; a tooltip shows it whole while it overhangs.
