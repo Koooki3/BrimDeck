@@ -346,9 +346,22 @@ public partial class MainWindow
         }
         finally
         {
-            SetImmediate(Compact, OpacityProperty, prevCompact);
-            if (wash is not null) Soft.Glide(wash, OpacityProperty, prevWash, false);
+            // Put back where the content was heading, not the value it had this moment: taken in the middle of its fade-in after a
+            // notice (SetIslandCovered), the fade was stopped at that value and the island kept its backdrop without its words.
+            // Fading out for a notice (FadeIslandContent), it stays faded until that notice ends.
+            SetImmediate(Compact, OpacityProperty, _compactFaded ? prevCompact : 1d);
+            if (wash is not null) Soft.Glide(wash, OpacityProperty, !_compactFaded && washTarget > 0 ? washTarget : prevWash, false);
         }
+    }
+
+    // A notice that sprang to a width of its own springs back to the island's (IslandNotice.StartExitRebound), over the island it
+    // covers: the island's own content waits unseen and fades in once the notice has gone (SetIslandCovered, reveal).
+    internal void HoldIslandContent()
+    {
+        if (_expanded || _poweringOff || BootHoldsPointer || !Soft.Enabled || Compact.Visibility != Visibility.Visible || Collapsed.Style == CompactStyle.Line) return;
+        _compactFaded = true;
+        SetImmediate(Compact, OpacityProperty, 0d);
+        if (_musicWash is { } wash) Soft.Glide(wash, OpacityProperty, 0, false);
     }
 
     // The island's own content fades out before a notice takes the island, so the notice's words come in after it rather than over

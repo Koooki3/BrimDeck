@@ -43,7 +43,9 @@ public static class NoticeLevels
         if (effective == NoticeLevel.Plain)
         {
             if (form == IslandForm.Line) return NoticeEffect.Brighten;
-            return !subdued && motion == NoticeShapeMotion.Rebound ? NoticeEffect.Rebound : NoticeEffect.Still;
+            // A notice beyond the rate limit (subdued) with the rebound springs still, without its backlight: shown still, it took
+            // the island's whole width at once, over an island just at another width, and the island seemed to flash.
+            return motion == NoticeShapeMotion.Rebound ? NoticeEffect.Rebound : NoticeEffect.Still;
         }
         // A notice that stays plays something that repeats: the backlight, or the liquid. With the rebound it springs in once and
         // keeps its width, then shakes now and then, the backlight (when on) flashing between the shakes (the indicator has no

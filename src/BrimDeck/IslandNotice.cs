@@ -122,7 +122,6 @@ internal sealed partial class IslandNotice : Window
         }
         foreach (var layer in new[] { _shade, _glowWide, _glowCore, _bloomWide, _bloomMiddle, _bloomSmall, _edge }) layer.Shown = 0;
         // The shadow keeps the island's width, as the island's own does (MainWindow.xaml: IslandShadow, under a nearest-neighbour host).
-        _reboundHost.RenderTransform = _shake;
         _reboundShadow.SetBinding(WidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth)) { Source = _reboundBody });
         RenderOptions.SetBitmapScalingMode(_reboundShadow, BitmapScalingMode.NearestNeighbor);
         _reboundShadeGrid = MakeSliceGrid(out _shadeLeft, out _shadeMid, out _shadeRight);
@@ -204,6 +203,16 @@ internal sealed partial class IslandNotice : Window
     public void Present(AttentionItem item)
     {
         bool part = PartOf(item) is not null;
+        var effect = NoticeLevels.Effect(item.Level, item.Subdued, _deck.Collapsed.Style switch { CompactStyle.Notch => IslandForm.Notch, CompactStyle.Capsule => IslandForm.Capsule, _ => IslandForm.Line },
+            item.Style?.Liquid, item.Style?.Light ?? true, item.Style?.EffectiveMotion);
+        bool quickFade = MotionAllowed && effect is NoticeEffect.Rebound or NoticeEffect.ReboundGlow && !part && !_deck.Frame.Across;
+        // The island sprang to this notice's width and the next one does not spring: it springs back first (SpringBackForNext).
+        if (IsVisible && _reboundUsed && !part && !quickFade && (_leaving && _reboundPhase == ReboundPhase.Exit || !_leaving && _item is not null && _part is null))
+        {
+            _item = item; _leaving = false;
+            SpringBackForNext(++_generation);
+            return;
+        }
         if (IsVisible && _leaving && _reboundPhase == ReboundPhase.Exit)
         {
             if (!part)
@@ -226,9 +235,6 @@ internal sealed partial class IslandNotice : Window
         if (IsVisible && !continuing && _item is not null && !_leaving) { StopMotion(resetRebound: true); ClearContent(); _deck.SetIslandCovered(false); }
         _item = item; _leaving = false;
         int generation = ++_generation;
-        var effect = NoticeLevels.Effect(item.Level, item.Subdued, _deck.Collapsed.Style switch { CompactStyle.Notch => IslandForm.Notch, CompactStyle.Capsule => IslandForm.Capsule, _ => IslandForm.Line },
-            item.Style?.Liquid, item.Style?.Light ?? true, item.Style?.EffectiveMotion);
-        bool quickFade = MotionAllowed && effect is NoticeEffect.Rebound or NoticeEffect.ReboundGlow && !part && !_deck.Frame.Across;
         int fadeOut = quickFade ? 75 : FadeOut;
         // Another notice in place: the words that show leave first. A new one: the island's own words leave first, unless the notice
         // only takes a part's place, which it covers.
@@ -267,7 +273,9 @@ internal sealed partial class IslandNotice : Window
         _frame = _deck.Frame;
         bool nextRebound = UsesRebound(Played, PartOf(_item) is not null);
         // The island's own content coming back as the last notice sprang back fades out as the next one springs in (StartReboundEnter).
-        if (!(continuing && _reboundUsed && nextRebound)) ClearReturnSnapshot();
+        // A picture of it that comes with this notice (ShowIslandPicture) takes the place of the one shown: cleared first, the
+        // window showed its bare surface over the island for a frame, drawn while the backlight's pictures were made below.
+        if (!(continuing && _reboundUsed && nextRebound) && _enterPicture is null) ClearReturnSnapshot();
         bool relayout = !continuing || _reboundUsed || nextRebound;
         if (continuing && relayout)
         {
@@ -279,7 +287,7 @@ internal sealed partial class IslandNotice : Window
         {
             Layout(preserveWidth: continuing && _reboundUsed);
             Dress();
-            if (_enterPicture is { } picture && _reboundUsed) ShowIslandPicture(picture);
+            if (_enterPicture is { } picture) { if (_reboundUsed) ShowIslandPicture(picture); else ClearReturnSnapshot(); }
             _enterPicture = null;
             if (_reboundUsed && Played == NoticeEffect.ReboundGlow) EnsureReboundGlowSlices();
             if (!continuing) _stage.Opacity = 1;
@@ -312,8 +320,7 @@ internal sealed partial class IslandNotice : Window
         _arrivedUnderPointer = (_part ?? _island).Contains(CursorInStage());
         NameHit();
         BuildContent();
-        _content.BeginAnimation(OpacityProperty, null);
-        _buttons.BeginAnimation(OpacityProperty, null);
+        StopFades(_content, _buttons);
         _content.Opacity = 0;
         _buttons.Opacity = 0;
         if (_reboundUsed)
@@ -360,6 +367,10 @@ internal sealed partial class IslandNotice : Window
         _item = null; _leaving = true;
         _hoverOpen.Stop(); _replay.Stop(); Release();
         int generation = ++_generation;
+        // Ended before it had covered the island (Begin waits a few frames for that): the island still shows itself under this
+        // window and there is nothing to spring back from. Played, the way back started from a black island whose content was
+        // still to fade in, laid over the island for a moment.
+        if (reboundExit && !_deck.IslandCovered) { Finish(); return; }
         if (reboundExit) { StartExitRebound(generation); return; }
         double fade = Soft.Enabled ? FadeOut : 0;
         if (fade <= 0) { Finish(reveal: true); return; }
@@ -399,8 +410,7 @@ internal sealed partial class IslandNotice : Window
         Layout();
         Dress();
         BuildContent();
-        _content.BeginAnimation(OpacityProperty, null);
-        _buttons.BeginAnimation(OpacityProperty, null);
+        StopFades(_content, _buttons);
         _content.Opacity = 1;
         _buttons.Opacity = 1;
         _buttons.IsHitTestVisible = true;
@@ -420,9 +430,10 @@ internal sealed partial class IslandNotice : Window
     // island, leaves only once the island is on screen, a few frames later: the two windows reach the screen on frames of their own,
     // and leaving at once showed a frame with neither, a flash. When the panel opens instead, this window leaves at once, as the
     // panel grows from the island.
-    private void Finish(bool reveal = false, bool instantReveal = false)
+    // keepIsland: the rebound's island stays drawn at its own width until the island underneath has drawn itself (Empty).
+    private void Finish(bool reveal = false, bool instantReveal = false, bool keepIsland = false)
     {
-        StopMotion(resetRebound: true, keepReturn: reveal && instantReveal);
+        StopMotion(resetRebound: true, keepReturn: keepIsland || reveal && instantReveal);
         _leaving = false;
         _deck.SetIslandCovered(false, reveal, instantReveal);
         // The island casts its shadow again: the frames this window still shows its picture over it cast none.
@@ -617,6 +628,9 @@ internal sealed partial class IslandNotice : Window
             AttachContentHost(true);
             _content.Clip = null;
             _content.Width = _targetWidth; _content.Height = _restIsland.Height;
+            // The words' slot keeps the notice's width, in the island's middle, however narrow the island goes: sized by them, it
+            // was held to the island's width as the island went inside it, and laid them from the island's left end, cut at the right.
+            _reboundContentSlot.Width = _targetWidth;
             double hostW = Math.Max(stage.Width, _targetWidth * NoticeRebound.MaxPeakRoomFactor + 2 * reboundSide + 16);
             Canvas.SetLeft(_reboundHost, _cx - hostW / 2);
             Canvas.SetTop(_reboundHost, 0);
@@ -905,9 +919,12 @@ internal sealed partial class IslandNotice : Window
                 _reboundHost.Visibility = Visibility.Visible;
                 _reboundBody.Width = _restIsland.Width;
                 _reboundBody.SettledClip = true;
-                _returnImage.BeginAnimation(OpacityProperty, null);
-                _returnImage.Opacity = 1;
-                _returnImage.Visibility = Visibility.Visible;
+                StopFades(_returnImage);
+                if (_returnImage.Source is not null)
+                {
+                    _returnImage.Opacity = 1;
+                    _returnImage.Visibility = Visibility.Visible;
+                }
             }
             else
             {

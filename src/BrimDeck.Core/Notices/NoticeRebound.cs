@@ -1,196 +1,144 @@
 namespace BrimDeck.Core.Notices;
 
-// The rebound ("回弹") of a notice on the island: the island's width moves on a damped spring (NoticeSpring), as the
-// industry's size changes do (Apple's springs of a duration and a bounce, Material's spatial springs): it sets off on the
-// first frame, never stops on the way, and a change that comes while it moves carries its speed on. Before it heads for the
-// new width it gives way the other way, symmetrically: narrower before it grows, wider before it narrows (Anticipation), by
-// starting with a speed the other way rather than by a stop at a pinched width. Its overshoot past the new width is capped,
-// and dropped when too small to read as a bounce.
+// The rebound ("回弹") of a notice on the island, in two parts (NoticeSpring): the island's width sets off for the new width at
+// once and quickly, goes past it and slows to a stop at its farthest point (an ease-out); then it comes back to the width, as
+// quickly (an ease in and out over LandSeconds). A change that comes while it moves carries its speed on. How far it goes past
+// is a share of the distance, capped. Played by a damped spring held to such an overshoot, it crept for a long time towards
+// its farthest point and came back as slowly: the rebound read as no rebound at all.
 public static class NoticeRebound
 {
-    // Entering: the spring to the notice's width (Apple's duration and bounce).
-    public const double EnterSeconds = 0.45;
-    public const double EnterBounce = 0.25;
-    // Entering narrower than the island: a tighter spring that overshoots less, since the notice's words wait for it to come to
-    // rest (ContentFadeInStart): with the entering spring the island stood empty for some 0.4 s, going past and coming back.
-    public const double ShrinkSeconds = 0.36;
-    public const double ShrinkBounce = 0.15;
-    // Leaving: the spring back to the island's own width.
-    public const double ReturnSeconds = 0.45;
-    public const double ReturnBounce = 0.2;
-    // A notice updated in place glides to its new width, without giving way first.
-    public const double GlideSeconds = 0.35;
-    public const double GlideBounce = 0.15;
+    // Entering: to the notice's width and past it.
+    public const double EnterSeconds = 0.26;
+    // Leaving: back to the island's own width and past it.
+    public const double ReturnSeconds = 0.26;
+    // A notice updated in place: to its new width and past it.
+    public const double GlideSeconds = 0.22;
+    // From the farthest point back to the width.
+    public const double LandSeconds = 0.13;
+    // How far past its width it goes, as a share of the distance it moves (under the caps below).
+    public const double OvershootShare = 0.08;
 
-    // A notice that stays shakes now and then (a few swings to either side, less each time, ending where it was), as far as
-    // ShakeDip at most, over ShakeSeconds.
-    public const double ShakeSeconds = 0.42;
-    public const double ShakeDip = 3.0;
-    public static readonly double[] ShakeSwings = [-1, 1, -.75, .5, -.25, 0];
+    // A notice that stays plays again now and then: the island's ends spring out and back a few times, less each time, while its
+    // middle and its words stay where they are; PulseDip at most, over PulseSeconds. Moved sideways as a whole, the island and its
+    // words shook, stiffly.
+    public const double PulseSeconds = 0.55;
+    public const double PulseDip = 8.0;
+    private const double PulseHz = 4, PulseDamping = 0.22;
+    private static readonly double PulsePeak = FindPulsePeak();
 
-    // Where the shake is at p (0 to 1 of ShakeSeconds), as a share of its reach: from one swing to the next on a sine ease.
-    public static double ShakeAt(double p)
+    // How far the ends are out at t seconds into the pulse, as a share of PulseDip (out is positive): a lightly damped spring set
+    // off outwards, eased to rest at PulseSeconds.
+    public static double PulseAt(double t)
     {
-        if (!(p > 0)) return 0;
-        if (p >= 1) return ShakeSwings[^1];
-        double at = p * ShakeSwings.Length;
-        int i = (int)at;
-        double from = i == 0 ? 0 : ShakeSwings[i - 1], to = ShakeSwings[i];
-        return from + (to - from) * (1 - Math.Cos(Math.PI * (at - i))) / 2;
+        if (!(t > 0) || t >= PulseSeconds) return 0;
+        return RawPulse(t) / PulsePeak;
+    }
+
+    private static double RawPulse(double t)
+    {
+        double w = 2 * Math.PI * PulseHz, wd = w * Math.Sqrt(1 - PulseDamping * PulseDamping), u = t / PulseSeconds;
+        return Math.Exp(-PulseDamping * w * t) * Math.Sin(wd * t) * (1 - u * u * u);
+    }
+
+    private static double FindPulsePeak()
+    {
+        double most = 0;
+        for (double t = 0; t < PulseSeconds; t += 1 / 2000.0) most = Math.Max(most, RawPulse(t));
+        return most;
     }
 
     public const double GlowDelay = 0.12;
-    // The words of a notice wider than the island fade in as it grows; of a narrower one only once it has come to rest, so
-    // that they never move with it nor show cut by its ends while it springs back from its overshoot.
-    public const double ContentFadeInStart = 0.10;
+    // The words fade in as the island sets off, in its middle, where they stay: the island's ends never come in as far as them
+    // (the overshoot, half of it at each end, is within the room the content leaves at its ends). Held back until the island
+    // had landed, they came late. An island narrower than the words holds them back until it is wide enough to show them whole.
+    public const double ContentFadeInStart = 0.06;
     public const double ContentFadeInDuration = 0.17;
     public const double ExitFadeSeconds = 0.14;
-    // The island's own content (a picture of it) fades in while the island springs back.
-    public const double ReturnFadeInStart = 0.12;
-    public const double ReturnFadeInDuration = 0.17;
 
-    // How far the island gives way first: 14 percent of its width, MaxShrinkDip at most, half the change at most.
-    public const double ShrinkRatio = 0.86;
-    public const double MaxShrinkDip = 26.0;
-    public const double MinShrinkBase = 32.0;
-    public const double MaxEnterOvershootDip = 16.0;
-    public const double MaxShrinkOvershootDip = 10.0;
-    public const double MaxReturnOvershootDip = 10.0;
-    public const double MaxUpdateOvershootDip = 9.0;
-    // A spring that would overshoot by less than this lands without overshooting: a few pixels out and back, a pixel a frame in
-    // the spring's slow tail, read as the island trembling as it came to rest.
-    public const double MinOvershootDip = 6.0;
-    // A spring without overshoot is quicker than one with: critically damped, it nears its width more slowly.
-    public const double SettleSeconds = 0.3;
+    // The farthest past its width the island goes, in DIPs at a scale of 1, both ends together.
+    public const double MaxEnterOvershootDip = 28.0;
+    public const double MaxReturnOvershootDip = 22.0;
+    public const double MaxUpdateOvershootDip = 16.0;
     // The widest the spring may reach over the notice's width, which the window leaves room for.
     public const double MaxPeakRoomFactor = 1.12;
     // The widest a notice grows, as a share of the monitor's width.
     public const double MostOfScreen = 0.75;
-    // Below this speed (DIPs a second) the island counts as at rest: it gives way before it moves.
-    public const double RestSpeed = 60;
 
     public static double TargetWidth(double contentWidth, double minWidth, double maxWidth, double restWidth)
         => maxWidth < minWidth ? Math.Max(1, restWidth) : Math.Clamp(contentWidth, minWidth, maxWidth);
 
-    // How far the island gives way before it heads from `from` to `to`.
-    public static double Anticipation(double from, double to, double scale)
-    {
-        double s = Math.Max(0.5, scale);
-        double reach = Math.Min(Math.Min(from * (1 - ShrinkRatio), MaxShrinkDip * s), Math.Abs(to - from) / 2);
-        if (to > from) reach = Math.Min(reach, Math.Max(0, from - MinShrinkBase * s));
-        return Math.Max(0, reach);
-    }
-
-    public static NoticeSpring Enter(double from, double to, double velocity, double scale)
-        => to < from
-            ? Spring(from, to, velocity, ShrinkSeconds, ShrinkBounce, MaxShrinkOvershootDip, scale, giveWay: true)
-            : Spring(from, to, velocity, EnterSeconds, EnterBounce, MaxEnterOvershootDip, scale, giveWay: true);
+    // inward: the farthest it may go inside a narrower width (both ends together), so that its ends keep clear of the words.
+    public static NoticeSpring Enter(double from, double to, double velocity, double scale, double inward = double.PositiveInfinity)
+        => Spring(from, to, velocity, EnterSeconds, MaxEnterOvershootDip, scale, inward);
 
     public static NoticeSpring Return(double from, double to, double velocity, double scale)
-        => Spring(from, to, velocity, ReturnSeconds, ReturnBounce, MaxReturnOvershootDip, scale, giveWay: true);
+        => Spring(from, to, velocity, ReturnSeconds, MaxReturnOvershootDip, scale, double.PositiveInfinity);
 
-    public static NoticeSpring Glide(double from, double to, double velocity, double scale)
-        => Spring(from, to, velocity, GlideSeconds, GlideBounce, MaxUpdateOvershootDip, scale, giveWay: false);
+    public static NoticeSpring Glide(double from, double to, double velocity, double scale, double inward = double.PositiveInfinity)
+        => Spring(from, to, velocity, GlideSeconds, MaxUpdateOvershootDip, scale, inward);
 
-    // The spring from `from` to `to`. At rest it starts the other way, fast enough to give way by Anticipation; moving, it carries
-    // the speed it has on. Its overshoot is eased under maxOverDip (NoticeSpring.Clip) rather than damped away: raising the
-    // damping until it overshot little enough came back from the overshoot late and slowly, a pixel at a time. A spring that would
-    // overshoot by less than MinOvershootDip is made critical (no overshoot) and quicker, SettleSeconds.
-    public static NoticeSpring Spring(double from, double to, double velocity, double seconds, double bounce, double maxOverDip, double scale, bool giveWay)
+    public static NoticeSpring Spring(double from, double to, double velocity, double seconds, double maxOverDip, double scale, double inward)
     {
-        double s = Math.Max(0.5, scale);
-        bool atRest = Math.Abs(velocity) < RestSpeed * s;
-        double give = giveWay && atRest ? Anticipation(from, to, scale) : 0, clip = maxOverDip * s;
-        NoticeSpring Make(double omega, double zeta)
-        {
-            if (give <= 0) return new(from, to, atRest ? 0 : velocity, omega, zeta, clip);
-            double dir = Math.Sign(to - from), lo = 0, hi = 50000;
-            for (int i = 0; i < 30; i++)
-            {
-                double mid = (lo + hi) / 2;
-                if (new NoticeSpring(from, to, -dir * mid, omega, zeta, clip).GiveWay() < give) lo = mid; else hi = mid;
-            }
-            return new(from, to, -dir * lo, omega, zeta, clip);
-        }
-        var spring = Make(2 * Math.PI / seconds, Math.Clamp(1 - bounce, 0.05, 1));
-        if (spring.Overshoot() < MinOvershootDip * s) spring = Make(2 * Math.PI / SettleSeconds, 1);
-        return spring;
+        double s = Math.Max(0.5, scale), over = Math.Min(maxOverDip * s, OvershootShare * Math.Abs(to - from));
+        if (to < from) over = Math.Min(over, Math.Max(0, inward));
+        over = Math.Max(0, over);
+        // Set off faster than the ease would start (three times its mean speed), it gets there sooner, keeping the speed it has.
+        double reach = Math.Abs(to - from) + over;
+        if (reach > 0 && velocity * Math.Sign(to - from) > 3 * reach / seconds)
+            seconds = Math.Max(.08, 3 * reach / Math.Abs(velocity));
+        return new NoticeSpring(from, to, velocity, seconds, over);
     }
 }
 
-// A damped spring (mass 1) that carries a width from From to To: Omega is its natural frequency (2π over Apple's duration),
-// Zeta its damping ratio (1 less Apple's bounce; 1 is critical, no overshoot), Velocity its speed at the start (DIPs a second).
-// Past To it goes Clip at most: the overshoot is eased under it (Clip times the tanh of the overshoot over Clip), as steep as
-// the spring where it passes To, so that it slows into the cap instead of stopping against it.
-public readonly record struct NoticeSpring(double From, double To, double Velocity, double Omega, double Zeta, double Clip = double.PositiveInfinity)
+// The width carried from From to To: it reaches To plus Over (past it, the way it moves) after Out seconds, on a cubic that
+// starts at the speed it had (Velocity, DIPs a second; at rest, the ease-out cubic's, three times its mean) and stands still at
+// the end; then it comes back to To on a sine ease in and out over NoticeRebound.LandSeconds, landing on it at Lands. Its speed
+// never jumps.
+public readonly record struct NoticeSpring(double From, double To, double Velocity, double Out, double Over)
 {
-    private const double Step = 1 / 240.0, Horizon = 2;
+    private const double Step = 1 / 960.0;
+    private double Direction => Math.Sign(To - From);
+    private double Peak => To + Direction * Over;
+    public double Turn => Direction == 0 && Velocity == 0 ? 0 : Out;
+    public double Lands => Turn + (Over > 0 ? NoticeRebound.LandSeconds : 0);
 
     // The width and its speed t seconds in.
     public (double Width, double Speed) At(double t)
     {
         if (t <= 0) return (From, Velocity);
-        double y0 = From - To, v0 = Velocity, w = Omega;
-        if (Zeta >= 1)
+        if (t < Turn)
         {
-            double e = Math.Exp(-w * t), b = v0 + w * y0;
-            return Clipped(e * (y0 + b * t), e * (b - w * (y0 + b * t)));
+            double p = t / Out, span = Peak - From;
+            if (span == 0) return (From, 0);
+            // The cubic from 0 to 1 that starts at the speed k and ends still: k = 3 is the ease-out; above 3 it would go past 1.
+            double k = Math.Min(3, Velocity == 0 ? 3 : Velocity * Out / span), b = 3 - 2 * k, c = k - 2;
+            double ease = p * (k + p * (b + p * c)), speed = k + p * (2 * b + 3 * c * p);
+            return (From + span * ease, span * speed / Out);
         }
-        double wd = w * Math.Sqrt(1 - Zeta * Zeta), decay = Math.Exp(-Zeta * w * t), c = (v0 + Zeta * w * y0) / wd;
-        double cos = Math.Cos(wd * t), sin = Math.Sin(wd * t);
-        double y = decay * (y0 * cos + c * sin);
-        double dy = decay * ((c * wd - Zeta * w * y0) * cos - (y0 * wd + Zeta * w * c) * sin);
-        return Clipped(y, dy);
-    }
-
-    private (double Width, double Speed) Clipped(double y, double dy)
-    {
-        double over = Direction * y;
-        if (!(over > 0) || double.IsInfinity(Clip) || Clip <= 0) return (To + y, dy);
-        double th = Math.Tanh(over / Clip);
-        return (To + Direction * Clip * th, dy * (1 - th * th));
-    }
-
-    private double Direction => Math.Sign(To - From);
-
-    // How far it first goes the other way, past From.
-    public double GiveWay()
-    {
-        double most = 0;
-        for (double t = Step; t < Horizon; t += Step)
-        {
-            var (x, v) = At(t);
-            most = Math.Max(most, -Direction * (x - From));
-            if (Direction * v > 0 && Direction * (x - From) > 0) break;
-        }
-        return most;
+        double u = (t - Turn) / NoticeRebound.LandSeconds;
+        if (Over <= 0 || u >= 1) return (To, 0);
+        double back = Peak - To;
+        return (To + back * (1 + Math.Cos(Math.PI * u)) / 2, -back * Math.PI / (2 * NoticeRebound.LandSeconds) * Math.Sin(Math.PI * u));
     }
 
     // How far it goes past To.
-    public double Overshoot()
+    public double Overshoot() => Over;
+
+    // When it first reaches width on its way (0 if it starts there or past it).
+    public double Reaches(double width)
     {
-        double most = 0;
-        for (double t = Step; t < Horizon; t += Step) most = Math.Max(most, Direction * (At(t).Width - To));
-        return most;
+        double way = Math.Sign(Peak - From);
+        if (way == 0 || way * (width - From) <= 0) return 0;
+        for (double t = Step; t < Lands; t += Step)
+            if (way * (At(t).Width - width) >= 0) return t;
+        return Lands;
     }
 
     // The widest and the narrowest it goes.
     public (double Least, double Most) Range()
     {
         double least = Math.Min(From, To), most = Math.Max(From, To);
-        for (double t = Step; t < Horizon; t += Step) { double x = At(t).Width; least = Math.Min(least, x); most = Math.Max(most, x); }
+        for (double t = Step; t < Lands; t += Step) { double x = At(t).Width; least = Math.Min(least, x); most = Math.Max(most, x); }
         return (least, most);
-    }
-
-    // When it has come to rest: from then on within `within` of To. Horizon at most.
-    public double Settles(double within)
-    {
-        double last = 0;
-        for (double t = Step; t < Horizon; t += Step)
-        {
-            var (x, v) = At(t);
-            if (Math.Abs(x - To) > within || Math.Abs(v) > within * Omega) last = t;
-        }
-        return Math.Min(Horizon, last + Step);
     }
 }
