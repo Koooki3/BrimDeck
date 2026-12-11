@@ -67,6 +67,17 @@ public static class OpenCodePlugin
           })
         }
 
+        // A report of a session, after the session's reports before it: each runs brim of its own, and one started later could
+        // arrive first (a run's "busy" before its prompt, which would open a turn with no prompt).
+        const queues = new Map()
+        const report = (input) => {
+          const key = input.session_id
+          const next = (queues.get(key) || Promise.resolve()).then(() => hook(input))
+          queues.set(key, next)
+          void next.then(() => { if (queues.get(key) === next) queues.delete(key) })
+          return next
+        }
+
         // What a permission is for, in the words of Claude Code's tools.
         const toolInput = (permission, patterns) => {
           const words = (patterns || []).join(" ")
@@ -107,6 +118,9 @@ public static class OpenCodePlugin
           settle(id)
         }
 
+        // A subagent's task is its first prompt; 2.x opens it with a line of its own, which is left out.
+        const task = (text) => String(text || "").replace(/^You are a subagent spawned by another session\.\r?\n/, "").trim()
+
         // A report that the session is alive, marked as no call an approval could wait on.
         const alive = { hook_event_name: "PostToolUse", tool_name: "session" }
 
@@ -117,6 +131,10 @@ public static class OpenCodePlugin
           const stopped = new Set()
           // Sessions told idle since they last worked: the tool says it up to three times for one turn.
           const idle = new Set()
+          // The user's messages not yet told, by their id; the prompt of each is its first text that is no tool's own
+          // (synthetic). 1.x tells no prompt otherwise: a message comes before the session goes busy.
+          const asked = new Set()
+          const told = new Set()
 
           // Posts an answer to the tool's server: with the plugin's own client where it has one, else to the server's address.
           const post = async (url, requestID, body) => {
@@ -139,10 +157,22 @@ public static class OpenCodePlugin
               const p = (event && event.properties) || {}
               const base = { session_id: p.sessionID, cwd: directory }
               switch (event && event.type) {
+                case "message.updated":
+                  if (p.info && p.info.role === "user" && p.info.id && !told.has(p.info.id)) asked.add(p.info.id)
+                  break
+                case "message.part.updated": {
+                  const part = p.part || {}
+                  if (part.type !== "text" || part.synthetic || !asked.has(part.messageID) || !String(part.text || "").trim()) break
+                  asked.delete(part.messageID)
+                  told.add(part.messageID)
+                  if (told.size > 500) told.delete(told.values().next().value)
+                  void report({ session_id: part.sessionID, cwd: directory, hook_event_name: "UserPromptSubmit", prompt: task(part.text) })
+                  break
+                }
                 case "session.status":
                   if (p.status && p.status.type === "busy") {
                     idle.delete(p.sessionID)
-                    void hook({ ...base, ...alive })
+                    void report({ ...base, ...alive })
                   }
                   break
                 case "session.error":
@@ -151,7 +181,7 @@ public static class OpenCodePlugin
                 case "session.idle":
                   if (idle.has(p.sessionID)) break
                   idle.add(p.sessionID)
-                  void hook({ ...base, hook_event_name: "Stop", status: stopped.delete(p.sessionID) ? "aborted" : undefined })
+                  void report({ ...base, hook_event_name: "Stop", status: stopped.delete(p.sessionID) ? "aborted" : undefined })
                   break
                 case "permission.asked":
                   idle.delete(p.sessionID)
@@ -185,6 +215,9 @@ public static class OpenCodePlugin
           const controller = new AbortController()
           const here = ctx.location && ctx.location.directory
 
+          // The prompt of each session's next run, by the session: it comes in the session's inbox just before the run starts.
+          const prompts = new Map()
+
           const handle = (event) => {
             const d = event.data || {}
             const form = event.type === "form.created" ? d.form : undefined
@@ -192,17 +225,21 @@ public static class OpenCodePlugin
             if (!sessionID) return
             const base = { session_id: sessionID, cwd: (event.location && event.location.directory) || here }
             switch (event.type) {
+              case "session.inbox.enqueued":
+                if (d.item && d.item.type === "user" && d.item.payload && String(d.item.payload.text || "").trim()) prompts.set(sessionID, task(d.item.payload.text))
+                break
               case "session.execution.started":
-                void hook({ ...base, hook_event_name: "UserPromptSubmit" })
+                void report({ ...base, hook_event_name: "UserPromptSubmit", prompt: prompts.get(sessionID) })
+                prompts.delete(sessionID)
                 break
               case "session.execution.succeeded":
-                void hook({ ...base, hook_event_name: "Stop" })
+                void report({ ...base, hook_event_name: "Stop" })
                 break
               case "session.execution.failed":
-                void hook({ ...base, hook_event_name: "Stop", status: "error" })
+                void report({ ...base, hook_event_name: "Stop", status: "error" })
                 break
               case "session.execution.interrupted":
-                void hook({ ...base, hook_event_name: "Stop", status: "aborted" })
+                void report({ ...base, hook_event_name: "Stop", status: "aborted" })
                 break
               case "permission.asked":
                 hold(d.id, () => void ask(d.id, {
@@ -214,17 +251,17 @@ public static class OpenCodePlugin
                 release(d.requestID)
                 break
               case "session.tool.success":
-                void hook({ ...base, ...alive })
+                void report({ ...base, ...alive })
                 break
               case "form.created": {
                 // A question: the first one's title and words are told; it is answered in OpenCode.
                 if (!form.metadata || form.metadata.kind !== "question") break
                 const field = (form.fields || [])[0] || {}
-                void hook({ ...base, hook_event_name: "Notification", notification_type: "ask_user_question", title: field.title, message: field.description || field.title })
+                void report({ ...base, hook_event_name: "Notification", notification_type: "ask_user_question", title: field.title, message: field.description || field.title })
                 break
               }
               case "form.replied":
-                void hook({ ...base, hook_event_name: "PostToolUse" })
+                void report({ ...base, hook_event_name: "PostToolUse" })
                 break
             }
           }
