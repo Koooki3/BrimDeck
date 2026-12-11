@@ -24,6 +24,8 @@ public static class AgentApps
         ["zcode"] = ["dev.zcode.app"],
         ["mimo"] = ["com.xiaomi.mimo.desktop"],
         ["commandcode"] = ["ai.commandcode.desktop", "electron.app.Command Code"],
+        // Checked 2026-12-11 (0.2.2-rc.5).
+        ["dsh"] = ["com.deepseek.dsh"],
     };
 
     private static readonly Dictionary<string, string> s_harnessOf = s_ids.SelectMany(pair => pair.Value.Select(id => (Id: id, Harness: pair.Key)))

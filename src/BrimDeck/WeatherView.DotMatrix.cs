@@ -55,13 +55,6 @@ internal sealed partial class WeatherView
 
     private WeatherDotPalette CurrentDotPalette() => WeatherDotPalette.For(Look, _deck.ExpandedSurfaceOpacity);
 
-    // Called from WeatherView's existing 60s _minute.Tick so same-city sun arc advances cleanly even in Reduced Motion / High Contrast.
-    private void RefreshDotSky()
-    {
-        if (!IsDotMatrixStyle || _dotSkyCanvas is null || _snapshot is not { } snap) return;
-        SetDotSky(snap, Now(snap), _dotPalette ??= CurrentDotPalette());
-    }
-
     private void RefreshDotClock()
     {
         if (!IsDotMatrixStyle || _dotClockText is null || _snapshot is not { } snap) return;
@@ -269,7 +262,7 @@ internal sealed partial class WeatherView
                         Margin = new Thickness(0, 0, 0, hourLabelBottom)
                     });
                     bool slotDay = DotSlotDay(s, now, slot);
-                    var slotPhen = slot.Phenomenon ?? WeatherPhenomenon.Resolve(slot.Code, windKmh: slot.WindKmh, tempC: slot.Temp);
+                    var slotPhen = slot.Phenomenon;
                     col.Children.Add(new WeatherDotGlyph(slotPhen, slotDay, palette)
                     {
                         Width = hourGlyphSize,
@@ -340,7 +333,7 @@ internal sealed partial class WeatherView
                     Grid.SetColumn(nameText, 0);
                     row.Children.Add(nameText);
 
-                    var dayPhen = day.Phenomenon ?? WeatherPhenomenon.Resolve(day.Code, windKmh: day.WindMaxKmh, tempC: day.High);
+                    var dayPhen = day.Phenomenon;
                     var glyph = new WeatherDotGlyph(dayPhen, day: true, palette)
                     {
                         Width = 14,

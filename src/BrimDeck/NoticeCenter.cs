@@ -618,13 +618,6 @@ internal sealed partial class NoticeCenter : IDisposable
     // A failing Windows source says why (the exception's message; never a notice's words), so "brim-notify status" tells it.
     private string StatusLine() => $"Windows: {WindowsState}{(WindowsFailure.Length > 0 ? " (" + WindowsFailure + ")" : "")}; WSL: {string.Join(", ", WslStates.Select(pair => pair.Key + " " + pair.Value.State))}" + (Quiet ? "; held back" : "");
 
-    // The reply to a coding agent's report from a distribution, once AgentCenter took it (it may wait for the copy of an icon).
-    private async Task AnswerAgentAsync(string distro, Task<NoticeMessage> replying)
-    {
-        try { _wsl.Send(distro, await replying); }
-        catch (Exception ex) { Log(ex); }
-    }
-
     private void FromAgent(string distro, NoticeMessage message)
     {
         if (_disposed) return;
@@ -671,11 +664,17 @@ internal sealed partial class NoticeCenter : IDisposable
                 break;
             }
             // A coding agent's report of its session (brim hook, brim agent report inside the distribution): taken by AgentCenter
-            // as one from the pipe is, and answered through the agent by the message's id. Its own count, as the pipe's.
+            // as one from the pipe is, and answered through the agent by the message's id once it is taken (its reply may wait for
+            // the copy of the icon the report names). Its own count, as the pipe's.
             case NoticeTypes.Agent:
             {
-                var replying = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
-                if (message.Origin == "cli" && message.EventId is not null) _ = AnswerAgentAsync(distro, replying);
+                var reported = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
+                if (message.Origin == "cli" && message.EventId is { } reportId)
+                    _ = reported.ContinueWith(done => _dispatcher.BeginInvoke(() =>
+                    {
+                        if (_disposed) return;
+                        _wsl.Send(distro, done.IsCompletedSuccessfully ? done.Result : NoticeProtocol.Reply(NoticeResults.Rejected, "internal-error", reportId));
+                    }), TaskScheduler.Default);
                 break;
             }
             // brim notify list and remove inside the distribution, answered through the agent by the message's id.

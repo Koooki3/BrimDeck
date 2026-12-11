@@ -119,12 +119,12 @@ static class WeatherXiaomiTests
         var cold = new CurrentPart { Temperature = 5.4, ObservedAt = at };
         var shifted = XiaomiSource.Parse(zhongjiang, null, cold, chinese: true)!.Current!;
         var noFeels = XiaomiSource.Parse(zhongjiang.Replace("\"current\":{\"feelsLike\":{\"unit\":\"℃\",\"value\":\"12\"},", "\"current\":{", StringComparison.Ordinal), null, cold, chinese: true)!.Current!;
-        check("Xiaomi Zhongjiang: orange fog warning, WMO 45, grid-shifted feels-like, and null when Xiaomi lacks feels-like",
+        check("Xiaomi Zhongjiang: orange fog warning, WMO 45, grid-shifted feels-like with the grid's time, and null when Xiaomi lacks feels-like",
             warning is { Level: "orange", Type: "大雾", Title: "中江大雾橙色预警", Sender: "" }
             && warning.IssuedAt == DateTimeOffset.Parse("2026-12-01T00:05:00+08:00", CultureInfo.InvariantCulture)
             && WeatherText.Tone(warning) == WarningTone.Orange && fog.Current!.Code == 45
             && fog.Current is { Temperature: 7, FeelsLike: 12 }
-            && shifted.Temperature == 5.4 && Math.Abs(shifted.FeelsLike!.Value - 10.4) < 1e-9
+            && shifted.Temperature == 5.4 && Math.Abs(shifted.FeelsLike!.Value - 10.4) < 1e-9 && shifted.ObservedAt == at
             && noFeels.Temperature == 5.4 && noFeels.FeelsLike is null);
 
         check("Xiaomi code mapping and response validation",
@@ -214,6 +214,12 @@ static class WeatherXiaomiTests
             && sources.GetValueOrDefault("Current") == "中国天气网 + 小米天气" && alls == 2 && hourlies == 1 && grids == 2);
 
         var firstHour = new DateTimeOffset(2026, 12, 1, 1, 0, 0, TimeSpan.FromHours(8));
+        var allOnly = XiaomiSource.Parse(Fixture("xiaomi-all-dalang.json"), null, null, chinese: true)!;
+        var withHourly = XiaomiSource.Parse(Fixture("xiaomi-all-dalang.json"), Fixture("xiaomi-hourly-dalang.json"), null, chinese: true)!;
+        check("The combined response keeps its own next hours, and the hourly endpoint's hours replace them",
+            allOnly.Hours is { Count: > 0 } bundledHours && bundledHours[0].Time == "2026-12-01T01:00" && bundledHours.All(hour => hour.Temperature is not null)
+            && withHourly.Hours is { Count: > 0 } endpointHours && XiaomiSource.Parse(null, Fixture("xiaomi-hourly-dalang.json"), null, chinese: true)!.Hours is { } alone
+            && endpointHours.Select(hour => (hour.Time, hour.Temperature, hour.WindKmh)).SequenceEqual(alone.Select(hour => (hour.Time, hour.Temperature, hour.WindKmh))));
         check("The combined response caches the city's hourly temperature without a separate hourly request",
             XiaomiSource.CachedHour(city, firstHour.AddMinutes(59)) is { Temperature: 20, Code: 0 }
             && XiaomiSource.CachedHour(city, firstHour.AddHours(23)) is null

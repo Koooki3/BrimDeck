@@ -96,7 +96,7 @@ public sealed class HeFengSource : IWeatherSource
         bool Want(WeatherDomain domain) => need.Contains(domain);
         string host = context.Host, loc = $"{context.Lon},{context.Lat}", lang = $"lang={context.Lang}";
         var minute = Want(WeatherDomain.Minutely) && Geo.IsChina(context.City)
-            ? FetchParsedAsync(context, "v3|v7m|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/v7/minutely/5m?location={loc}&{lang}", body =>
+            ? FetchParsedAsync(context, "v2|v7m|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/v7/minutely/5m?location={loc}&{lang}", body =>
             {
                 var (minutes, summary) = ParseMinutelyV7(body);
                 return minutes is { Count: > 0 } || summary is not null ? new WeatherPart { Minutes = minutes, MinuteSummary = summary } : null;
@@ -129,13 +129,13 @@ public sealed class HeFengSource : IWeatherSource
         // localTime=true：v1 默认返回 UTC，而界面和“今天”都按城市当地时刻算，不换算会整体错一天。
         string query = $"localTime=true&lang={context.Lang}";
         var current = Want(WeatherDomain.Current)
-            ? FetchParsedAsync(context, "v3|current|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weather/v1/current/{context.Lat}/{context.Lon}?{query}", body => ParseCurrentV1(body, context.City), token, probe: true, allowStale: need.Count != 1)
+            ? FetchParsedAsync(context, "v2|current|" + context.Site, TimeSpan.FromMinutes(10), $"{host}/weather/v1/current/{context.Lat}/{context.Lon}?{query}", body => ParseCurrentV1(body, context.City), token, probe: true, allowStale: need.Count != 1)
             : Task.FromResult<CurrentPart?>(null);
         var hours = Want(WeatherDomain.Hourly)
-            ? FetchParsedAsync(context, "v3|hourly|" + context.Site + "|" + context.Day, TimeSpan.FromMinutes(30), $"{host}/weather/v1/hourly/{context.Lat}/{context.Lon}?hours=48&{query}", body => ParseHoursV1(body, context.City), token)
+            ? FetchParsedAsync(context, "v2|hourly|" + context.Site + "|" + context.Day, TimeSpan.FromMinutes(30), $"{host}/weather/v1/hourly/{context.Lat}/{context.Lon}?hours=48&{query}", body => ParseHoursV1(body, context.City), token)
             : Task.FromResult<List<HourPoint>?>(null);
         var days = Want(WeatherDomain.Daily)
-            ? FetchParsedAsync(context, "v3|daily|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/weather/v1/daily/{context.Lat}/{context.Lon}?days=10&{query}", body => ParseDaysV1(body, context.City), token)
+            ? FetchParsedAsync(context, "v2|daily|" + context.Site + "|" + context.Day, TimeSpan.FromHours(2), $"{host}/weather/v1/daily/{context.Lat}/{context.Lon}?days=10&{query}", body => ParseDaysV1(body, context.City), token)
             : Task.FromResult<List<DayPoint>?>(null);
         var air = Want(WeatherDomain.Air)
             ? FetchParsedAsync(context, "v2|air|" + context.Site, TimeSpan.FromMinutes(30), $"{host}/airquality/v1/current/{context.Lat}/{context.Lon}?lang={context.Lang}", ParseAirV1, token)

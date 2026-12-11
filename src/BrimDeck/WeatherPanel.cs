@@ -112,8 +112,7 @@ public partial class MainWindow
         if (reading is null && _preview && WeatherSelection(_app.Settings) is { } key)
             reading = WeatherLive.ForPreview(key);
         if (reading is null) return null;
-        var phen = WeatherPhenomenon.Resolve(reading.Code, windKmh: null, tempC: reading.Temperature, feelsLikeC: reading.Feels);
-        var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, WeatherInks.For(Look), phen, CollapsedSurfaceOpacity);
+        var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, WeatherInks.For(Look), CollapsedSurfaceOpacity);
         System.Windows.Automation.AutomationProperties.SetHelpText(badge, $"{reading.Name} · {reading.At.ToLocalTime():g}");
         badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         badge.Width = Math.Ceiling(badge.DesiredSize.Width);
@@ -171,7 +170,7 @@ public partial class MainWindow
 // each piece of the words (CompactText): the condition by its characters, the temperature by its digits.
 internal static class CompactWeatherBadge
 {
-    internal static FrameworkElement Build(string name, double temperature, double? feels, int? code, bool day, WeatherSettings weather, double scale, string ink, string secondary, WeatherInks inks, WeatherPhenomenon? phenomenon = null, double? surfaceOpacity = null)
+    internal static FrameworkElement Build(string name, double temperature, double? feels, int? code, bool day, WeatherSettings weather, double scale, string ink, string secondary, WeatherInks inks, double? surfaceOpacity = null)
     {
         double height = 16 * scale, gap = 5 * scale;
         var badge = new StackPanel { Orientation = Orientation.Horizontal, Height = height };
@@ -187,7 +186,7 @@ internal static class CompactWeatherBadge
         if (weather.Style == WeatherViewStyle.DotMatrix)
         {
             var dotPalette = WeatherDotPalette.For(inks.Look, surfaceOpacity ?? inks.Look.SurfaceOpacity);
-            Add(new CompactMark(new WeatherDotGlyph(phenomenon ?? WeatherPhenomenon.Resolve(code, tempC: temperature, feelsLikeC: feels), day, dotPalette) { Width = 15 * scale, Height = 15 * scale }) { Height = height }, gap);
+            Add(new CompactMark(new WeatherDotGlyph(WeatherPhenomenon.Resolve(code, tempC: temperature, feelsLikeC: feels), day, dotPalette) { Width = 15 * scale, Height = 15 * scale }) { Height = height }, gap);
         }
         else
             Add(new CompactMark(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale)) { Height = height }, gap);

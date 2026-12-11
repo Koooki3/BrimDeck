@@ -49,6 +49,11 @@ public sealed record AgentPlugin(string Marker, Func<string, string> Text)
     public bool Ours(string? text) => text is not null && text.StartsWith(Marker, StringComparison.Ordinal);
 }
 
+// A settings file of the tool's own that must name BrimDeck's plugin file before the tool loads it (DeepSeek Harness's
+// cordis.patch.yml): its path, its text with BrimDeck's lines for the plugin at a path (null: a text BrimDeck cannot change),
+// its text without them (empty: nothing is left, and the file is deleted), and whether they are there for that path.
+public sealed record PluginRegistration(Func<AgentPaths, string> File, Func<string?, string, string?> Installed, Func<string, string> Removed, Func<string?, string, HookState> State);
+
 // One hook BrimDeck adds: the event, its matcher (null: every one), and whether the tool waits for it (an approval, a question)
 // or runs it in the background (a state report). Inline: a report the tool runs in place even when "async" asks for the
 // background, so none is written. Timeout: the seconds a report may take, within what the tool allows for the event.
@@ -74,8 +79,8 @@ public sealed record AgentForm(Func<string>? Name, AgentAnswer Approvals, AgentA
 
 // A coding agent ("harness") whose hooks BrimDeck can install: where its settings are, how they hold hooks, and which events
 // it reports. Tools that share one settings file are one harness (the Claude desktop app and the Claude Code CLI; the
-// Antigravity app, IDE and CLI). Only tools whose sessions BrimDeck can connect are listed: one it cannot (DeepSeek Harness and
-// QwenWork have no hooks a settings file could hold) is not looked for, and so never shown.
+// Antigravity app, IDE and CLI). Only tools whose sessions BrimDeck can connect are listed: one it cannot (QwenWork has no hooks
+// a settings file could hold) is not looked for, and so never shown.
 // Components: the apps the hooks cover, in a few words, under the tool's name in the settings page.
 public sealed record AgentHarness(
     string Id, string Name, string Format, Func<string> Components,
@@ -98,7 +103,9 @@ public sealed record AgentHarness(
     bool Tells = false,
     // The table's lines where the tool's apps behave differently (Qoder's CLI, desktop app and IDE), or where its own line is
     // not what Approvals, Questions and Tells give (Codex and Antigravity tell of a question their hooks cannot answer).
-    IReadOnlyList<AgentForm>? Forms = null)
+    IReadOnlyList<AgentForm>? Forms = null,
+    // The file that must name the plugin file before the tool loads it (HookFileShape.PluginFile), when the tool has one.
+    PluginRegistration? Registration = null)
 {
     // The tool shows no approval prompt, or no question, of its own while its hook waits on the island (AgentHook says which
     // tools, and how that is known). Such a one is answered on the island only when the user chose so (AgentAsks); otherwise
@@ -311,7 +318,14 @@ public static class AgentHarnesses
         new("zcode", "ZCode", AgentHookFormats.Claude, () => Loc.T("桌面版", "Desktop app"),
             p => Path.Combine(p.Home, ".zcode", "cli", "config.json"),
             p => [Path.Combine(p.Home, ".zcode", "cli", "config.json"), Path.Combine(p.Home, ".zcode", "cli")],
-            HookFileShape.Events, HookCommandStyle.Process, ZCodeHooks, Approvals: true, Questions: true, Async: false)
+            HookFileShape.Events, HookCommandStyle.Process, ZCodeHooks, Approvals: true, Questions: true, Async: false),
+        // Its plugin is loaded by a row of its home patch layer, which its desktop app, local web app and CLI all read when they
+        // start. Its own card shows only once the plugin hands an approval or a question over (DshPlugin).
+        new("dsh", "DeepSeek Harness", AgentHookFormats.Claude, () => Loc.T("桌面版、命令行", "Desktop app, CLI"),
+            p => Path.Combine(p.Under("DSH_HOME", ".dsh"), DshPlugin.FileName),
+            p => [Path.Combine(p.Under("DSH_HOME", ".dsh"), "profiles"), Path.Combine(p.Under("DSH_HOME", ".dsh"), "sessions"), .. p.OnPath("dsh.cmd")],
+            HookFileShape.PluginFile, HookCommandStyle.Exec, [], Approvals: true, Questions: true, Plugin: DshPlugin.Plugin, Registration: DshPlugin.Registration,
+            AfterInstall: Restart("DeepSeek Harness"))
     ];
 
     public static AgentHarness? Find(string id) => All.FirstOrDefault(h => h.Id == id);
@@ -727,16 +741,29 @@ public static class AgentHookFiles
 
     public static HookState State(AgentHarness harness, AgentPaths paths, string brim)
     {
-        try { return AgentHarnesses.State(harness, Read(harness.SettingsFile(paths)), Program(harness, brim)); }
+        try
+        {
+            string file = harness.SettingsFile(paths);
+            var state = AgentHarnesses.State(harness, Read(file), Program(harness, brim));
+            if (harness.Registration is not { } registration || state == HookState.Unreadable) return state;
+            var named = registration.State(Read(registration.File(paths)), file);
+            // Both in place, or neither; a plugin file nothing loads, or a row that loads none, needs installing again.
+            return state == named && state is HookState.Missing or HookState.Installed ? state : HookState.Outdated;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return HookState.Unreadable; }
     }
 
-    // Null when done; otherwise why not.
+    // Null when done; otherwise why not. A plugin is written before the file that names it, and taken out after it.
     public static string? Install(AgentHarness harness, AgentPaths paths, string brim)
-        => Change(harness.SettingsFile(paths), text => AgentHarnesses.Installed(harness, text, Program(harness, brim)), plugin: harness.Shape == HookFileShape.PluginFile);
+    {
+        string file = harness.SettingsFile(paths);
+        return Change(file, text => AgentHarnesses.Installed(harness, text, Program(harness, brim)), plugin: harness.Shape == HookFileShape.PluginFile)
+            ?? (harness.Registration is { } registration ? Change(registration.File(paths), text => registration.Installed(text, file), emptyGoes: true) : null);
+    }
 
     public static string? Uninstall(AgentHarness harness, AgentPaths paths)
-        => Change(harness.SettingsFile(paths), text => text is null ? null : AgentHarnesses.Removed(harness, text), missingIsDone: true, plugin: harness.Shape == HookFileShape.PluginFile);
+        => (harness.Registration is { } registration ? Change(registration.File(paths), text => text is null ? null : registration.Removed(text), missingIsDone: true, emptyGoes: true) : null)
+            ?? Change(harness.SettingsFile(paths), text => text is null ? null : AgentHarnesses.Removed(harness, text), missingIsDone: true, plugin: harness.Shape == HookFileShape.PluginFile);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "GetShortPathNameW")]
     private static extern uint GetShortPathName(string longPath, System.Text.StringBuilder shortPath, uint size);
@@ -756,8 +783,9 @@ public static class AgentHookFiles
     private static string? Read(string file) => File.Exists(file) ? File.ReadAllText(file) : null;
 
     // plugin: the file is a plugin of BrimDeck's own, kept without a copy and deleted when emptied; one of the same name that is
-    // not BrimDeck's is left as it is.
-    private static string? Change(string file, Func<string?, string?> change, bool missingIsDone = false, bool plugin = false)
+    // not BrimDeck's is left as it is. emptyGoes: a settings file left empty is deleted (one BrimDeck created, or that held
+    // BrimDeck's lines alone), as the tool would not start with it empty.
+    private static string? Change(string file, Func<string?, string?> change, bool missingIsDone = false, bool plugin = false, bool emptyGoes = false)
     {
         try
         {
@@ -766,9 +794,10 @@ public static class AgentHookFiles
             // The settings page shows the file's path beside the reason.
             if (change(text) is not { } changed)
                 return plugin ? Loc.T("同名文件不是 BrimDeck 写入的，BrimDeck 没有修改它。", "A file of the same name that BrimDeck did not write was left as it is.")
+                    : emptyGoes ? Loc.T("设置文件的格式无法识别，BrimDeck 没有修改它。", "The settings file is in a form BrimDeck does not know, so BrimDeck left it as it is.")
                     : Loc.T("设置文件不是有效的 JSON，BrimDeck 没有修改它。", "The settings file is not valid JSON, so BrimDeck left it as it is.");
             if (changed == text) return null;
-            if (plugin && changed.Length == 0) { File.Delete(file); return null; }
+            if ((plugin || emptyGoes) && changed.Length == 0) { if (text is not null) File.Delete(file); return null; }
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             if (text is not null && !plugin && !File.Exists(file + BackupSuffix)) File.Copy(file, file + BackupSuffix);
             string temporary = file + ".brimdeck-tmp";

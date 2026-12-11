@@ -70,10 +70,11 @@ public static class AgentHook
     // ----- What each tool does while a hook waits (measured in the tools' own sessions; where not, the source is named) -----
 
     // Whether the tool holds its own approval prompt back until the PermissionRequest hook returned: Codex (its app shows its
-    // card once the hook returned), CodeBuddy Code (WorkBuddy) by its code, Command Code, which asks its mod first, and the Qoder
-    // IDE (Qoder and Qoder CN share their settings with the IDE, so the harness may hold). Claude Code, CodeAgent, the Qoder app
-    // and CLI, ZCode and OpenCode show their prompt beside the hook, and the first answer counts.
-    public static bool ApprovalHolds(string format, string id) => format is AgentHookFormats.Codex or AgentHookFormats.CodeBuddy || id is "commandcode" or "qoder" or "qoder-cn";
+    // card once the hook returned), CodeBuddy Code (WorkBuddy) by its code, Command Code, which asks its mod first, DeepSeek
+    // Harness, whose card is the last answerer its plugin hands the approval to (DshPlugin), and the Qoder IDE (Qoder and Qoder CN
+    // share their settings with the IDE, so the harness may hold). Claude Code, CodeAgent, the Qoder app and CLI, ZCode and
+    // OpenCode show their prompt beside the hook, and the first answer counts.
+    public static bool ApprovalHolds(string format, string id) => format is AgentHookFormats.Codex or AgentHookFormats.CodeBuddy || id is "commandcode" or "dsh" or "qoder" or "qoder-cn";
 
     // Whether one request holds the tool's prompt back: the Qoder app and CLI do not, the Qoder IDE does.
     private static bool ApprovalHolds(string format, string id, bool ide) => ApprovalHolds(format, id) && (ide || id is not ("qoder" or "qoder-cn"));
