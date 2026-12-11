@@ -143,7 +143,15 @@ public static class AgentHook
         // The Qoder IDE (international and CN) gives each event an "extra" object of the signed-in user, which neither the Qoder
         // app nor its CLI gives (seen in all three, 2026-11-28).
         bool ide = format == AgentHookFormats.Claude && id is "qoder" or "qoder-cn" && input.TryGetProperty("extra", out var extra) && extra.ValueKind == JsonValueKind.Object;
-        var scope = new Scope(format, id, name, session, Project(input), format == AgentHookFormats.Claude ? Text(input, "transcript_path") : null, T, ide);
+        string? transcript = format == AgentHookFormats.Claude ? Text(input, "transcript_path") : null;
+        // A subagent of the Qoder IDE is a session of its own there (QoderTranscripts): its calls and approvals are told as its
+        // parent's, and anything else it says is none of the parent's turn.
+        if (ide && QoderTranscripts.Parent(transcript) is { } parent)
+        {
+            if (evt is not ("pretooluse" or "posttooluse" or "posttoolusefailure" or "permissionrequest")) return new();
+            (session, transcript) = parent;
+        }
+        var scope = new Scope(format, id, name, session, Project(input), transcript, T, ide);
         if (format == AgentHookFormats.Antigravity) return Antigravity(scope, evt, input);
         // Cursor runs the hooks of Claude Code's settings too (its "third-party hooks"), in Claude Code's words: with Cursor's own
         // hooks installed the session would show twice, so only those report it.
