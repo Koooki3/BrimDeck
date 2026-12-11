@@ -104,17 +104,16 @@ public partial class MainWindow
     // A reading the README renderer shows in place of the background one, which it never fetches.
     internal WeatherLive.Reading? ReadingShown { get; set; }
 
-    // The collapsed part: hidden after two hours without a reading, rather than showing an old temperature.
     private FrameworkElement? CompactWeather(double scale)
     {
         if (!Settings.ShowsWeather(EffectiveStyle)) return null;
-        var reading = ReadingShown ?? (_liveWeather is { Latest: { } latest, Stale: false } ? latest : null);
+        var reading = ReadingShown ?? _liveWeather?.Displayed;
         // The settings preview releases the live reader but can still show its last valid reading.
         if (reading is null && _preview && WeatherSelection(_app.Settings) is { } key)
             reading = WeatherLive.ForPreview(key);
         if (reading is null) return null;
         var badge = CompactWeatherBadge.Build(reading.Name, reading.Temperature, reading.Feels, reading.Code, reading.Day, Settings.Weather, scale, Look.Primary, Look.Secondary, WeatherInks.For(Look));
-        badge.ToolTip = $"{reading.Name} · {reading.At.ToLocalTime():HH:mm}";
+        System.Windows.Automation.AutomationProperties.SetHelpText(badge, $"{reading.Name} · {reading.At.ToLocalTime():g}");
         badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         badge.Width = Math.Ceiling(badge.DesiredSize.Width);
         badge.Height = badge.DesiredSize.Height;
@@ -123,7 +122,7 @@ public partial class MainWindow
 
     private void WeatherPage_Click(object sender, RoutedEventArgs e) => SelectPage(DeckPage.Weather);
 
-    // RenderUsage on the weather page: the header of every page, the page under it with the content margins of the planner.
+    // RenderUsage on the weather page: the shared header and the weather content below it.
     private void RenderWeather()
     {
         RefreshStatus();
@@ -133,7 +132,7 @@ public partial class MainWindow
         double width = ContentCanvas.Width, height = ContentCanvas.Height;
         if (!double.IsFinite(width) || !double.IsFinite(height)) return;
         ApplyPageHeader(PanelHeader.ForPanel(height));
-        WeatherContent.Margin = new Thickness(_header.ContentSide, WeatherView.Top(height), _header.ContentSide, WeatherView.Bottom);
+        WeatherContent.Margin = new Thickness(_header.ContentSide, 0, _header.ContentSide, 14);
         if (_weatherView is null)
         {
             if (!_expanded && !_preview) return;
@@ -148,7 +147,8 @@ public partial class MainWindow
     {
         if (_weatherView is null || !double.IsFinite(ContentCanvas.Width) || !double.IsFinite(ContentCanvas.Height)) return;
         double height = ContentCanvas.Height;
-        _weatherView.Render(ContentCanvas.Width, height, ContentCanvas.Width - 2 * _header.ContentSide, height - _header.Row - WeatherView.Top(height) - WeatherView.Bottom);
+        var margin = WeatherContent.Margin;
+        _weatherView.Render(ContentCanvas.Width, height, ContentCanvas.Width - margin.Left - margin.Right, height - _header.Row - margin.Top - margin.Bottom);
     }
 
     // What the page asks of the panel.
@@ -182,7 +182,11 @@ internal static class CompactWeatherBadge
         }
         if (weather.CompactCity && City.FirstOf(name) is { Length: > 0 } place)
             Add(new CompactWords(place, 12 * scale, secondary) { Height = height }, 0);
-        Add(new CompactMark(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale)) { Height = height }, gap);
+        // The dot-matrix page style shows its 7 x 7 dot icon here too.
+        if (weather.Style == WeatherViewStyle.DotMatrix && code is { } dotCode)
+            Add(new CompactMark(new WeatherDotGlyph(dotCode, day, inks.Look) { Width = 15 * scale, Height = 15 * scale }) { Height = height }, gap);
+        else
+            Add(new CompactMark(new WeatherIcon(WeatherIcons.For(code, day), inks, 15 * scale)) { Height = height }, gap);
         double shown = weather.CompactFeelsLike ? feels ?? temperature : temperature;
         string figure = WeatherText.Degree(shown, weather.Temperature) ?? "";
         string words = weather.CompactCondition && code is { } known ? WeatherText.Condition(known, day) + " " + figure : figure;

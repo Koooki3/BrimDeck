@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 FPS = 30
 # The scale the README's pictures are rendered at (ReadmeMedia's ReadmeScale); margins and corners are in DIPs times this.
-SCALE = 4
+SCALE = 2
 
 
 def wallpaper(width, height, seed=0):

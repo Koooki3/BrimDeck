@@ -14,7 +14,7 @@ namespace BrimDeck;
 // The two "通知" pages. General ("通用", NoticesSettingsPage), in this order: the collapsed widget of unread notices and agent
 // sessions, how the two levels look, 闪动 (level 2) and 常驻 (level 3) (level 1 is BrimDeck's own and fixed; the levels themselves
 // are fixed, NoticeLevels.Resolve), the sounds' volume, the quiet times and the history (verification codes are on the 邮箱 page); whether notices
-// show at all is each profile's switch under 收起外观 (NoticeIslandSection). Apps
+// show at all is each profile's notices page switch under 展开外观 ("显示通知"). Apps
 // (NoticeAppsSettingsPage, SettingsNotices.Apps.cs): the common apps, always listed, and the other Windows applications set
 // apart, each one's island, receive and banner switches, the command-line and WSL sources, and the WSL distributions. An application may have its own looks for the levels, under its row, closed until asked for. Source states
 // change while a page is open (access granted, an agent started); their lines follow NoticeCenter.Changed without rebuilding
@@ -42,7 +42,7 @@ public sealed partial class SettingsWindow
     {
         var center = _app.Notices;
         _noticeStatusLines.Clear();
-        NoticeIslandOffRow();
+        NoticesPageOffRow();
         NoticeStripSection();
         foreach (var level in Levels)
         {
@@ -58,35 +58,21 @@ public sealed partial class SettingsWindow
         WatchNotices(center);
     }
 
-    // Whether arriving notices show on the collapsed island: each profile's switch, under 收起外观 (Compact). Independent of the
-    // notices page under 展开外观; either one receives notices.
-    private void NoticeIslandSection()
+    // The profile in use shows no notices: said at the top of the page whose levels decide how they look, with the page where the
+    // switch is.
+    private void NoticesPageOffRow()
     {
-        SectionTitle(Loc.T("通知", "Notices"));
-        Group(Toggle(Loc.T("提示新通知", "Show new notices"), S.NoticeIsland, value => Change(s => s.NoticeIsland = value),
-            help: Loc.T("收到通知时，在刘海、胶囊或指示条上按“通知 › 通用”中的样式显示。每块屏幕按自己使用的配置决定是否显示。与“展开外观”中的通知页互不影响。",
-                "Shows an arriving notice on the notch, capsule or indicator, with the styles under Notices › General. Each screen follows the profile it uses. Independent of the notices page under Expanded view.")));
+        if (S.NoticesPage) return;
+        var note = TextLine(Loc.T("使用这份配置的屏幕不显示通知，可在“展开外观”中开启“显示通知”", "Screens using this profile show no notices; turn on \"Show notices\" under Expanded view"), 11.5, TextSecondary);
+        Group(Row(Loc.T("当前配置未开启通知", "Notices are off in this profile"), ActionButton(Loc.T("展开外观", "Expanded view"), () => ShowPage(2)), note));
     }
 
-    // The profile in use shows no notices on its island: said at the top of the page whose levels decide how they look, with the
-    // page where the switch is.
-    private void NoticeIslandOffRow()
-    {
-        if (S.NoticeIsland) return;
-        var note = TextLine(Loc.T("使用这份配置的屏幕不显示提示，可在“收起外观”中开启", "Screens using this profile show no notices; turn it on under Collapsed view"), 11.5, TextSecondary);
-        Group(Row(Loc.T("当前配置未开启“提示新通知”", "\"Show new notices\" is off in this profile"), ActionButton(Loc.T("收起外观", "Collapsed view"), () => ShowPage(1)), note));
-    }
-
-    // No switch is on, so no notices are received: said at the top of the apps page, with the pages where the switches are.
+    // No profile has the switch on, so no notices are received: said at the top of the apps page, with the page where the switch is.
     private void NoticesOffRow()
     {
         if (S.NoticesEnabled) return;
-        var controls = new StackPanel { Orientation = Orientation.Horizontal };
-        controls.Children.Add(ActionButton(Loc.T("收起外观", "Collapsed view"), () => ShowPage(1)));
-        var expanded = ActionButton(Loc.T("展开外观", "Expanded view"), () => ShowPage(2)); expanded.Margin = new Thickness(6, 0, 0, 0);
-        controls.Children.Add(expanded);
-        var note = TextLine(Loc.T("可在“收起外观”或“展开外观”中开启", "Turn it on under Collapsed view or Expanded view"), 11.5, TextSecondary);
-        Group(Row(Loc.T("通知未开启", "Notices are off"), controls, note));
+        var note = TextLine(Loc.T("可在“展开外观”中开启“显示通知”", "Turn on \"Show notices\" under Expanded view"), 11.5, TextSecondary);
+        Group(Row(Loc.T("通知未开启", "Notices are off"), ActionButton(Loc.T("展开外观", "Expanded view"), () => ShowPage(2)), note));
     }
 
     // The collapsed widget of unread notices and agent sessions: switched on for the notch and the capsule under 收起外观 › 显示内容,
@@ -97,6 +83,11 @@ public sealed partial class SettingsWindow
         SectionTitle(Loc.T("收起外观", "Collapsed view"));
         Group(Toggle(Loc.T("显示应用图标", "Show app icons"), S.NoticeStripIcons, value => Change(s => s.NoticeStripIcons = value),
                 help: Loc.T("在未读数量前显示应用图标，最多 5 个。关闭后显示铃铛。", "Shows up to 5 app icons before the unread count. Off, a bell shows.")),
+            Toggle(Loc.T("显示最新一条通知", "Show the newest notice"), S.NoticeStripSummary, value => Change(s => s.NoticeStripSummary = value),
+                help: Loc.T("显示最新一条未读通知的发送者和内容。关闭后只显示未读数量。",
+                    "Shows the sender and words of the newest unread notice. Off, only the unread count shows.")),
+            Toggle(Loc.T("指示条显示未读圆点", "Unread dot on the indicator"), S.NoticeLineDot, value => Change(s => s.NoticeLineDot = value),
+                help: Loc.T("有未读通知时，在指示条末端显示一个小圆点。", "Shows a small dot at the end of the indicator while a notice is unread.")),
             Toggle(Loc.T("显示 Agent 会话", "Show agent sessions"), S.NoticeStripAgents, value => { Change(s => s.NoticeStripAgents = value); ShowPage(NoticesSettingsPage); },
                 help: Loc.T("显示 Agent 正在运行、等待处理和刚完成的会话。", "Shows the agents' sessions that are working, waiting for you or just finished.")),
             Toggle(Loc.T("合并为一组", "Stack as one group"), S.NoticeAgentsMerged, value => Change(s => s.NoticeAgentsMerged = value), enabled: S.NoticeStripAgents,

@@ -295,10 +295,24 @@ internal sealed class ViewportStack : Panel
 
 // What a row says: the title and when, and a line of preview. The time sits at the right of the title; when that would leave the
 // title under RowTitleMinimum it moves to the front of the preview line, so the title is read whole. Children in order: title,
-// time, preview.
+// time, preview. EndRoom is kept free at the right end of the title line for a button over the row (the row's bin, shown under the
+// pointer), which the time gives its place to.
 internal sealed class NoticeRowTexts : Panel
 {
     private FitLine? _title, _preview;
+    private double _endRoom;
+
+    public double EndRoom
+    {
+        get => _endRoom;
+        set
+        {
+            if (_endRoom == value) return;
+            _endRoom = value;
+            Children[1].Visibility = value > 0 && NoticeLines.TimeBesideTitle(ActualWidth) ? Visibility.Hidden : Visibility.Visible;
+            InvalidateArrange();
+        }
+    }
 
     protected override Size MeasureOverride(Size available)
     {
@@ -325,17 +339,20 @@ internal sealed class NoticeRowTexts : Panel
         double secondY = NoticeLines.RowTitleLine + NoticeLines.RowGap;
         bool beside = NoticeLines.TimeBesideTitle(final.Width);
         double remaining = Math.Max(0, final.Width - timeWidth - NoticeLines.Gap);
-        title.Measure(beside ? remaining : final.Width, NoticeLines.RowTitleLine);
+        // The title's width beside the time, or alone on its line; either leaves EndRoom free.
+        double titleWidth = Math.Max(0, beside ? final.Width - Math.Max(timeWidth, _endRoom) - NoticeLines.Gap
+            : _endRoom > 0 ? final.Width - _endRoom - NoticeLines.Gap : final.Width);
+        title.Measure(titleWidth, NoticeLines.RowTitleLine);
         preview.Measure(beside ? final.Width : remaining, NoticeLines.RowPreviewLine);
         if (beside)
         {
             time.Arrange(new Rect(Math.Max(0, final.Width - timeWidth), 0, timeWidth, NoticeLines.RowTitleLine));
-            title.Arrange(new Rect(0, 0, remaining, NoticeLines.RowTitleLine));
+            title.Arrange(new Rect(0, 0, titleWidth, NoticeLines.RowTitleLine));
             preview.Arrange(new Rect(0, secondY, final.Width, NoticeLines.RowPreviewLine));
         }
         else
         {
-            title.Arrange(new Rect(0, 0, final.Width, NoticeLines.RowTitleLine));
+            title.Arrange(new Rect(0, 0, titleWidth, NoticeLines.RowTitleLine));
             time.Arrange(new Rect(0, secondY, timeWidth, NoticeLines.RowPreviewLine));
             preview.Arrange(new Rect(timeWidth + NoticeLines.Gap, secondY, remaining, NoticeLines.RowPreviewLine));
         }

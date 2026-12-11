@@ -55,6 +55,8 @@ public enum CompactMonitorItems
 // the drive letters the drives show (CompactSources). Both chosen in the table's menus, null for the default. FiguresInLine:
 // both figures side by side in the row's type rather than one above the other in two smaller lines. Gauge: what the drives' boxes
 // trace (DriveGauge), set on the drives only; a file without it is from before the boxes (SettingsMigrations.DriveBoxes).
+// OnlyHighest: the drives show one letter alone, of those chosen the one whose box traces the most (the space in use or the busy
+// share), its drive's figures after it.
 public sealed class CompactReading
 {
     public CompactMonitorItems Item { get; set; }
@@ -64,6 +66,7 @@ public sealed class CompactReading
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FiguresInLine { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? Sources { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DriveGauge? Gauge { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool OnlyHighest { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Color { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string?>? ExtraColors { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? WarningColor { get; set; }
@@ -176,7 +179,8 @@ public static class CompactMonitor
             .Select(reading => new CompactReading { Item = reading.Item, Visible = reading.Visible, ShowValue = reading.ShowValue, Color = Valid(reading.Color),
                 ExtraColors = Extra(reading), WarningColor = Valid(reading.WarningColor), CriticalColor = Valid(reading.CriticalColor),
                 Figures = reading.Item == CompactMonitorItems.Frames ? CompactFrames.Normalize(reading.Figures) : CompactFigures.Normalize(reading.Item, reading.Figures), FiguresInLine = CompactFigures.Has(reading.Item) && reading.FiguresInLine, Sources = CompactSources.Normalize(reading.Item, reading.Sources),
-                Gauge = reading.Gauge is DriveGauge.Space or DriveGauge.Activity ? reading.Gauge : null }).ToList();
+                Gauge = reading.Gauge is DriveGauge.Space or DriveGauge.Activity ? reading.Gauge : null,
+                OnlyHighest = reading.Item == CompactMonitorItems.Storage && reading.OnlyHighest }).ToList();
         foreach (var (rate, traffic) in new[] { (CompactMonitorItems.Download, CompactMonitorItems.DownloadTotal), (CompactMonitorItems.Upload, CompactMonitorItems.UploadTotal) })
             if (list.All(reading => reading.Item != traffic) && list.FindIndex(reading => reading.Item == rate) is var at and >= 0)
                 list.Insert(at + 1, new CompactReading { Item = traffic, Visible = false });

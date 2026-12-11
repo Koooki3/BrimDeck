@@ -168,7 +168,7 @@ public static class AgentHook
             case "interrupt": return new() { Report = scope.State(AgentSessionStates.Idle) };
             case "userpromptsubmit" or "beforesubmitprompt": return new() { Report = scope.State(AgentSessionStates.Working, OneLine(Text(input, "prompt") ?? "", 200)) };
             case "posttooluse" or "posttoolusefailure" or "afterfileedit" or "aftershellexecution" or "aftermcpexecution":
-                return new() { Report = scope.State(AgentSessionStates.Working, call: Stamp(tool, args)) };
+                return new() { Report = scope.State(AgentSessionStates.Working, call: CallStamp(scope, input, tool, args)) };
             case "stop" or "agentstop":
             {
                 // Cursor says how the turn ended; an aborted turn is no result to tell. WorkBuddy's CodeBuddy Code ends a turn the
@@ -194,7 +194,7 @@ public static class AgentHook
                     _ => new()
                 };
             case "permissionrequest" when format != AgentHookFormats.Cursor:
-                if (tool != QuestionTool) return BypassedAsk(scope, input) ? new() : Approval(scope, input, tool ?? "", args);
+                if (tool != QuestionTool) return BypassedAsk(scope, input) || AutoReviewed(scope, input) ? new() : Approval(scope, input, tool ?? "", args);
                 // The Qoder IDE shows its question only once this hook returned, and how it would read answers is not known: the
                 // island tells of the question, and the IDE asks it at once.
                 if (scope.Ide) return scope.Told(AgentSessionStates.Question, Header(args) ?? T("需要你选择", "Needs your choice"), FirstQuestion(args), null, Stamp(tool, args));
@@ -217,6 +217,13 @@ public static class AgentHook
     // without the hook. Auto mode refuses such a removal without waiting for the hook (seen the same day).
     private static bool BypassedAsk(Scope scope, JsonElement input)
         => scope.Format == AgentHookFormats.Claude && scope.Id == "claude" && Text(input, "permission_mode") == "bypassPermissions";
+
+    // Codex runs its PermissionRequest hooks before its automatic reviewer ("Approve for me", Auto), which then decides, and
+    // waits for them: a hook that held the request for the island kept the session waiting for an answer nobody was asked for
+    // (codex-rs/core/src/tools/approvals.rs, request_approval_with_user_prompt). Such a request is left to the reviewer at once;
+    // the hook's input does not tell this mode, the session's transcript does (CodexTranscripts).
+    private static bool AutoReviewed(Scope scope, JsonElement input)
+        => scope.Format == AgentHookFormats.Codex && CodexTranscripts.AutoReviewed(Text(input, "transcript_path"));
 
     // What Antigravity reads from a hook that decides nothing: an empty object, and for Stop a decision that lets the loop end.
     // Before a tool runs it reads a decision; with nothing printed it goes on as it would without the hook (seen in its app),
@@ -296,9 +303,21 @@ public static class AgentHook
     private static JsonElement Arguments(JsonElement input)
         => input.TryGetProperty("tool_input", out var args) || input.TryGetProperty("toolInput", out args) ? args : default;
 
+    // Codex's Bash approval includes an optional description. Its completion reports the same command without that
+    // description. PermissionRequest does not carry tool_use_id, so also retain the turn and subagent identity when present.
+    private static string? CallStamp(Scope scope, JsonElement input, string? tool, JsonElement args)
+    {
+        if (scope.Format == AgentHookFormats.Codex && tool == "Bash" && Text(args, "command") is { Length: > 0 })
+            return Stamp(tool, args.GetProperty("command"), Text(input, "turn_id"), Text(input, "agent_id"));
+        return Stamp(tool, args);
+    }
+
     // The mark of one tool call (NoticeMessage.Call): its tool and its arguments, read alike however the tool orders them. A
     // question is marked by what it asks alone, since its result comes back with the answers added. Null without a tool.
     public static string? Stamp(string? tool, JsonElement args)
+        => Stamp(tool, args, null, null);
+
+    private static string? Stamp(string? tool, JsonElement args, string? turn, string? agent)
     {
         if (tool is not { Length: > 0 }) return null;
         using var buffer = new MemoryStream();
@@ -307,6 +326,11 @@ public static class AgentHook
             json.WriteStartArray();
             json.WriteStringValue(tool);
             Ordered(json, tool == QuestionTool && args.ValueKind == JsonValueKind.Object && args.TryGetProperty("questions", out var questions) ? questions : args);
+            if (turn is not null || agent is not null)
+            {
+                json.WriteStringValue(turn);
+                json.WriteStringValue(agent);
+            }
             json.WriteEndArray();
         }
         return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
@@ -413,7 +437,8 @@ public static class AgentHook
             Title = title, Body = Text(args, "description") is { Length: > 0 } why ? Cut(why, MessageLimit) : null, Code = Cut(code, NoticeProtocol.MaxCode),
             Actions = actions, Wait = true, Holds = holds ? true : null
         };
-        string? call = Stamp(tool, args);
+        string? call = CallStamp(scope, input, tool, args);
+        string? transcriptCall = Stamp(tool, args);
         return new()
         {
             Report = scope.State(AgentSessionStates.Approval, title, call: call), Ask = ask, Answered = scope.State(AgentSessionStates.Working, call: call),
@@ -421,7 +446,7 @@ public static class AgentHook
                 && (key is Allow or Deny || offered.ContainsKey(key) || format == AgentHookFormats.OpenCode && key == AlwaysAllow && suggestions.Count > 0)
                 ? format == AgentHookFormats.OpenCode ? OpenCodeReply(key) : scope.Ide ? IdeDecision(key, T) : Decision(key, offered.TryGetValue(key, out var picked) ? picked : null, T)
                 : null,
-            Watch = scope.Transcript is { } file && call is not null ? new(file, tool, call, scope.State(AgentSessionStates.Working, call: call), scope.State(AgentSessionStates.Idle)) : null
+            Watch = scope.Transcript is { } file && transcriptCall is not null ? new(file, tool, transcriptCall, scope.State(AgentSessionStates.Working, call: call), scope.State(AgentSessionStates.Idle)) : null
         };
     }
 

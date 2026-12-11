@@ -12,7 +12,8 @@ public readonly record struct LiquidPoint(double X, double Y);
 // behind them; the indicator breathes twice instead.
 //
 // The notch's and the indicator's model, their constants and the order in which they draw random numbers are those of the
-// maintainer's prototype (https://claude.ai/artifact/JU9bvJp5PPNY85vpGgUX6C), so the same seed plays the prototype's motion; the
+// maintainer's prototype (https://claude.ai/artifact/JU9bvJp5PPNY85vpGgUX6C), so the same seed plays the prototype's motion, except
+// that the notch's right end moves as the mirror image of its left one (SpawnRipples) where the prototype drew its own; the
 // capsule takes the notch's (the user's call, 2026-10-30, in place of the prototype's bubbles), round its whole outline. Everything
 // is decided when the notice arrives; a frame only evaluates positions at its time. Lengths are DIPs at the design's size (a 32 DIP
 // high capsule or notch, a 4 DIP thick indicator); the caller scales the result. Times are seconds.
@@ -284,48 +285,53 @@ public sealed class IslandLiquid
         // less as they come in.
         double span = _closed ? OutlineLength / 2 : _cornerLeft - _cornerRight, swell = Smooth((span - 2 * RelayMost) / RelayMost);
         double half = span / 2, reach = Math.Min(half, RelayMost) * (1 - swell);
-        foreach (int side in (int[])[-1, 1])
+        // Only the left end draws random numbers; the right end moves as its mirror image, so that the motion stays centred on the
+        // island. Drawn each for itself, one end always had more ripples and beads than the other, running more of them the same
+        // way, and the island looked lopsided (the user's 1.4.0 video, 2026-12-07). Both outlines are symmetric about the island's
+        // vertical middle line, which takes a point at s to one at OutlineLength - s, so a ripple's mirror starts there and runs
+        // the other way; the after-ripples (Relay) of a mirrored pair mirror each other too. The notch's mirrored ripples that run
+        // up its right wall are those of the left ones that run up the left wall, so they keep a Reach of 0.
+        void Add(Ripple w)
         {
-            double corner = side > 0 ? _cornerRight : _cornerLeft;
-            // Towards the middle of the bottom is +s from the right corner and -s from the left one.
-            int inward = side > 0 ? 1 : -1;
-            // The corner swells first.
-            _ripples.Add(new Ripple(corner, 0, .02, Band * .85, 9, 0, .45, 0));
-            double s = .06 + rand() * .04;
-            while (s < Separation)
+            _ripples.Add(w);
+            _ripples.Add(w with { Corner = OutlineLength - w.Corner, Dir = -w.Dir });
+        }
+        double corner = _cornerLeft;
+        // Towards the middle of the bottom is -s from the left corner.
+        const int Inward = -1;
+        // The corner swells first.
+        Add(new Ripple(corner, 0, .02, Band * .85, 9, 0, .45, 0));
+        double s = .06 + rand() * .04;
+        while (s < Separation)
+        {
+            int n = rand() < .2 + _fury * .06 ? 2 : 1;
+            for (int i = 0; i < n; i++)
             {
-                int n = rand() < .2 + _fury * .06 ? 2 : 1;
-                for (int i = 0; i < n; i++)
-                {
-                    int dir = rand() < .68 ? inward : -inward;
-                    double born = s + i * (.02 + rand() * .05), amp = 1.6 + rand() * 2.8, sigma = 4.5 + rand() * 5, speed = 220 + rand() * 200, life = .6 + rand() * .45;
-                    double bead = rand() < .4 ? 1.3 + rand() * 1.1 : 0;
-                    // The notch's ripples that run up its walls fade there; the others are carried on.
-                    _ripples.Add(new Ripple(corner, dir, born, amp, sigma, speed, life, bead, _closed || dir == inward ? reach : 0));
-                    // The capsule moves the same along its top and its bottom: each ripple has its mirror on the other edge.
-                    if (_closed) _ripples.Add(new Ripple(corner, -dir, born, amp, sigma, speed, life, bead, reach));
-                }
-                double p = s / Separation;
-                s += .03 + Exp(rand, Math.Max(.005, .2 - _fury * .03) * (p < .8 ? 1 : 1 + 4 * (p - .8)));
+                int dir = rand() < .68 ? Inward : -Inward;
+                double born = s + i * (.02 + rand() * .05), amp = 1.6 + rand() * 2.8, sigma = 4.5 + rand() * 5, speed = 220 + rand() * 200, life = .6 + rand() * .45;
+                double bead = rand() < .4 ? 1.3 + rand() * 1.1 : 0;
+                // The notch's ripples that run up its walls fade there; the others are carried on.
+                Add(new Ripple(corner, dir, born, amp, sigma, speed, life, bead, _closed || dir == Inward ? reach : 0));
+                // The capsule moves the same along its top and its bottom: each ripple has its mirror on the other edge.
+                if (_closed) Add(new Ripple(corner, -dir, born, amp, sigma, speed, life, bead, reach));
             }
+            double p = s / Separation;
+            s += .03 + Exp(rand, Math.Max(.005, .2 - _fury * .03) * (p < .8 ? 1 : 1 + 4 * (p - .8)));
         }
         // A long island: beyond where the ripples are carried, three long, low swells from each end run to the middle, each a
         // little later and lower than the one before. They reach it as they begin to fade, meet the other end's there and pass on.
         // The whole island so moves as one body and rests about as soon as a short one, its ends as lively as the prototype's and
-        // its long edges smooth. They draw their random numbers last, so the ripples above stay the prototype's.
+        // its long edges smooth. They draw their random numbers after the ripples, so the left end's ripples stay the prototype's;
+        // like those, the right end's swells mirror the left end's.
         if (swell > 0)
-            foreach (int side in (int[])[-1, 1])
+            for (int i = 0; i < 3; i++)
             {
-                double corner = side > 0 ? _cornerRight : _cornerLeft;
-                for (int i = 0; i < 3; i++)
-                {
-                    // A little slower than at first (a swell every .17 s that lived .95 s): the user found those slightly hurried.
-                    double born = .05 + i * .19 + rand() * .04, life = 1.1 + rand() * .1, sigma = Math.Clamp(half * .05, 9, 120);
-                    // Its pace carries it half the island's length in the six tenths of its life before it fades.
-                    double speed = half * .6 / (1 - Math.Exp(-.6 * .6 * life));
-                    _ripples.Add(new Ripple(corner, side, born, (3.4 - i * .6) * swell, sigma, speed, life, 0));
-                    if (_closed) _ripples.Add(new Ripple(corner, -side, born, (3.4 - i * .6) * swell, sigma, speed, life, 0));
-                }
+                // A little slower than at first (a swell every .17 s that lived .95 s): the user found those slightly hurried.
+                double born = .05 + i * .19 + rand() * .04, life = 1.1 + rand() * .1, sigma = Math.Clamp(half * .05, 9, 120);
+                // Its pace carries it half the island's length in the six tenths of its life before it fades.
+                double speed = half * .6 / (1 - Math.Exp(-.6 * .6 * life));
+                Add(new Ripple(corner, Inward, born, (3.4 - i * .6) * swell, sigma, speed, life, 0));
+                if (_closed) Add(new Ripple(corner, -Inward, born, (3.4 - i * .6) * swell, sigma, speed, life, 0));
             }
         Relay();
     }
@@ -333,7 +339,8 @@ public sealed class IslandLiquid
     // The prototype's ripples fade before they reach the middle of a wider island. Each that has a way to go (Ripple.Reach: to the
     // middle, or as far as ripples are carried on a long island) and fades short of it hands on to an after-ripple where it is, a
     // little weaker, which runs on at the same pace, until one has covered it.
-    // The prototype's own ripples are left as they are, so near the corners the motion is exactly the prototype's.
+    // The prototype's own ripples are left as they are, so near the left corner the motion is exactly the prototype's, and near
+    // the right one its mirror image.
     private void Relay()
     {
         const double Hand = .75, Rise = .08, Weaker = .8;

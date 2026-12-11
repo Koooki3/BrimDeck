@@ -8,8 +8,9 @@ namespace BrimDeck;
 // The background reading of the place the panel shows: the collapsed part's temperature, and the alerts (WeatherNotices), which need
 // fresh warnings and minutes while the weather page is not open. One per selection, shared by the panels that ask for it
 // (MainWindow.UpdateWeatherDemand). It asks only for the current conditions, the warnings and the minutes, through the same cache
-// and request gate as the page, every 10 minutes (QWeather) or 15 (the others). All leases and timer callbacks run on the
-// application dispatcher.
+// and request gate as the page, every 10 minutes (QWeather) or 15 (the others); a pass that got nothing new from the network is
+// tried again sooner (WeatherPlan.Retry), and at once when the network comes back. What it did when a pass went wrong is in
+// weather.log (WeatherLog). All leases and timer callbacks run on the application dispatcher.
 internal sealed class WeatherLive
 {
     internal sealed record Reading(string Name, double Temperature, double? Feels, int? Code, bool Day, DateTimeOffset At);
@@ -45,10 +46,25 @@ internal sealed class WeatherLive
         _ = Task.Run(() => WeatherFiles.WriteAtomic(path, JsonSerializer.Serialize(saved)));
     }
 
-    internal static void Wake()
+    // After sleep: each reader runs a pass if one is due. network: the network came back, and the readers whose last pass got
+    // nothing new read at once rather than wait for their retry; the others keep their plan, so a network that comes and goes
+    // asks for nothing more.
+    internal static void Wake(bool network = false)
     {
+        int woken = 0;
         foreach (var live in Active.Values)
-            if (!live._running) live.Schedule(TimeSpan.Zero);
+        {
+            if (live._running) continue;
+            if (network)
+            {
+                if (live._failures == 0) continue;
+                live._failures = 0;
+                live._next = default;
+                woken++;
+            }
+            live.Schedule(TimeSpan.Zero);
+        }
+        if (woken > 0) WeatherLog.Note("network", $"network available, reading again ({woken})");
     }
 
     internal static void FromDetails(City city, string source, WeatherSnapshot snapshot)
@@ -65,16 +81,26 @@ internal sealed class WeatherLive
         bool shown = false;
         foreach (var live in Active.Values.ToArray())
         {
-            if (live.Key.Source != source || (live.Key.City ?? live._located) != city) continue;
+            if (live.Key.Source != source || !live.Serves(city)) continue;
             shown = true;
-            if (live.Latest?.At >= at) continue;
+            if (!live.Takes(city, at)) continue;
             live.Latest = reading;
+            live._latestCity = city;
+            live.UpdateDisplay();
             live.Changed?.Invoke();
         }
         // A place the collapsed row shows is kept for the next start as its own readings are (Read): in the smooth mode with the
         // weather page on, it reads only through here. Another place the page shows does not replace it.
-        if (shown) Save(city, source, reading, _lastLocation is { } located && located.City == city ? located.At : null);
+        if (shown) Save(city, source, reading, _lastLocation is { } located && WeatherPlan.SamePlace(located.City, city) ? located.At : null);
     }
+
+    // Whether this reader shows the weather of a place: a chosen city is that city; the current location is where it was last
+    // found, give or take what two locatings of the same place differ by.
+    private bool Serves(City city) => _selection.City is { } chosen ? chosen == city : WeatherPlan.SamePlace(_located, city);
+
+    // Whether a reading of a place observed at a time replaces the one held: it is newer, or the one held is of another place
+    // (kept on show after a move until the new place has one).
+    private bool Takes(City city, DateTimeOffset at) => Latest is not { } held || !WeatherPlan.SamePlace(_latestCity, city) || held.At < at;
 
     private readonly DispatcherTimer _timer = new(DispatcherPriority.Background);
     private readonly CancellationTokenSource _lifetime = new();
@@ -84,25 +110,54 @@ internal sealed class WeatherLive
     private City? _located;
     private DateTimeOffset _locatedAt;
     private DateTimeOffset _next;
+    // Passes in a row that got nothing new from the network or found no place (WeatherPlan.Retry).
+    private int _failures;
     internal Reading? Latest { get; private set; }
+    // The place Latest is of: after a move it stays on show until the new place has a reading.
+    private City? _latestCity;
+    internal Reading? Displayed { get; private set; }
+    private DateTimeOffset _displayUntil;
     // How often it reads, by the memory mode: smooth every 10 minutes (QWeather) or 15 (the others), balanced every 15, saver every
     // 30; it locates every hour, every two in the saver mode.
     private static MemoryMode Mode => (System.Windows.Application.Current as App)?.Settings.MemoryMode ?? MemoryMode.Balanced;
     internal TimeSpan Interval => WeatherPlan.Interval(Mode, _selection.Source);
     private static TimeSpan LocateEvery => WeatherPlan.LocateEvery(Mode);
-    // The collapsed part shows nothing after two hours without a reading.
-    internal bool Stale => Latest is not { } reading || IsStale(reading);
-    private static bool IsStale(Reading reading) => DateTimeOffset.UtcNow - reading.At >= TimeSpan.FromHours(2);
 
-    private static Reading? CachedReading(Selection selection) =>
-        _recent is { } cached && cached.City == (selection.City ?? _lastLocation?.City) && cached.Source == selection.Source
-            ? cached.Value : null;
+    // The last reading kept for a selection: of the chosen city, or of the place last found for the current location.
+    private static (City City, Reading Value)? CachedReading(Selection selection) =>
+        _recent is { } cached && cached.Source == selection.Source &&
+        (selection.City is { } chosen ? cached.City == chosen : WeatherPlan.SamePlace(cached.City, _lastLocation?.City))
+            ? (cached.City, cached.Value) : null;
 
     internal static Reading? ForPreview(Selection selection)
     {
         Restore();
-        return CachedReading(selection) is { } reading && !IsStale(reading) ? reading : null;
+        var cached = CachedReading(selection);
+        return ChooseReading(cached?.City, selection.Source, cached?.Value, DateTimeOffset.UtcNow, out _);
     }
+
+    // Only the displayed value can come from the forecast. Latest and compact-current.json always keep the observation.
+    internal static Reading? ChooseReading(City? city, string source, Reading? observation, DateTimeOffset now, out DateTimeOffset until)
+    {
+        until = DateTimeOffset.MaxValue;
+        if (city is null || observation is null) return observation;
+        until = observation.At.AddHours(2);
+        if (now < until) return observation;
+
+        HourPoint? point = source is WeatherSettings.AutoSource or XiaomiSource.Id ? XiaomiSource.CachedHour(city, now) : null;
+        WeatherSnapshot? snapshot = null;
+        if (point is null) WeatherData.TryReadSnapshot(WeatherData.CacheKey(city, source), out snapshot);
+        var local = now.ToOffset(point is not null ? TimeSpan.FromHours(8) : WeatherClock.Offset(snapshot?.TimeZoneId ?? city.TimeZoneId, city, now));
+        var hour = new DateTimeOffset(local.Year, local.Month, local.Day, local.Hour, 0, 0, local.Offset);
+        until = hour.AddHours(1);
+        string key = hour.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        if (point?.Temperature is null)
+            point = snapshot?.Hours.FirstOrDefault(h => h.Time == key && h.Temperature is { } t && double.IsFinite(t));
+        if (point?.Temperature is not { } temperature || !double.IsFinite(temperature)) return observation;
+        return new(observation.Name, temperature, point.FeelsLike, point.Code, local.Hour is >= 6 and < 18, hour);
+    }
+
+    private void UpdateDisplay() => Displayed = ChooseReading(_latestCity ?? _selection.City ?? _located, _selection.Source, Latest, DateTimeOffset.UtcNow, out _displayUntil);
     internal Selection Key => _selection;
 
     private WeatherLive(Selection selection, Func<WeatherSettings> settings)
@@ -117,11 +172,13 @@ internal sealed class WeatherLive
         }
         if (CachedReading(selection) is { } cached)
         {
-            Latest = cached;
-            _next = cached.At + Interval;
+            Latest = cached.Value;
+            _latestCity = cached.City;
+            _next = cached.Value.At + Interval;
             if (selection.City is null && DateTimeOffset.UtcNow - _locatedAt >= LocateEvery) _next = default;
         }
         _timer.Tick += Tick;
+        UpdateDisplay();
         Schedule(TimeSpan.Zero);
     }
 
@@ -156,30 +213,46 @@ internal sealed class WeatherLive
         _running = true;
         var token = _lifetime.Token;
         var now = DateTimeOffset.UtcNow;
+        // Why a pass that ran got nothing new, for the log.
+        string? missed = null;
         try
         {
             if (_next > now) return;
             var settings = _settings();
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
-            request.CancelAfter(TimeSpan.FromSeconds(40));
             // What the cache holds is taken only when it is not about to expire: the next pass is set from this pass's start, while
             // the cache's entries are dated when their answers came back, so an entry kept as long as the interval would still be
             // in date by a few seconds and the reading would come up to date only every other pass.
             using var ahead = WeatherCache.Ahead(WeatherPlan.Ahead);
             if (_selection.City is null && (_located is null || now - _locatedAt >= LocateEvery))
             {
-                var located = await WeatherData.LocateAsync(settings, request.Token);
+                // Locating has a time of its own, so a slow one (Windows' position, then the names on a poor network) does not
+                // use up the reading's.
+                City? located = null;
+                using (var locating = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    locating.CancelAfter(WeatherPlan.LocateLimit);
+                    try { located = await WeatherData.LocateAsync(settings, locating.Token); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                }
+                token.ThrowIfCancellationRequested();
                 if (located is not null)
                 {
-                    if (_located != located) Latest = null;
+                    // A move keeps the reading on show until the new place has one (Takes); it is no longer cleared (#496).
+                    if (_located is { } before && !WeatherPlan.SamePlace(before, located))
+                        WeatherLog.Note("moved", FormattableString.Invariant($"current location moved {Geo.DistanceKm(before.Latitude, before.Longitude, located.Latitude, located.Longitude):0.0} km"));
                     _located = located;
                     _locatedAt = now;
                     _lastLocation = (located, now);
                 }
+                else WeatherLog.Note("locate", _located is null ? "current location not found, nothing to read" : "current location not found, reading the last place");
             }
             var city = _selection.City ?? _located;
-            if (city is not null && WeatherSources.Find(_selection.Source)?.CanServe(city, settings) == true)
+            if (city is null) missed = "no place";
+            else if (WeatherSources.Find(_selection.Source)?.CanServe(city, settings) != true) missed = "source not set up";
+            else
             {
+                using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+                request.CancelAfter(TimeSpan.FromSeconds(40));
                 var app = System.Windows.Application.Current as App;
                 bool notices = app?.Settings.NoticesEnabled == true;
                 // Only what is in use: the current conditions for a collapsed part showing the weather, the warnings and the minutes
@@ -192,16 +265,28 @@ internal sealed class WeatherLive
                 if (badge) need.Add(WeatherDomain.Current);
                 if (notices && settings.Warnings) need.Add(WeatherDomain.Warning);
                 if (notices && settings.RainAlerts) need.Add(WeatherDomain.Minutely);
+                bool failed = false;
                 if (app is not null && Mode == MemoryMode.Smooth && app.Settings.WeatherPage)
                 {
                     var (snapshot, fresh) = await WeatherData.CurrentAsync(city, settings, _selection.Source, request.Token);
                     if (fresh) WeatherData.SaveSnapshot(WeatherData.CacheKey(city, _selection.Source), snapshot, _selection.City is null ? WeatherData.CacheKey(city, _selection.Source) : null);
+                    failed = !fresh;
                     need.Clear();
                 }
-                var (part, sources) = need.Count == 0 ? (null, []) : await WeatherAggregator.FetchPartAsync(city, settings, _selection.Source, need, request.Token);
-                // A pass that ran to its end waits the interval, whatever it asked for (the current conditions below may set it too).
-                _next = now + Interval;
-                request.Token.ThrowIfCancellationRequested();
+                WeatherPart? part = null;
+                Dictionary<string, string> sources = [];
+                if (need.Count > 0)
+                {
+                    // Whether anything came from the network: offline, the cache stands in with its outdated copies (the current
+                    // conditions of hours ago), which may be shown but are not a reading of now.
+                    using (WeatherCache.Watch(out var outcome))
+                    {
+                        (part, sources) = await WeatherAggregator.FetchPartAsync(city, settings, _selection.Source, need, request.Token);
+                        failed |= outcome.Failed;
+                    }
+                }
+                // What came back is used even when the reading's time ran out meanwhile.
+                token.ThrowIfCancellationRequested();
                 if (app is not null && part is not null)
                 {
                     var view = new WeatherSnapshot
@@ -215,25 +300,42 @@ internal sealed class WeatherLive
                 if (part?.Current is { Temperature: double temp } current && double.IsFinite(temp))
                 {
                     var at = current.ObservedAt ?? now;
-                    if (Latest is null || Latest.At <= at)
+                    if (Takes(city, at))
                     {
                         Latest = new(city.Brief, temp, current.FeelsLike, current.Code, current.IsDay ?? true, at);
+                        _latestCity = city;
                         _recent = (city, _selection.Source, Latest);
-                        Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
+                        // An outdated copy is shown but not kept as the last reading: the file keeps what was last read.
+                        if (!failed) Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                     }
+                }
+                if (failed) missed = Latest is { } shown ? $"nothing new from the network, showing the reading of {WeatherLog.Clock(shown.At)}" : "nothing new from the network, no reading to show";
+                else
+                {
+                    // A pass that ran to its end waits the interval, whatever it asked for.
+                    if (_failures > 0) WeatherLog.Note("recovered", $"reading again after {_failures} pass(es) without one");
+                    _failures = 0;
                     _next = now + Interval;
                 }
             }
         }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { missed = "timed out"; }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+        catch (Exception ex) { missed = ex.GetType().Name; System.Diagnostics.Debug.WriteLine(ex.Message); }
         finally
         {
             _running = false;
             if (!token.IsCancellationRequested)
             {
-                if (_next <= now) _next = now.AddMinutes(2);
-                Schedule(_next - DateTimeOffset.UtcNow);
+                // A pass that got nothing new is tried again sooner than the interval, less often the longer it lasts.
+                if (_next <= now)
+                {
+                    _failures++;
+                    _next = now + WeatherPlan.Retry(_failures, Interval);
+                    WeatherLog.Note("missed", $"{missed ?? "no reading"}; next try in {(_next - now).TotalMinutes:0} min");
+                }
+                UpdateDisplay();
+                Schedule((_next < _displayUntil ? _next : _displayUntil) - DateTimeOffset.UtcNow);
                 Changed?.Invoke();
             }
         }
