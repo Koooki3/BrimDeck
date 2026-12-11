@@ -215,7 +215,7 @@ public static class PinyinIndex
         "huai:坏怀",
         "huan:唤换缓环欢",
         "huang:黄荒晃",
-        "hui:恢回会灰绘汇",
+        "hui:恢回会灰绘汇辉",
         "hun:昏混",
         "huo:活获或火货",
         "ji:机级记计极集技即基挤寄激及季击迹既辑",

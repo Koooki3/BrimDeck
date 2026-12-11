@@ -32,10 +32,14 @@ try
     await NoticeWslOpsTests.Run(Check);
     NoticeCoreTests.Run(root, Check);
     NoticeLevelTests.Run(root, Check);
+    NoticeReboundTests.Run(Check);
     AgentShowTests.Run(Check);
     NoticeSoundTests.Run(Check);
     BrimCliTests.Run(Check);
+    await WslAgentRelayTests.Run(Check);
+    WslTranscriptWatchTests.Run(Check);
     AgentHookTests.Run(Check);
+    WslAgentHarnessesTests.Run(Check);
     AgentConnectTests.Run(Check);
     await MailTests.Run(Check);
     BrimCliTests.Input(Check);

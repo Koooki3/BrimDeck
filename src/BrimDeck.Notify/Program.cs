@@ -154,6 +154,8 @@ internal static class Program
     internal static async Task<int> RelayAsync(Stream input, Stream output)
     {
         NamedPipeClientStream? pipe = null;
+        // A hook's helper waits for the pipe as briefly as a hook here does (WslLink.MarkQuick).
+        int wait = WslLink.HelperPipeWait(Environment.GetEnvironmentVariable(WslLink.QuickVariable));
         try
         {
             while (true)
@@ -167,7 +169,7 @@ internal static class Program
                 // A second connection only for a message that never reached BrimDeck: one it received may still show (W3).
                 for (int attempt = 0; attempt < 2 && reply is null && !written; attempt++)
                 {
-                    pipe ??= await ConnectAsync();
+                    pipe ??= await ConnectAsync(wait);
                     if (pipe is null) break;
                     (reply, written) = await NoticeFrames.ExchangeAsync(pipe, message, ReplyWait);
                     if (reply is null) { await pipe.DisposeAsync(); pipe = null; }

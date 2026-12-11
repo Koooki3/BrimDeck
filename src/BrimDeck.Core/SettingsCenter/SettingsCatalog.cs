@@ -124,6 +124,7 @@ public static partial class SettingsCatalog
         nameof(DeckSettings.AgendaView),
         nameof(DeckSettings.AgendaBlocks),
         nameof(DeckSettings.AgentHarnessesFound),
+        nameof(DeckSettings.AgentWslFound),
         nameof(DeckSettings.AgentHarnessesSeen),
         nameof(DeckSettings.CompactMonitor),
         nameof(DeckSettings.CompactMonitorItems),
