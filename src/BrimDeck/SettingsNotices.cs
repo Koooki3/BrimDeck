@@ -324,8 +324,8 @@ public sealed partial class SettingsWindow
         return SegmentBorder(strip);
     }
 
-    // The backlight: white (the island's own), five colors, or the application's color, for either level, on the General page
-    // and in an application's own looks alike.
+    // The backlight: white (the island's own), five colors, a custom color, or the application's color, for either level, on the
+    // General page and in an application's own looks alike.
     private FrameworkElement LightRow(NoticeStyle style, Action<Action<NoticeStyle>> edit, string name)
     {
         string title = Loc.T("颜色", "Color");
@@ -333,26 +333,47 @@ public sealed partial class SettingsWindow
     }
 
     // The swatches of LightRow alone, for a row laid out elsewhere (the coding agents' moments). title names them for screen
-    // readers; appColor is the last one's name (the app's color, or the tool's).
+    // readers; appColor is the last one's name (the app's color, or the tool's). The custom swatch carries a pencil and opens the
+    // color picker, as the clock's and the equalizer's do; the rows are not built again after a change, so it repaints itself.
     private StackPanel LightSwatches(NoticeStyle style, Action<Action<NoticeStyle>> edit, string name, string title, string appColor)
     {
+        const string Custom = "custom";
         var swatches = new StackPanel { Orientation = Orientation.Horizontal };
         var choices = new List<(string Value, string Label)> { ("", Loc.T("白色", "White")) };
         choices.AddRange(NoticeStyle.Swatches.Select(color => (color, ColorWord(color))));
+        choices.Add((Custom, Loc.T("自定义颜色", "Custom color")));
         choices.Add((NoticeStyle.AppColor, appColor));
+        string custom = style.Custom;
         foreach (var (value, label) in choices)
         {
-            var swatch = new RadioButton { Style = (Style)FindResource("SettingsClockSwatch"), GroupName = "NoticeLight" + name, IsChecked = style.Color == value, ToolTip = label,
-                Margin = new Thickness(swatches.Children.Count == 0 ? 0 : 6, 0, 0, 0) };
+            bool isCustom = value == Custom;
+            var swatch = new RadioButton { Style = (Style)FindResource("SettingsClockSwatch"), GroupName = "NoticeLight" + name,
+                IsChecked = isCustom ? style.IsCustom : style.Color == value, ToolTip = label, Margin = new Thickness(swatches.Children.Count == 0 ? 0 : 6, 0, 0, 0) };
             swatch.Background = value switch
             {
                 "" => new SolidColorBrush(IslandNotice.DefaultLight),
                 NoticeStyle.AppColor => AppColorBrush(),
+                Custom => UI.Brush(custom),
                 _ => UI.Brush(value)
             };
             AutomationProperties.SetName(swatch, title + " " + label);
-            string chosen = value;
-            swatch.Checked += (_, _) => edit(s => s.Color = chosen);
+            if (isCustom)
+            {
+                // Choosing this swatch also opens the picker; each later click opens it again.
+                swatch.Content = Pencil(ClockFace.Parse(custom));
+                swatch.Checked += (_, _) => { string kept = custom; edit(s => { s.Color = kept; s.CustomColor = kept; }); };
+                AttachClockPicker(swatch, () => custom, NoticeStyle.DefaultCustom, value =>
+                {
+                    custom = value;
+                    edit(s => { s.Color = value; s.CustomColor = value; });
+                    swatch.Background = UI.Brush(value); swatch.Content = Pencil(ClockFace.Parse(value));
+                });
+            }
+            else
+            {
+                string chosen = value;
+                swatch.Checked += (_, _) => edit(s => s.Color = chosen);
+            }
             swatches.Children.Add(swatch);
         }
         return swatches;

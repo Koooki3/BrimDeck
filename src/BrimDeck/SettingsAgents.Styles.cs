@@ -597,9 +597,9 @@ public sealed partial class SettingsWindow
         form.Children.Add(colors);
         string sound = Loc.T("提示音", "Sound");
         form.Children.Add(LookCell(sound, SoundCombo(level, look, edit, name + " " + sound, 160)));
-        // Two to a line while each cell holds its widest control (the effect, or the slider with its value), else one: a narrow
-        // window would cut them off.
-        double need = Math.Max(motionWidth, LookSliderWidth + 12 + 56);
+        // Two to a line while each cell holds its widest control (the effect, the slider with its value, or the eight color
+        // swatches of 32 DIP, 6 apart), else one: a narrow window would cut them off.
+        double need = Math.Max(Math.Max(motionWidth, LookSliderWidth + 12 + 56), 8 * 32 + 7 * 6);
         form.SizeChanged += (_, e) =>
         {
             int columns = e.NewSize.Width / 2 - 40 >= need ? 2 : 1;
