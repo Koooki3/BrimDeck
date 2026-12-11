@@ -664,11 +664,17 @@ internal sealed partial class NoticeCenter : IDisposable
                 break;
             }
             // A coding agent's report of its session (brim hook, brim agent report inside the distribution): taken by AgentCenter
-            // as one from the pipe is, and answered through the agent by the message's id. Its own count, as the pipe's.
+            // as one from the pipe is, and answered through the agent by the message's id once it is taken (its reply may wait for
+            // the copy of the icon the report names). Its own count, as the pipe's.
             case NoticeTypes.Agent:
             {
-                var reply = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
-                if (message.Origin == "cli" && message.EventId is not null) _wsl.Send(distro, reply);
+                var reported = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
+                if (message.Origin == "cli" && message.EventId is { } reportId)
+                    _ = reported.ContinueWith(done => _dispatcher.BeginInvoke(() =>
+                    {
+                        if (_disposed) return;
+                        _wsl.Send(distro, done.IsCompletedSuccessfully ? done.Result : NoticeProtocol.Reply(NoticeResults.Rejected, "internal-error", reportId));
+                    }), TaskScheduler.Default);
                 break;
             }
             // brim notify list and remove inside the distribution, answered through the agent by the message's id.
