@@ -23,6 +23,8 @@ internal static class Checks
         if (args is ["weather-preview"]) return WeatherPreviewChecks.Run();
         // "placement": a DirectWrite text is drawn again when a parent moves it to a new device-pixel phase (TextPlacementChecks).
         if (args is ["placement"]) return TextPlacementChecks.Run();
+        // "agent-icons": the copies of the icons coding agents' reports name (AgentIconChecks).
+        if (args is ["agent-icons"]) return AgentIconChecks.Run();
         try
         {
             var shift = new TranslateTransform { X = 4 };

@@ -46,6 +46,34 @@ internal static partial class AgentHookTests
         sessions.Apply(Report("working"), T0);
         bool ended = sessions.Apply(Report("ended"), T0.AddSeconds(1)) && sessions.All.Count == 0;
         for (int i = 0; i < AgentSessions.Limit + 5; i++) sessions.Apply(Report("working", session: "x" + i), T0.AddSeconds(i));
+        var icons = new AgentSessions();
+        icons.Apply(Report("working", harness: "dsh"), T0);
+        bool given = icons.Iconed("dsh", "s1", "agent-icon:AAA") && !icons.Iconed("dsh", "s1", "agent-icon:AAA") && !icons.Iconed("dsh", "nobody", "agent-icon:AAA");
+        icons.Apply(Report("done", harness: "dsh"), T0.AddMinutes(1));
+        bool kept = icons.Find("dsh", "s1")?.Icon == "agent-icon:AAA";
+        icons.Apply(Report("working", session: "s2", harness: "dsh"), T0.AddMinutes(2));
+        bool last = icons.LastIcon("dsh") == "agent-icon:AAA" && icons.LastIcon("claude") is null && icons.Find("dsh", "s2")?.Icon is null;
+        var none = Report("working", harness: "dsh"); none.HideIcon = true;
+        bool cleared = icons.Apply(none, T0.AddMinutes(3)) && icons.Find("dsh", "s1")?.Icon is null;
+        icons.Iconed("dsh", "s1", "agent-icon:BBB");
+        var started = Report("started", harness: "dsh"); started.HideIcon = true;
+        bool startCleared = icons.Apply(started, T0.AddMinutes(4)) && icons.Find("dsh", "s1")?.Icon is null;
+        var carried = new AgentSessions();
+        var withIcon = Report("working", harness: "dsh"); withIcon.Icon = "agent-icon:EEE";
+        bool firstReport = carried.Apply(withIcon, T0) && carried.Find("dsh", "s1")?.Icon == "agent-icon:EEE";
+        bool stays = !carried.Apply(Report("working", harness: "dsh"), T0.AddSeconds(1)) && carried.Find("dsh", "s1")?.Icon == "agent-icon:EEE";
+        var again = Report("started", harness: "dsh"); again.Icon = "agent-icon:FFF";
+        bool onStart = carried.Apply(again, T0.AddSeconds(2)) && carried.Find("dsh", "s1")?.Icon == "agent-icon:FFF";
+        check("Sessions: a report's icon is the session's from its first report on, also from a report that only says it started",
+            firstReport && stays && onStart);
+        var restored = new AgentSessions();
+        restored.Apply(Report("working", harness: "dsh"), T0.AddMinutes(5));
+        restored.Restore([new AgentSession("dsh", "DSH", "s1", AgentState.Done, "app", "", "", T0, T0) { Icon = "agent-icon:CCC", Title = "t" }], T0.AddMinutes(5), Keep);
+        var back = new AgentSessions();
+        back.Restore([new AgentSession("dsh", "DSH", "s9", AgentState.Done, "app", "", "", T0, T0) { Icon = "agent-icon:DDD" }], T0.AddMinutes(5), Keep);
+        check("Sessions: an icon stays with its session across reports, none takes it away, and a restart brings it back",
+            given && kept && last && cleared && startCleared && restored.Find("dsh", "s1")?.Icon == "agent-icon:CCC" && back.Find("dsh", "s9")?.Icon == "agent-icon:DDD");
+
         check("Sessions: ages done/silent sessions to idle then evicts, removes ended immediately, and enforces Limit",
             aged && ended && sessions.All.Count == AgentSessions.Limit && sessions.All.All(s => s.Id != "x0"));
 

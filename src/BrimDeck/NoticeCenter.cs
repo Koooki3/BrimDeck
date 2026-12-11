@@ -87,6 +87,8 @@ internal sealed partial class NoticeCenter : IDisposable
     internal IBannerRegistry BannerRegistry { get; } = new NoticeBannerRegistry();
     public NoticeIcons Icons { get; }
     public NoticeHistoryState HistoryState { get; private set; } = NoticeHistoryState.Empty;
+    // Whether the kept notices, and the agents' sessions with them, have been read (or there were none).
+    public bool HistoryLoaded => _historyLoaded;
     public NoticeSourceState WindowsState => _enabled ? _windows.State : NoticeSourceState.Off;
     // Why the Windows source failed (the exception's message, never a notice's words); empty while it does not fail.
     public string WindowsFailure => WindowsState == NoticeSourceState.Failed ? _windows.Detail : "";
@@ -364,13 +366,21 @@ internal sealed partial class NoticeCenter : IDisposable
             if (windows is not null && !await windows) reply.Detail = WindowsKept;
             return new(reply);
         }
+        // An agent's session state shows on the collapsed row whether or not notices are on. Its reply may wait for the copy of
+        // the icon the report names (AgentCenter), so that what the hook sends next shows with it.
+        if (message.Type == NoticeTypes.Agent)
+        {
+            var reported = await _dispatcher.InvokeAsync(() =>
+                _disposed ? Task.FromResult(NoticeProtocol.Reply(NoticeResults.Rejected, "shutting-down", message.EventId))
+                : AgentReport is not { } report ? Task.FromResult(NoticeProtocol.Reply(NoticeResults.Rejected, "unknown-type", message.EventId))
+                : !Admit("agent") ? Task.FromResult(NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", message.EventId))
+                : report(message));
+            return new(await reported);
+        }
         return await _dispatcher.InvokeAsync(() =>
         {
             NoticePipeServer.Answer Refuse(string why) => new(NoticeProtocol.Reply(NoticeResults.Rejected, why, message.EventId));
             if (_disposed) return Refuse("shutting-down");
-            // An agent's session state shows on the collapsed row whether or not notices are on.
-            if (message.Type == NoticeTypes.Agent)
-                return AgentReport is { } report ? (Admit("agent") ? new(report(message)) : Refuse("rate-limited")) : Refuse("unknown-type");
             if (!_enabled) return Refuse("notices-off");
             if (message.Type == NoticeTypes.Status) return new(NoticeProtocol.Reply(NoticeResults.Accepted, StatusLine(), message.EventId));
             if (message.Type == NoticeTypes.List) return Admit("pipe") ? new(ListReply(message)) : Refuse("rate-limited");
@@ -382,8 +392,8 @@ internal sealed partial class NoticeCenter : IDisposable
             // it is answered, up to the longest time a sender may.
             var agentWait = AgentShows.Wait(Settings, message, Settings.NoticeRule(input.AppKey));
             if (agentWait?.Kind == AgentWaitKind.Tell) { AgentAsks.Tell(message); input = NoticeIntake.FromPipe(message); }
-            // A coding agent's hook names no icon: its notices carry the tool's own (AgentIcons).
-            if (input.IconRef is null && AgentIcons.ForNotice(input.ReplaceKey) is { } agentIcon) input = input with { IconRef = agentIcon };
+            // A coding agent's notice that names no icon of its own carries its session's (AgentCenter.SessionIcon).
+            if (input.IconRef is null && AgentNoticeIcon(input.ReplaceKey) is { } agentIcon) input = input with { IconRef = agentIcon };
             var outcome = Receive(input);
             var reply = Reply(outcome, message.EventId);
             // The sender waits for how its notice ends (NoticeMessage.Wait): the connection is kept, and gets the result.
@@ -475,8 +485,18 @@ internal sealed partial class NoticeCenter : IDisposable
         return true;
     }
 
-    // Takes a coding agent's report of its session (AgentCenter) and gives the reply; set once at start.
-    public Func<NoticeMessage, NoticeMessage>? AgentReport { get; set; }
+    // Takes a coding agent's report of its session (AgentCenter) and gives the reply; set once at start. Called on the UI thread.
+    public Func<NoticeMessage, Task<NoticeMessage>>? AgentReport { get; set; }
+    // A session's icon (AgentCenter.SessionIcon); set once at start.
+    public Func<string, string, string?>? AgentSessionIcon { get; set; }
+
+    // The icon a coding agent's session shows: the one its reports gave it, else its tool's own (AgentIcons); null for none.
+    public string? AgentIcon(string harness, string session) => AgentSessionIcon is { } icon ? icon(harness, session) : AgentIcons.Ref(harness);
+
+    // The icon of a notice of an agent's session (an approval or a question, a finished turn, a start), by its key; null for
+    // any other notice.
+    public string? AgentNoticeIcon(string? replaceKey)
+        => (AgentKeys.Ask(replaceKey) ?? AgentKeys.Done(replaceKey) ?? AgentKeys.Started(replaceKey)) is var (harness, session) ? AgentIcon(harness, session) : null;
 
     // A notice its sender waited for was answered here: the button's key, or AnswerKey for its questions.
     public event Action<Notice, string?>? Answered;
@@ -1041,7 +1061,7 @@ internal sealed partial class NoticeCenter : IDisposable
         if (Hub.Notices.FirstOrDefault(notice => notice.AppKey == app && notice.ReplaceKey == key) is { } earlier) Delete(earlier);
         Receive(new NoticeInput
         {
-            Origin = NoticeOrigin.Cli, AppKey = app, AppName = name, InstanceKey = "cli::" + name + ":" + key, ReplaceKey = key, IconRef = AgentIcons.ForNotice(key),
+            Origin = NoticeOrigin.Cli, AppKey = app, AppName = name, InstanceKey = "cli::" + name + ":" + key, ReplaceKey = key, IconRef = AgentIcon(harness, session),
             Title = first ? Loc.T("会话开始", "Session started") : Loc.T("开始处理指令", "Working on a prompt"), Body = prompt, Context = project, Category = NoticeCategory.Info
         });
     }

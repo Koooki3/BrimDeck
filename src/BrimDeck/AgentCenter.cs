@@ -29,13 +29,14 @@ internal sealed class AgentCenter
     public AgentCenter(NoticeCenter notices)
     {
         _notices = notices;
-        notices.AgentReport = Report;
+        notices.AgentReport = ReportAsync;
+        notices.AgentSessionIcon = SessionIcon;
         // Answered on the island: the session works again at once, before its next hook says so. "Handle in <tool>" hands the
         // ask back to the tool, which then asks in its own window: the session still waits.
         notices.Answered += (notice, key) => { if (key != AgentHook.Terminal) Moved(notice); };
         // The hook went away before an answer here: the tool ended it, having been answered in its own window.
         notices.Abandoned += Moved;
-        _age.Tick += (_, _) => { if (_sessions.Age(DateTimeOffset.UtcNow, Keep)) Changed?.Invoke(); UpdateTimers(); };
+        _age.Tick += (_, _) => { if (_sessions.Age(DateTimeOffset.UtcNow, Keep)) Changed?.Invoke(); UpdateTimers(); CleanIcons(); };
         _watch.Tick += async (_, _) => await ReadTranscriptsAsync();
         // The sessions and their turns are kept with the recent notices (NoticeHistory): every change is saved with them, and the
         // ones kept from before BrimDeck restarted come back once the notices are read.
@@ -65,6 +66,85 @@ internal sealed class AgentCenter
     private void Moved(Notice notice)
     {
         if (AgentKeys.Ask(notice.ReplaceKey) is var (harness, session) && _sessions.Answered(harness, session, DateTimeOffset.UtcNow)) Changed?.Invoke();
+    }
+
+    // ----- The sessions' icons (AgentIconCopies) -----
+
+    // How long a report's reply waits for the copy of its icon at most; a copy made later still reaches the session.
+    private static readonly TimeSpan IconWait = TimeSpan.FromSeconds(1);
+    // The icon files being copied now, by path: a report that names one of them again waits for the same copy.
+    private readonly Dictionary<string, Task<string?>> _copying = new(StringComparer.OrdinalIgnoreCase);
+    // Each session's last report still being taken, by the session's key: a session's reports are taken in the order they
+    // came, also while one waits for its icon (a tool may run its hooks side by side).
+    private readonly Dictionary<string, Task> _taking = new(StringComparer.Ordinal);
+    // The copies the last cleaning kept: cleaning runs again only when what the sessions refer to changed.
+    private string _cleaned = "\0";
+
+    // The icon a session shows: the one its reports gave it, else its tool's own; null for none (its letter shows).
+    public string? SessionIcon(string harness, string id) => _sessions.Find(harness, id)?.Icon ?? AgentIcons.Ref(harness);
+
+    // The icon a tool shows apart from any session (the settings): its own, else the one its sessions were given last.
+    public string? ToolIcon(string harness) => AgentIcons.Ref(harness) ?? _sessions.LastIcon(harness);
+
+    // A report and its icon. The file the report names is copied first (AgentIconCopies), and the report is taken with the copy
+    // in its place, so that what it posts (a session's start) shows the icon; a copy not made within IconWait reaches the session
+    // once it is. Runs on the UI thread; a session's reports are taken in the order they came.
+    private async Task<NoticeMessage> ReportAsync(NoticeMessage message)
+    {
+        string harness = (message.AppId ?? "").Trim(), id = (message.Session ?? "").Trim(), key = harness + "\u0001" + id;
+        string? path = message.Icon is { Length: > 0 } named && message.HideIcon != true && AgentSessions.Parse(message.State) != AgentState.Ended ? named.Trim() : null;
+        // Only BrimDeck's copy goes into the session, never a file the report named.
+        message.Icon = null;
+        if (path is null && !_taking.ContainsKey(key)) return Report(message);
+        var earlier = _taking.GetValueOrDefault(key) ?? Task.CompletedTask;
+        var taken = new TaskCompletionSource();
+        _taking[key] = taken.Task;
+        try
+        {
+            Task<string?>? late = null;
+            var copying = path is null ? null : Copy(path);
+            await earlier;
+            if (copying is not null)
+            {
+                if (await Task.WhenAny(copying, Task.Delay(IconWait)) == copying) message.Icon = await copying;
+                else late = copying;
+            }
+            var reply = Report(message);
+            if (late is not null) _ = late.ContinueWith(done => Icon(harness, id, done.Result), TaskScheduler.FromCurrentSynchronizationContext());
+            return reply;
+        }
+        finally
+        {
+            taken.SetResult();
+            if (_taking.GetValueOrDefault(key) == taken.Task) _taking.Remove(key);
+        }
+    }
+
+    // The copy of an icon file, made off the UI thread; one being made already is shared.
+    private Task<string?> Copy(string path)
+    {
+        if (_copying.TryGetValue(path, out var copying)) return copying;
+        _copying[path] = copying = Task.Run(() => AgentIconCopies.Make(path));
+        _ = copying.ContinueWith(_ => _copying.Remove(path), TaskScheduler.FromCurrentSynchronizationContext());
+        return copying;
+    }
+
+    // The copy is the session's icon; a file that could not be copied leaves the icon the session has.
+    private void Icon(string harness, string id, string? copy)
+    {
+        if (copy is not null && _sessions.Iconed(harness, id, copy)) Changed?.Invoke();
+    }
+
+    // Deletes the copies no session refers to (AgentIconCopies.Clean), off the UI thread: only once the sessions kept with the
+    // notices are back, or none are kept, and only when what the sessions refer to changed.
+    private void CleanIcons()
+    {
+        if (_notices.Settings.NoticeHistory && !_notices.HistoryLoaded) return;
+        var keep = _sessions.All.Select(s => s.Icon).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        string mark = string.Join('|', keep.Order(StringComparer.Ordinal));
+        if (mark == _cleaned && _copying.Count == 0) return;
+        _cleaned = mark;
+        _ = Task.Run(() => AgentIconCopies.Clean(keep));
     }
 
     private NoticeMessage Report(NoticeMessage message)

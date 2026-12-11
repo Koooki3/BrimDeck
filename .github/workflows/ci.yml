@@ -72,6 +72,12 @@ jobs:
         run: |
           dotnet run --project tests/BrimDeck.IslandChecks -c Release -p:Platform=x64 --no-build -- placement
           if ($LASTEXITCODE -ne 0) { throw 'The text placement check failed.' }
+      # The copies BrimDeck keeps of the icons coding agents' reports name (tests/BrimDeck.IslandChecks/AgentIconChecks.cs).
+      - name: Agent icon copies
+        timeout-minutes: 5
+        run: |
+          dotnet run --project tests/BrimDeck.IslandChecks -c Release -p:Platform=x64 --no-build -- agent-icons
+          if ($LASTEXITCODE -ne 0) { throw 'The agent icon copies check failed.' }
       # Started by hand from the Actions tab: every Windows check, to see which of the left-out ones this runner can answer.
       # It never fails the run; the log is the result.
       - name: Windows tests (everything, for information)

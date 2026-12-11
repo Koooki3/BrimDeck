@@ -352,7 +352,7 @@ public sealed partial class SettingsWindow
             foreach (var user in users)
             {
                 var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 16, 6) };
-                var icon = NoticeAppIcon(user.Name, AgentIcons.Ref(user.Id), 16, _app.Notices);
+                var icon = NoticeAppIcon(user.Name, _app.Agents?.ToolIcon(user.Id) ?? AgentIcons.Ref(user.Id), 16, _app.Notices);
                 icon.Margin = IconBesideWords(6); icon.VerticalAlignment = VerticalAlignment.Center;
                 item.Children.Add(icon);
                 var name = TextLine(user.Name, 12, TextPrimary); name.VerticalAlignment = VerticalAlignment.Center;
@@ -415,7 +415,7 @@ public sealed partial class SettingsWindow
         {
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var icon = NoticeAppIcon(tool.Name, AgentIcons.Ref(tool.Id), 16, _app.Notices); icon.Margin = IconBesideWords(8); icon.VerticalAlignment = VerticalAlignment.Center;
+            var icon = NoticeAppIcon(tool.Name, _app.Agents?.ToolIcon(tool.Id) ?? AgentIcons.Ref(tool.Id), 16, _app.Notices); icon.Margin = IconBesideWords(8); icon.VerticalAlignment = VerticalAlignment.Center;
             grid.Children.Add(icon);
             var name = TextLine(tool.Name, 12.5, TextPrimary); name.VerticalAlignment = VerticalAlignment.Center; name.TextTrimming = TextTrimming.CharacterEllipsis;
             Grid.SetColumn(name, 1); grid.Children.Add(name);

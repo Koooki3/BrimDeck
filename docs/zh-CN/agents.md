@@ -140,6 +140,7 @@ Kimi Code、TRAE、TRAE CN 的审批与提问，以及 Antigravity、OpenCode 2.
 ```
 
 - `--name` 是在 BrimDeck 中显示的名称；`--id` 可另外指定标识，不填时由名称生成。
+- `--icon` 可指定会话显示的图标，用法与下文 `brim agent report` 的 `--icon` 相同。
 - 审批事件（`PermissionRequest`）和提问（`PreToolUse` 中的 `AskUserQuestion`）需要等待回答，钩子超时应设为 30 分钟以上；其他事件可以设为后台运行。
 - 工具能否接受钩子返回的审批结果和回答，取决于工具本身。
 
@@ -163,7 +164,11 @@ brim agent report --tool "工具名称" --session 会话ID --state working --pro
 | `idle` | 空闲，等待下一条指令 |
 | `ended` | 会话结束，从收起栏移除 |
 
-可选：`--title` 为当前任务，`--message` 为最后一条回复。
+可选：`--title` 为当前任务，`--message` 为最后一条回复，`--icon` 为会话的图标。
+
+`--icon` 填本机磁盘上图片文件的路径，支持 PNG、ICO、JPEG 和 BMP，文件不超过 2 MB，每边不超过 1024 像素。不接受网址和网络共享上的文件。BrimDeck 收到后会把图片缩小到每边最多 128 像素，另存一份副本，之后只使用这份副本：原文件被移动或删除，会话的图标不变。同一会话以后的报告不带 `--icon` 时沿用原来的图标；在同一路径换了图片后，下一次带 `--icon` 的报告会更新图标；填 `none` 则去掉会话的图标。会话没有图标时显示工具名称的首字母。
+
+文件不存在或格式不支持时，命令会提示原因，状态仍然照常报告。
 
 需要在岛上审批时，用 `brim notify send` 发送带按钮并等待结果的通知，按输出的按钮键继续：
 

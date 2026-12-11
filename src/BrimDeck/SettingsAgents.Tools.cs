@@ -145,7 +145,7 @@ public sealed partial class SettingsWindow
         var forms = harness.Rows;
         bool apart = forms[0].Name is not null;
         var row = AgentGrid(44);
-        var icon = NoticeAppIcon(harness.Name, AgentIcons.Ref(harness.Id), 26, _app.Notices);
+        var icon = NoticeAppIcon(harness.Name, _app.Agents?.ToolIcon(harness.Id) ?? AgentIcons.Ref(harness.Id), 26, _app.Notices);
         icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(icon);
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };

@@ -140,6 +140,7 @@ If the tool's hooks receive JSON on standard input with `hook_event_name` and `s
 ```
 
 - `--name` is the name BrimDeck shows; `--id` sets an id of its own, made from the name when not given.
+- `--icon` sets the icon the sessions show, as `--icon` of `brim agent report` below does.
 - Approvals (`PermissionRequest`) and questions (`AskUserQuestion` in `PreToolUse`) wait for an answer, so give those hooks a timeout of 30 minutes or more; the other events can run in the background.
 - Whether the tool accepts the approval and the answers the hook returns depends on the tool.
 
@@ -163,7 +164,11 @@ brim agent report --tool "Tool name" --session SESSION_ID --state working --proj
 | `idle` | Idle, waiting for the next prompt |
 | `ended` | The session ended; it leaves the collapsed row |
 
-Optional: `--title` for the current task, `--message` for the last reply.
+Optional: `--title` for the current task, `--message` for the last reply, `--icon` for the session's icon.
+
+`--icon` takes the path of a picture file on a local drive: PNG, ICO, JPEG or BMP, at most 2 MB and 1024 pixels a side. Web addresses and files on network shares are not taken. BrimDeck scales the picture down to at most 128 pixels a side, keeps a copy, and uses only the copy from then on: moving or deleting the file does not change the session's icon. Later reports of the session without `--icon` keep its icon; after the picture at the same path changes, the next report with `--icon` updates it; `none` takes the session's icon away. A session without an icon shows the tool's first letter.
+
+When the file is missing or of another kind, the command says why, and the state is still reported.
 
 To approve on the island, send a notice with buttons that waits for the result, and go on by the key it prints:
 

@@ -20,6 +20,10 @@ public sealed record AgentSession(string Harness, string Name, string Id, AgentS
     public string? Transcript { get; init; }
     // The session's name in its tool, read from the tool's own files (AgentTitles); null when none was read.
     public string? Title { get; init; }
+    // The icon its reports gave it (brim agent report --icon): BrimDeck's copy of the picture ("agent-icon:<name>", which
+    // AgentCenter puts in the report's Icon in place of the file), null for none. A report without an icon keeps it; one that
+    // asks for none (HideIcon) takes it away.
+    public string? Icon { get; init; }
     // The first prompt BrimDeck saw, which names the session when its tool gives no name.
     public string FirstPrompt { get; init; } = "";
     // Its turns as BrimDeck saw them, the oldest first, the newest last (at most AgentSessions.TurnLimit).
@@ -86,6 +90,7 @@ public sealed class AgentSessions
         if (state == AgentState.Ended) return _sessions.Remove(key);
         string Text(string? text, string kept) => string.IsNullOrWhiteSpace(text) ? kept : NoticeProtocol.Clean(text, singleLine: true).Trim();
         _sessions.TryGetValue(key, out var before);
+        string? icon = message.HideIcon == true ? null : string.IsNullOrWhiteSpace(message.Icon) ? before?.Icon : message.Icon.Trim();
         // A new prompt starts the words over; a later report keeps what it does not say.
         bool fresh = state == AgentState.Working && message.Title is { Length: > 0 };
         // The result of another tool call than the one the session waits on (one run beside it, a subagent's, which shares the
@@ -93,19 +98,19 @@ public sealed class AgentSessions
         if (!fresh && state == AgentState.Working && before is { State: AgentState.Approval or AgentState.Question, Call: { Length: > 0 } pending }
             && message.Call is { Length: > 0 } call && call != pending)
         {
-            _sessions[key] = before with { UpdatedAt = now };
-            return false;
+            _sessions[key] = before with { UpdatedAt = now, Icon = icon };
+            return before.Icon != icon;
         }
         // A session BrimDeck already knows that says it started goes on as it was: WorkBuddy says so right after each prompt,
         // Qoder when a task is opened again, Claude Code when it compacts in the middle of a turn.
         if (state == AgentState.Started && before is not null)
         {
             if (before.State is AgentState.Working or AgentState.Approval or AgentState.Question) _sessions[key] = before with { UpdatedAt = now };
-            return false;
+            return Iconed(harness, id, icon);
         }
         // A tool that says it is idle right after its turn finished (Claude Code's and Qoder's idle_prompt) leaves the finished
         // turn showing for its time.
-        if (state == AgentState.Idle && before?.State == AgentState.Done) return false;
+        if (state == AgentState.Idle && before?.State == AgentState.Done) return Iconed(harness, id, icon);
         var session = new AgentSession(harness, Text(message.AppName, before?.Name ?? harness), id, state,
             Text(message.Context, before?.Project ?? ""), Text(message.Title, before?.Prompt ?? ""), fresh ? Text(message.Body, "") : Text(message.Body, before?.Message ?? ""),
             before?.StartedAt ?? now, now)
@@ -116,6 +121,7 @@ public sealed class AgentSessions
             Call = state is AgentState.Approval or AgentState.Question && !string.IsNullOrWhiteSpace(message.Call) ? message.Call : null,
             Transcript = string.IsNullOrWhiteSpace(message.Transcript) ? before?.Transcript : message.Transcript,
             Title = before?.Title,
+            Icon = icon,
             FirstPrompt = before?.FirstPrompt is { Length: > 0 } first ? first : fresh ? Text(message.Title, "") : ""
         };
         session = session with { Turns = Turned(before, session, state, fresh, now) };
@@ -165,6 +171,20 @@ public sealed class AgentSessions
         _sessions[key] = session with { Title = title };
         return true;
     }
+
+    // The session's icon (AgentSession.Icon), once BrimDeck made its copy of the picture a report named. True when it changed.
+    public bool Iconed(string harness, string id, string? icon)
+    {
+        string key = harness + "\u0001" + id;
+        if (!_sessions.TryGetValue(key, out var session) || session.Icon == icon) return false;
+        _sessions[key] = session with { Icon = icon };
+        return true;
+    }
+
+    // The icon the tool's sessions were given last (AgentSession.Icon), for where the tool shows apart from any session; null
+    // when none of them has one.
+    public string? LastIcon(string harness)
+        => _sessions.Values.Where(s => s.Harness == harness && s.Icon is not null).OrderByDescending(s => s.UpdatedAt).FirstOrDefault()?.Icon;
 
     // The prompt of the session's last turn, read from its transcript when no hook told it (the turn began before BrimDeck saw the
     // session, AgentTitles.LastPrompt): it fills the turn's prompt and the session's where they are empty. True when it changed.
@@ -250,12 +270,12 @@ public sealed class AgentSessions
             {
                 var first = live.Turns.Count > 0 ? live.Turns[0].StartedAt : live.StartedAt;
                 List<AgentTurn> earlier = [.. turns.Where(t => t.StartedAt < first && t.End != AgentTurnEnd.Running)];
-                if (earlier.Count == 0 && live.Title is not null) continue;
+                if (earlier.Count == 0 && live.Title is not null && (live.Icon is not null || saved.Icon is null)) continue;
                 List<AgentTurn> merged = [.. earlier, .. live.Turns];
                 if (merged.Count > TurnLimit) merged.RemoveRange(0, merged.Count - TurnLimit);
                 _sessions[saved.Key] = live with
                 {
-                    Turns = merged, StartedAt = saved.StartedAt < live.StartedAt ? saved.StartedAt : live.StartedAt, Title = live.Title ?? saved.Title,
+                    Turns = merged, StartedAt = saved.StartedAt < live.StartedAt ? saved.StartedAt : live.StartedAt, Title = live.Title ?? saved.Title, Icon = live.Icon ?? saved.Icon,
                     FirstPrompt = !string.IsNullOrEmpty(saved.FirstPrompt) ? saved.FirstPrompt : live.FirstPrompt
                 };
                 changed = true;

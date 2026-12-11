@@ -191,6 +191,58 @@ internal static partial class AgentHookTests
             && BrimCommandLine.Parse(["agent", "report", "--tool", "x", "--state", "working"]).Kind == NotifyCommandKind.Error
             && BrimCommandLine.Parse(["agent", "report", "--tool", "x", "--session", "s", "--state", "busy"]).Kind == NotifyCommandKind.Error
             && BrimCommandLine.Parse(["agent", "start"]).Kind == NotifyCommandKind.Error);
+        check("Agent icon: report and hook take --icon, and none takes the session's away",
+            BrimCommandLine.Parse(["agent", "report", "--tool", "DSH", "--session", "s", "--state", "working", "--icon", @"D:\icons\dsh.png"]).Message is { Icon: @"D:\icons\dsh.png", HideIcon: null }
+            && BrimCommandLine.Parse(["agent", "report", "--tool", "DSH", "--session", "s", "--state", "working", "--icon", "None"]).Message is { Icon: null, HideIcon: true }
+            && BrimCommandLine.Parse(["agent", "report", "--tool", "DSH", "--session", "s", "--state", "working", "--icon", " "]).Kind == NotifyCommandKind.Error
+            && BrimCommandLine.Parse(["hook", "claude", "--name", "DSH", "--icon", @"D:\icons\dsh.png"]).Hook is { Name: "DSH", Id: "dsh", Icon: @"D:\icons\dsh.png" }
+            && BrimCommandLine.Parse(["hook", "claude"]).Hook is { Icon: null });
+        AgentIconsSent(check);
+    }
+
+    // What brim sends of an icon: a picture file as its full path, with every report of a hook and none of its notices; a file
+    // BrimDeck would not take not at all, said why, while the report itself still goes.
+    private static void AgentIconsSent(Action<string, bool> check)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "brim-agent-icon-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string png = Path.Combine(folder, "dsh.png"), text = Path.Combine(folder, "dsh.txt");
+            File.WriteAllBytes(png, [0x89, (byte)'P', (byte)'N', (byte)'G', 0, 0]);
+            File.WriteAllText(text, "no picture");
+            (int Code, List<NoticeMessage> Sent, string Error) Run(string[] args, string? input = null)
+            {
+                var sent = new List<NoticeMessage>();
+                var sender = new NotifySender("test", message => { lock (sent) sent.Add(message); return Task.FromResult<NoticeMessage?>(NoticeProtocol.Reply(NoticeResults.Accepted)); }, _ => (null, 1, false), "", "")
+                {
+                    SendWaiting = message => { lock (sent) sent.Add(message); return Task.FromResult<(NoticeMessage?, NoticeMessage?)>((NoticeProtocol.Reply(NoticeResults.Accepted), null)); },
+                    Input = () => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(input ?? "{}"))
+                };
+                var before = Console.Error;
+                var error = new StringWriter();
+                Console.SetError(error);
+                try { int code = NotifyCli.RunAsync(BrimCommandLine.Parse(args), sender).GetAwaiter().GetResult(); lock (sent) return (code, [.. sent], error.ToString()); }
+                finally { Console.SetError(before); }
+            }
+            string[] Report(string icon) => ["agent", "report", "--tool", "DSH", "--session", "s", "--state", "working", "--icon", icon];
+            var good = Run(Report(png));
+            var missing = Run(Report(Path.Combine(folder, "gone.png")));
+            var other = Run(Report(text));
+            check("Agent icon: a report sends a picture file's full path, and leaves out a missing or other file with a warning",
+                good is { Code: 0, Error: "" } && good.Sent is [{ Type: NoticeTypes.Agent }] && good.Sent[0].Icon == png
+                && missing.Code == 0 && missing.Sent is [{ Icon: null, State: "working" }] && missing.Error.Contains("does not exist", StringComparison.Ordinal)
+                && other.Code == 0 && other.Sent is [{ Icon: null }] && other.Error.Contains("PNG", StringComparison.Ordinal));
+            string ask = """{"hook_event_name":"PermissionRequest","session_id":"s1","cwd":"D:\\app","tool_name":"Bash","tool_input":{"command":"npm test"}}""";
+            var hooked = Run(["hook", "claude", "--name", "DSH", "--icon", png], ask);
+            var cleared = Run(["hook", "claude", "--name", "DSH", "--icon", "none"], ask);
+            check("Agent icon: a hook puts its icon on every state report and on none of its notices",
+                hooked.Sent.Count >= 2 && hooked.Sent.Where(m => m.Type == NoticeTypes.Agent).All(m => m.Icon == png)
+                && hooked.Sent.Where(m => m.Type != NoticeTypes.Agent).All(m => m.Icon is null) && hooked.Error.Length == 0
+                && cleared.Sent.Where(m => m.Type == NoticeTypes.Agent).All(m => m is { Icon: null, HideIcon: true })
+                && cleared.Sent.Where(m => m.Type != NoticeTypes.Agent).All(m => m.HideIcon is null));
+        }
+        finally { try { Directory.Delete(folder, recursive: true); } catch (IOException) { } }
     }
 
     private static void Plans(Action<string, bool> check)
