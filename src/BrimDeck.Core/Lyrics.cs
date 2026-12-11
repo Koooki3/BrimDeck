@@ -32,6 +32,9 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     // A pause between lines shorter than this many seconds keeps the line before it shown; a longer one is shown as "♪".
     public const double Gap = 5;
     public bool QqPreview { get; init; }
+    // A QQ preview's position restarts at zero inside its clip, while the lyrics are timed to the whole song. The clip's start
+    // shifts a zero-based position onto the full song's timeline; null when it is not known, and the reported line is all there is.
+    public double? QqPreviewStart { get; init; }
     // No lyrics were found because no lyrics site could be reached: every request failed before any answer (no connection, a
     // name that does not resolve, or a timeout). The page then says the PC is offline rather than that the song has none.
     public bool Offline { get; init; }
@@ -62,8 +65,16 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     {
         if (!CanSynchronize(track)) return LyricWindow.Empty;
         if (!QqPreview || !track.IsQqMusic) return Around(position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), before, after, hold);
-        // A preview can start at zero or inside the song. QQ's actual current line and
-        // full-song karaoke timestamp locate it without guessing from the clip metadata.
+        // The clip's position counts from zero inside the clip while the lyrics are timed to the whole song: its start puts the
+        // position in the song, so a seek's target reads its line before the player reports it, and a repeat reads the right one.
+        return QqPreviewStart is { } start
+            ? Around(position.TotalSeconds + start, before, after, hold)
+            : ReportedQqLine(track, before, after);
+    }
+    // A preview whose clip start is unknown: QQ's current line matched against the whole song, its own timestamp settling a chorus
+    // that repeats. Nothing here reads a position, so it also serves the line playing when the start cannot be known.
+    private LyricWindow ReportedQqLine(MediaTrack track, int before, int after)
+    {
         string text = track.CurrentLyric ?? "";
         string key = NormalizeLine(text);
         if (key.Length == 0) return LyricWindow.Only(text.Length > 0 ? text : track.CurrentLyric is null ? "" : "♪");
@@ -79,6 +90,20 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
         return LyricWindow.Only(text);
     }
     private static string NormalizeLine(string text) => string.Concat(text.Where(char.IsLetterOrDigit)).ToUpperInvariant();
+    // The line a position falls in, shifted exactly as Around shifts it, so a pointer on the bar and the lyrics it looks at share
+    // one frame. -1 when the position cannot be placed: a track that cannot be synchronized, or a clip whose start is unknown.
+    public int IndexAt(MediaTrack track, double seconds)
+    {
+        if (!CanSynchronize(track)) return -1;
+        double shift = 0;
+        if (QqPreview && track.IsQqMusic)
+        {
+            if (QqPreviewStart is not { } start) return -1;
+            shift = start;
+        }
+        else if (track.IsAppleMusic) shift = AppleLead;
+        return FindIndex(seconds + shift, null);
+    }
     public LyricWindow Around(double seconds, int before, int after, LyricHold? hold = null)
     {
         before = Math.Max(0, before); after = Math.Max(0, after);
@@ -122,10 +147,18 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     // position: where the song is, which the bar already shows a seek's target at while the player has not reported it.
     public (IReadOnlyList<LyricWord>? Words, LyricSweep Sweep) Karaoke(MediaTrack track, TimeSpan position, LyricHold? hold = null, bool simulate = false)
     {
-        if (!CanSynchronize(track) || QqPreview && track.IsQqMusic) return (null, default);
-        var (words, sweep) = Karaoke(position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), hold);
-        if (words is null && simulate)
-            (words, sweep) = SimulatedKaraoke(position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0), track.Duration.TotalSeconds, hold);
+        if (!CanSynchronize(track)) return (null, default);
+        // A preview's position counts from zero inside its clip while the words are timed to the whole song: its start places the
+        // sweep. Without that start there is nowhere to place it.
+        bool clip = QqPreview && track.IsQqMusic;
+        double seconds;
+        if (clip)
+        {
+            if (QqPreviewStart is not { } start) return (null, default);
+            seconds = position.TotalSeconds + start;
+        }
+        else seconds = position.TotalSeconds + (track.IsAppleMusic ? AppleLead : 0);
+        var (words, sweep) = Karaoke(seconds, hold, simulate, clip ? 0 : track.Duration.TotalSeconds);
         return (words, track.State == MediaState.Playing ? sweep : sweep with { Rate = 0 });
     }
     private readonly Dictionary<int, IReadOnlyList<LyricWord>> _simulatedWords = new();

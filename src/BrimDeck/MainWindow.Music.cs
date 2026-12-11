@@ -58,8 +58,9 @@ public partial class MainWindow
     private MediaTrack? _seekTrack;
     private readonly MediaSeekPreview _seekPreview = new();
     // The time under the pointer while it rests on the progress bar: the lyrics show the line that time falls in, as a look
-    // at the song, and go back to the line playing when it leaves. The index is the line the time last fell in, so a move
-    // within one line does not lay the lyrics out again.
+    // at the song, and go back to the line playing when it leaves. The seconds are the bar's own (inside a QQ preview's clip),
+    // and Lyrics shifts them into the song, so the look and the line playing read the same frame. The index is the line the
+    // time last fell in, so a move within one line does not lay the lyrics out again.
     private double? _seekPreviewAt;
     private int _seekPreviewIndex = -1;
     // A seek that was just let go while the pointer still rests on the bar: the song plays from there and the lyrics follow it,
@@ -1581,9 +1582,9 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (seek is not MusicSeekSlider slider || _mediaTrack is not { HasTimeline: true } track || !_lyrics.Synced || _lyrics.Lines.Count == 0)
         { ClearSeekPreview(); return; }
         double fraction = slider.Seeking ? slider.Value : Math.Clamp(Mouse.GetPosition(slider).X / Math.Max(1, slider.ActualWidth), 0, 1);
+        // The bar counts inside the clip, which is the frame the lyrics are read in too: the line and the shift come from one place.
         double seconds = track.Duration.TotalSeconds * fraction;
-        int index = -1;
-        for (int i = 0; i < _lyrics.Lines.Count; i++) { if (_lyrics.Lines[i].Seconds > seconds) break; index = i; }
+        int index = _lyrics.IndexAt(track, seconds);
         if (index < 0) { ClearSeekPreview(); return; }
         if (index != _seekPreviewIndex)
         {
@@ -1640,7 +1641,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         // at the song, with no sweep and no move, as no line has changed.
         var preview = _seekPreviewAt;
         var (words, sweep) = preview is { } at
-            ? _lyrics.Karaoke(at, null, Settings.MusicSimulatedKaraoke, track.Duration.TotalSeconds)
+            ? _lyrics.Karaoke(track, TimeSpan.FromSeconds(at), null, Settings.MusicSimulatedKaraoke)
             : _lyrics.Karaoke(track, position, _lyricHold, Settings.MusicSimulatedKaraoke);
         _karaokeWords = words;
         string currentLine;
@@ -1650,7 +1651,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             // the song's start (LyricsAwaitTimeline, in CurrentLyricWindow). A seek's target leads, as the bar's position does,
             // until the player reports where it is.
             var window = preview is { } seen
-                ? _lyrics.Around(seen, _lyricBefore.Count, _lyricAfter.Count)
+                ? _lyrics.Around(track, TimeSpan.FromSeconds(seen), _lyricBefore.Count, _lyricAfter.Count)
                 : CurrentLyricWindow(track, position, _lyricBefore.Count, _lyricAfter.Count);
             currentLine = window.Current;
             // A look under the pointer rests at its own time: the sweep does not run on from there as a playing line's does.
