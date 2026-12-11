@@ -444,7 +444,10 @@ internal sealed partial class IslandNotice : Window
         _reboundHost.Visibility = Visibility.Collapsed;
         AttachContentHost(false);
         _stage.Opacity = 0;
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, () => { if (_item is null && !_leaving) Hide(); });
+        // Hidden once the empty picture has reached the screen: hidden at the next render, before it was drawn, the window kept
+        // the last notice's picture (in the rebound, the island's own content it springs back to), and the next notice showed it,
+        // where the window then lay, for its first frame.
+        AfterFrames(HandFrames, () => { if (_item is null && !_leaving && _stage.Opacity == 0) Hide(); });
     }
 
     // How many display frames one window waits for the other to have drawn the island when they hand it over.
