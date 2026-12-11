@@ -360,7 +360,9 @@ public static class WeatherText
         if (live.Count == 0) return [];
         var superseded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in live)
-            if (!string.IsNullOrWhiteSpace(w.SupersedesId)) superseded.Add(w.SupersedesId!.Trim());
+            if (w.SupersedesIds is { Length: > 0 } ids)
+                foreach (var id in ids)
+                    if (!string.IsNullOrWhiteSpace(id)) superseded.Add(id.Trim());
         if (superseded.Count > 0)
             live.RemoveAll(w => !string.IsNullOrWhiteSpace(w.Id) && superseded.Contains(w.Id.Trim()));
 

@@ -642,7 +642,7 @@ public sealed class HeFengSource : IWeatherSource
         catch { return (null, null); }
     }
 
-    private static List<WarningItem>? ParseWarningV7(string? body)
+    internal static List<WarningItem>? ParseWarningV7(string? body)
     {
         if (body is null) return null;
         try
@@ -657,13 +657,19 @@ public sealed class HeFengSource : IWeatherSource
             var result = new List<WarningItem>();
             foreach (var item in list.EnumerateArray())
             {
-                // 只收实际预警（过滤演习/测试/草稿）；未给出 status 字段时按有效处理。
-                if (Json.Text(item, "status") is { Length: > 0 } st && !st.Equals("actual", StringComparison.OrdinalIgnoreCase)) continue;
                 // messageType.code=cancel 是「撤销」而不是一条新预警：官方文档写明它的有效期只有 1 小时。
                 // 视图只按 expireTime 过滤，不过滤就会把已撤销的预警继续当成生效预警画一小时。
                 var message = Json.Get(item, "messageType");
                 if (message is { } msg && Json.Text(msg, "code") is { } msgCode && msgCode.Equals("cancel", StringComparison.OrdinalIgnoreCase)) continue;
-                string? supersedes = message is { } sup ? Json.Text(sup, "supersedes") : null;
+                string[]? supersedes = null;
+                if (message is { } sup && Json.Get(sup, "supersedes") is { ValueKind: JsonValueKind.Array } supArray)
+                {
+                    var ids = new List<string>();
+                    foreach (var entry in supArray.EnumerateArray())
+                        if (entry.ValueKind == JsonValueKind.String && entry.GetString() is { } s && !string.IsNullOrWhiteSpace(s))
+                            ids.Add(s.Trim());
+                    if (ids.Count > 0) supersedes = [.. ids];
+                }
                 string type = Json.Text(item, "headline") ?? "";
                 if (Json.Get(item, "eventType") is { } evt) type = Json.Text(evt, "name") ?? type;
                 string level = Json.Text(item, "severity") ?? "";
@@ -683,7 +689,7 @@ public sealed class HeFengSource : IWeatherSource
                         && DateTimeOffset.TryParse(eff, CultureInfo.InvariantCulture, DateTimeStyles.None, out var effAt) ? effAt : null,
                     ExpireTime = Json.Text(item, "expireTime") is { } expiry
                         && DateTimeOffset.TryParse(expiry, CultureInfo.InvariantCulture, DateTimeStyles.None, out var expires) ? expires : null,
-                    SupersedesId = string.IsNullOrWhiteSpace(supersedes) ? null : supersedes.Trim()
+                    SupersedesIds = supersedes
                 });
             }
             // 空数组是一次有效回答（当前无预警），不能折叠成 null，否则聚合器分不清「没预警」和「没请求到」。

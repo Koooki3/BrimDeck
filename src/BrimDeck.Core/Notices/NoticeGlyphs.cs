@@ -128,17 +128,10 @@ public static class NoticeGlyphs
         _ => null
     };
 
-    // BrimDeck's own notices name their icon as a glyph ("glyph:Warning") rather than an image. Only those: a sender's icon is
-    // always a file (NoticeIntake.IconRef), so no one else can borrow BrimDeck's glyphs this way.
+    // BrimDeck's own notices name their icon as a glyph ("glyph:Warning") rather than an image (drawn by NoticeLetter.GlyphOf).
     public const string GlyphRefPrefix = "glyph:";
     public static string GlyphRef(NoticeGlyph glyph) => GlyphRefPrefix + glyph;
     public static bool IsGlyphRef(string? iconRef) => iconRef?.StartsWith(GlyphRefPrefix, StringComparison.Ordinal) == true;
-    public static NoticeGlyph? Own(NoticeOrigin origin, string? iconRef)
-        => origin == NoticeOrigin.Internal && IsGlyphRef(iconRef) && Enum.TryParse<NoticeGlyph>(iconRef![GlyphRefPrefix.Length..], ignoreCase: true, out var glyph)
-            && Enum.IsDefined(glyph) && !char.IsDigit(iconRef[GlyphRefPrefix.Length]) ? glyph : null;
-
-    // The glyph a notice's plate shows when it has no image: BrimDeck's own glyph, else the kind of application.
-    public static NoticeGlyph? Plate(Notice notice) => Own(notice.Origin, notice.IconRef) ?? App(notice.AppKey, notice.AppName, notice.Origin);
 
     // A web app installed from a browser (its notices come through the browser under the app's own name).
     public static bool IsWebApp(string appKey) => appKey.Contains("_crx_", StringComparison.OrdinalIgnoreCase);

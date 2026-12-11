@@ -174,8 +174,10 @@ internal sealed class WeatherLive
         }
         else
         {
-            var effective = !hasWarningDomain && _recent is { } prevSame && prevSame.City == city && prevSame.Source == source
-                ? reading with { Warning = prevSame.Value.Warning }
+            bool keepPrevWarning = _recent is { } prevSame && prevSame.City == city && prevSame.Source == source
+                && (!hasWarningDomain || prevSame.Value.Warning?.FetchedAt is { } prevWarnAt && snapshot.FetchedAt < prevWarnAt);
+            var effective = keepPrevWarning
+                ? reading with { Warning = _recent!.Value.Value.Warning }
                 : reading;
             savedReading = effective;
             _recent = (city, source, effective);
@@ -188,8 +190,10 @@ internal sealed class WeatherLive
             bool samePlace = live._latestCity is not null && WeatherPlan.SamePlace(live._latestCity, city);
             if (live.Takes(city, at))
             {
-                var nextReading = !hasWarningDomain && samePlace && live.Latest is not null
-                    ? reading with { Warning = live.Latest.Warning }
+                bool keepLiveWarning = samePlace && live.Latest is not null
+                    && (!hasWarningDomain || live.Latest.Warning?.FetchedAt is { } liveWarnAt && snapshot.FetchedAt < liveWarnAt);
+                var nextReading = keepLiveWarning
+                    ? reading with { Warning = live.Latest!.Warning }
                     : reading;
                 live.Latest = nextReading;
                 live._latestCity = city;
@@ -403,7 +407,8 @@ internal sealed class WeatherLive
                 bool badge = app?.Decks.Any(deck => deck.ShowsWeatherBadge) == true;
                 var need = new List<WeatherDomain>();
                 if (badge) need.Add(WeatherDomain.Current);
-                if (notices && settings.Warnings) need.Add(WeatherDomain.Warning);
+                // Keep collapsed badge warning dots accurate (including clearing Xiaomi warnings that have no expiry) even when toast alerts are off.
+                if (badge || notices && settings.Warnings) need.Add(WeatherDomain.Warning);
                 if (notices && settings.RainAlerts) need.Add(WeatherDomain.Minutely);
                 bool failed = false;
                 if (app is not null && Mode == MemoryMode.Smooth && app.Settings.WeatherPage)
@@ -415,11 +420,12 @@ internal sealed class WeatherLive
                 }
                 WeatherPart? part = null;
                 Dictionary<string, string> sources = [];
+                WeatherCache.Outcome? outcome = null;
                 if (need.Count > 0)
                 {
                     // Whether anything came from the network: offline, the cache stands in with its outdated copies (the current
                     // conditions of hours ago), which may be shown but are not a reading of now.
-                    using (WeatherCache.Watch(out var outcome))
+                    using (WeatherCache.Watch(out outcome))
                     {
                         (part, sources) = await WeatherAggregator.FetchPartAsync(city, settings, _selection.Source, need, request.Token);
                         failed |= outcome.Failed;
@@ -427,19 +433,24 @@ internal sealed class WeatherLive
                 }
                 // What came back is used even when the reading's time ran out meanwhile.
                 token.ThrowIfCancellationRequested();
+                bool sameAsLatest = _latestCity is not null && WeatherPlan.SamePlace(_latestCity, city);
+                DateTimeOffset warningFetchedAt = failed
+                    ? (outcome?.OutdatedAt ?? (sameAsLatest ? Latest?.Warning?.FetchedAt : null) ?? now)
+                    : now;
                 if (app is not null && part is not null)
                 {
                     var view = new WeatherSnapshot
                     {
-                        Name = city.Name, FetchedAt = now, TimeZoneId = part.TimeZone ?? city.TimeZoneId ?? "", UtcOffsetMinutes = (int)Math.Round(Geo.UtcOffsetHours(city) * 60),
+                        Name = city.Name, FetchedAt = warningFetchedAt, TimeZoneId = part.TimeZone ?? city.TimeZoneId ?? "", UtcOffsetMinutes = (int)Math.Round(Geo.UtcOffsetHours(city) * 60),
                         Current = part.Current ?? new(), Minutes = [.. part.Minutes ?? []], MinuteSummary = part.MinuteSummary ?? "", Warnings = [.. part.Warnings ?? []],
                         Sources = sources
                     };
                     WeatherNotices.Check(app, city, view);
                 }
-                bool sameAsLatest = _latestCity is not null && WeatherPlan.SamePlace(_latestCity, city);
-                WarningDigest? digest = part?.Warnings is not null
-                    ? DigestOf(part.Warnings, now, now)
+                bool canApplyTickWarning = part?.Warnings is not null
+                    && (!sameAsLatest || Latest?.Warning?.FetchedAt is not { } prevWarnAt || warningFetchedAt >= prevWarnAt);
+                WarningDigest? digest = canApplyTickWarning
+                    ? DigestOf(part!.Warnings!, now, warningFetchedAt)
                     : (sameAsLatest ? Latest?.Warning : null);
                 if (part?.Current is { Temperature: double temp } current && double.IsFinite(temp))
                 {
@@ -456,14 +467,14 @@ internal sealed class WeatherLive
                         // An outdated copy is shown but not kept as the last reading: the file keeps what was last read.
                         if (!failed) Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                     }
-                    else if (sameAsLatest && part.Warnings is not null && Latest is not null && !WarningEquals(Latest.Warning, digest))
+                    else if (sameAsLatest && canApplyTickWarning && Latest is not null && !WarningEquals(Latest.Warning, digest))
                     {
                         Latest = Latest with { Warning = digest };
                         _recent = (_latestCity!, _selection.Source, Latest);
                         if (!failed) Save(_latestCity!, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                     }
                 }
-                else if (Latest is not null && sameAsLatest && part?.Warnings is not null && !WarningEquals(Latest.Warning, digest))
+                else if (Latest is not null && sameAsLatest && canApplyTickWarning && !WarningEquals(Latest.Warning, digest))
                 {
                     Latest = Latest with { Warning = digest };
                     _recent = (_latestCity!, _selection.Source, Latest);

@@ -298,11 +298,42 @@ internal static class WeatherPreviewChecks
         }
 
         var snap = new WeatherSnapshot { Name = "Test", FetchedAt = t0, Warnings = [.. warnings] };
+        view.Clock = () => t0;
         SetField(view, "_snapshot", snap);
         if (view.OpenWarningFor("NonExistent Warning Title"))
             throw new InvalidOperationException("OpenWarningFor returned true for an unmatched non-empty title");
         if (!view.OpenWarningFor(null))
             throw new InvalidOperationException("OpenWarningFor(null) did not open the first active warning");
+        if (WeatherView.FindActiveWarningIndex(snap, "High Wind Warning", t0) != 1)
+            throw new InvalidOperationException("FindActiveWarningIndex did not locate active warning by title without view state");
+        if (WeatherView.FindActiveWarningIndex(snap, "High Wind Warning", t0.AddHours(6)) != -1)
+            throw new InvalidOperationException("FindActiveWarningIndex matched an expired warning");
+
+        // Verify WeatherLive.FromDetails never replaces newer metrics with an older observation (updates Warning only).
+        var liveNow = DateTimeOffset.UtcNow;
+        var city = new City("杭州 · 浙江 · 中国", 30.2741, 120.1551);
+        var newerSnap = new WeatherSnapshot
+        {
+            Name = city.Name, FetchedAt = liveNow,
+            Current = new CurrentPart { ObservedAt = liveNow, Temperature = 22.0, Code = 0, IsDay = true },
+            Sources = new Dictionary<string, string> { [nameof(WeatherDomain.Current)] = "test" }
+        };
+        var olderWithWarn = new WeatherSnapshot
+        {
+            Name = city.Name, FetchedAt = liveNow.AddMinutes(1),
+            Current = new CurrentPart { ObservedAt = liveNow.AddMinutes(-30), Temperature = 14.0, Code = 63, IsDay = true },
+            Warnings = [new WarningItem { Id = "older-w1", Type = "大风", Level = "yellow", ExpireTime = liveNow.AddHours(3) }],
+            Sources = new Dictionary<string, string>
+            {
+                [nameof(WeatherDomain.Current)] = "test",
+                [nameof(WeatherDomain.Warning)] = "test"
+            }
+        };
+        WeatherLive.FromDetails(city, "auto", newerSnap);
+        WeatherLive.FromDetails(city, "auto", olderWithWarn);
+        var preview = WeatherLive.ForPreview(new WeatherLive.Selection(city, "auto", "", 0));
+        if (preview is null || Math.Abs(preview.Temperature - 22.0) > 1e-6 || preview.At != liveNow || preview.Warning is not { Tone: WarningTone.Yellow, Count: 1 })
+            throw new InvalidOperationException($"FromDetails older-observation warning merge failed: temp={preview?.Temperature}, at={preview?.At}, warn={preview?.Warning}");
     }
 
     private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject

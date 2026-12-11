@@ -133,8 +133,6 @@ internal sealed partial class WeatherView : Grid
         Cancel();
     }
 
-    internal void ApplyWeatherTheme(PanelLook _) => Show(force: true);
-
     internal void Release()
     {
         NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
@@ -164,8 +162,21 @@ internal sealed partial class WeatherView : Grid
     private City? ChosenCity => AutoSelected ? null : state.Cities[state.Selected];
     private string CurrentKey() => ChosenCity is { } city ? state.KeyFor(city) : state.AutoKey;
 
-    // Opens the unified warning reader on the warning matching `title` (or the highest-severity active warning).
-    // Returns false when no active warnings exist so callers can fall back to the notices page.
+    internal WeatherSnapshot? CurrentSnapshot => _snapshot;
+
+    internal static int FindActiveWarningIndex(WeatherSnapshot? snapshot, string? title, DateTimeOffset? nowOverride = null)
+    {
+        if (snapshot is null) return -1;
+        var active = WeatherText.Active(snapshot.Warnings, nowOverride ?? WeatherClock.Now(snapshot), snapshot.FetchedAt);
+        if (active.Length == 0) return -1;
+        if (string.IsNullOrWhiteSpace(title)) return 0;
+        return Array.FindIndex(active, w =>
+            string.Equals(WeatherText.WarningName(w), title, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Opens the warning reader on the warning matching `title` (or the highest-severity active warning).
+    // Returns false when no active warnings exist.
     internal bool OpenWarningFor(string? title = null)
     {
         if (_snapshot is null)
@@ -173,18 +184,8 @@ internal sealed partial class WeatherView : Grid
             var key = CurrentKey();
             if (key.Length > 0 && _shownKey != key) ShowKey(key);
         }
-        if (_snapshot is not { } s) return false;
-        var active = WeatherText.Active(s.Warnings, Now(s), s.FetchedAt);
-        if (active.Length == 0) return false;
-        int idx = 0;
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            int found = Array.FindIndex(active, w =>
-                string.Equals(WeatherText.WarningName(w), title, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
-            if (found < 0) return false;
-            idx = found;
-        }
+        int idx = FindActiveWarningIndex(_snapshot, title, Clock?.Invoke());
+        if (idx < 0) return false;
         _warning = idx;
         _dotMode = DotRightMode.Warning;
         Show(force: true);

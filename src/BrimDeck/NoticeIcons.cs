@@ -36,7 +36,7 @@ internal sealed class NoticeIcons(System.Windows.Threading.Dispatcher dispatcher
     public BitmapSource? Get(string? iconRef, out Color? accent)
     {
         accent = null;
-        // BrimDeck's own glyphs are drawn, not loaded (NoticeGlyphs.Own).
+        // BrimDeck's own glyphs are drawn, not loaded (NoticeLetter.GlyphOf).
         if (string.IsNullOrEmpty(iconRef) || NoticeGlyphs.IsGlyphRef(iconRef)) return null;
         if (_cache.TryGetValue(iconRef, out var entry))
         {
