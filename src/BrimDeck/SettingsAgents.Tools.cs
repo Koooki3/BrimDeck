@@ -62,7 +62,7 @@ public sealed partial class SettingsWindow
             missing.TextWrapping = TextWrapping.Wrap;
             top.Children.Add(new Border { Child = missing, Padding = new Thickness(0, 13, 0, 13) });
         }
-        if (found.Count == 0)
+        if (found.Count == 0 && !_agentsLooked)
         {
             top.Children.Add(AgentsEmpty());
             Group(top);
@@ -71,7 +71,28 @@ public sealed partial class SettingsWindow
         top.Children.Add(AgentHead(found, states, brim));
         var rows = new List<FrameworkElement> { top };
         bool showWslUser = found.Where(t => t.Wsl is not null).GroupBy(t => (t.Wsl!.Distro, t.Harness.Id)).Any(g => g.Count() > 1);
-        foreach (var target in found) rows.Add(AgentToolRow(target, states[target.Key], brim, showWslUser));
+        // The tools by where they are: Windows, then each WSL distribution, so that what is done for a distribution shows by it.
+        rows.Add(AgentPlace("Windows"));
+        var windows = found.Where(t => !t.IsWsl).ToList();
+        foreach (var target in windows) rows.Add(AgentToolRow(target, states[target.Key], brim, showWslUser));
+        if (windows.Count == 0) rows.Add(AgentPlaceLine(Loc.T("未找到支持的工具。其他工具可按下方“其他工具”中的方法连接。", "No supported tool was found. Any other tool can be connected as “Other tools” below describes.")));
+        var distros = AgentWslDistros().Concat(found.Where(t => t.IsWsl).Select(t => t.Wsl!.Distro)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (distros.Count == 0)
+        {
+            rows.Add(AgentPlace("WSL"));
+            rows.Add(AgentPlaceLine(Loc.T("未检测到 WSL 发行版", "No WSL distribution was found")));
+        }
+        foreach (var distro in distros)
+        {
+            var tools = found.Where(t => t.Wsl is { } wsl && string.Equals(wsl.Distro, distro, StringComparison.OrdinalIgnoreCase)).ToList();
+            bool noticesOn = S.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase);
+            bool looking = _agentsLooking && (_agentsLookingDistro is null ? noticesOn : string.Equals(_agentsLookingDistro, distro, StringComparison.OrdinalIgnoreCase));
+            rows.Add(AgentDistroPlace(distro, noticesOn, looking, tools.Any(t => _agentWslStopped.Contains(t.Key))));
+            foreach (var target in tools) rows.Add(AgentToolRow(target, states[target.Key], brim, showWslUser));
+            if (tools.Count > 0 || looking) continue;
+            rows.Add(AgentPlaceLine(noticesOn ? Loc.T("未找到支持的工具", "No supported tool was found")
+                : Loc.T("开启后，BrimDeck 在该发行版中部署 brim，并查找其中的工具。", "Once on, BrimDeck sets brim up in the distribution and looks for the tools in it.")));
+        }
         Group([.. rows]);
         // An open card hangs over the sections below the table.
         if (Target.Children[^1] is Border group)
@@ -81,25 +102,73 @@ public sealed partial class SettingsWindow
         }
     }
 
-    // Nothing looked for yet, or nothing found: what is supported, and the button that looks.
+    // Nothing looked for yet: what is supported, and the button that looks.
     private FrameworkElement AgentsEmpty()
     {
         var panel = new StackPanel { Margin = new Thickness(16, 34, 16, 38), HorizontalAlignment = HorizontalAlignment.Center };
-        var title = TextLine(_agentsLooked ? Loc.T("未找到支持的工具", "No supported tool was found") : Loc.T("查找本机安装的 Agent", "Find the agents on this PC"), 13, TextPrimary, FontWeights.SemiBold);
+        var title = TextLine(Loc.T("查找本机安装的 Agent", "Find the agents on this PC"), 13, TextPrimary, FontWeights.SemiBold);
         title.HorizontalAlignment = HorizontalAlignment.Center;
-        var text = TextLine(Loc.T("目前支持：", "Supported now: ") + SupportedAgents() + (_agentsLooked
-            ? Loc.T("。其他工具可按下方“其他工具”中的方法连接。", ". Any other tool can be connected as “Other tools” below describes.") : Loc.T("。", ".")), 12, TextSecondary);
+        var text = TextLine(Loc.T("目前支持：", "Supported now: ") + SupportedAgents()
+            + Loc.T("。\n其他工具可按下方“其他工具”中的方法连接。", ".\nAny other tool can be connected as “Other tools” below describes."), 12, TextSecondary);
         text.TextWrapping = TextWrapping.Wrap; text.TextAlignment = TextAlignment.Center; text.MaxWidth = 330; text.Margin = new Thickness(0, 6, 0, 0);
         text.LineHeight = 17.5; text.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         panel.Children.Add(title); panel.Children.Add(text);
-        if (!_agentsLooked)
-        {
-            var find = ActionButton(_agentsLooking ? Loc.T("正在查找…", "Looking…") : Loc.T("查找已安装的工具", "Find installed tools"), FindAgents, primary: true);
-            find.Padding = new Thickness(14, 6, 14, 6); find.Margin = new Thickness(0, 18, 0, 0); find.HorizontalAlignment = HorizontalAlignment.Center;
-            find.IsEnabled = !_agentsLooking;
-            panel.Children.Add(find);
-        }
+        var find = ActionButton(_agentsLooking ? Loc.T("正在查找…", "Looking…") : Loc.T("查找已安装的工具", "Find installed tools"), () => FindAgents(), primary: true);
+        find.Padding = new Thickness(14, 6, 14, 6); find.Margin = new Thickness(0, 18, 0, 0); find.HorizontalAlignment = HorizontalAlignment.Center;
+        find.IsEnabled = !_agentsLooking;
+        panel.Children.Add(find);
         return panel;
+    }
+
+    // The title of a place the tools are in, 14 DIP after the tools above it; what the place needs, and its button, beside it.
+    private Grid AgentPlace(string title, FrameworkElement? state = null, FrameworkElement? action = null)
+    {
+        var row = new Grid { MinHeight = 38, Margin = new Thickness(0, 14, 0, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var name = TextLine(title, 12, TextPrimary, FontWeights.SemiBold); name.VerticalAlignment = VerticalAlignment.Center; name.TextTrimming = TextTrimming.CharacterEllipsis;
+        row.Children.Add(name);
+        if (state is not null) { state.Margin = new Thickness(12, 0, 12, 0); row.Children.Add(At(state, 1)); }
+        if (action is not null) { action.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(At(action, 3)); }
+        // A long name gives way to what is beside it, which keeps its whole width.
+        static double Whole(FrameworkElement? element)
+        {
+            if (element is null) return 0;
+            element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return element.DesiredSize.Width;
+        }
+        row.SizeChanged += (_, e) => name.MaxWidth = Math.Max(40, e.NewSize.Width - Whole(state) - Whole(action) - 12);
+        return row;
+    }
+
+    private Border AgentPlaceLine(string words)
+    {
+        var text = TextLine(words, 12, TextSecondary); text.TextWrapping = TextWrapping.Wrap;
+        return new Border { Child = text, MinHeight = 44, Padding = new Thickness(0, 13, 0, 13) };
+    }
+
+    // A WSL distribution's title. Its notices off: the tools are not looked for in it (reading it starts it, and without its notices
+    // no session reaches BrimDeck), and the button turns them on and looks in it. Stopped: its tools were not read, so as not to
+    // start it.
+    private Grid AgentDistroPlace(string distro, bool noticesOn, bool looking, bool stopped)
+    {
+        FrameworkElement State(string words) => StatusLabel(words, AnswerDot(false, _palette.InputBorder), TextTertiary, null);
+        if (looking) return AgentPlace("WSL · " + distro, State(Loc.T("正在查找…", "Looking…")));
+        if (!noticesOn)
+        {
+            var look = ActionButton(Loc.T("开启通知并查找", "Turn on and look"), () => { EnableWslDistro(distro); FindAgents(distro); });
+            look.Style = (Style)FindResource("SettingsOutlineButton");
+            look.IsEnabled = !_agentsLooking;
+            AutomationProperties.SetName(look, Loc.T($"开启 {distro} 的通知并查找", $"Turn on {distro} notices and look"));
+            return AgentPlace("WSL · " + distro, State(Loc.T("未开启 WSL 通知", "WSL notices are off")), look);
+        }
+        if (!stopped) return AgentPlace("WSL · " + distro);
+        var state = State(Loc.T("未运行", "Not running"));
+        state.ToolTip = Loc.T("为免启动该发行版，打开本页时不读取它的设置。单击“重新查找”或开启其中的工具时读取。",
+            "This page does not read its settings, so that the distribution is not started. Select Look again or turn a tool on to read them.");
+        return AgentPlace("WSL · " + distro, state);
     }
 
     // The head: how many tools, the buttons for all of them, and the columns' titles.
@@ -153,15 +222,17 @@ public sealed partial class SettingsWindow
         row.Children.Add(icon);
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
         var name = TextLine(harness.Name, 13, TextPrimary, on ? FontWeights.SemiBold : FontWeights.Normal); name.TextTrimming = TextTrimming.CharacterEllipsis;
-        string subtitleText;
+        // A WSL tool's distribution is its place's title; its Linux user is said where it is root or the tool is there twice.
+        string? subtitleText = harness.Components();
         if (target.Wsl is { } wsl)
+            subtitleText = wsl.Home == "/root" ? Loc.T("用户 root", "User root")
+                : showWslUser ? Loc.T("用户 ", "User ") + System.IO.Path.GetFileName(wsl.Home) : null;
+        labels.Children.Add(name);
+        if (subtitleText is not null)
         {
-            string user = wsl.Home == "/root" ? "root" : System.IO.Path.GetFileName(wsl.Home);
-            subtitleText = showWslUser || wsl.Home == "/root" ? $"WSL · {wsl.Distro} ({user})" : $"WSL · {wsl.Distro}";
+            var covers = TextLine(subtitleText, 11.5, TextTertiary); covers.TextWrapping = TextWrapping.Wrap;
+            labels.Children.Add(covers);
         }
-        else subtitleText = harness.Components();
-        var covers = TextLine(subtitleText, 11.5, TextTertiary); covers.TextWrapping = TextWrapping.Wrap;
-        labels.Children.Add(name); labels.Children.Add(covers);
         row.Children.Add(At(labels, 1));
         if (!apart)
         {
@@ -341,24 +412,14 @@ public sealed partial class SettingsWindow
                 update.Padding = new Thickness(14, 6, 14, 6); update.HorizontalAlignment = HorizontalAlignment.Left; update.Margin = new Thickness(0, 2, 0, 0);
                 return StatusWithCard(harness, Loc.T("需要更新", "Needs update"), true, Loc.T("Hooks 需要更新", "The hooks need an update"),
                     [Paragraph(Loc.T("BrimDeck 的位置或 Hooks 的内容已变化，原有的 Hooks 已失效。", "BrimDeck moved or the hooks changed, so the old hooks no longer run.")), update]);
+            // A distribution whose notices are off says so on its title; its tools have nothing more to say.
+            case HookState.Installed when target.NeedsWslNotices(S):
+                return (null, null);
             case HookState.Installed when target.Wsl is { } wslTarget
                 && WslAgentHarnesses.InstalledStatus(
-                    target.NeedsWslNotices(S),
                     s_agentWslHasBrim.TryGetValue(target.Key, out var present) ? present : null,
                     S.AgentHarnessesSeen.Contains(target.SeenKey)) is var wslStatus
                 && wslStatus != WslInstalledState.Ready:
-                if (wslStatus == WslInstalledState.NeedsNotices)
-                {
-                    var enable = ActionButton(Loc.T($"开启 {wslTarget.Distro} 通知", $"Turn on {wslTarget.Distro} notices"), () => EnableWslDistro(wslTarget.Distro), primary: true);
-                    enable.Padding = new Thickness(14, 6, 14, 6); enable.HorizontalAlignment = HorizontalAlignment.Left; enable.Margin = new Thickness(0, 2, 0, 0);
-                    string noticeHint = wslTarget.Home == "/root"
-                        ? Loc.T($"Hooks 已写入 {wslTarget.Distro}（root）。请先在“通知 › WSL”中开启该发行版；WSL 通知仅为发行版的默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent，若默认用户不是 root，请改在默认用户下运行该工具，或将该发行版的默认用户切换为 root 后重新开启通知。",
-                            $"Hooks were added in {wslTarget.Distro} (root). Turn on this distribution under Notices › WSL; WSL notices deploy ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent only for the distribution’s default user. If its default user is not root, run this tool as the default user or switch the distribution’s default user to root and re-enable notices.")
-                        : Loc.T($"Hooks 已写入 {wslTarget.Distro}，还需在“通知 › WSL”中开启该发行版，为默认用户部署 ~/.local/bin/brim 与 ~/.local/share/brimdeck/brimdeck-agent 并转发会话。",
-                            $"Hooks were added in {wslTarget.Distro}. Turn on this distribution under Notices › WSL so ~/.local/bin/brim and ~/.local/share/brimdeck/brimdeck-agent are deployed for its default user and sessions can reach BrimDeck.");
-                    return StatusWithCard(harness, Loc.T("需开启 WSL 通知", "Needs WSL notices"), false, Loc.T("需先开启 WSL 通知", "Turn on WSL notices first"),
-                        [Paragraph(noticeHint), enable]);
-                }
                 if (wslStatus == WslInstalledState.MissingRuntime)
                     return StatusWithCard(harness, Loc.T("缺少 brim", "brim missing"), true, Loc.T("未找到此用户的 brim 运行时", "brim runtime not found for this WSL user"),
                         [Paragraph(Loc.T($"Hooks 指向 {wslTarget.BrimPath}，但该用户目录下缺少完整的 brim / brimdeck-agent 运行时（仅复制包装脚本无法运行）。WSL 通知仅自动部署到发行版的默认用户目录；请改在默认用户下使用该工具，或将该发行版默认用户切换为当前用户后重新开启 WSL 通知。",
@@ -378,13 +439,6 @@ public sealed partial class SettingsWindow
                 return StatusWithCard(harness, steps, false, Loc.T("开启后", "After turning it on, ") + (Loc.IsEnglish ? steps.ToLower(CultureInfo.InvariantCulture) : steps), body);
             case HookState.Installed:
                 return (StatusLabel(Loc.T("尚未收到会话", "No session yet"), AnswerDot(false, _palette.Caution), TextSecondary, null), null);
-            case HookState.Missing when target.IsWsl && _agentWslStopped.Contains(target.Key) && !s_agentWslStates.ContainsKey(target.Key):
-            {
-                var stopped = StatusLabel(Loc.T("发行版未运行", "Not running"), AnswerDot(false, _palette.InputBorder), TextTertiary, null);
-                stopped.ToolTip = Loc.T("为免启动该发行版，打开本页时不读取它的设置。单击“重新查找”或开启此工具时读取。",
-                    "This page does not read its settings, so that the distribution is not started. Select Look again or turn the tool on to read them.");
-                return (stopped, null);
-            }
             default:
                 return (null, null);
         }
