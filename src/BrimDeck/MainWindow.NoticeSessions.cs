@@ -128,10 +128,11 @@ public partial class MainWindow
         return merged;
     }
 
-    // The order of "Agent": waiting for the user, working, finished, the rest.
+    // The order of "Agent": waiting for the user, working, finished, idle, and history last (idle for a day: AgentSessions.
+    // RecordAfter), which the head's counts leave out.
     private static int SessionRank(AgentSession session) => session.State switch
     {
-        AgentState.Approval or AgentState.Question => 0, AgentState.Working => 1, AgentState.Done => 2, _ => 3
+        AgentState.Approval or AgentState.Question => 0, AgentState.Working => 1, AgentState.Done => 2, AgentState.Ended => 4, _ => 3
     };
 
     // The session's state in the words of the collapsed row (AgentStateName) and its color: waiting yellow, working blue,
@@ -152,7 +153,7 @@ public partial class MainWindow
         AgentTurnEnd.Done => (AgentStateName(AgentState.Done), CallColor),
         AgentTurnEnd.Stopped => (Loc.T("已停止", "Stopped"), UI.Tertiary),
         AgentTurnEnd.Unknown => (Loc.T("结果未知", "Ending unknown"), UI.Tertiary),
-        _ => SessionWord(session.State is AgentState.Done or AgentState.Idle ? AgentState.Working : session.State)
+        _ => SessionWord(session.State is AgentState.Done or AgentState.Idle or AgentState.Ended ? AgentState.Working : session.State)
     };
 
     // A length of time in whole minutes: "不到 1 分钟", "9 分钟", "1 小时 5 分钟", and from a day on "3 天 4 小时".
@@ -169,7 +170,7 @@ public partial class MainWindow
     {
         AgentState.Approval or AgentState.Question => Loc.T("已等待 ", "Waiting for ") + Minutes(now - session.UpdatedAt),
         AgentState.Working => Loc.T("已运行 ", "Running for ") + Minutes(now - session.Since),
-        AgentState.Done or AgentState.Idle when session.Turns.Count > 0 && session.Turns[^1] is { End: AgentTurnEnd.Done, EndedAt: { } ended } => Loc.T("用时 ", "Took ") + Minutes(ended - session.Turns[^1].StartedAt),
+        AgentState.Done or AgentState.Idle or AgentState.Ended when session.Turns.Count > 0 && session.Turns[^1] is { End: AgentTurnEnd.Done, EndedAt: { } ended } => Loc.T("用时 ", "Took ") + Minutes(ended - session.Turns[^1].StartedAt),
         _ => ""
     };
 
@@ -230,7 +231,7 @@ public partial class MainWindow
         var shown = turn ?? (turns.Count > 0 ? turns[0] : null);
         // The current turn's prompt: the session's last words from its tool may be what it asks ("需要你选择"), not the prompt.
         string prompt = shown?.Prompt is { Length: > 0 } asked ? asked : turn is null ? session.Prompt : "";
-        bool ended = turn is not null ? turn.End != AgentTurnEnd.Running : session.State is AgentState.Done or AgentState.Idle;
+        bool ended = turn is not null ? turn.End != AgentTurnEnd.Running : session.State is AgentState.Done or AgentState.Idle or AgentState.Ended;
         string reply = shown?.Reply is { Length: > 0 } said ? said : turn is null && ended ? session.Message : "";
         if (turn is null && session.State == AgentState.Started && prompt.Length == 0)
             words.Children.Add(SelectableWords(Loc.T("会话已开始，尚未收到指令。", "The session started; no prompt yet."), 13, 21, UI.Primary, line: false));

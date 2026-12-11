@@ -2,8 +2,8 @@ namespace BrimDeck.Core.Agents;
 
 // The application ids (AUMIDs) the coding tools' own desktop applications and IDEs register with Windows, by AgentHarnesses id.
 // Each was checked on a machine with the application installed (2026-11-25; Qoder, Qoder CN, the Antigravity IDE 2026-11-28).
-// The tools' icons are read from these Start menu entries (AgentIcons), and a Windows notification under one of these ids is
-// the tool's own (NoticeFamilies). Tools without a desktop application (CodeAgent, the CLIs) have none.
+// The tools' icons are read from these Start menu entries (AgentIcons). Tools without a desktop application (CodeAgent, the
+// CLIs) have none.
 public static class AgentApps
 {
     private static readonly Dictionary<string, string[]> s_ids = new(StringComparer.Ordinal)

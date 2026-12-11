@@ -63,7 +63,7 @@ public partial class MainWindow
         AgentState.Started => Loc.T("已启动", "Started"),
         AgentState.Done => Loc.T("已完成", "Done"),
         AgentState.Idle => Loc.T("空闲", "Idle"),
-        _ => Loc.T("已结束", "Ended")
+        _ => Loc.T("历史", "History")
     };
 
     // The agents' group of the notices shown apart (MainWindow.CompactAttention.cs). words: whether it says in words what the

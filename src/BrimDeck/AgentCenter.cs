@@ -36,7 +36,7 @@ internal sealed class AgentCenter
         notices.Answered += (notice, key) => { if (key != AgentHook.Terminal) Moved(notice); };
         // The hook went away before an answer here: the tool ended it, having been answered in its own window.
         notices.Abandoned += Moved;
-        _age.Tick += (_, _) => { if (_sessions.Age(DateTimeOffset.UtcNow, Keep)) Changed?.Invoke(); UpdateTimers(); CleanIcons(); };
+        _age.Tick += (_, _) => { if (_sessions.Age(DateTimeOffset.UtcNow, Keep)) { DropNotices(); Changed?.Invoke(); } UpdateTimers(); CleanIcons(); };
         _watch.Tick += async (_, _) => await ReadTranscriptsAsync();
         // The sessions and their turns are kept with the recent notices (NoticeHistory): every change is saved with them, and the
         // ones kept from before BrimDeck restarted come back once the notices are read.
@@ -46,12 +46,14 @@ internal sealed class AgentCenter
         Changed += notices.AgentsChanged;
     }
 
-    // How long a silent session is kept: as long as the recent notices are (DeckSettings.NoticeHistoryHours).
+    // How long a silent session is kept: as long as the recent notices are (DeckSettings.NoticeHistoryHours). Before that, a
+    // session idle for a day is history (AgentSessions.RecordAfter).
     private TimeSpan Keep => TimeSpan.FromHours(Math.Max(1, _notices.Settings.NoticeHistoryHours));
 
     private void Restore(List<AgentSession> kept)
     {
         if (!_sessions.Restore(kept, DateTimeOffset.UtcNow, Keep)) return;
+        DropNotices();
         Changed?.Invoke();
         UpdateTimers();
     }
@@ -151,7 +153,7 @@ internal sealed class AgentCenter
     {
         string harness = (message.AppId ?? "").Trim(), id = (message.Session ?? "").Trim();
         var before = _sessions.Find(harness, id);
-        if (_sessions.Apply(message, DateTimeOffset.UtcNow)) Changed?.Invoke();
+        if (_sessions.Apply(message, DateTimeOffset.UtcNow)) { DropNotices(); Changed?.Invoke(); }
         var session = _sessions.Find(harness, id);
         if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) _notices.MarkAgentSeen(harness);
         // Every new prompt shows, with its words, when the tool's style shows it (NoticeCenter.PostAgentPrompt). A tool that tells
@@ -213,6 +215,25 @@ internal sealed class AgentCenter
             if (_sessions.Prompted(session.Harness, session.Id, prompt)) Changed?.Invoke();
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+    }
+
+    // A session's notices (its start, approvals, questions, finished turns) are listed as its one row: a session that left the
+    // list (silent for longer than the notices are kept) takes them along, and none is left as a row of its own.
+    private void DropNotices()
+    {
+        var gone = _sessions.TakeDropped().Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
+        if (gone.Count == 0) return;
+        var notices = _notices.Hub.Notices.Where(n => (AgentKeys.Done(n.ReplaceKey) ?? AgentKeys.Started(n.ReplaceKey) ?? AgentKeys.Ask(n.ReplaceKey)) is var (harness, session)
+            && gone.Contains(harness + "\u0001" + session)).ToList();
+        if (notices.Count > 0) _notices.Delete(notices);
+    }
+
+    // The notice history was cleared (Settings › Notices): the sessions go with it, all but those working or waiting for the user.
+    public void ClearRecords()
+    {
+        if (!_sessions.ClearRecords()) return;
+        UpdateTimers();
+        Changed?.Invoke();
     }
 
     // Takes a session off the notices page's list; its next report brings it back.

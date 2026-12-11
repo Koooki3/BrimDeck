@@ -348,7 +348,7 @@ public sealed partial class SettingsWindow
     // wrong reading the saved file, with what can be done about it.
     private void NoticeHistorySection(NoticeCenter center)
     {
-        var clear = ActionButton(Loc.T($"清空（{center.Hub.Notices.Count} 条）", $"Clear ({center.Hub.Notices.Count})"), () => { center.Clear(); ShowPage(NoticesSettingsPage); });
+        var clear = ActionButton(Loc.T($"清空（{center.Hub.Notices.Count} 条）", $"Clear ({center.Hub.Notices.Count})"), () => { center.Clear(); _app.Agents?.ClearRecords(); ShowPage(NoticesSettingsPage); });
         AutomationProperties.SetName(clear, Loc.T("清空通知历史", "Clear notice history"));
         SectionTitle(Loc.T("通知历史", "Notice history"), clear, () => Loc.T("最多保留 500 条。", "At most 500 are kept."));
         int[] hours = [1, 24, 72, 168, 720];

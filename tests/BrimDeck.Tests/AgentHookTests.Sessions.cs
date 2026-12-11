@@ -42,10 +42,26 @@ internal static partial class AgentHookTests
         sessions.Apply(Report("done", body: "Ok."), T0.AddMinutes(4));
         bool aged = sessions.Age(T0.AddMinutes(4) + AgentSessions.DoneFor, Keep) && sessions.All.First(s => s.Id == "s1").State == AgentState.Idle
             && sessions.Age(T0.AddMinutes(3) + AgentSessions.WorkingSilence, Keep) && sessions.All.First(s => s.Id == "s2") is { State: AgentState.Idle } quiet && quiet.Turns[^1].End == AgentTurnEnd.Unknown
-            && sessions.Age(T0.AddMinutes(3) + Keep + TimeSpan.FromMinutes(2), Keep) && sessions.All.Count == 0;
-        sessions.Apply(Report("working"), T0);
-        bool ended = sessions.Apply(Report("ended"), T0.AddSeconds(1)) && sessions.All.Count == 0;
-        for (int i = 0; i < AgentSessions.Limit + 5; i++) sessions.Apply(Report("working", session: "x" + i), T0.AddSeconds(i));
+            && sessions.Age(T0.AddMinutes(3) + Keep + TimeSpan.FromMinutes(2), Keep) && sessions.All.Count == 0 && sessions.TakeDropped().Count == 3;
+        // An ended session stays as idle, its open turn stopped; one not known is not added. Idle for a day it is history (listed
+        // last), and it leaves, reported as dropped, only once the notices are no longer kept.
+        sessions.Apply(Report("working", title: "go"), T0);
+        var week = TimeSpan.FromDays(7);
+        bool ended = sessions.Apply(Report("ended"), T0.AddSeconds(1)) && sessions.Find("claude", "s1") is { State: AgentState.Idle, Turns: [.., { End: AgentTurnEnd.Stopped }] }
+            && !sessions.Apply(Report("ended", session: "nobody"), T0.AddSeconds(1)) && sessions.All.Count == 1
+            && !sessions.Age(T0.AddHours(23), week) && sessions.Age(T0.AddHours(25), week) && sessions.Find("claude", "s1")?.State == AgentState.Ended
+            && sessions.Active(T0.AddHours(25)).Count == 0 && sessions.TakeDropped().Count == 0
+            && sessions.Age(T0 + week + TimeSpan.FromHours(1), week) && sessions.All.Count == 0 && sessions.TakeDropped() is [{ Id: "s1" }];
+        var reviving = new AgentSessions();
+        reviving.Apply(Report("idle"), T0);
+        reviving.Age(T0.AddHours(25), week);
+        bool revived = reviving.Apply(Report("started"), T0.AddHours(26)) && reviving.Find("claude", "s1")?.State == AgentState.Started;
+        var clearing = new AgentSessions();
+        clearing.Apply(Report("working", session: "w"), T0); clearing.Apply(Report("approval", session: "a"), T0); clearing.Apply(Report("done", session: "d"), T0); clearing.Apply(Report("idle", session: "i"), T0);
+        bool clearedRecords = clearing.ClearRecords() && clearing.All.Select(s => s.Id).Order().SequenceEqual(["a", "w"]) && !clearing.ClearRecords();
+        // There is no limit on how many sessions are listed; one the page deleted leaves no notices to take along (AgentCenter).
+        for (int i = 0; i < 100; i++) sessions.Apply(Report("working", session: "x" + i), T0.AddSeconds(i));
+        bool unlimited = sessions.All.Count == 100 && sessions.TakeDropped().Count == 0 && sessions.Forget("claude", "x10") && sessions.TakeDropped().Count == 0;
         var icons = new AgentSessions();
         icons.Apply(Report("working", harness: "dsh"), T0);
         bool given = icons.Iconed("dsh", "s1", "agent-icon:AAA") && !icons.Iconed("dsh", "s1", "agent-icon:AAA") && !icons.Iconed("dsh", "nobody", "agent-icon:AAA");
@@ -74,8 +90,8 @@ internal static partial class AgentHookTests
         check("Sessions: an icon stays with its session across reports, none takes it away, and a restart brings it back",
             given && kept && last && cleared && startCleared && restored.Find("dsh", "s1")?.Icon == "agent-icon:CCC" && back.Find("dsh", "s9")?.Icon == "agent-icon:DDD");
 
-        check("Sessions: ages done/silent sessions to idle then evicts, removes ended immediately, and enforces Limit",
-            aged && ended && sessions.All.Count == AgentSessions.Limit && sessions.All.All(s => s.Id != "x0"));
+        check("Sessions: ages done/silent sessions to idle, idle for a day to history, evicts past the notices' keep, keeps ended as idle, clears records with the history, and keeps any number",
+            aged && ended && revived && clearedRecords && unlimited && sessions.All.Count == 99);
 
         var waits = new AgentSessions();
         waits.Apply(Report("working", title: "go"), T0);
