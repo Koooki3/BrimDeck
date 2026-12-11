@@ -77,6 +77,32 @@ public sealed class CompactShadowView : FrameworkElement
         InvalidateVisual();
     }
 
+    internal void DrawAt(DrawingContext dc, double x, double y, double w, double h, double dpi)
+    {
+        if (w <= 2 || h <= 2 || _shadowOpacity <= 0.001) return;
+        if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
+        var slices = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
+        if (slices is null) return;
+        DrawSlices(dc, slices, x, y, w, h, _occludeInterior);
+    }
+
+    internal ReboundSlices.Slice3? TryGetReboundSlice(double h, double dpi, out double depthDip, out bool occludeInterior)
+    {
+        depthDip = 0;
+        occludeInterior = _occludeInterior;
+        if (h <= 2 || _shadowOpacity <= 0.001) return null;
+        if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
+        var s = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
+        if (s is null || s.NineSlice) return null;
+        depthDip = s.DepthDip;
+        return new ReboundSlices.Slice3(
+            s.Left, s.Mid, s.MidTop, s.MidBottom, s.Right,
+            s.PadDip, s.PadDip, s.LeftDip, s.RightDip, s.TotalHDip,
+            s.MidTopHDip, s.MidBottomYDip, s.MidBottomHDip);
+    }
+
+    internal static void ClearCache() => Cache.Clear();
+
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth, h = ActualHeight;
@@ -85,15 +111,19 @@ public sealed class CompactShadowView : FrameworkElement
         if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
         var slices = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
         if (slices is null) return;
+        DrawSlices(dc, slices, 0, 0, w, h, _occludeInterior);
+    }
 
-        double y = -slices.PadDip + slices.DepthDip;
+    private static void DrawSlices(DrawingContext dc, Slices slices, double ox, double oy, double w, double h, bool occludeInterior)
+    {
+        double y = oy - slices.PadDip + slices.DepthDip;
         double leftW = slices.LeftDip, rightW = slices.RightDip;
         double totalW = w + 2 * slices.PadDip;
         if (slices.NineSlice)
         {
             double totalH = h + 2 * slices.PadDip;
             double topH = slices.TopDip, botH = slices.BotDip;
-            double x0 = -slices.PadDip;
+            double x0 = ox - slices.PadDip;
             double midW = Math.Max(0, totalW - leftW - rightW);
             double midH = Math.Max(0, totalH - topH - botH);
             double drawL = midW > 0 ? leftW : totalW * 0.5;
@@ -106,7 +136,7 @@ public sealed class CompactShadowView : FrameworkElement
             if (midH > 0)
             {
                 dc.DrawImage(slices.L!, new Rect(x0, y + drawT, drawL, midH));
-                if (midW > 0 && !_occludeInterior) dc.DrawImage(slices.C!, new Rect(x0 + drawL, y + drawT, midW, midH));
+                if (midW > 0 && !occludeInterior) dc.DrawImage(slices.C!, new Rect(x0 + drawL, y + drawT, midW, midH));
                 dc.DrawImage(slices.R!, new Rect(x0 + drawL + midW, y + drawT, drawR, midH));
             }
             dc.DrawImage(slices.BL!, new Rect(x0, y + drawT + midH, drawL, drawB));
@@ -115,19 +145,20 @@ public sealed class CompactShadowView : FrameworkElement
             return;
         }
         double fixedH = slices.TotalHDip;
+        double xStart = ox - slices.PadDip;
         if (leftW + rightW >= totalW)
         {
             double half = totalW * 0.5;
-            dc.DrawImage(slices.Left, new Rect(-slices.PadDip, y, half, fixedH));
-            dc.DrawImage(slices.Right, new Rect(-slices.PadDip + half, y, totalW - half, fixedH));
+            dc.DrawImage(slices.Left, new Rect(xStart, y, half, fixedH));
+            dc.DrawImage(slices.Right, new Rect(xStart + half, y, totalW - half, fixedH));
             return;
         }
-        double midX = -slices.PadDip + leftW;
+        double midX = xStart + leftW;
         double midSpan = totalW - leftW - rightW;
-        dc.DrawImage(slices.Left, new Rect(-slices.PadDip, y, leftW, fixedH));
+        dc.DrawImage(slices.Left, new Rect(xStart, y, leftW, fixedH));
         if (midSpan > 0)
         {
-            if (_occludeInterior && (slices.MidTop is not null || slices.MidBottom is not null))
+            if (occludeInterior && (slices.MidTop is not null || slices.MidBottom is not null))
             {
                 if (slices.MidTop is not null) dc.DrawImage(slices.MidTop, new Rect(midX, y, midSpan, slices.MidTopHDip));
                 if (slices.MidBottom is not null) dc.DrawImage(slices.MidBottom, new Rect(midX, y + slices.MidBottomYDip, midSpan, slices.MidBottomHDip));

@@ -118,7 +118,11 @@ public partial class MainWindow
         if (_noticeWindow is { Item: null } window) { window.Close(); _noticeWindow = null; }
     }
 
-    internal void TrimNoticeWindowGpuCaches() => _noticeWindow?.ReleaseGpuCaches();
+    internal void TrimNoticeWindowGpuCaches()
+    {
+        _compactSnapshotRtb = null;
+        _noticeWindow?.ReleaseGpuCaches();
+    }
 
     private void CloseNotices()
     {
@@ -138,6 +142,7 @@ public partial class MainWindow
         _noticePrebuild?.Stop(); _noticePrebuildAt = 0;
         if (_app.Notices is not null) { _liveRows.Clear(); WatchPageLive(); }
         _noticeWindow?.Close(); _noticeWindow = null;
+        _compactSnapshotRtb = null;
         _bootNotice?.Stop(); _noticeAfterBoot = null;
         _app.Notices?.DeckRetired(this);
     }
@@ -322,6 +327,9 @@ public partial class MainWindow
         SetImmediate(Compact, OpacityProperty, 0d);
     }
 
+    private System.Windows.Media.Imaging.RenderTargetBitmap? _compactSnapshotRtb;
+    private (int W, int H, int DpiQ) _compactSnapshotKey;
+
     internal System.Windows.Media.Imaging.BitmapSource? CaptureCompactSnapshot(double dpi)
     {
         if (_expanded || _poweringOff || BootHoldsPointer || Collapsed.Style == CompactStyle.Line
@@ -332,25 +340,35 @@ public partial class MainWindow
         var wash = _musicWash is { Visibility: Visibility.Visible } ? _musicWash : null;
         double prevWash = wash?.Opacity ?? 0;
         double washTarget = wash is not null && MusicWashWanted ? MusicWashTargetOpacity(MusicWashMode) : 0;
+        bool needCompactRestore = prevCompact < 0.999;
+        bool needWashAdjust = wash is not null && washTarget > 0 && Math.Abs(prevWash - washTarget) > 0.005;
         try
         {
-            SetImmediate(Compact, OpacityProperty, 1d);
-            if (wash is not null && washTarget > 0) Soft.Glide(wash, OpacityProperty, washTarget, false);
-            IslandContent.UpdateLayout();
+            if (needCompactRestore) SetImmediate(Compact, OpacityProperty, 1d);
+            if (needWashAdjust) Soft.Glide(wash!, OpacityProperty, washTarget, false);
+            if (needCompactRestore || needWashAdjust || !IslandContent.IsMeasureValid || !IslandContent.IsArrangeValid)
+                IslandContent.UpdateLayout();
             int pxW = Math.Max(1, (int)Math.Ceiling(Island.ActualWidth * dpi));
             int pxH = Math.Max(1, (int)Math.Ceiling(Island.ActualHeight * dpi));
-            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pxW, pxH, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
-            bmp.Render(IslandContent);
-            bmp.Freeze();
-            return bmp;
+            int dpiQ = (int)Math.Round(dpi * 100);
+            if (_compactSnapshotRtb is null || _compactSnapshotKey != (pxW, pxH, dpiQ))
+            {
+                _compactSnapshotRtb = new System.Windows.Media.Imaging.RenderTargetBitmap(pxW, pxH, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+                _compactSnapshotKey = (pxW, pxH, dpiQ);
+            }
+            else
+            {
+                _compactSnapshotRtb.Clear();
+            }
+            _compactSnapshotRtb.Render(IslandContent);
+            return _compactSnapshotRtb;
         }
         finally
         {
-            // Put back where the content was heading, not the value it had this moment: taken in the middle of its fade-in after a
-            // notice (SetIslandCovered), the fade was stopped at that value and the island kept its backdrop without its words.
-            // Fading out for a notice (FadeIslandContent), it stays faded until that notice ends.
-            SetImmediate(Compact, OpacityProperty, _compactFaded ? prevCompact : 1d);
-            if (wash is not null) Soft.Glide(wash, OpacityProperty, !_compactFaded && washTarget > 0 ? washTarget : prevWash, false);
+            if (needCompactRestore || _compactFaded)
+                SetImmediate(Compact, OpacityProperty, _compactFaded ? prevCompact : 1d);
+            if (needWashAdjust || (wash is not null && _compactFaded))
+                Soft.Glide(wash!, OpacityProperty, !_compactFaded && washTarget > 0 ? washTarget : prevWash, false);
         }
     }
 

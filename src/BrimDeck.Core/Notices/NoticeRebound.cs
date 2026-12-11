@@ -129,16 +129,48 @@ public readonly record struct NoticeSpring(double From, double To, double Veloci
     {
         double way = Math.Sign(Peak - From);
         if (way == 0 || way * (width - From) <= 0) return 0;
-        for (double t = Step; t < Lands; t += Step)
-            if (way * (At(t).Width - width) >= 0) return t;
-        return Lands;
+        if (way * (Peak - width) < 0) return Lands;
+        double span = Peak - From;
+        if (span == 0 || Turn <= 0) return 0;
+        // On [0, Turn], At(t) is cubic ease(p) = p*(k + p*(b + p*c)), with derivative (p-1)*(3c*p - k).
+        // If there is an interior extremum p* in (0, 1), the curve moves monotonically on [0, p*] and [p*, 1].
+        double k = Math.Min(3, Velocity == 0 ? 3 : Velocity * Out / span), c = k - 2;
+        double pStar = Math.Abs(c) > 1e-12 ? k / (3 * c) : -1;
+        double lo = 0, hi = Turn;
+        if (pStar > 0 && pStar < 1)
+        {
+            double tStar = pStar * Out;
+            if (way * (At(tStar).Width - width) >= 0) hi = tStar;
+            else lo = tStar;
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            double mid = (lo + hi) * 0.5;
+            if (way * (At(mid).Width - width) >= 0) hi = mid;
+            else lo = mid;
+        }
+        return hi;
     }
 
-    // The widest and the narrowest it goes.
+    // The widest and the narrowest it goes (exact closed-form extrema of the two-part curve).
     public (double Least, double Most) Range()
     {
-        double least = Math.Min(From, To), most = Math.Max(From, To);
-        for (double t = Step; t < Lands; t += Step) { double x = At(t).Width; least = Math.Min(least, x); most = Math.Max(most, x); }
+        double least = Math.Min(From, Math.Min(To, Peak)), most = Math.Max(From, Math.Max(To, Peak));
+        double span = Peak - From;
+        if (span != 0 && Turn > 0)
+        {
+            double k = Math.Min(3, Velocity == 0 ? 3 : Velocity * Out / span), c = k - 2;
+            if (Math.Abs(c) > 1e-12)
+            {
+                double p = k / (3 * c);
+                if (p > 0 && p < 1)
+                {
+                    double x = At(p * Out).Width;
+                    if (x < least) least = x;
+                    if (x > most) most = x;
+                }
+            }
+        }
         return (least, most);
     }
 }
