@@ -79,8 +79,8 @@ public static class NoticeLevels
     {
         NoticeEffect.Brighten => IslandLiquid.Breath,
         NoticeEffect.Glow => form == IslandForm.Line ? 2 * IslandLiquid.Breath : IslandLiquid.GlowLength,
-        NoticeEffect.Rebound => NoticeRebound.EnterTotal,
-        NoticeEffect.ReboundGlow => form == IslandForm.Line ? 2 * IslandLiquid.Breath : Math.Max(NoticeRebound.EnterTotal, NoticeRebound.GlowDelay + IslandLiquid.GlowLength),
+        NoticeEffect.Rebound => NoticeRebound.EnterSeconds,
+        NoticeEffect.ReboundGlow => form == IslandForm.Line ? 2 * IslandLiquid.Breath : Math.Max(NoticeRebound.EnterSeconds, NoticeRebound.GlowDelay + IslandLiquid.GlowLength),
         _ => 0
     };
 }

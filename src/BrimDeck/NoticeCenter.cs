@@ -308,13 +308,13 @@ internal sealed partial class NoticeCenter : IDisposable
                 Apply(Attention.Submit(Item(deck.NoticeLane, notice, show ??= Show(notice, now), now, refresh: true), now));
     }
 
-    private static AttentionItem Item(string lane, Notice notice, NoticeShow show, DateTimeOffset now, bool refresh = false)
+    private static AttentionItem Item(string lane, Notice notice, NoticeShow show, DateTimeOffset now, bool refresh = false, bool restart = false)
     {
         return new()
         {
             // One conversation's messages (the application and the title) merge into one notice.
             Lane = lane, Kind = AttentionKind.Notice, Key = notice.Id, Group = AttentionCoordinator.GroupOf(notice.AppKey, notice.Title),
-            Priority = notice.Priority, Payload = notice, Refresh = refresh, Level = show.Level, Style = show.Style, Limit = show.Stay,
+            Priority = notice.Priority, Payload = notice, Refresh = refresh, Restart = restart, Level = show.Level, Style = show.Style, Limit = show.Stay,
             // A ringing call is as urgent as an alarm; the user can still make its application low priority (NoticeHub).
             Urgent = NoticeClock.Alerting(notice.Timing, now) || notice.Call && notice.Priority != NoticePriority.Low,
             Duration = TimeSpan.FromSeconds(show.Style.Seconds)
@@ -341,7 +341,9 @@ internal sealed partial class NoticeCenter : IDisposable
         if (show.Level == NoticeLevel.Silent) return;
         if (Attention.Suppressed) { if (!notice.Unlisted) Attention.Submit(Item("", notice, show, now), now); return; }
         var lanes = Lanes();
-        foreach (var lane in lanes) Apply(Attention.Submit(Item(lane, notice, show, now, refresh), now));
+        // The next copy is the user's own new event: it shows for its whole time (AttentionItem.Restart).
+        bool restart = refresh && ClipboardNotices.Owns(notice);
+        foreach (var lane in lanes) Apply(Attention.Submit(Item(lane, notice, show, now, refresh, restart), now));
         // A panel on any screen is open and staying open: the notice shows on no island, only on the notices page, and its sound
         // plays once, a loop too (nothing ends it on the page).
         if (!refresh && lanes.Count > 0 && Attention.AnyOpen) PlayOnce(Item(lanes[0], notice, show, now));

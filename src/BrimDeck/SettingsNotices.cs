@@ -117,9 +117,7 @@ public sealed partial class SettingsWindow
             [
                 NoticeChoice<NoticeShapeMotion>(Loc.T("形态", "Motion"), "NoticeMotion" + name, chosenMotion,
                     [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))],
-                    value => edit(s => { s.Motion = value; s.Liquid = false; s.Light = false; }), Loc.IsEnglish ? 180 : 150,
-                    () => Loc.T("设为“回弹”时，刘海或胶囊会先轻缩再随内容弹性展开（指示条或仅占单个部件位置的提示保持原样）。",
-                        "With Rebound on, the notch or capsule pinches slightly and springs to the notice's width (not used for the indicator bar or single-slot notices).")),
+                    value => edit(s => { s.Motion = value; s.Liquid = false; s.Light = false; }), Loc.IsEnglish ? 180 : 150),
                 StepsRow(Loc.T("停留时间", "Shown for"), style.Seconds, NoticeStyle.SecondsSteps, Loc.T(" 秒", " s"), value => edit(s => s.Seconds = value))
             ];
         }

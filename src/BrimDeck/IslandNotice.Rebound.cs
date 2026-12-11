@@ -40,15 +40,13 @@ internal sealed partial class IslandNotice
     // The island at rest on the monitor and on the stage, its middle on the stage, and the width it shows, pinches in to and
     // springs to (the notice's).
     private Rect _restMonitor, _restIsland;
-    private double _cx, _currentWidth, _pinchedWidth, _targetWidth;
+    private double _cx, _currentWidth, _targetWidth;
     // Raised when the animations of the widths, of the backlight or of the fades stop: a completion of one stopped since does nothing.
     private int _widthGen, _glowGen, _fadeGen;
     private double _sliceDpi = 1, _slicePad;
     private ReboundSlice? _sliceShade, _sliceGlow, _sliceEdge;
     private (IslandForm Form, double H, double Sh, double Tr, double Br, double Dpi, double StageH, double RestY, Color Light, Color EdgeColor)? _sliceGlowKey;
 
-    private static IEasingFunction MakeBackEaseOut(double amplitude)
-        => Freeze(new BackEase { Amplitude = amplitude, EasingMode = EasingMode.EaseOut });
     private static readonly IEasingFunction CubicInOutEase = Freeze(new CubicEase { EasingMode = EasingMode.EaseInOut });
     private static readonly IEasingFunction CubicOutEase = Freeze(new CubicEase { EasingMode = EasingMode.EaseOut });
     private static readonly IEasingFunction SineInOutEase = Freeze(new SineEase { EasingMode = EasingMode.EaseInOut });
@@ -57,6 +55,63 @@ internal sealed partial class IslandNotice
 
     // The rebound's animations draw at the pace of the liquid's frames (Motion.FrameRate): the display's, half of it above 180 Hz.
     private static T Paced<T>(T timeline) where T : Timeline { Timeline.SetDesiredFrameRate(timeline, Motion.FrameRate); return timeline; }
+
+    // The width's spring (NoticeSpring), stepped by the island's own frames (Motion): a frame moves it on by the time since the
+    // last one, a frame and a half's at most, so that a frame drawn late (in software, the frames that lay a window out or
+    // uncover the island take several) holds it back for a moment rather than letting it jump ahead.
+    private NoticeSpring _spring;
+    private double _springT, _springEnd, _springLast = double.NaN;
+    private Action? _springDone;
+    private bool _springMoving;
+    // The speed of a spring stopped by the next change (ClearReboundWidths), which the next spring carries on.
+    private double _heldSpeed, _heldAt = double.NegativeInfinity;
+
+    private void RunSpring(NoticeSpring spring, Action done)
+    {
+        _widthGen++;
+        int gen = _widthGen;
+        _spring = spring; _springT = 0; _springLast = double.NaN; _springDone = done; _springMoving = true;
+        _springEnd = spring.Settles(.5 / Math.Max(1, _dpi));
+        SetReboundWidth(spring.From);
+        Motion.Start(_reboundBody, now => StepSpring(now, gen));
+    }
+
+    private bool StepSpring(double now, int gen)
+    {
+        if (gen != _widthGen) return false;
+        double frame = 1.0 / Math.Max(30, Motion.FrameRate);
+        // Far later (the window was hidden and the frames stopped): at its end at once.
+        if (!double.IsNaN(_springLast)) _springT += now - _springLast > 5 ? _springEnd : Math.Clamp(now - _springLast, 0, 1.5 * frame);
+        _springLast = now;
+        bool done = _springT >= _springEnd;
+        SetReboundWidth(done ? _spring.To : _spring.At(_springT).Width);
+        if (!done) return true;
+        _springMoving = false;
+        var finish = _springDone; _springDone = null;
+        finish?.Invoke();
+        return false;
+    }
+
+    // The speed the width moves at now: a spring under way's, or one just stopped by a change that is to carry it on.
+    private double ReboundSpeed => _springMoving ? _spring.At(_springT).Speed : Eased.Now - _heldAt < .25 ? _heldSpeed : 0;
+
+    // The island's width, and the backlight's round it, on whole device pixels and of the island's evenness, so that both ends
+    // move together and the island stays centred on the same pixel: rounded each on its own by the layout, the ends stepped a
+    // pixel to and fro, one and then the other, and the island trembled as it came to rest.
+    private void SetReboundWidth(double width)
+    {
+        double px = _dpi > 0 ? _dpi : 1, at = Math.Max(1, width) * px;
+        long even = (long)Math.Round(_restIsland.Width * px, MidpointRounding.AwayFromZero) % 2;
+        double n = Math.Round(at);
+        if ((long)n % 2 != even) n += at >= n ? 1 : -1;
+        double w = Math.Max(1, n / px);
+        _reboundBody.Width = w;
+        _reboundShadeGrid.Width = Padded(w);
+        _reboundGlowGrid.Width = Padded(w);
+        // The picture of the island's own content widens with the island past its width (it gives way, it overshoots), by a few
+        // percent at most: left at its width, the notice's own surface showed at either end of it, darker than the island's.
+        if (_returnImage.Visibility == Visibility.Visible && _restIsland.Width > 0) _returnImage.Width = Math.Max(_restIsland.Width, w);
+    }
 
     private void ClearReturnSnapshot()
     {
@@ -92,6 +147,21 @@ internal sealed partial class IslandNotice
     // The width the island shows while a notice with the rebound covers it, in the middle of its motion too; null otherwise. The
     // panel opening over the notice grows from it (MainWindow.SetExpanded).
     internal double? CoveringWidth => IsVisible && _reboundUsed && _part is null && _deck.IslandCovered && (_item is not null || _leaving) ? LiveReboundWidth() : null;
+
+    // A picture of the island's own content over the island the notice takes over (Present): it fades out as the island springs
+    // (StartReboundEnter), so that the island moves at once instead of standing while its content fades first.
+    private void ShowIslandPicture(System.Windows.Media.Imaging.BitmapSource picture)
+    {
+        if (!(_restIsland.Width > 0 && _restIsland.Height > 0)) return;
+        _returnImage.BeginAnimation(OpacityProperty, null);
+        _returnImage.Source = picture;
+        _returnImage.Clip = null;
+        _returnImage.Width = _restIsland.Width;
+        _returnImage.Height = _restIsland.Height;
+        _returnImage.RenderTransform = Mirrors(_frame) ? FlipY : Transform.Identity;
+        _returnImage.Opacity = 1;
+        _returnImage.Visibility = Visibility.Visible;
+    }
 
     // The width the island shows now, in the middle of an animation too.
     private double LiveReboundWidth()
@@ -205,39 +275,12 @@ internal sealed partial class IslandNotice
         return (innerCap, Math.Max(16, innerCap * 1.125));
     }
 
-    // The pinch (a cubic ease) and then the spring to the width.
-    private DoubleAnimationUsingKeyFrames MakeTwoStageWidthAnim(double from, double pinch, double to, double contractSec, double reboundSec, IEasingFunction reboundEase, double extraPad = 0)
-        => SnappedWidths(t => t < contractSec ? from + (pinch - from) * CubicInOutEase.Ease(t / contractSec)
-            : pinch + (to - pinch) * reboundEase.Ease(Math.Min(1, (t - contractSec) / reboundSec)), contractSec + reboundSec, extraPad);
-
-    // A width that moves on whole device pixels, a step a frame, and only by two pixels at a time, so that it keeps the evenness
-    // of the island's and stays centred on the same pixel. Left to the layout, each end was rounded on its own: in the slow tail of
-    // the spring the ends stepped a pixel to and fro, one and then the other, and the island trembled as it came to rest.
-    private DoubleAnimationUsingKeyFrames SnappedWidths(Func<double, double> widthAt, double seconds, double extraPad)
-    {
-        double px = _dpi > 0 ? _dpi : 1;
-        long even = (long)Math.Round(_restIsland.Width * px, MidpointRounding.AwayFromZero) % 2;
-        int rate = Math.Max(30, Motion.FrameRate), frames = (int)Math.Ceiling(seconds * rate);
-        var anim = new DoubleAnimationUsingKeyFrames();
-        for (int i = 0; i <= frames; i++)
-        {
-            double t = Math.Min(seconds, (double)i / rate), at = widthAt(t) * px;
-            double n = Math.Round(at);
-            if ((long)n % 2 != even) n += at >= n ? 1 : -1;
-            anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(Math.Max(1, n / px + extraPad), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(t))));
-        }
-        return Paced(anim);
-    }
-
     private static DoubleAnimation MakeFadeAnim(double from, double to, double durationSec, double delaySec, IEasingFunction easing)
         => Paced(new DoubleAnimation(from, to, TimeSpan.FromSeconds(Math.Max(0.001, durationSec)))
         {
             BeginTime = delaySec > 0 ? TimeSpan.FromSeconds(delaySec) : TimeSpan.Zero,
             EasingFunction = easing
         });
-
-    private DoubleAnimationUsingKeyFrames MakeGlideAnim(double from, double to, IEasingFunction spring)
-        => SnappedWidths(t => from + (to - from) * spring.Ease(t / NoticeRebound.UpdateGlideSeconds), NoticeRebound.UpdateGlideSeconds, 0);
 
     private static DoubleAnimationUsingKeyFrames MakeGlowOpacityAnim(double delaySec, double peakScale)
     {
@@ -266,22 +309,18 @@ internal sealed partial class IslandNotice
         _reboundPhase = ReboundPhase.None;
         _currentWidth = _targetWidth;
         _island = ReboundRect(_targetWidth);
-        _reboundBody.BeginAnimation(WidthProperty, null);
-        _reboundBody.Width = _targetWidth;
+        SetReboundWidth(_targetWidth);
         _reboundBody.SettledClip = true;
-        double padded = Padded(_targetWidth);
-        _reboundShadeGrid.BeginAnimation(WidthProperty, null); _reboundShadeGrid.Width = padded;
-        _reboundGlowGrid.BeginAnimation(WidthProperty, null); _reboundGlowGrid.Width = padded;
     }
 
     private void StartReboundEnter()
     {
-        double fromW = LiveReboundWidth();
+        double fromW = LiveReboundWidth(), speed = ReboundSpeed;
         // A notice that came while the last one sprang back: the island's own content, part faded in, fades out again as it pinches.
         double back = _returnImage.Visibility == Visibility.Visible && _returnImage.Source is not null ? _returnImage.Opacity : 0;
         ClearReboundMotion();
         ClearReboundFades();
-        int widths = _widthGen, fades = _fadeGen;
+        int fades = _fadeGen;
         if (back > .001)
         {
             _returnImage.Opacity = back;
@@ -296,30 +335,22 @@ internal sealed partial class IslandNotice
         _shadow.Shown = 0;
         _reboundPhase = ReboundPhase.Enter;
         _reboundBody.SettledClip = false;
-        _pinchedWidth = NoticeRebound.ContractWidth(fromW, _targetWidth, _shape.Scale);
-
-        var spring = MakeBackEaseOut(NoticeRebound.EnterAmplitude(_pinchedWidth, _targetWidth, _shape.Scale));
-        var bodyAnim = MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring);
+        var spring = NoticeRebound.Enter(fromW, _targetWidth, speed, _shape.Scale);
+        // The words of a notice narrower than the width it springs from wait until the island has come to rest (NoticeRebound).
+        double wordsAt = _targetWidth >= fromW ? NoticeRebound.ContentFadeInStart : spring.Settles(1.5 / Math.Max(1, _dpi));
 
         // The buttons take the pointer once they show.
         _content.Opacity = 0;
         _buttons.Opacity = 0;
         _buttons.IsHitTestVisible = false;
-        var contentFade = MakeFadeAnim(0, 1, NoticeRebound.ContentFadeInDuration, NoticeRebound.ContentFadeInStart, CubicOutEase);
-        var buttonsFade = MakeFadeAnim(0, 1, NoticeRebound.ContentFadeInDuration, NoticeRebound.ContentFadeInStart, CubicOutEase);
+        var contentFade = MakeFadeAnim(0, 1, NoticeRebound.ContentFadeInDuration, wordsAt, CubicOutEase);
+        var buttonsFade = MakeFadeAnim(0, 1, NoticeRebound.ContentFadeInDuration, wordsAt, CubicOutEase);
         buttonsFade.Completed += (_, _) => { if (fades == _fadeGen) _buttons.IsHitTestVisible = true; };
 
-        if (_effect == NoticeEffect.ReboundGlow)
-        {
-            StartReboundGlow(NoticeRebound.GlowDelay);
-            double extraPad = 2 * _slicePad;
-            _reboundShadeGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring, extraPad));
-            _reboundGlowGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring, extraPad));
-        }
+        if (_effect == NoticeEffect.ReboundGlow) StartReboundGlow(NoticeRebound.GlowDelay);
         else HideReboundGlow();
 
-        bodyAnim.Completed += (_, _) => { if (widths == _widthGen) SettleReboundWidth(); };
-        _reboundBody.BeginAnimation(WidthProperty, bodyAnim);
+        RunSpring(spring, SettleReboundWidth);
         _content.BeginAnimation(OpacityProperty, contentFade);
         _buttons.BeginAnimation(OpacityProperty, buttonsFade);
     }
@@ -388,14 +419,11 @@ internal sealed partial class IslandNotice
     // only the widths change course; its words go on fading in and the backlight goes on playing.
     private void StartReboundGlide()
     {
-        double fromW = LiveReboundWidth();
+        double fromW = LiveReboundWidth(), speed = ReboundSpeed;
         bool entering = _reboundPhase == ReboundPhase.Enter;
-        double shadeFrom = _reboundShadeGrid.Width, glowFrom = _reboundGlowGrid.Width;
         ClearReboundWidths();
-        int widths = _widthGen;
         _reboundPhase = ReboundPhase.Glide;
         _reboundBody.SettledClip = false;
-        _pinchedWidth = _targetWidth;
         if (!entering)
         {
             ClearReboundFades();
@@ -404,29 +432,16 @@ internal sealed partial class IslandNotice
             _buttons.IsHitTestVisible = true;
         }
 
-        var spring = MakeBackEaseOut(NoticeRebound.GlideAmplitude(fromW, _targetWidth, _shape.Scale));
-        var anim = MakeGlideAnim(fromW, _targetWidth, spring);
-        anim.Completed += (_, _) => { if (widths == _widthGen) SettleReboundWidth(); };
-        _reboundBody.BeginAnimation(WidthProperty, anim);
-        double padded = Padded(_targetWidth), fromPadded = Padded(fromW);
-        if (_reboundShadeGrid.Visibility == Visibility.Visible)
-            _reboundShadeGrid.BeginAnimation(WidthProperty, MakeGlideAnim(double.IsFinite(shadeFrom) ? shadeFrom : fromPadded, padded, spring));
-        if (_reboundGlowGrid.Visibility == Visibility.Visible)
-            _reboundGlowGrid.BeginAnimation(WidthProperty, MakeGlideAnim(double.IsFinite(glowFrom) ? glowFrom : fromPadded, padded, spring));
+        RunSpring(NoticeRebound.Glide(fromW, _targetWidth, speed, _shape.Scale), SettleReboundWidth);
     }
 
-    // Stops the widths' animations alone (StartReboundGlide), holding the widths they have reached: let go, a width went back to
-    // where it was before the animation, and a notice that came while the last one sprang back first jumped to the last one's
-    // width in a single frame.
+    // Stops the width's spring alone, where it is: the next change starts from the width it shows, carrying its speed on
+    // (ReboundSpeed).
     private void ClearReboundWidths()
     {
+        if (_springMoving) { _heldSpeed = _spring.At(_springT).Speed; _heldAt = Eased.Now; }
         _widthGen++;
-        foreach (var element in new FrameworkElement[] { _reboundBody, _reboundShadeGrid, _reboundGlowGrid })
-        {
-            double reached = element.Width;
-            element.BeginAnimation(WidthProperty, null);
-            if (double.IsFinite(reached) && reached > 0) element.Width = reached;
-        }
+        _springMoving = false;
     }
 
     // The shown notice changed in place (Update): its content is laid out again, and the island follows the width it now asks for.
@@ -438,9 +453,8 @@ internal sealed partial class IslandNotice
         double before = _targetWidth;
         double nextTarget = MeasureTargetWidth(_restMonitor, scale, monitor);
         double liveW = LiveReboundWidth();
-        double exitPinch = NoticeRebound.ContractWidth(nextTarget, _restIsland.Width, _shape.Scale);
-        double exitPeak = NoticeRebound.PeakOvershoot(exitPinch, _restIsland.Width, NoticeRebound.ReturnAmplitude(exitPinch, _restIsland.Width, _shape.Scale));
-        double glidePeak = nextTarget > liveW ? NoticeRebound.PeakOvershoot(liveW, nextTarget, NoticeRebound.GlideAmplitude(liveW, nextTarget, _shape.Scale)) : nextTarget;
+        double exitPeak = NoticeRebound.Return(nextTarget, _restIsland.Width, 0, _shape.Scale).Range().Most;
+        double glidePeak = NoticeRebound.Glide(liveW, nextTarget, ReboundSpeed, _shape.Scale).Range().Most;
         double neededHalf = Math.Max(Math.Max(glidePeak, exitPeak), Math.Max(nextTarget, liveW)) / 2 + ReboundSidePad();
         if (_cx - neededHalf < 0 || _cx + neededHalf > _stageRect.Width)
         {
@@ -474,7 +488,7 @@ internal sealed partial class IslandNotice
     private void StartExitRebound(int generation)
     {
         _liquid = null;
-        double liveW = LiveReboundWidth();
+        double liveW = LiveReboundWidth(), speed = ReboundSpeed;
         double glow0 = _reboundGlowGrid.Visibility == Visibility.Visible ? _reboundGlowGrid.Opacity : 0;
         double shade0 = _reboundShadeGrid.Visibility == Visibility.Visible ? _reboundShadeGrid.Opacity : 0;
         double edge0 = _reboundEdgeGrid.Visibility == Visibility.Visible ? _reboundEdgeGrid.Opacity : 0;
@@ -482,7 +496,6 @@ internal sealed partial class IslandNotice
         double buttons0 = _buttons.Opacity;
         ClearReboundMotion();
         ClearReboundFades();
-        int widths = _widthGen;
 
         _buttons.IsHitTestVisible = false;
         var snap = _deck.CaptureCompactSnapshot(SliceDpi);
@@ -504,32 +517,23 @@ internal sealed partial class IslandNotice
         _reboundPhase = ReboundPhase.Exit;
         _reboundBody.SettledClip = false;
         _targetWidth = _restIsland.Width;
-        _pinchedWidth = NoticeRebound.ContractWidth(liveW, _targetWidth, _shape.Scale);
-
-        var spring = MakeBackEaseOut(NoticeRebound.ReturnAmplitude(_pinchedWidth, _targetWidth, _shape.Scale));
-        var bodyAnim = MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring);
+        var spring = NoticeRebound.Return(liveW, _targetWidth, speed, _shape.Scale);
         var contentFade = MakeFadeAnim(content0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase);
         var buttonsFade = MakeFadeAnim(buttons0, 0, Math.Min(0.09, NoticeRebound.ExitFadeSeconds), 0, CubicInOutEase);
 
         if (glow0 > 0.001 || shade0 > 0.001 || edge0 > 0.001)
         {
-            double extraPad = 2 * _slicePad;
-            _reboundGlowGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring, extraPad));
-            _reboundShadeGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(liveW, _pinchedWidth, _targetWidth, NoticeRebound.ReturnContractSeconds, NoticeRebound.ReturnReboundSeconds, spring, extraPad));
             _reboundGlowGrid.BeginAnimation(OpacityProperty, MakeFadeAnim(glow0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase));
             _reboundShadeGrid.BeginAnimation(OpacityProperty, MakeFadeAnim(shade0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase));
             _reboundEdgeGrid.BeginAnimation(OpacityProperty, MakeFadeAnim(edge0, 0, NoticeRebound.ExitFadeSeconds, 0, CubicInOutEase));
         }
 
-        bodyAnim.Completed += (_, _) =>
+        RunSpring(spring, () =>
         {
-            if (widths != _widthGen) return;
             bool hasReturn = _returnImage.Source is not null;
             StopMotion(resetRebound: true, keepReturn: hasReturn);
             if (generation == _generation && _item is null) Finish(reveal: true, instantReveal: hasReturn);
-        };
-
-        _reboundBody.BeginAnimation(WidthProperty, bodyAnim);
+        });
         _content.BeginAnimation(OpacityProperty, contentFade);
         _buttons.BeginAnimation(OpacityProperty, buttonsFade);
         if (_returnImage.Source is not null)

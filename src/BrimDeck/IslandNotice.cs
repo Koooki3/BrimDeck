@@ -86,6 +86,8 @@ internal sealed partial class IslandNotice : Window
     // The backlight's color of the shown item (NoticeStyle.Color for levels 2 and 3), white otherwise.
     private Color _light = GlowColor;
     private bool _leaving, _arrivedUnderPointer, _held, _awaitingStart;
+    // The picture of the island's content a notice with the rebound takes over (Present, ShowIslandPicture).
+    private System.Windows.Media.Imaging.BitmapSource? _enterPicture;
     private int _generation;
 
     // The motion: its model, what of it plays and for how long, when it started, the factor from its design size to DIPs, and the
@@ -236,6 +238,12 @@ internal sealed partial class IslandNotice : Window
             _content.BeginAnimation(OpacityProperty, Fade(0, Soft.Enabled ? fadeOut : 0, () => { if (generation == _generation && _item is not null) Begin(true, generation); }));
         }
         else if (part) Begin(false, generation);
+        // With the rebound the island moves at once: a picture of its content lies over it and fades as it springs (ShowIslandPicture).
+        else if (quickFade && _deck.CaptureCompactSnapshot((WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen()).Scale) is { } picture)
+        {
+            _enterPicture = picture;
+            Begin(false, generation);
+        }
         else _deck.FadeIslandContent(() => { if (generation == _generation && _item is not null) Begin(false, generation); }, fadeOut);
     }
 
@@ -271,6 +279,8 @@ internal sealed partial class IslandNotice : Window
         {
             Layout(preserveWidth: continuing && _reboundUsed);
             Dress();
+            if (_enterPicture is { } picture && _reboundUsed) ShowIslandPicture(picture);
+            _enterPicture = null;
             if (_reboundUsed && Played == NoticeEffect.ReboundGlow) EnsureReboundGlowSlices();
             if (!continuing) _stage.Opacity = 1;
             if (!IsVisible) Show();
@@ -290,7 +300,7 @@ internal sealed partial class IslandNotice : Window
                     {
                         _deck.SetIslandCovered(true);
                         _reboundShadow.Opacity = 1;
-                        if (_reboundUsed) StartReboundAfterFrames(generation);
+                        if (_reboundUsed) StartMotion();
                     }
                     else
                     {
@@ -308,13 +318,9 @@ internal sealed partial class IslandNotice : Window
         _buttons.Opacity = 0;
         if (_reboundUsed)
         {
-            // Over an island already covered (a notice that follows another) the rebound starts once the new layout has been drawn;
-            // else once the island is covered (above).
-            if (!_awaitingStart)
-            {
-                _awaitingStart = true;
-                StartReboundAfterFrames(generation);
-            }
+            // Over an island already covered (a notice that follows another) the rebound starts at once; else once the island is
+            // covered (above). Its spring is stepped frame by frame, so the frames that lay the window out cannot make it jump.
+            if (!_awaitingStart) StartMotion();
         }
         else
         {
@@ -453,16 +459,6 @@ internal sealed partial class IslandNotice : Window
         AfterFrames(HandFrames, () => { if (_item is null && !_leaving && _stage.Opacity == 0) Hide(); });
     }
 
-    // The rebound starts two frames on, once the frames that lay the window out anew or uncover the island have been drawn: those
-    // take this thread several display frames in software, and the motion's clock, started with them, ran on meanwhile, so that
-    // its first frame on the screen was already halfway into the pinch and the island seemed to jump to a new width.
-    private void StartReboundAfterFrames(int generation)
-        => AfterFrames(2, () =>
-        {
-            if (generation == _generation && _item is not null && _part is null && _awaitingStart) StartMotion();
-            else if (generation == _generation) _awaitingStart = false;
-        });
-
     // How many display frames one window waits for the other to have drawn the island when they hand it over.
     private const int HandFrames = 3;
 
@@ -580,10 +576,8 @@ internal sealed partial class IslandNotice : Window
         if (rebound)
         {
             double startW = preserveWidth && _currentWidth > 0 ? _currentWidth : island.Width;
-            double enterPinch = NoticeRebound.ContractWidth(startW, _targetWidth, _shape.Scale);
-            double enterPeak = NoticeRebound.PeakOvershoot(enterPinch, _targetWidth, NoticeRebound.EnterAmplitude(enterPinch, _targetWidth, _shape.Scale));
-            double exitPinch = NoticeRebound.ContractWidth(_targetWidth, island.Width, _shape.Scale);
-            double exitPeak = NoticeRebound.PeakOvershoot(exitPinch, island.Width, NoticeRebound.ReturnAmplitude(exitPinch, island.Width, _shape.Scale));
+            double enterPeak = NoticeRebound.Enter(startW, _targetWidth, ReboundSpeed, _shape.Scale).Range().Most;
+            double exitPeak = NoticeRebound.Return(_targetWidth, island.Width, 0, _shape.Scale).Range().Most;
             double peakW = Math.Max(Math.Max(startW, island.Width), Math.Max(enterPeak, exitPeak)) + 8;
             double cxMon = island.X + island.Width / 2;
             stage = new Rect(cxMon - peakW / 2 - reboundSide, island.Y - 26 * _k, peakW + 2 * reboundSide, island.Height + (26 + below) * _k);
@@ -595,6 +589,9 @@ internal sealed partial class IslandNotice : Window
         stage = Outward(stage, scale);
         stage.Intersect(new Rect(0, 0, Math.Max(1, monitor.Width), Math.Max(1, monitor.Height)));
         if (stage.IsEmpty) stage = island;
+        // A notice that follows another over the shown window keeps the window where it is, grown only when it needs more room:
+        // moved and resized while shown, the window drew one frame of its new content where it stood before, to one side.
+        if (rebound && preserveWidth && IsVisible && !_stageRect.IsEmpty && _stageRect.Width > 0) stage.Union(_stageRect);
         _stageRect = stage;
         _restIsland = new Rect(island.X - stage.X, island.Y - stage.Y, island.Width, island.Height);
         _cx = _restIsland.X + _restIsland.Width / 2;
@@ -856,7 +853,7 @@ internal sealed partial class IslandNotice : Window
             _liquid = null;
             _reboundUsed = true;
             double lit = effect == NoticeEffect.ReboundGlow ? NoticeRebound.GlowDelay + IslandLiquid.GlowLength : 0;
-            _length = Math.Max(NoticeRebound.EnterTotal, lit);
+            _length = Math.Max(NoticeRebound.EnterSeconds, lit);
             StartReboundEnter();
             if (_item is { Persistent: true }) { _replay.Interval = AttentionCoordinator.PersistentReplay; _replay.Start(); }
             if (_item is { IsNotice: true }) Center.Playing(_deck, TimeSpan.FromSeconds(_length / Pace + Rest));
@@ -926,7 +923,8 @@ internal sealed partial class IslandNotice : Window
         }
         else
         {
-            ClearReturnSnapshot();
+            // The island's own content that was fading in as the last notice sprang back stays: the next notice fades it out as it
+            // springs in (StartReboundEnter); taken away here, it vanished in a single frame.
             _reboundShadeGrid.Opacity = 0; _reboundShadeGrid.Visibility = Visibility.Collapsed;
             _reboundGlowGrid.Opacity = 0; _reboundGlowGrid.Visibility = Visibility.Collapsed;
             _reboundEdgeGrid.Opacity = 0; _reboundEdgeGrid.Visibility = Visibility.Collapsed;
