@@ -1296,6 +1296,9 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
                 opened?.Dispose(); opened = null;
                 var fresh = OpenVolume();
                 if (fresh is null) return;
+                // The mute lifted above was lifted on that same dead session, so this one is lifted too: a turn that lands on the
+                // new session still comes out audible.
+                if (_volumeMuted && fresh.TrySetMuted(false) is true) muted = false;
                 written = fresh.TrySetLevel(level);
                 if (_volumeDragging) { _volumeHandle?.Dispose(); _volumeHandle = fresh; }
                 else fresh.Dispose();
