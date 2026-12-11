@@ -386,6 +386,7 @@ internal sealed partial class NoticeCenter : IDisposable
             if (message.Type == NoticeTypes.List) return Admit("pipe") ? new(ListReply(message)) : Refuse("rate-limited");
             if (message.Type != NoticeTypes.Notify) return Refuse("unknown-type");
             if (!Admit("pipe")) return Refuse("rate-limited");
+            // A coding agent's notice that names no icon of its own carries its session's (AgentCenter.SessionIcon).
             var (input, agentWait) = AgentAsks.FromPipe(message, Settings, AgentNoticeIcon);
             var outcome = Receive(input);
             var reply = Reply(outcome, message.EventId);
