@@ -903,7 +903,15 @@ public partial class MainWindow
         // the speaker goes after whichever of them shows, so neither is covered.
         bool likeShown = !showSmtcHint && track is { CanLike: true };
         bool rightSlot = likeShown || !showSmtcHint && track is { SeparateModes: true };
-        double volumeX = Math.Min(rightSlot ? likeX + c.Mode + layout.ControlGap : likeX, layout.BodyWidth - c.Mode / 2 - 8);
+        // After the heart or the repeat switch, the speaker is a little smaller than that glyph and stands in the room left between
+        // it and the body's right edge, three fifths of the spare room after it: a full transport gap after it put the speaker
+        // against the edge. Alone in the slot, next to the larger transport glyphs, it is drawn a quarter larger than the mode
+        // glyphs and keeps the slot's centre.
+        double volumeSize = rightSlot ? Math.Round(c.Mode * .88) : Math.Round(c.Mode * 1.25);
+        double volumeX = rightSlot
+            ? likeX + c.Mode + Math.Round((layout.BodyWidth - likeX - c.Mode - volumeSize) * .6)
+            : likeX + Math.Round((c.Mode - volumeSize) / 2);
+        volumeX = Math.Min(volumeX, layout.BodyWidth - volumeSize / 2 - 8);
         if (_musicVolume is null)
         {
             var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
@@ -916,13 +924,13 @@ public partial class MainWindow
         }
         bool showVolume = !showSmtcHint && volumeX >= 0;
         if (showVolume) StartVolumeWatch(); else StopVolumeWatch();
-        _volumeSize = c.Mode; _volumeLook = Look;
+        _volumeSize = volumeSize; _volumeLook = Look;
         PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0, force: _musicVolume.Content is null);
-        _musicVolume.Width = _musicVolume.Height = c.Mode + 16;
+        _musicVolume.Width = _musicVolume.Height = volumeSize + 16;
         _musicVolume.Visibility = showVolume ? Visibility.Visible : Visibility.Collapsed;
         _musicVolume.IsEnabled = _volumeLevel is not null;
         PageHandover.Glide(_musicVolume, Canvas.LeftProperty, volumeX - 8, glide);
-        PageHandover.Glide(_musicVolume, Canvas.TopProperty, (c.Play - c.Mode) / 2 - 8, glide);
+        PageHandover.Glide(_musicVolume, Canvas.TopProperty, (c.Play - volumeSize) / 2 - 8, glide);
         if (track is { SeparateModes: true })
         {
             // Two switches instead of the mode button: shuffle in its place left of previous, repeat in the heart's place
@@ -998,7 +1006,7 @@ public partial class MainWindow
             {
                 // The entry shares this edge with the speaker. Budget from the speaker's real right edge, not the trio's:
                 // otherwise the label is measured into space the speaker already covers and the two overlap on narrow panels.
-                double entryRoom = Math.Max(0, layout.BodyWidth - (showVolume ? volumeX + c.Mode + 8 : 0) - MusicLayout.FullControlGap);
+                double entryRoom = Math.Max(0, layout.BodyWidth - (showVolume ? volumeX + volumeSize + 8 : 0) - MusicLayout.FullControlGap);
                 foreach (var label in MusicLayout.FullControlLabels)
                     if ((entryWidth = EntryWidth(label)) <= entryRoom) { entryLabel = label; break; }
             }
