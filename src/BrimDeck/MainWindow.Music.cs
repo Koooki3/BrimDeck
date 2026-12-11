@@ -1275,19 +1275,41 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     // pointer and still shows what the player took rather than what was asked for.
     private void WriteVolume(float level)
     {
-        using var opened = _volumeHandle is null && _volumeWatch is null && _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
-        IVolumeLevel? device = _volumeHandle;
-        device ??= _volumeWatch;
-        device ??= opened;
+        // The sessions the level goes through: the drag's own handle, the watch's, or one opened for this write alone.
+        PlayerVolume? opened = null;
+        IVolumeLevel? device = _volumeHandle ?? _volumeWatch;
+        if (device is null) { opened = OpenVolume(); device = opened; }
         if (device is null) return;
-        // Turning the level up or down also lifts a mute, as the system's own mixer does; one that is already off is not written
-        // again, so a turn costs one write rather than two.
-        bool muted = _volumeMuted;
-        if (muted && device.TrySetMuted(false) is true) muted = false;
-        if (device.TrySetLevel(level) is not { } held) return;
-        _volumeMuted = muted; _volumeLevel = held;
-        PaintVolumeIcon(muted ? 0 : held); UpdateVolumeLever();
+        try
+        {
+            // Turning the level up or down also lifts a mute, as the system's own mixer does; one that is already off is not
+            // written again, so a turn costs one write rather than two.
+            bool muted = _volumeMuted;
+            if (muted && device.TrySetMuted(false) is true) muted = false;
+            float? written = device.TrySetLevel(level);
+            if (written is null)
+            {
+                // The session no longer answers: its device has gone, and the watch would hold it until the next render lets it
+                // go. A session looked up anew writes through the one playing now; a drag keeps it, so its later moves are
+                // written without another lookup.
+                StopVolumeWatch();
+                opened?.Dispose(); opened = null;
+                var fresh = OpenVolume();
+                if (fresh is null) return;
+                written = fresh.TrySetLevel(level);
+                if (_volumeDragging) { _volumeHandle?.Dispose(); _volumeHandle = fresh; }
+                else fresh.Dispose();
+                if (written is null) return;
+            }
+            if (written is not { } held) return;
+            _volumeMuted = muted; _volumeLevel = held;
+            PaintVolumeIcon(muted ? 0 : held); UpdateVolumeLever();
+        }
+        finally { opened?.Dispose(); }
     }
+
+    // The player's sessions as they are now, on whichever device it plays to; null when it has none to adjust.
+    private PlayerVolume? OpenVolume() => _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
 
     private void UpdateVolumeLever()
     {
