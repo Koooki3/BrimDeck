@@ -123,6 +123,9 @@ public partial class MainWindow
     // While the lever is under the pointer, the session's own notices must not read the level back over what the pointer writes.
     private bool _volumeDragging;
     private long _volumeIgnoreUntil;
+    // A write is confirmed by reading the player back after the suppression window: setters swallow failures, and a notice
+    // lost to that window would leave the speaker showing a level that never took. One timer merges a burst of writes.
+    private DispatcherTimer? _volumeReadBack;
     private const double VolumeTrackHeight = 96, VolumeKnobSize = 12;
     private MusicEqualizer? _musicEqualizer, _compactEqualizer;
     private readonly double[] _flowLevels = new double[CompactMusicLayout.MaximumBars];
@@ -481,13 +484,16 @@ public partial class MainWindow
     // What the empty page lists: the players found on this PC, in the order the launcher detects them. A detection that is
     // running leaves the page as it is until it ends, when the page is built again with the players.
     private string MusicLauncherKey => _musicLaunchers is null ? "?"
-        : string.Join(",", _musicLaunchers.Select(player => player.Kind));
+        : string.Join(",", _musicLaunchers.Select(p => $"{p.Kind}|{p.Executable}|{p.AppUserModelId}"));
 
     // The players found on this PC, in the order the launcher detects them, take the empty page's top spot; a detection that is
     // running leaves the page as it is until it ends, when the page is built again with the players. Returns whether the tiles were added.
     private bool AddMusicLaunchers(StackPanel empty)
     {
-        if (_musicLaunchers is null) { _ = LoadMusicLaunchersAsync(); return false; }
+        // MusicLauncher owns the five-minute cache: ask on every empty-page render so a newly installed player is picked up
+        // once it expires. Cached replies are immediate; only a real change rebuilds the tiles.
+        _ = RefreshMusicLaunchersAsync();
+        if (_musicLaunchers is null) return false;
         if (_musicLaunchers.Count == 0) return false;
         var tiles = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
         foreach (var player in _musicLaunchers) tiles.Children.Add(MusicLauncherTile(player));
@@ -502,7 +508,7 @@ public partial class MainWindow
         return true;
     }
 
-    private async Task LoadMusicLaunchersAsync()
+    private async Task RefreshMusicLaunchersAsync()
     {
         if (_musicLaunchersLoading) return;
         _musicLaunchersLoading = true;
@@ -511,9 +517,20 @@ public partial class MainWindow
         catch { players = []; }
         _musicLaunchersLoading = false;
         if (_app.Exiting) return;
+        // The set of kinds alone is not enough: an upgraded player can move its exe or change its store id without changing
+        // which players are listed, and the old tile would then launch a path that no longer exists.
+        if (SameLaunchers(_musicLaunchers, players)) return;
         _musicLaunchers = players;
         _musicRenderKey = "";
         if (IsMusicPage) _ = Dispatcher.BeginInvoke(new Action(RenderMusic));
+    }
+
+    private static bool SameLaunchers(IReadOnlyList<MusicPlayerTarget>? a, IReadOnlyList<MusicPlayerTarget> b)
+    {
+        if (a is null || a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i].Kind != b[i].Kind || a[i].Executable != b[i].Executable || a[i].AppUserModelId != b[i].AppUserModelId) return false;
+        return true;
     }
 
     private Button MusicLauncherTile(MusicPlayerTarget player)
@@ -869,11 +886,14 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             PageHandover.Glide(button, Canvas.TopProperty, (c.Play - size) / 2 - 8, moves);
             AutomationProperties.SetName(button, name);
         }
-        // The player's own volume, at the right end of the transport row, one gap past the favourite like every other button:
-        // a speaker carrying one more wave for each level of three. The wheel over it turns the player's sessions down or up,
-        // and resting on it opens a lever. A panel too narrow to keep that gap puts it against the right edge instead.
+        // The player's own volume ends the transport row: a speaker carrying one more wave for each level of three. The wheel
+        // over it turns the player's sessions down or up, and resting on it opens a lever.
         double likeX = layout.TripletX + layout.TripletWidth + (layout.TripletX - layout.ModeX - c.Mode);
-        double volumeX = Math.Min(likeX + c.Mode + layout.ControlGap, layout.BodyWidth - c.Mode / 2 - 8);
+        // The like button needs full control; the entry asks for it, so the two never show together. When there is no like,
+        // the speaker takes that slot rather than being pushed to the right edge, where it would cover the entry and leave a
+        // wide gap after the transport. The clamp still keeps it inside the body on the narrowest panel.
+        bool likeShown = !showSmtcHint && track is { CanLike: true };
+        double volumeX = Math.Min(likeShown ? likeX + c.Mode + layout.ControlGap : likeX, layout.BodyWidth - c.Mode / 2 - 8);
         if (_musicVolume is null)
         {
             var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
@@ -962,8 +982,13 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
                 Add(MediaCommand.Like, track.Liked ? Loc.T("取消喜欢", "Unlike") : Loc.T("喜欢", "Like"), track.Liked ? "liked" : "like", c.Mode,
                     layout.TripletX + layout.TripletWidth + (layout.TripletX - layout.ModeX - c.Mode), true, () => RunMediaCommand(track, MediaCommand.Like), mode: true, color: track.Liked ? LikedColor : null);
             if (layout.ShowFullControl)
+            {
+                // The entry shares this edge with the speaker. Budget from the speaker's real right edge, not the trio's:
+                // otherwise the label is measured into space the speaker already covers and the two overlap on narrow panels.
+                double entryRoom = Math.Max(0, layout.BodyWidth - (showVolume ? volumeX + c.Mode + 8 : 0) - MusicLayout.FullControlGap);
                 foreach (var label in MusicLayout.FullControlLabels)
-                    if ((entryWidth = EntryWidth(label)) <= layout.FullControlRoom) { entryLabel = label; break; }
+                    if ((entryWidth = EntryWidth(label)) <= entryRoom) { entryLabel = label; break; }
+            }
         }
         foreach (var (id, slot) in _musicControlButtons)
             slot.Button.Visibility = visibleControls.Contains(id) ? Visibility.Visible : Visibility.Collapsed;
@@ -1017,11 +1042,32 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
 
     private void StopVolumeWatch()
     {
+        _volumeReadBack?.Stop();
         if (_volumeWatch is null) return;
         _volumeWatch.Changed -= VolumeChanged;
         _volumeWatch.Dispose(); _volumeWatch = null; _volumeOwner = null;
         // Let go with the page: expanding looks for the sessions at once rather than waiting for the next second.
         _volumeOpenAt = 0;
+    }
+
+    // Read the level and mute back once after a write settles. The optimistic icon follows the pointer while a write is in
+    // flight; this corrects it to what the sessions actually hold, covering both a failed write and a notice lost to the
+    // suppression window. A fresh write restarts the wait, so a burst of wheel steps reads back just once.
+    private void ScheduleVolumeReadBack()
+    {
+        if (_volumeReadBack is null)
+        {
+            _volumeReadBack = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = TimeSpan.FromMilliseconds(260) };
+            _volumeReadBack.Tick += (_, _) =>
+            {
+                _volumeReadBack.Stop();
+                if (_volumeWatch is null) return;
+                ReadVolume();
+                if (MusicContent.IsVisible) { PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0); UpdateVolumeLever(); }
+            };
+        }
+        _volumeReadBack.Stop();
+        _volumeReadBack.Start();
     }
 
     // The speaker's hold on the player's sessions, and its lever, let go: the page is folded, the player changed, or the window
@@ -1058,6 +1104,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (!SetMuted(muted)) return;
         _volumeMuted = muted;
         PaintVolumeIcon(muted ? 0 : (_volumeLevel ?? 0)); UpdateVolumeLever();
+        ScheduleVolumeReadBack();
     }
 
     private bool SetMuted(bool muted)
@@ -1182,6 +1229,9 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             _volumeDragging = false; _volumeIgnoreUntil = Environment.TickCount64 + 250;
             ReadVolume();
             if (_volumeLevel is { } level) { PaintVolumeIcon(_volumeMuted ? 0 : level); UpdateVolumeLever(); }
+            // A change arriving inside the suppression window is dropped: read once more after it ends, in case the mixer
+            // settled on a different level than the one just read.
+            ScheduleVolumeReadBack();
         }
         lever.MouseLeftButtonUp += (_, _) => Drop();
         lever.LostMouseCapture += (_, _) => Drop();
@@ -1240,6 +1290,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (!written) return;
         _volumeMuted = false; _volumeLevel = level;
         PaintVolumeIcon(level); UpdateVolumeLever();
+        ScheduleVolumeReadBack();
     }
 
     private void UpdateVolumeLever()

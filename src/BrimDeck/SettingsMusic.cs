@@ -416,14 +416,23 @@ public sealed partial class SettingsWindow
         row.Children.Add(icon);
         bool details = kind is MusicPlayerKind.Netease or MusicPlayerKind.Kugou;
         bool open = details && _playerOpen.Contains(kind);
-        void Flip() { if (!_playerOpen.Remove(kind)) _playerOpen.Add(kind); ShowPage(_page); }
+        // Expand in place: a page rebuild here would discard the switch's in-flight restore and its busy state, leaving the
+        // toggle stuck on the old file state until the next rebuild.
+        FrameworkElement? detailView = null;
+        Button? arrow = null;
+        void Show(bool shown)
+        {
+            if (detailView is not null) detailView.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            if (arrow is not null) PointArrow(arrow, shown);
+        }
+        void Flip() { if (!_playerOpen.Remove(kind)) _playerOpen.Add(kind); Show(_playerOpen.Contains(kind)); }
         var title = TextLine(name, 13, TextPrimary); title.TextTrimming = TextTrimming.CharacterEllipsis; title.VerticalAlignment = VerticalAlignment.Center; title.ToolTip = name;
         var heading = new DockPanel { LastChildFill = false };
         title.MaxWidth = 200;
         heading.Children.Add(title);
         if (details)
         {
-            var arrow = ChevronButton(Loc.T("展开：", "Open: ") + name, Flip);
+            arrow = ChevronButton(Loc.T("展开：", "Open: ") + name, Flip);
             PointArrow(arrow, open); arrow.Margin = new Thickness(2, 0, 0, 0);
             heading.Children.Add(arrow);
         }
@@ -442,9 +451,11 @@ public sealed partial class SettingsWindow
         toggle.HorizontalAlignment = HorizontalAlignment.Right;
         toggle.Margin = new Thickness(0, 0, 20, 0);
         Grid.SetColumn(toggle, 2); row.Children.Add(toggle);
-        if (!open) return row;
+        if (!details) return row;
         var stack = new StackPanel(); stack.Children.Add(row);
-        stack.Children.Add(PlayerDetails(kind));
+        detailView = PlayerDetails(kind);
+        detailView.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        stack.Children.Add(detailView);
         return stack;
     }
     // A player whose full control needs nothing set: the switch is on, dimmed and out of reach.
