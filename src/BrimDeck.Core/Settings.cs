@@ -1569,10 +1569,10 @@ public sealed class DeckSettings
             rule.AccentColor = AppPresets.NormalizeColor(rule.AccentColor);
             // The levels are fixed: a level chosen before only says whether the notices show on the island.
             rule.Level = rule.Level == NoticeLevel.Silent ? NoticeLevel.Silent : NoticeLevel.Auto;
-            rule.Styles?.Normalize();
+            rule.Styles?.Normalize(own: true);
             // Looks put aside are only kept while the general ones are followed.
             if (rule.Styles is not null) rule.SavedStyles = null;
-            rule.SavedStyles?.Normalize();
+            rule.SavedStyles?.Normalize(own: true);
         }
         if (!NoticeClockUnlisted)
         {
