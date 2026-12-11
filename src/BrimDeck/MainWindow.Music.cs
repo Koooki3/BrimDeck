@@ -371,7 +371,7 @@ public partial class MainWindow
         }
         // The coordinator lets the title show on the island only when nothing more important does (NoticeCenter.TryTrack). A song
         // whose title has not come yet keeps the gate armed until it does.
-        if (_mediaTrack is { Title.Length: > 0 } && _trackNotice.Observe(_mediaTrack, now)) _app.Notices.TryTrack(this, TrackNoticeTime);
+        if (_mediaTrack is { Title.Length: > 0 } && _trackNotice.Observe(_mediaTrack, now)) _app.Notices.TryTrack(this);
         if (lyricsChanged) UpdateLyrics();
         if (changedSong || lyricsChanged || coverChanged || old?.State != _mediaTrack?.State || old?.HasTimeline != _mediaTrack?.HasTimeline) RenderCompact();
         if (IsMusicPage) RenderMusic();

@@ -36,8 +36,7 @@ public sealed partial class SettingsWindow
     // A level's group title on the General page: its name and which notices use it.
     private static string LevelHeading(NoticeLevel level) => level switch
     {
-        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等提示，以及 Agent、插件和命令行的仅文字提示，简短显示后恢复原样",
-            "Subtle · track changes, clipboard, quota and device batteries, and text-only notices from agents, plug-ins and the command line, shown briefly"),
+        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等提示，简短显示后恢复原样", "Subtle · track changes, clipboard, quota and device battery notices, shown briefly"),
         NoticeLevel.Persistent => Loc.T("常驻 · 来电、提醒等需要处理的通知，处理前持续提示", "Stay · calls, reminders and other notices that need handling, shown until handled"),
         _ => Loc.T("闪动 · 新消息等普通通知，提示一次后恢复原样", "Flash · everyday notices such as new messages, shown once")
     };

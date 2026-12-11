@@ -763,12 +763,12 @@ internal sealed partial class NoticeCenter : IDisposable
         _attentionTimer.Start();
     }
 
-    // A track change shows only if nothing else does right now. True when it shows.
-    public bool TryTrack(MainWindow deck, TimeSpan duration)
+    // A track change shows only if nothing else does right now. True when it shows. Like every subtle notice (level 1), it shows
+    // with that level's look and stays as long as the settings say (NoticeLevelStyles.Text).
+    public bool TryTrack(MainWindow deck)
     {
         var style = Settings.NoticeStyles.For(NoticeLevel.Plain);
-        var shown = style.Seconds > 0 ? TimeSpan.FromSeconds(style.Seconds) : duration;
-        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = shown, Level = NoticeLevel.Plain, Style = style }, DateTimeOffset.UtcNow);
+        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = TimeSpan.FromSeconds(style.Seconds), Level = NoticeLevel.Plain, Style = style }, DateTimeOffset.UtcNow);
         Apply(changes);
         return Attention.Current(deck.NoticeLane) is { Kind: AttentionKind.Track };
     }

@@ -18,7 +18,6 @@ namespace BrimDeck;
 // island), the notice shown on its island (IslandNotice), and the notices page.
 public partial class MainWindow
 {
-    private static readonly TimeSpan TrackNoticeTime = TimeSpan.FromSeconds(4);
     internal static readonly ControlTemplate NoticeButtonTemplate = BuildNoticeButtonTemplate();
     private static readonly FontFamily NoticeIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     private IslandNotice? _noticeWindow;
