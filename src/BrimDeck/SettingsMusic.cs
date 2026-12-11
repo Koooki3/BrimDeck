@@ -432,8 +432,8 @@ public sealed partial class SettingsWindow
     // The heading at the right of the players' section title, over the full control column.
     private FrameworkElement FullControlHeading()
     {
-        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("打开后，可以在面板中拖动播放进度、切换播放模式等。QQ 音乐和汽水音乐由它们自己上报播放信息，没有这一项设置。",
-            "When on, the panel can drag the playback position, switch the playback mode and more. QQ Music and Soda Music report playback themselves, so they have no such setting."), 12);
+        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("开启后，BrimDeck 可获取更完整的播放信息，并提供更多播放控制。具体功能因播放器而异。",
+            "When on, BrimDeck gets fuller playback information and offers more playback controls. The exact features vary by player."), 12);
         info.Margin = new Thickness(0);
         return new HelpHeading(TextLine(Loc.T("完整控制", "Full control"), 11, TextTertiary), info) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 20, 0) };
     }
