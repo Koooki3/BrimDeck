@@ -68,7 +68,7 @@ public partial class MainWindow
         }
         var now = DateTimeOffset.UtcNow;
         var clearable = own.Where(notice => !NoticeHub.KeptByClearing(notice, now)).ToList();
-        var ended = chosen.Where(session => session.PageState is AgentState.Done or AgentState.Idle or AgentState.Ended).ToList();
+        var ended = chosen.Where(session => session.State is AgentState.Done or AgentState.Idle or AgentState.Ended).ToList();
         return new(notices, unread, clearable, ended, own.Count - clearable.Count + chosen.Count - ended.Count);
     }
 

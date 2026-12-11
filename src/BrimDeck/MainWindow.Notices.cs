@@ -2042,7 +2042,9 @@ public partial class MainWindow
         if (NoticeClock.Live(notice.Timing, now, TimeZoneInfo.Local) is { } live) second.Inlines.Add(new System.Windows.Documents.Run(live + " · ") { Foreground = UI.Brush(UI.Reminder) });
         AddNoticeAgendaMark(second, notice, now);
         if (hit is not null) AddMarked(second.Inlines, hit.Preview, hit.PreviewMarks);
-        else if (second.Text.Length == 0) second.Text = preview;
+        // Text reads empty while the line holds only runs added above (a state, a live time, an agenda mark): setting it would
+        // replace them, so the preview goes in as a run after them.
+        else if (second.Inlines.Count == 0) second.Text = preview;
         else second.Inlines.Add(new System.Windows.Documents.Run(preview));
         IslandNotice.Directed(second);
         if (codeWords.HasCode && notice.Body.Length > 0) AutomationProperties.SetName(second, (status.Length > 0 ? status + ", " : "") + NoticeText.Summary(codeWords.SpokenBody));

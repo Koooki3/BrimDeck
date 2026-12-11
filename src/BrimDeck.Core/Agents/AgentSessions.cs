@@ -31,10 +31,6 @@ public sealed record AgentSession(string Harness, string Name, string Id, AgentS
 
     // What the notices page calls the session: its name in its tool, else its first prompt, else its folder, else its tool.
     [JsonIgnore] public string Shown => Title is { Length: > 0 } title ? title : FirstPrompt.Length > 0 ? FirstPrompt : Project.Length > 0 ? Project : Name;
-
-    // The state the notices page shows: a finished turn stays finished there until the next prompt, while the collapsed row lets
-    // it go idle after a while (AgentSessions.DoneFor).
-    [JsonIgnore] public AgentState PageState => State == AgentState.Idle && Turns.Count > 0 && Turns[^1].End == AgentTurnEnd.Done ? AgentState.Done : State;
 }
 
 // How a turn ended: it still runs (or waits for the user), it finished, the user stopped it, or the session fell silent with no
@@ -49,7 +45,7 @@ public sealed record AgentTurn(string Prompt, DateTimeOffset StartedAt, DateTime
 // idle: a terminal closed without its session ending says nothing more.
 public sealed class AgentSessions
 {
-    // How long a finished turn shows before the session counts as idle.
+    // How long a finished turn shows, on the collapsed row and on the notices page, before the session counts as idle.
     public static readonly TimeSpan DoneFor = TimeSpan.FromMinutes(10);
     // How long a working session may be silent before it counts as idle (a long tool run says nothing between hooks).
     public static readonly TimeSpan WorkingSilence = TimeSpan.FromMinutes(30);

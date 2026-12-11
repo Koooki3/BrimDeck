@@ -115,10 +115,10 @@ internal static partial class AgentHookTests
         sessions.Answered("claude", "s1", T0.AddMinutes(2));
         sessions.Apply(Report("done", body: "Did it."), T0.AddMinutes(5));
         bool doneTurn = sessions.All.Single() is { Turns: [{ Prompt: "first", End: AgentTurnEnd.Done, Reply: "Did it." }], FirstPrompt: "first", Shown: "first" };
-        bool pageDone = sessions.Age(T0.AddMinutes(5) + AgentSessions.DoneFor, Keep) && sessions.All.Single() is { State: AgentState.Idle, PageState: AgentState.Done };
+        bool pageDone = sessions.Age(T0.AddMinutes(5) + AgentSessions.DoneFor, Keep) && sessions.All.Single() is { State: AgentState.Idle, Turns: [{ End: AgentTurnEnd.Done }] };
         sessions.Apply(Report("working", title: "second"), T0.AddMinutes(20));
         sessions.Interrupted("claude", "s1", T0.AddMinutes(22));
-        bool stoppedTurn = sessions.All.Single() is { Turns: [_, { Prompt: "second", End: AgentTurnEnd.Stopped }], PageState: AgentState.Idle, Shown: "first" };
+        bool stoppedTurn = sessions.All.Single() is { Turns: [_, { Prompt: "second", End: AgentTurnEnd.Stopped }], State: AgentState.Idle, Shown: "first" };
         sessions.Apply(Report("working", title: "third"), T0.AddMinutes(30));
         sessions.Apply(Report("working", title: "fourth"), T0.AddMinutes(31));
         bool overlapped = sessions.All.Single().Turns is { Count: 4 } four && four[2].End == AgentTurnEnd.Done && four[3].End == AgentTurnEnd.Running;
@@ -126,7 +126,7 @@ internal static partial class AgentHookTests
         for (int i = 0; i < AgentSessions.TurnLimit + 3; i++) sessions.Apply(Report("working", title: "p" + i), T0.AddHours(1).AddMinutes(i));
         var late = new AgentSessions();
         late.Apply(Report("done", body: "Ok."), T0);
-        check("Turns: records lifecycle, PageState, Interrupted, Titled, TurnLimit, late-seen turn, and Forget",
+        check("Turns: records lifecycle, idle after DoneFor, Interrupted, Titled, TurnLimit, late-seen turn, and Forget",
             doneTurn && pageDone && stoppedTurn && overlapped && titled
             && sessions.All.Single().Turns.Count == AgentSessions.TurnLimit
             && late.All.Single().Turns is [{ End: AgentTurnEnd.Done, Reply: "Ok." }] && late.Forget("claude", "s1") && late.All.Count == 0);
@@ -160,7 +160,7 @@ internal static partial class AgentHookTests
             live.Restore(agents, T0.AddMinutes(21), Keep);
             check("Kept sessions: persist via NoticeHistory, drop expired on restore, and merge ahead of live turns",
                 written && read && restored && back.All.Count == 2
-                && back.Find("claude", "s1") is { Title: "Named", PageState: AgentState.Done, FirstPrompt: "first", Turns: [{ Reply: "Did it." }] }
+                && back.Find("claude", "s1") is { Title: "Named", State: AgentState.Done, FirstPrompt: "first", Turns: [{ Reply: "Did it." }] }
                 && back.Find("claude", "s2") is { State: AgentState.Working, Call: null }
                 && !new AgentSessions().Restore(agents, T0.AddMinutes(10) + Keep + TimeSpan.FromHours(1), Keep)
                 && live.Find("claude", "s1") is { Title: "Named" } merged && merged.Turns.Select(t => t.Prompt).SequenceEqual(["first", "third"]));
