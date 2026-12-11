@@ -404,42 +404,196 @@ public sealed partial class SettingsWindow
         panel.Children.Add(title); panel.Children.Add(cards);
         return panel;
     }
-    // Operations only one player supports, grouped under that player's name.
+    // Each player is one row, as the notices' application rows: the player's icon, its name with the arrow that opens its
+    // settings, a line on how it goes, and the full control switch at the right, in a column of its own. QQ Music and Soda
+    // Music have no full control of their own, so their rows carry no switch. Opened, a row shows the player's settings
+    // under it.
     private void Players()
     {
         SectionTitle(Loc.T("播放来源", "Playback sources"));
         Group(IgnoredAppsRow());
-        SectionTitle(Loc.T("网易云音乐", "NetEase Cloud Music"));
-        // Without full control NetEase is controlled through its system media session, an option in its own settings.
-        PlayerNote(Loc.T("在网易云音乐“设置 › 系统”中打开“开启 SMTC”，即可控制播放。",
-            "Turn on \"开启 SMTC\" in NetEase Cloud Music's 设置 › 系统 to control playback."));
-        Group(Toggle(Loc.T("始终显示“启用完整控制”按钮", "Always show \"Enable full control\""), S.NeteaseFullControlEntry, v => Change(s => s.NeteaseFullControlEntry = v), S.MusicPage,
-            Loc.T("在音乐页面右上角的来源菜单末尾固定显示“网易云音乐 · 完整控制”，以便随时启用完整控制。启用完整控制后，可以在面板中拖动网易云音乐的播放进度、切换播放模式，以及喜欢或取消喜欢当前歌曲。",
-                "Keeps \"NetEase Cloud Music · Full control\" at the end of the source menu at the top right of the music page, so full control can be enabled at any time. With full control, NetEase Cloud Music's playback position can be dragged in the panel, its playback mode switched, and the current song liked or unliked.")),
-            Toggle(Loc.T("启动后自动启用完整控制", "Enable full control when it starts"), S.NeteaseAutoFullControl, NeteaseAutoFullControl, S.MusicPage,
-                Loc.T("网易云音乐以普通方式启动后，BrimDeck 会自动将它重启一次，改为完整控制，通常需要几秒钟。",
-                    "When NetEase Cloud Music is started the normal way, BrimDeck restarts it once with full control, which usually takes a few seconds.")),
-            NeteaseSwitch());
-        // Without full control Cloudy plays, pauses, skips and seeks through its system media session; full control adds what
-        // that session does not carry.
-        SectionTitle("Cloudy");
-        Group(Toggle(Loc.T("启用完整控制", "Enable full control"), S.CloudyFullControl, v => Change(s => s.CloudyFullControl = v), S.MusicPage,
-            Loc.T("切换播放模式，并同步当前歌曲的喜欢状态；歌词按网易云歌曲 ID 获取。",
-                "Switches the playback mode and syncs the current song's heart; lyrics are found by the NetEase song ID.")));
-        SectionTitle(Loc.T("酷狗音乐", "KuGou Music"));
-        // Without full control KuGou is seen only through its system media session, an option in KuGou's own settings.
-        PlayerNote(Loc.T("在酷狗“设置 › 常规设置 › 播放”中勾选“支持系统播放控件，如锁屏界面”，即可显示曲目并控制播放。",
-            "Check \"支持系统播放控件，如锁屏界面\" in KuGou's 设置 › 常规设置 › 播放 to show the track and control playback."));
-        Group(KugouSwitch());
-        SectionTitle("Apple Music");
-        Group(Toggle(Loc.T("始终启用完整控制", "Always enable full control"), S.AppleMusicFullControl, v => Change(s => s.AppleMusicFullControl = v), S.MusicPage,
-            Loc.T("BrimDeck 启动后自动启用 Apple Music 的完整控制。", "Enables full control of Apple Music when BrimDeck starts.")));
-        // QQ Music is read through its own pipe; it has nothing to set.
-        SectionTitle(Loc.T("QQ 音乐", "QQ Music"));
-        PlayerNote(Loc.T("无需任何设置。", "Needs no setup."), last: true);
-        // Soda Music reports its playback to the system media session by itself; it has nothing to set.
-        SectionTitle(Loc.T("汽水音乐", "Soda Music"));
-        PlayerNote(Loc.T("无需任何设置。", "Needs no setup."), last: true);
+        SectionTitle(Loc.T("播放器", "Players"), FullControlHeading(), help: () => Loc.T("展开一行可以看到这个播放器的具体设置。",
+            "Open a player's row to see its settings."));
+        Group(
+            PlayerRow(MusicPlayerKind.Netease), CloudyRow(), PlayerRow(MusicPlayerKind.Kugou),
+            PlayerRow(MusicPlayerKind.AppleMusic), PlayerRow(MusicPlayerKind.QqMusic), PlayerRow(MusicPlayerKind.SodaMusic));
+    }
+    // The player rows whose settings are open, kept while the page is rebuilt after a change.
+    private readonly HashSet<MusicPlayerKind> _playerOpen = [];
+    // icon · name · full control: the three columns the player rows share.
+    private static Grid PlayerGrid()
+    {
+        var row = new Grid { MinHeight = 44, Background = Brushes.Transparent };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(124) });
+        return row;
+    }
+    // The heading at the right of the players' section title, over the full control column.
+    private FrameworkElement FullControlHeading()
+    {
+        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("打开后，可以在面板中拖动播放进度、切换播放模式等。QQ 音乐和汽水音乐由它们自己上报播放信息，没有这一项设置。",
+            "When on, the panel can drag the playback position, switch the playback mode and more. QQ Music and Soda Music report playback themselves, so they have no such setting."), 12);
+        info.Margin = new Thickness(0);
+        return new HelpHeading(TextLine(Loc.T("完整控制", "Full control"), 11, TextTertiary), info) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 20, 0) };
+    }
+    // One player's row: the icon at the left, the name with the arrow and the line on how it goes at the middle, the full
+    // control switch at the right; a player that needs nothing set carries the word there instead.
+    private FrameworkElement PlayerRow(MusicPlayerKind kind)
+    {
+        string name = MusicLauncher.FullName(kind);
+        var row = PlayerGrid();
+        FrameworkElement icon;
+        if (MusicLauncher.Art(kind) is { } art)
+        {
+            var picture = new Image { Source = art, Width = 20, Height = 20, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+            // As with the notices' application icons, drawn at 20 DIP with the best downscale filter, so its edges stay crisp.
+            RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+            icon = picture;
+        }
+        else icon = new Border { Child = MusicVisuals.Icon("music", 20, UI.Brush(TextSecondary)), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(icon);
+        bool details = kind is MusicPlayerKind.Netease or MusicPlayerKind.Kugou;
+        bool open = details && _playerOpen.Contains(kind);
+        // Expand in place: a page rebuild here would discard the switch's in-flight restore and its busy state, leaving the
+        // toggle stuck on the old file state until the next rebuild.
+        FrameworkElement? detailView = null;
+        Button? arrow = null;
+        void Show(bool shown)
+        {
+            if (detailView is not null) detailView.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            if (arrow is not null) PointArrow(arrow, shown);
+        }
+        void Flip() { if (!_playerOpen.Remove(kind)) _playerOpen.Add(kind); Show(_playerOpen.Contains(kind)); }
+        var title = TextLine(name, 13, TextPrimary); title.TextTrimming = TextTrimming.CharacterEllipsis; title.VerticalAlignment = VerticalAlignment.Center; title.ToolTip = name;
+        var heading = new DockPanel { LastChildFill = false };
+        title.MaxWidth = 200;
+        heading.Children.Add(title);
+        if (details)
+        {
+            arrow = ChevronButton(Loc.T("展开：", "Open: ") + name, Flip);
+            PointArrow(arrow, open); arrow.Margin = new Thickness(2, 0, 0, 0);
+            heading.Children.Add(arrow);
+        }
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 7, 12, 7) };
+        labels.Children.Add(heading);
+        CheckBox? toggle; TextBlock? status;
+        switch (kind)
+        {
+            case MusicPlayerKind.Netease: (toggle, status) = NeteaseSwitch(); break;
+            case MusicPlayerKind.Kugou: (toggle, status) = KugouSwitch(); break;
+            case MusicPlayerKind.AppleMusic: (toggle, status) = AppleMusicSwitch(name); break;
+            // Neither has a full control to set: QQ Music reads its own playback, Soda Music reports it by itself.
+            default:
+                toggle = null; status = null;
+                break;
+        }
+        if (status is not null) labels.Children.Add(status);
+        Grid.SetColumn(labels, 1); row.Children.Add(labels);
+        if (toggle is not null)
+        {
+            toggle.HorizontalAlignment = HorizontalAlignment.Right;
+            toggle.Margin = new Thickness(0, 0, 20, 0);
+            Grid.SetColumn(toggle, 2); row.Children.Add(toggle);
+        }
+        else
+        {
+            var note = SettledNote();
+            Grid.SetColumn(note, 2); row.Children.Add(note);
+        }
+        if (!details) return row;
+        var stack = new StackPanel(); stack.Children.Add(row);
+        detailView = PlayerDetails(kind);
+        detailView.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        stack.Children.Add(detailView);
+        return stack;
+    }
+    // The word for a player that needs nothing set, on a chip drawn as a chosen segment that takes no press.
+    private FrameworkElement SettledNote()
+    {
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(8, 4, 8, 4),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 20, 0), IsHitTestVisible = false, Child = TextLine(Loc.T("无需设置", "No setup required"), 12, TextSecondary)
+        };
+        chip.SetResourceReference(Border.BackgroundProperty, "SettingsFillSelected");
+        chip.SetResourceReference(Border.BorderBrushProperty, "SettingsInputBorder");
+        return chip;
+    }
+    // Apple Music's full control: the switch against the same setting as before.
+    private (CheckBox Toggle, TextBlock? Status) AppleMusicSwitch(string name)
+    {
+        string title = Loc.T("始终启用完整控制", "Always enable full control");
+        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), IsChecked = S.AppleMusicFullControl, IsEnabled = S.MusicPage, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(toggle, name + " · " + title);
+        toggle.Checked += (_, _) => Change(s => s.AppleMusicFullControl = true);
+        toggle.Unchecked += (_, _) => Change(s => s.AppleMusicFullControl = false);
+        return (toggle, null);
+    }
+    // Cloudy's row: it is not one of the players the empty page opens, so it has no icon of its own and takes the generic one;
+    // its full control is one switch, with nothing to open under it.
+    private FrameworkElement CloudyRow()
+    {
+        var row = PlayerGrid();
+        row.Children.Add(new Border { Child = MusicVisuals.Icon("music", 20, UI.Brush(TextSecondary)), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
+        var title = TextLine("Cloudy", 13, TextPrimary); title.VerticalAlignment = VerticalAlignment.Center;
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 7, 12, 7) };
+        labels.Children.Add(title);
+        Grid.SetColumn(labels, 1); row.Children.Add(labels);
+        var toggle = new CheckBox
+        {
+            Style = (Style)FindResource("SettingsToggle"), IsChecked = S.CloudyFullControl, IsEnabled = S.MusicPage, Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 20, 0)
+        };
+        AutomationProperties.SetName(toggle, "Cloudy · " + Loc.T("完整控制", "Full control"));
+        toggle.Checked += (_, _) => Change(s => s.CloudyFullControl = true);
+        toggle.Unchecked += (_, _) => Change(s => s.CloudyFullControl = false);
+        Grid.SetColumn(toggle, 2); row.Children.Add(toggle);
+        return row;
+    }
+    // The settings under a player's row: NetEase's extra switch, or KuGou's note. Indented under the name, divided like the
+    // page's rows.
+    private FrameworkElement PlayerDetails(MusicPlayerKind kind)
+    {
+        var holder = new Border { Margin = new Thickness(32, 0, 0, 8) };
+        var panel = new StackPanel();
+        void Add(FrameworkElement row)
+        {
+            if (panel.Children.Count > 0) panel.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
+            panel.Children.Add(row);
+        }
+        switch (kind)
+        {
+            case MusicPlayerKind.Netease:
+                Add(PlayerDetailToggle(Loc.T("启动后自动启用完整控制", "Enable full control when it starts"),
+                    S.NeteaseAutoFullControl, NeteaseAutoFullControl,
+                    Loc.T("网易云音乐以普通方式启动后，BrimDeck 会自动将它重启一次，改为完整控制，通常需要几秒钟。", "When NetEase Cloud Music is started the normal way, BrimDeck restarts it once with full control, which usually takes a few seconds.")));
+                break;
+            case MusicPlayerKind.Kugou:
+                Add(PlayerNoteLine(Loc.T("在酷狗“设置 › 常规设置 › 播放”中勾选“支持系统播放控件，如锁屏界面”，即可显示曲目并控制播放。启用完整控制还会显示实际播放进度和更清晰的封面，歌词随进度滚动，但需要修改酷狗的 libcef.dll，之后每次启动都是完整控制模式。",
+                    "Check \"支持系统播放控件，如锁屏界面\" in KuGou's 设置 › 常规设置 › 播放 to show the track and control playback. Full control also shows the actual progress and a sharper cover, and the lyrics follow the song, but changes KuGou's libcef.dll; it then starts in full control mode every time.")));
+                break;
+        }
+        holder.Child = panel;
+        return holder;
+    }
+    // A paragraph in an opened player row.
+    private FrameworkElement PlayerNoteLine(string text)
+    {
+        var note = TextLine(text, 12, TextSecondary);
+        note.TextWrapping = TextWrapping.Wrap; note.Margin = new Thickness(0, 10, 0, 10);
+        return note;
+    }
+    // One setting in an opened player row: the name, the description and the toggle.
+    private FrameworkElement PlayerDetailToggle(string title, bool value, Action<bool> changed, string description)
+    {
+        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), IsChecked = value, IsEnabled = S.MusicPage, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+        toggle.Margin = new Thickness(0, 0, 20, 0);
+        AutomationProperties.SetName(toggle, title);
+        toggle.Checked += (_, _) => changed(true); toggle.Unchecked += (_, _) => changed(false);
+        var about = TextLine(description, 11, TextTertiary); about.TextWrapping = TextWrapping.Wrap;
+        return Row(title, toggle, about);
     }
     // Whether the ignored apps are shown under their row, kept while the row is rebuilt after an app is added or removed.
     private bool _ignoredOpen;
@@ -507,7 +661,7 @@ public sealed partial class SettingsWindow
     // KuGou's full control as one switch, since a changed libcef.dll makes every start of KuGou a full control start. On: after
     // the explanation the file is changed and a running KuGou restarts; off: the file is restored and KuGou keeps running until
     // its next start. A line beneath only when something needs saying. It follows the player while the page is open.
-    private FrameworkElement KugouSwitch()
+    private (CheckBox Toggle, TextBlock Status) KugouSwitch()
     {
         var app = (App)Application.Current;
         string title = Loc.T("始终启用完整控制", "Always enable full control");
@@ -569,18 +723,14 @@ public sealed partial class SettingsWindow
         }
         void Changed() => Dispatcher.BeginInvoke(Update);
         Update();
-        var row = Row(title, toggle, note, () => Loc.T("与上面勾选酷狗选项的方式相比，还会显示实际播放进度和更清晰的封面，歌词随进度滚动。\n"
-            + "启用时会修改酷狗的 libcef.dll，之后酷狗每次启动都是完整控制模式。",
-            "Compared with checking the KuGou option above, the actual progress and a sharper cover are also shown, and the lyrics follow the song.\n"
-            + "Turning it on changes KuGou's libcef.dll; KuGou then starts in full control mode every time."));
-        row.Loaded += (_, _) => app.MediaChanged += Changed;
-        row.Unloaded += (_, _) => app.MediaChanged -= Changed;
-        return row;
+        toggle.Loaded += (_, _) => app.MediaChanged += Changed;
+        toggle.Unloaded += (_, _) => app.MediaChanged -= Changed;
+        return (toggle, note);
     }
     // NetEase Cloud Music's full control as one switch, the same shape as KuGou's: a changed libcef.dll makes every start a full
     // control start. On: after the explanation the file is changed and a running player restarts; off: the file is restored and the
     // player keeps running until its next start.
-    private FrameworkElement NeteaseSwitch()
+    private (CheckBox Toggle, TextBlock Status) NeteaseSwitch()
     {
         var app = (App)Application.Current;
         string title = Loc.T("始终启用完整控制", "Always enable full control");
@@ -643,11 +793,9 @@ public sealed partial class SettingsWindow
         }
         void Changed() => Dispatcher.BeginInvoke(Update);
         Update();
-        var row = Row(title, toggle, note, () => Loc.T("会修改网易云的 libcef.dll，之后网易云每次启动都是完整控制模式。",
-            "Changes NetEase Cloud Music's libcef.dll; it then starts in full control mode every time."));
-        row.Loaded += (_, _) => app.MediaChanged += Changed;
-        row.Unloaded += (_, _) => app.MediaChanged -= Changed;
-        return row;
+        toggle.Loaded += (_, _) => app.MediaChanged += Changed;
+        toggle.Unloaded += (_, _) => app.MediaChanged -= Changed;
+        return (toggle, note);
     }
     // Switching it on is confirmed with the explanation of the debugging port; declining rebuilds the page with the switch off.
     private void NeteaseAutoFullControl(bool on)
