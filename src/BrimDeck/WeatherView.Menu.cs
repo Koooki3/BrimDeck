@@ -28,7 +28,7 @@ internal sealed partial class WeatherView
     {
         // As wide as its rows, 232 at least (the shared style's 280 is the music sources'); past 360 a parent's name is cut.
         var menu = new ContextMenu { Style = (Style)_deck.FindResource("MediaSourceMenu"), Tag = "weather", Width = double.NaN, MinWidth = 232, MaxWidth = 360 };
-        menu.SetValue(MainWindow.SuppressMusicToolTipsProperty, true);
+        menu.SetValue(MainWindow.SuppressToolTipsProperty, true);
         if (Prefs.UseLocation)
         {
             string key = state.DisplayAutoKey;

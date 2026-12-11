@@ -326,6 +326,13 @@ static class DeviceProtocolTests
             && Dongles.AjazzShadowed(ajRx, [ajRx, AjazzDev("248A:5C2E", "M041", false)])
             && !Dongles.AjazzShadowed(ajRx, [ajRx, AjazzDev("248A:5C2E", "M179", false)]));
 
+        check("AJAZZ AJ139P V3 MC receiver: Gmouse on FF01:0010 with a 65-byte output report 0",
+            Dongles.Find(0xA8A5, 0x2266, 0xFF01, "", 0, usage: 0x10, outputLength: 65, outputIds: new HashSet<byte> { 0 }) == Dongles.Protocol.Gmouse
+            && Dongles.Find(0xA8A5, 0x2266, 1, "", 0, usage: 2, outputLength: 65) is null
+            && Dongles.Find(0xA8A5, 0x2266, 0xFF01, "", 0, usage: 0x10, outputLength: 64) is null
+            && Dongles.Find(0xA8A5, 0x2266, 0xFF01, "", 0, usage: 0x10, outputLength: 65, outputIds: new HashSet<byte> { 0xF0 }) is null
+            && Dongles.Find(0xA8A5, 0x2267, 0xFF01, "AJAZZ", 0, usage: 0x10, outputLength: 65) is null);
+
         var nzxt = Bytes("4e 02 97 00 01 40 01 86 0f fd ff 40 01 f6 00 43 00 4d 00 64 00 1e 00 08 00 40 01");
         var nzxtCable = WithByte(nzxt, 22, 1);
         var n87 = Pad(64, 0xF0, 0x30, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x41, 0x01);

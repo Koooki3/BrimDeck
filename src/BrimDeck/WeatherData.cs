@@ -56,7 +56,7 @@ internal static class WeatherData
         Start();
         return new State(settings);
     }
-    private static bool TryReadSnapshot(string key, out WeatherSnapshot snapshot)
+    internal static bool TryReadSnapshot(string key, out WeatherSnapshot snapshot)
     {
         lock (SnapLock)
         {

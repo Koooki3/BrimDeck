@@ -44,7 +44,6 @@ internal static class Program
         Dispatcher.CurrentDispatcher.UnhandledException += (_, e) => { if (e.Exception is StartupSkipped) e.Handled = true; };
         // The one setting OnStartup applies before anything else: the narrow scroll bars of the panel and settings.
         app.Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
-        AnimateWhateverWindowsSays();
         Dispatcher.CurrentDispatcher.BeginInvoke(async () =>
         {
             try { await new Renderer(app, output, language, args.Length > 2 ? args[2].Split(',') : []).RunAsync(); }
@@ -53,19 +52,6 @@ internal static class Program
         });
         Dispatcher.Run();
         return exit;
-    }
-
-    // With Windows' "animation effects" off (Settings › Accessibility › Visual effects; remote sessions and power saving can turn
-    // them off too), the panel switches pages without motion (Soft.For) and the README's animation loses its transitions. The
-    // pictures show the panel as most people see it: WPF keeps the setting in SystemParameters' cache once read, and the cached
-    // answer is set to "on". Nothing is written to Windows.
-    private static void AnimateWhateverWindowsSays()
-    {
-        if (SystemParameters.ClientAreaAnimation) return;
-        (typeof(SystemParameters).GetField("_clientAreaAnimation", Any) ?? throw new MissingFieldException(nameof(SystemParameters), "_clientAreaAnimation"))
-            .SetValue(null, true);
-        if (!SystemParameters.ClientAreaAnimation) throw new InvalidOperationException("Windows' animation effects are off and could not be turned on for the renderer.");
-        Console.Error.WriteLine("Windows' animation effects are off; the renderer animates the panel anyway.");
     }
 
     internal static object? Field(object target, string name) => target.GetType().GetField(name, Any)!.GetValue(target);
@@ -221,6 +207,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("shelf-notice")) await ShelfNotice();
             // The file transfer's settings, and the word beside the pointer while files are dragged out; for checking.
             if (scenes.Contains("transfer-settings")) { await DragHints(); await SettingsPage("transfer-settings", 14, tips: true); }
+            // The open panel's clock giving way to the memory release's mark (MemoryMarkScene); for checking.
+            if (scenes.Contains("memory-mark")) await MemoryMarkScene();
             // A notice on the island at each level and alignment, in each collapsed form; for checking, not for the README.
             if (scenes.Contains("notice-levels")) await NoticeLevelsScene();
             // A quota notice (QuotaNotices) over the whole island and in the quota rings' place, with the island under it; for checking.
@@ -229,6 +217,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notice-buttons")) await NoticeButtonsScene();
             // A notice on the island on every edge and wherever the capsule is, with where its window lies; for checking.
             if (scenes.Contains("notice-edges")) await NoticeEdgesScene();
+            // The music backdrop behind the collapsed notch and the open Music page on every edge; for checking.
+            if (scenes.Contains("music-wash-edges")) await MusicWashEdgesScene();
             // The row of the notices' "Apps" settings that says brim is not on PATH, in each of its states; for checking.
             if (scenes.Contains("brim-path")) await BrimPathScene();
             // The AI coding tools' settings page with its switches for answering on the island; for checking.
@@ -271,6 +261,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("page-switch-perf")) await PageSwitchPerfScene();
             // The clipboard and file transfer page built with few and with many entries, in each way of showing them; for checking.
             if (scenes.Contains("shelf-many-perf")) await ShelfManyPerfScene();
+            // The clipboard page's "表情" and "符号" in their sizes and states; for checking.
+            if (scenes.Contains("picker")) await PickerScene();
             if (scenes.Contains("page-toolbar")) await PageToolbarScene();
             // The notices page refreshed while its list is at the top: the scroll bar keeps its length; for checking.
             if (scenes.Contains("notice-refresh")) await NoticeRefreshScene();
@@ -284,6 +276,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("clock-dates")) await ClockDatesScene();
             if (scenes.Contains("clock-settings")) await ClockSettingsScene();
             if (scenes.Contains("agenda")) await AgendaScene();
+            if (scenes.Contains("agenda-pictures")) await AgendaPicturesScene();
             // The weather page in each of its states, sizes and themes, the collapsed part, the alerts and the settings; for checking.
             if (scenes.Contains("weather")) await WeatherScene();
             // The window that adds a city with real search results, nothing found and the search unavailable; for checking.
@@ -331,7 +324,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
     // No notice source is started: the notice center is only made, and the notices go straight to its list.
     private async Task NoticesPageScene()
     {
-        _settings.Animations = false; _settings.NoticeIsland = true; _settings.NoticesPage = true;
+        _settings.Animations = false; _settings.NoticesPage = true;
         foreach (var listed in DeckSettings.DefaultNoticeApps()) if (_settings.NoticeRule(listed.Key) is null) _settings.NoticeApps.Add(listed);
         _settings.NoticeAppsListed = true;
         foreach (var listed in new[] { "Outlook", "Claude", "Backup Tool" })
@@ -365,6 +358,18 @@ internal sealed partial class Renderer(App app, string output, string language, 
             await Settle();
             await Save($"notices-page-{width}x{height}", 2);
         }
+        // The glow behind the focus column on the light surfaces, where it is held by NoticeGlow.LightDifference and LightBlue.
+        var look = Type.GetType("BrimDeck.PanelTheme, BrimDeck")!.GetMethod("Use", [typeof(DeckSettings), typeof(bool), typeof(bool)])!;
+        string wasTheme = _settings.PanelTheme;
+        _settings.NoticesWidth = 760; _settings.NoticesHeight = 330;
+        foreach (string theme in new[] { PanelThemes.Light, "github-light", PanelThemes.IslandHoliday })
+        {
+            _settings.PanelTheme = theme; look.Invoke(null, [_settings, false, false]); Refresh();
+            _deck.SetExpanded(true, true);
+            await Settle();
+            await Save($"notices-page-760x330-{theme}", 2);
+        }
+        _settings.PanelTheme = wasTheme; look.Invoke(null, [_settings, false, false]); Refresh();
         SelectPage(DeckPage.Usage);
         _deck.SetExpanded(false, true);
         _settings.Animations = true;

@@ -16,21 +16,23 @@ namespace BrimDeck;
 // applications' icons stack in one group, the one that most needs the user in front, with one word or number after it.
 //
 // The part is a fixed part, and a surface is never narrower than its fixed parts (CompactMusicLayout.RequiredWidth). With auto
-// width the surface takes what it asks for. With a width of its own it keeps that width: the part gives up what does not fit, one
-// step at a time (level), rather than widening it.
-//   0: everything.
-//   1: the agents say nothing in words; their state stays in the front icon's ring and badge. The unread total stays.
-//   2: one icon for each group (merged: the front icon), with the unread total.
-// A surface too short even for that widens as it does for any other fixed part.
+// width the surface takes what it asks for. With a width of its own it keeps that width: the row shows the whole part gliding
+// through a narrower window (CompactScroll, MainWindow.Music.cs), no narrower than its smallest form below. The column on a side
+// edge has no room to glide in: there the part gives up what does not fit, one step at a time (level).
+//   0: everything, the newest notice's words (DeckSettings.NoticeStripSummary) at most NoticeSummaryMost wide.
+//   1: without the newest notice's words; the unread total shows again for a single notice.
+//   2: the agents say nothing in words; their state stays in the front icon's ring and badge. The unread total stays.
+//   3: one icon for each group (merged: the front icon), with the unread total.
 public partial class MainWindow
 {
-    private const int AttentionLevels = 3;
+    private const int AttentionLevels = 4;
 
     private FrameworkElement? CompactAttention(double scale, int level)
     {
-        if (Settings.NoticeAgentsMerged) return MergedAttention(scale, level);
-        var agents = AgentStrip(scale, words: level == 0, single: level >= 2);
-        var notices = NoticeStrip(scale, single: level >= 2);
+        double summary = level == 0 ? NoticeSummaryMost * CompactMusicLayout.SafeScale(scale) : 0;
+        if (Settings.NoticeAgentsMerged) return MergedAttention(scale, level, summary);
+        var agents = AgentStrip(scale, words: level <= 1, single: level >= 3);
+        var notices = NoticeStrip(scale, single: level >= 3, summary);
         if (agents is null || notices is null) return agents ?? notices;
         double s = CompactMusicLayout.SafeScale(scale), gap = CompactMusicLayout.Whole(8 * s);
         var both = new Grid { Width = agents.Width + gap + notices.Width, Height = Math.Max(agents.Height, notices.Height), Background = Brushes.Transparent };
@@ -45,7 +47,7 @@ public partial class MainWindow
     // One stack of the sessions and the applications, most urgent first: the sessions waiting for the user, an unread call, the
     // applications with unread notices (newest first), the working sessions, the finished ones. Its words: what the waiting
     // sessions wait for, then the unread total; without either, what the agents are doing.
-    private FrameworkElement? MergedAttention(double scale, int level)
+    private FrameworkElement? MergedAttention(double scale, int level, double summary)
     {
         var sessions = AgentStripContent();
         var (count, apps) = NoticeStripContent();
@@ -66,9 +68,10 @@ public partial class MainWindow
         }
         foreach (var session in order.Where(session => !AgentStacks.Waits(session))) Session(session);
         // Built front first, so that the front's icon is read before the others; laid out front last, at the right.
-        var icons = items.Take(level >= 2 ? 1 : AgentStacks.MaxShown).Select(make => make()).Reverse().ToList();
-        var stacked = CompactStacks.Stack(icons, s, Look.Translucent);
-        // The words: a waiting session's (with level 0), then the total; else, with nothing unread, the agents' doing.
+        var icons = items.Take(level >= 3 ? 1 : AgentStacks.MaxShown).Select(make => make()).Reverse().ToList();
+        var stacked = CompactStacks.Stack(icons, s);
+        // The words: a waiting session's (up to level 1), then the total; else the newest notice's words and the total; else, with
+        // nothing unread, the agents' doing.
         CompactWords? words = null;
         void Say(string text, string color)
         {
@@ -77,9 +80,11 @@ public partial class MainWindow
         }
         string? reserve = null;
         bool waits = stack is { Label: AgentLabel.Approval or AgentLabel.Question or AgentLabel.Waiting };
-        if (waits && level == 0) Say(AgentWords(stack!), Look.Hex("caution"));
-        if (count > 0) Say((words is not null ? "  " : "") + (count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture)), Look.Primary);
-        else if (!waits && stack is not null && level == 0)
+        var newest = !waits && count > 0 && summary > 0 ? NewestUnread() : null;
+        if (waits && level <= 1) Say(AgentWords(stack!), Look.Hex("caution"));
+        if (newest is not null && NoticeSummary(newest, s, summary) is { } said) words = NoticeNumber(count, said, s);
+        else if (count > 0) Say((words is not null ? "  " : "") + (count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture)), Look.Primary);
+        else if (!waits && stack is not null && level <= 1)
         {
             Say(AgentWords(stack), Look.Secondary);
             if (stack.Label == AgentLabel.Elapsed)
@@ -92,10 +97,10 @@ public partial class MainWindow
         if (_agentElapsed is null) StopAgentClock(); else StartAgentClock();
         var badge = CompactStacks.Row(stacked, words, s, dpi, reserve);
         var lines = new List<string>();
-        if (count > 0) lines.Add(Loc.T($"{count} 条未读通知", Loc.Count(count, "unread notice", "unread notices")) + (apps.Count > 0 ? Loc.T("：", ": ") + string.Join(Loc.T("、", ", "), apps.Select(notice => notice.AppName)) : ""));
+        if (count > 0) lines.Add(Loc.T($"{count} 条未读通知", Loc.Count(count, "unread notice", "unread notices")) + (apps.Count > 0 ? Loc.T("：", ": ") + string.Join(Loc.T("、", ", "), apps.Select(notice => notice.AppName)) : "") + NoticeSummaryTip(newest));
         lines.AddRange(sessions.Select(session => session.Name + (session.Project.Length > 0 ? " · " + session.Project : "") + " · " + AgentStateName(session.State)));
         string tip = string.Join("\n", lines);
-        badge.ToolTip = tip; AutomationProperties.SetName(badge, tip.Replace("\n", Loc.T("；", "; ")));
+        AutomationProperties.SetName(badge, tip.Replace("\n", Loc.T("；", "; ")));
         _compactNotices = badge;
         return badge;
     }
@@ -110,6 +115,43 @@ public partial class MainWindow
         AgentLabel.Elapsed => AgentStacks.Elapsed(DateTimeOffset.UtcNow - stack.Front.Since),
         _ => Loc.T("已完成", "Done")
     };
+
+    // What each part that can narrow gives up on a surface with a width of its own that is short by lack: a share in proportion
+    // to its whole width, none below its least; what one cannot give, the others share again in the same proportion. Each part
+    // gives all it can when that is not enough (the surface is then as narrow as it can be, MainWindow.Music.cs's leastFace).
+    private static double[] ShrinkShares(double lack, IReadOnlyList<(double Whole, double Least)> parts)
+    {
+        var gives = new double[parts.Count];
+        var open = Enumerable.Range(0, parts.Count).Where(i => parts[i].Whole - parts[i].Least > 0).ToList();
+        double left = Math.Max(0, lack);
+        while (left > 1e-9 && open.Count > 0)
+        {
+            double whole = open.Sum(i => parts[i].Whole);
+            // The parts whose share is more than they can give give all they can, and the rest is shared again.
+            var full = open.Where(i => left * parts[i].Whole / whole >= parts[i].Whole - parts[i].Least - gives[i]).ToList();
+            if (full.Count == 0)
+            {
+                foreach (int i in open) gives[i] += left * parts[i].Whole / whole;
+                break;
+            }
+            foreach (int i in full) { left -= parts[i].Whole - parts[i].Least - gives[i]; gives[i] = parts[i].Whole - parts[i].Least; open.Remove(i); }
+        }
+        return gives;
+    }
+
+    // The contents (key) whose glide has run its laps: built again with the same contents, the part rests at its start.
+    private readonly HashSet<string> _scrollsDone = new(StringComparer.Ordinal);
+
+    // A part shown in a window narrower than its whole width, gliding through it (CompactScroll).
+    private CompactScroll Scrolled(FrameworkElement part, double whole, double height, double window, double scale, string key)
+    {
+        // Only the latest contents of each part are remembered.
+        string kind = key[..(key.IndexOf('|') + 1)];
+        _scrollsDone.RemoveWhere(done => done.StartsWith(kind, StringComparison.Ordinal) && done != key);
+        var scroll = new CompactScroll(part, whole, height, window, MusicMarquee.Edge * CompactMusicLayout.SafeScale(scale), Animates, _scrollsDone.Contains(key));
+        scroll.Finished += () => _scrollsDone.Add(key);
+        return scroll;
+    }
 
     // The content width the surface has at the width it was given, before its content asks for more.
     private double GivenContentWidth()

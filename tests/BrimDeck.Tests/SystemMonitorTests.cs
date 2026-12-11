@@ -356,6 +356,9 @@ static class SystemMonitorTests
             At(610, 120) == ResizeEdges.Right && At(590, 245) == (ResizeEdges.Bottom | ResizeEdges.Right) && At(598, 20) == ResizeEdges.None
             && ResizeGrips.Compact(1310, 20, capsule, false) == ResizeEdges.Right && ResizeGrips.Compact(1150, 20, capsule, false) == ResizeEdges.None
             && ResizeGrips.Compact(1310, 14, line, true) == ResizeEdges.Right);
+        check("Grips: the handle above the clock takes the middle of the panel's top edge only",
+            At(350, 5) == ResizeEdges.Top && At(380, 0) == ResizeEdges.Top && At(350, 20) == ResizeEdges.None && At(200, 5) == ResizeEdges.None
+            && ResizeGrips.PanelStrips(panel, 36).Contains(ResizeGrips.PanelTop(panel)));
     }
 
     private static void Colors(Action<string, bool> check)

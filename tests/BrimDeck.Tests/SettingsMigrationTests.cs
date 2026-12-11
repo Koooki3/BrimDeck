@@ -27,6 +27,9 @@ internal static class SettingsMigrationTests
 
         var tolerant = SettingsMigrations.Read("""{"AppVersion":"0.1.0","Height":300,"NotYetKnown":{"a":1}}""", v010, out _);
         check("reading is tolerant of missing and unknown members", tolerant.Height == 300 && tolerant.Width == new DeckSettings().Width && tolerant.MusicPage);
+        var moving = SettingsMigrations.Read("""{"AppVersion":"1.3.0","GripDoubleClick":1}""", new Version(1, 4, 0), out _);
+        check("a double click on a handle toggles the auto width by default, and a file that saved moving keeps it",
+            new DeckSettings().GripDoubleClick == GripDoubleClick.AutoWidth && moving.GripDoubleClick == GripDoubleClick.Move);
         var clock = SettingsMigrations.Read("""{"AppVersion":"0.1.0","NotchClock":true,"CapsuleClock":false,"ClockStyle":42,"ClockColor":-1,"Clock24Hour":false}""", v010, out _);
         bool capsuleOff = !clock.ShowsClock(CompactStyle.Capsule);
         clock.CapsuleClock = true;

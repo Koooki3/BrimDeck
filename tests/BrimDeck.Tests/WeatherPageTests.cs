@@ -97,8 +97,54 @@ static class WeatherPageTests
             && WeatherText.Active([yellow, past, new WarningItem { Type = "寒潮", Level = "orange" }], Now).Select(w => w.Type).SequenceEqual(["寒潮", "大风"])
             && WeatherText.Paragraphs("* WHAT...Coastal flooding\nexpected.\n\n* WHERE...Seattle.\r\n").SequenceEqual(["* WHAT...Coastal flooding expected.", "* WHERE...Seattle."])
             && WeatherText.WarningName(new WarningItem { Id = "urn:oid:2.49.0.1.840.0.abc.001.1", Type = "Small Craft Hazard", Level = "minor" }) == "Small Craft Hazard"
-            && WeatherCodes.FromHeFeng("502") == 5 && WeatherCodes.FromHeFeng("507") == 7 && WeatherText.Condition(5) == "霾"
+            && WeatherCodes.FromHeFeng("502") == 5 && WeatherCodes.FromHeFeng("507") == 9 && WeatherCodes.FromHeFeng("503") == 7 && WeatherText.Condition(5) == "霾"
             && WeatherCodes.FromText("冻雨") == 66 && WeatherCodes.FromText("小雨") == 61);
+
+        // Exhaustive provider code mapping (QWeather 60+, CMA/Xiaomi 35+, FromText, expanded WMO Condition, MoonPhase epoch, JsonIgnore proxies, snow minutes).
+        string[] qweatherKnown =
+        [
+            "100", "101", "102", "103", "104", "150", "151", "152", "153",
+            "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "350", "351", "399",
+            "400", "401", "402", "403", "404", "405", "406", "407", "408", "409", "410", "456", "457", "499",
+            "500", "501", "502", "503", "504", "507", "508", "509", "510", "511", "512", "513", "514", "515",
+            "900", "901"
+        ];
+        bool allQwMapped = qweatherKnown.All(c => WeatherCodes.FromHeFeng(c).HasValue);
+        bool qwSpecific = WeatherCodes.FromHeFeng("150") == 0 && WeatherCodes.HeFengIsDay("150") == false
+            && WeatherCodes.FromHeFeng("102") == 1 && WeatherCodes.FromHeFeng("152") == 1
+            && WeatherCodes.FromHeFeng("303") == 97 && WeatherCodes.FromHeFeng("304") == 96
+            && WeatherCodes.FromHeFeng("309") == 51 && WeatherCodes.FromHeFeng("350") == 80 && WeatherCodes.FromHeFeng("351") == 82
+            && WeatherCodes.FromHeFeng("403") == 38 && WeatherCodes.FromHeFeng("456") == 68 && WeatherCodes.FromHeFeng("457") == 85
+            && WeatherCodes.FromHeFeng("500") == 10 && WeatherCodes.FromHeFeng("501") == 45 && WeatherCodes.FromHeFeng("509") == 47
+            && WeatherCodes.FromHeFeng("504") == 6 && WeatherCodes.FromHeFeng("503") == 7 && WeatherCodes.FromHeFeng("507") == 9 && WeatherCodes.FromHeFeng("508") == 34
+            && WeatherCodes.FromHeFeng("999") is null && WeatherCodes.FromHeFeng("unknown") is null;
+        string[] cmaKnown =
+        [
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+            "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "49", "53", "54", "55", "56", "57", "58", "301", "302"
+        ];
+        bool cmaMapped = cmaKnown.All(c => XiaomiSource.CodeOf(c).HasValue)
+            && XiaomiSource.CodeOf("17") == 38 && XiaomiSource.CodeOf("28") == 38 && XiaomiSource.CodeOf("20") == 9
+            && XiaomiSource.CodeOf("29") == 6 && XiaomiSource.CodeOf("30") == 7 && XiaomiSource.CodeOf("31") == 34
+            && XiaomiSource.CodeOf("32") == 47 && XiaomiSource.CodeOf("58") == 47 && XiaomiSource.CodeOf("301") == 61 && XiaomiSource.CodeOf("302") == 71
+            && XiaomiSource.CodeOf("99") is null;
+        bool fromTextOk = WeatherCodes.FromText("大雨") == 65 && WeatherCodes.FromText("强阵雨") == 82 && WeatherCodes.FromText("毛毛雨") == 51
+            && WeatherCodes.FromText("强雷阵雨") == 97 && WeatherCodes.FromText("雷阵雨伴有冰雹") == 96 && WeatherCodes.FromText("冻雾") == 48
+            && WeatherCodes.FromText("强浓雾") == 47 && WeatherCodes.FromText("薄雾") == 10 && WeatherCodes.FromText("暴雪") == 38
+            && WeatherCodes.FromText("强沙尘暴") == 34 && WeatherCodes.FromText("沙尘暴") == 9 && WeatherCodes.FromText("扬沙") == 7
+            && WeatherCodes.FromText("浮尘") == 6 && WeatherCodes.FromText("少云") == 1 && WeatherCodes.FromText("无") is null && WeatherCodes.FromText("") is null;
+        int[] expandedWmo = [0, 1, 2, 3, 5, 6, 7, 9, 10, 18, 34, 38, 45, 47, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 68, 69, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99];
+        bool allConditionsOk = expandedWmo.All(c => WeatherText.Condition(c) is { Length: > 0 } lbl && lbl != "未知")
+            && WeatherText.Condition((int?)null) == "未知" && WeatherText.Condition(999) == "未知"
+            && WeatherText.Precipitation(38) && WeatherText.Snow(38) && WeatherText.Sleet(68)
+            && !WeatherText.Precipitation(105) && WeatherText.MoonPhase(new DateOnly(2026, 9, 26)) == "满月";
+        var snapJson = System.Text.Json.JsonSerializer.Serialize(Snapshot(), new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
+        bool jsonClean = !snapJson.Contains("\"WeatherCode\":", StringComparison.Ordinal) && !snapJson.Contains("\"HasData\":", StringComparison.Ordinal);
+        var snowMinSnap = Snapshot();
+        snowMinSnap.Minutes = [new MinutePoint { Time = Now.ToString("yyyy-MM-ddTHH:mmzzz", CultureInfo.InvariantCulture), Precip = 0.4, SpanMinutes = 5, PrecipType = "snow" }];
+        var snowOutlook = WeatherSummary.Outlook(snowMinSnap, Now);
+        check("P1: exhaustive QWeather/CMA/FromText mappings, expanded WMO conditions, MoonPhase epoch, snow minutes, and JsonIgnore proxies",
+            allQwMapped && qwSpecific && cmaMapped && fromTextOk && allConditionsOk && jsonClean && snowOutlook is { Raining: true, Snow: true });
     }
 
     private static void Alerted(Action<string, bool> check)
@@ -116,6 +162,35 @@ static class WeatherPageTests
             && WeatherAlerted.See(record, first, clock.AddHours(6), clock.AddHours(2)) == WarningSeen.Known
             && WeatherAlerted.See(record, first, clock.AddHours(9), clock.AddHours(3)) == WarningSeen.Extended && record[first] == clock.AddHours(9)
             && WeatherAlerted.See(record, first, clock.AddDays(3).AddHours(6), clock.AddDays(3)) == WarningSeen.New);
+
+        // Xiaomi gives no expiry and puts the issue time in the number: a cold wave issued two days ago and reissued later is
+        // alerted once at the first look, however often it is fetched (every 15 minutes here) and after a deleted notice.
+        static WarningItem Xiaomi(string issued, string level = "blue") => new()
+        {
+            Id = "weathercn:101070101-" + issued + "-寒潮" + level, Type = "寒潮", Level = level, IssuedAt = Now.AddDays(-2)
+        };
+        var cold = new Dictionary<string, DateTimeOffset>();
+        var seen = new List<WarningSeen>();
+        string key = WeatherAlerted.Key("id:1", Xiaomi("1796213820000"));
+        for (int look = 0; look < 4 * 30; look++)
+        {
+            var at = Now.AddMinutes(15 * look);
+            var warning = Xiaomi(look < 60 ? "1796213820000" : "1796299999000");
+            string identity = WeatherAlerted.Key("id:1", warning);
+            seen.Add(WeatherAlerted.See(cold, identity, WeatherAlerted.Until(warning, cold.TryGetValue(identity, out var known) ? known : null, at), at));
+            foreach (var gone in cold.Where(pair => pair.Value < at).Select(pair => pair.Key).ToList()) cold.Remove(gone);
+        }
+        var listedUntil = Now.AddMinutes(15 * (4 * 30 - 1));
+        check("Alerted warnings: a Xiaomi warning without an expiry is alerted once while listed and a day after, a reissue is the same warning, a new level is new",
+            WeatherAlerted.FromXiaomi(Xiaomi("1")) && key == "id:1|xiaomi|寒潮|blue"
+            && key == WeatherAlerted.Key("id:1", Xiaomi("1796299999000"))
+            && key != WeatherAlerted.Key("id:1", Xiaomi("1796299999000", "yellow"))
+            && seen[0] == WarningSeen.New && seen.Skip(1).All(s => s != WarningSeen.New) && seen.Contains(WarningSeen.Extended)
+            && seen.Count(s => s == WarningSeen.Extended) <= 3
+            && cold[key] >= listedUntil.AddDays(1) && cold[key] <= listedUntil.AddHours(36)
+            && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddHours(20)), listedUntil.AddHours(20)) != WarningSeen.New
+            && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddDays(3)), listedUntil.AddDays(3)) == WarningSeen.New
+            && WeatherAlerted.Until(new WarningItem { ExpireTime = Now.AddHours(3) }, Now.AddDays(5), Now) == Now.AddHours(3));
     }
 
     private static void English(Action<string, bool> check)
@@ -133,6 +208,19 @@ static class WeatherPageTests
         Console.WriteLine($"QWeather requests a day: smooth {smooth}, balanced {balanced}, saver {saver}");
         check("Background plan: QWeather daily requests stay under monthly quota and scale Saver < Balanced < Smooth",
             smooth * 31 < 50_000 && saver < balanced && balanced < smooth && WeatherPlan.Interval(MemoryMode.Saver, "hefeng") == TimeSpan.FromMinutes(30));
+
+        // #496: a second locating of the same place (a position some hundred metres off, a name looked up offline) is not a move.
+        var here = new City("余杭区 · 杭州市 · 浙江省 · 中国", 30.4210, 120.2990);
+        check("Background plan: two locatings of one place are the same place, a town away is not",
+            WeatherPlan.SamePlace(here, here with { Latitude = 30.4250, Longitude = 120.3030 })
+            && WeatherPlan.SamePlace(here, new City("当前位置", 30.4200, 120.2980))
+            && !WeatherPlan.SamePlace(here, here with { Latitude = 30.2741, Longitude = 120.1551 })
+            && !WeatherPlan.SamePlace(here, null) && !WeatherPlan.SamePlace(null, null));
+        var interval = WeatherPlan.Interval(MemoryMode.Balanced, "hefeng");
+        var retries = Enumerable.Range(1, 6).Select(n => WeatherPlan.Retry(n, interval).TotalMinutes).ToArray();
+        check("Background plan: a pass without new data is retried after 2, 4, 8 minutes, then at the interval",
+            retries.SequenceEqual([2, 4, 8, 15, 15, 15]) && WeatherPlan.Retry(1000, interval) == interval
+            && WeatherPlan.Retry(3, WeatherPlan.Interval(MemoryMode.Saver, "hefeng")) == TimeSpan.FromMinutes(8));
 
         var one = SettingsMigrations.Read("""{"AppVersion":"1.4.0-alpha.1","WeatherWidth":660,"WeatherHeight":360,"Weather":{"CitySources":{"auto":"hefeng","city/x":"hefeng"},"MutedWarningCities":["auto"],"CompactGlyph":false,"HeFengDailyLimit":10}}""");
         var openMeteo = SettingsMigrations.Read("""{"Weather":{"Source":"openmeteo"}}""");

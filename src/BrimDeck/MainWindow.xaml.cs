@@ -150,6 +150,7 @@ public partial class MainWindow : Window
             if (_expanded && !_preview) PointerChanged(_pointerInside);
         }) { Interval = TimeSpan.FromSeconds(1) };
         InitializeComponent();
+        Compact.SetValue(SuppressToolTipsProperty, true);
         CompactRings.IsVisibleChanged += (_, _) => UpdateWeatherDemand();
         Closed += (_, _) => { _liveWeather?.Release(CompactWeatherChanged); _liveWeather = null; ReleaseWeatherView(); };
         MenuDismissal.Attach(this);
@@ -179,7 +180,7 @@ public partial class MainWindow : Window
         InitializeMotion();
         Island.Background = _surface;
         _refresh.Tick += async (_, _) => await RefreshAutomaticallyAsync();
-        _clock.Tick += (_, _) => { UpdateClock(); ScheduleClock(); if (_expanded) RenderUsage(); else { if (OffPeakChanged()) RenderCompact(); QueueNoticePrebuild(PrebuildAfterClosing); } if (_lead is null) _app.CheckUpdatesIfDue(); };
+        _clock.Tick += (_, _) => { UpdateClock(); ScheduleClock(); if (_expanded) RenderUsage(); else { if (OffPeakChanged() || CompactResetsChanged()) RenderCompact(); QueueNoticePrebuild(PrebuildAfterClosing); } if (_lead is null) _app.CheckUpdatesIfDue(); };
         _seconds.Tick += (_, _) => { if (_compactClock is not null) _compactClock.Time = DateTime.Now; _seconds.Interval = SecondDelay(DateTime.Now); };
         // An open panel closes as a closing, after the new context is laid out, so the notices' coordinator and the hotkey hear
         // of it (DeckExpanded, HotkeyPanelCollapsed) and what follows a closing is done (PanelClosed); clearing _expanded first
@@ -231,8 +232,18 @@ public partial class MainWindow : Window
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) { WindowState = WindowState.Normal; SetExpanded(false); } };
         // The collapsed island opens on hover, so a right click there does nothing, except leave move mode.
         MouseWheel += PanelWheel;
+        // Three clicks on the open panel's clock free memory once the panels have collapsed (App.ReleaseMemoryNow); the clock gives
+        // way to a mark meanwhile (ShowMemoryMark). The clock takes no clicks itself (IsHitTestVisible false), so a press is told by where it lands, with a few pixels of room around the words.
+        PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount != 3 || !_expanded || !ClockLabel.IsVisible || ClockLabel.ActualWidth <= 0) return;
+            var at = e.GetPosition(ClockLabel);
+            const double room = 4;
+            if (at.X >= -room && at.Y >= -room && at.X <= ClockLabel.ActualWidth + room && at.Y <= ClockLabel.ActualHeight + room) ShowMemoryMark(_app.ReleaseMemoryNow());
+        };
         AttachMusicGestures();
-        MouseRightButtonUp += (_, e) => { if (_moveArmed) { CancelMove(); e.Handled = true; return; } if (!_expanded || !Settings.RightClickSettings) return; _app.OpenSettings(); e.Handled = true; };
+        // A right click in a text box gives its editing menu instead of the settings (OfferTextMenu).
+        MouseRightButtonUp += (_, e) => { if (_moveArmed) { CancelMove(); e.Handled = true; return; } if (OfferTextMenu(e) || !_expanded || !Settings.RightClickSettings) return; _app.OpenSettings(); e.Handled = true; };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { SetExpanded(false, keyboard: true); e.Handled = true; } };
         // A scale change moves the window to a rectangle Windows suggests; the island is centred again.
         // DpiChanged is a bubbling event: every Image raises it when its own DPI changes. Once the window has moved to a
@@ -311,9 +322,10 @@ public partial class MainWindow : Window
     private bool MirrorHit(IntPtr window, Point screen) => MirrorRoot(window) is { } root && root.InputHitTest(root.PointFromScreen(screen)) is not null;
 
     // The vertical wheel is only noted: a swipe that also scrolls is a scroll (HorizontalSwipe). The horizontal wheel (a touchpad's
-    // two-finger sideways swipe) runs the music page's or the file shelf's swipe; true when one took it.
+    // two-finger sideways swipe) scrolls the page switch under the pointer, or runs the music page's or the file shelf's swipe;
+    // true when one took it.
     private void VerticalWheel() { _swipe.Vertical(DateTimeOffset.UtcNow); _shelfSwipe.Vertical(DateTimeOffset.UtcNow); }
-    private bool HorizontalWheel(int delta) => MusicWheelSwipe(delta) || ShelfSideWheel(delta);
+    private bool HorizontalWheel(int delta) => PageRowSideWheel(delta) || MusicWheelSwipe(delta) || ShelfSideWheel(delta);
 
     // A press, a release or a wheel turn over the taskbar mirror, at a place on screen in physical pixels. It is raised as WPF's
     // own mouse events on the element at that place (or on the element that holds the mouse, as during a drag), so the island
@@ -486,6 +498,7 @@ public partial class MainWindow : Window
         Place(bounds, scale);
         UpdateClock();
         if (!pageOnly || newEdge) RenderCompact();
+        UpdateLineDot();
         // Hiding and showing again (the tray, a full-screen rule) are immediate. The boot plays only when the panel first
         // appears (Loaded); the power-off only when BrimDeck exits (App.ExitApplication).
         // The window's own opacity is no longer animated; a build that faded it may have left it lowered.
@@ -722,7 +735,7 @@ public partial class MainWindow : Window
     // panel (a wide notch or capsule) or reach the screen edge above it.
     // The open monitor page's grips reach a little outside it (ResizeGrips.PanelArea); they count as the panel.
     private bool InsideOpenPanel(Point screenPoint) => ScreenBounds(Island).Contains(screenPoint) || CompactHoverScreenRect().Contains(screenPoint)
-        || PanelResizable && PresentationSource.FromVisual(Stage) is not null && Contains(ResizeGrips.PanelArea(IslandBox()), Stage.PointFromScreen(screenPoint));
+        || PanelGrips && PresentationSource.FromVisual(Stage) is not null && Contains(ResizeGrips.PanelArea(IslandBox()), Stage.PointFromScreen(screenPoint));
     private static bool Contains(DipRect r, Point p) => p.X >= r.X && p.X <= r.Right && p.Y >= r.Y && p.Y <= r.Bottom;
     // Implemented by the compact layout in its own file, if present. It runs on every shape change, so it must be safe to call
     // repeatedly with the same values.
@@ -758,6 +771,7 @@ public partial class MainWindow : Window
         if (IslandShadow.Children.OfType<IslandBorder>().FirstOrDefault() is { } caster) caster.Pixel = Look.Current.Effects.Pixel;
         FitShadowCache(dpi);
         MusicIndicator.Background = UI.Brush(Look.Hex("indicatorProgress"));
+        PaintLineDot();
         SetImmediate(_surface, SolidColorBrush.ColorProperty, Look.ColorOf(!_expanded && Collapsed.Style == CompactStyle.Line ? "indicator" : "surface"));
         _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, out _coverGlow, Look);
         // Only restages the glow for the new theme; ApplySettings shows or hides the backdrop afterwards (ApplyMusicSettings).
@@ -766,21 +780,47 @@ public partial class MainWindow : Window
         if (_detailPopup is { } popup) Dispatcher.BeginInvoke(() => { if (ReferenceEquals(_detailPopup, popup)) popup.Close(); });
         if (ToolbarMenuOpen) Dispatcher.BeginInvoke(CloseSourceMenu);
     }
-    // The surface's transparency (DeckSettings.SurfaceTransparency). ClearType needs an opaque color under the text, so over a
-    // see-through surface the island's text is smoothed in grayscale (a pixel theme's stays unsmoothed, PanelTheme.Text). The
-    // shadow is cast by an opaque copy of the surface that would show through it, so a see-through surface casts none.
+    // The transparencies of the form the panel is in: the surface's, the rim's and the content's (DeckSettings.CompactSurfaceTransparency
+    // and the others). Opening and closing moves them to the other form's with the surface, the rim and the content (AnimateSeeThrough).
+    // ClearType needs an opaque color under the text, so while either form lets anything show through, the island's text is smoothed
+    // in grayscale in both (a pixel theme's stays unsmoothed, PanelTheme.Text). The shadow, cast only collapsed, is cast by an opaque
+    // copy of the surface that would show through it, so a see-through collapsed surface casts none.
     private void ApplySurface()
     {
-        double opacity = 1 - Settings.SurfaceTransparency / 100d;
-        bool clear = opacity < 1;
-        Island.SurfaceOpacity = opacity;
+        bool clear = Settings.SeeThrough;
         if (Look.Current.Effects.Pixel <= 0)
         {
             if (clear) TextOptions.SetTextRenderingMode(Island, TextRenderingMode.Grayscale);
             else Island.ClearValue(TextOptions.TextRenderingModeProperty);
         }
-        IslandShadow.Visibility = clear ? Visibility.Hidden : Visibility.Visible;
+        IslandShadow.Visibility = Settings.CompactSurfaceTransparency > 0 ? Visibility.Hidden : Visibility.Visible;
         UpdateShadowCacheForSurface();
+        // Set at once only when the settings changed them: an opening or a closing under way keeps moving to what it was given.
+        var wanted = SeeThroughOf(_expanded);
+        if (_seeThrough == wanted) return;
+        _seeThrough = wanted;
+        SetImmediate(Island, IslandBorder.SurfaceOpacityProperty, wanted.Surface);
+        SetImmediate(Island, IslandBorder.RimOpacityProperty, wanted.Rim);
+        SetImmediate(ContentLayer, OpacityProperty, wanted.Content);
+        if (_weatherView is { IsVisible: true }) _weatherView.Show();
+    }
+    // The opacities last set or moved to.
+    private (double Surface, double Rim, double Content)? _seeThrough;
+    // How opaque the collapsed panel's content is, for a notice drawn over it (IslandNotice).
+    internal double CompactContentOpacity => SeeThroughOf(false).Content;
+    internal double ExpandedSurfaceOpacity => Look.HighContrast ? 1 : SeeThroughOf(true).Surface;
+    internal double CollapsedSurfaceOpacity => Look.HighContrast ? 1 : SeeThroughOf(false).Surface;
+    private (double Surface, double Rim, double Content) SeeThroughOf(bool expanded) => (1 - Settings.SurfaceTransparencyOf(expanded) / 100d,
+        1 - Settings.RimTransparencyOf(expanded) / 100d, 1 - Settings.ContentTransparencyOf(expanded) / 100d);
+    // Opening or closing: the surface takes the other form's opacity with its size, the rim with its own fade, the content as it
+    // fades in or out.
+    private void AnimateSeeThrough(bool expanded, int duration, Track surface, Track rim, Track content, IEasingFunction easing)
+    {
+        var wanted = SeeThroughOf(expanded);
+        _seeThrough = wanted;
+        Animate(Island, IslandBorder.SurfaceOpacityProperty, wanted.Surface, duration, surface, easing);
+        Animate(Island, IslandBorder.RimOpacityProperty, wanted.Rim, duration, rim, easing);
+        Animate(ContentLayer, OpacityProperty, wanted.Content, duration, content, easing);
     }
     // The toolbar's fixed buttons are declared in XAML; their names follow the interface language.
     private void ApplyLanguage()
@@ -852,8 +892,9 @@ public partial class MainWindow : Window
             if (_columnCarousel is not null) { _columnElapsed = _columnCarousel.Elapsed; _columnCarousel.SetRunning(false, false); }
             if (_columnReadings.Count > 0) _stripElapsed = _columnReadings[0].Elapsed;
             foreach (var reading in _columnReadings) reading.SetRunning(false, false);
+            foreach (var pair in _columnQuotaCarousels) { _columnQuotaElapsed[pair.Key] = pair.Value.Elapsed; pair.Value.SetRunning(false, false); }
             _compactEqualizer = null; _compactMarquee = null; _quotaCarousel = null; _stripCarousel = null; _compactClock = null; _compactStrip = null;
-            _columnCarousel = null; _columnReadings.Clear(); _columnStrips.Clear();
+            _columnCarousel = null; _columnReadings.Clear(); _columnQuotaCarousels.Clear(); _columnStrips.Clear();
             // A notch on a side edge stands its content in a column (MainWindow.CompactColumn.cs).
             if (CompactColumnMode) RenderCompactColumn(); else RenderCompactMusic();
             ApplyCollapsedLayout();
@@ -935,6 +976,7 @@ public partial class MainWindow : Window
             || Settings.ShowsAgents(style) && AgentStripKey(AgentStripContent()) != _agentStripShown
             || Settings.ShowsAgenda(style) && AgendaStripKey(AgendaStripContent()) != _agendaStripShown
             || Settings.ShowsTransfer(style) && ShelfData.Files.Count != _transferShown;
+        UpdateLineDot();
         if (stale) RenderCompact();
         else ResumeAgentClock();
     }
@@ -1224,9 +1266,12 @@ public partial class MainWindow : Window
         }
         // The line's playback progress, hidden while the surface was the boot's dot, comes back with the compact content.
         Animate(MusicIndicator, OpacityProperty, 1, duration, compact, easeOut);
+        // The unread dot past the indicator's end comes and goes with the compact content too (MainWindow.LineDot.cs).
+        PlaceLineDot(indicator, width, height, gap, duration, compact, easeOut);
         Animate(ShadowHost, OpacityProperty, !expanded && !line ? 1 : 0, duration, shadow, easeOut);
         // The surface stays opaque throughout; it loses its rim and turns grey only once it has the indicator's shape.
         Animate(Island, IslandBorder.MaterialOpacityProperty, indicator ? 0 : 1, duration, rim, easeOut);
+        AnimateSeeThrough(expanded, duration, surface, rim, content, easeInOut);
         // Only floating shapes (a capsule, or a panel below a lowered capsule) draw the rim along y = 0; docked shapes and the
         // indicator keep it at 0 so expanding from the line never flashes a top line, and a capsule fades it out before docking.
         double topRim = expanded ? (panelTop > 0 ? 1 : 0) : (style == CompactStyle.Capsule ? 1 : 0);
@@ -1317,7 +1362,7 @@ public partial class MainWindow : Window
     internal void TrackPointer()
     {
         CheckMoveOvertaken();
-        if (_preview && _previewExpanded || IsSuppressed || !IsVisible || PresentationSource.FromVisual(Stage) is null || Resizing || BootHoldsPointer) { HideHoverFrame(); TrackDropHelper(default, tracking: false); return; }
+        if (_preview && _previewExpanded || IsSuppressed || !IsVisible || PresentationSource.FromVisual(Stage) is null || Resizing || Lifting || BootHoldsPointer) { HideHoverFrame(); TrackDropHelper(default, tracking: false); return; }
         var cursor = WindowsHost.Cursor();
         // While BrimDeck runs as administrator, files dragged in arrive through the drop helper (MainWindow.DropHelper.cs).
         TrackDropHelper(cursor);

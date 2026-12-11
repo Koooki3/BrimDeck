@@ -130,7 +130,7 @@ public partial class MainWindow
     private FrameworkElement AgendaStripPart(AgendaStripView.Built built, AgendaStripContent content, IReadOnlyList<AgendaStripKind> shown, DateTime now)
     {
         string tip = AgendaStrip.Describe(content, shown, now);
-        built.Element.ToolTip = tip; AutomationProperties.SetName(built.Element, tip.Replace("\n", Loc.T("；", "; ")));
+        AutomationProperties.SetName(built.Element, tip.Replace("\n", Loc.T("；", "; ")));
         _compactAgenda = built.Element; _compactAgendaKinds = built.Kinds;
         return built.Element;
     }
@@ -156,6 +156,15 @@ public partial class MainWindow
             if (part is null || part.Width <= room + .5) return part;
         }
         return part;
+    }
+
+    // The width of the part at its last level (marks alone), the least a surface that keeps its own width can give it; built only
+    // to be measured, so the row's part is left as it is.
+    private double CompactAgendaLeast(double scale)
+    {
+        if ((_agendaStripState ?? AgendaStripContent()) is not var (content, shown, now)) return 0;
+        return AgendaStripView.Row(content, shown, now, Settings.AgendaStripEventForm, Settings.AgendaStripTodoForm, AgendaStripView.Levels - 1, 0, scale,
+            VisualTreeHelper.GetDpi(this).DpiScaleX, Look, null, inkFade: MarqueeInkFade(compact: true)).Element.Width;
     }
 
     // The kind of the part under the pointer, as the planner's view; null when the pointer is not on the part.

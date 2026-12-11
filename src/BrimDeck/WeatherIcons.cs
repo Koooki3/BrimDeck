@@ -32,8 +32,10 @@ internal sealed class WeatherInks
 
     private readonly Brush[] _brushes;
     private readonly string[] _colors;
+    internal PanelLook Look { get; }
     public WeatherInks(PanelLook look)
     {
+        Look = look;
         string primary = look.Primary, sun = look.Hex("caution"), accent = look.Accent, secondary = look.Secondary;
         // A see-through theme color (the dark theme's secondary text is #9EEBEBF5) as it shows on the surface: mixing it as it is
         // would drop its transparency and take the bright color under it.
@@ -231,17 +233,17 @@ internal static class WeatherIcons
         1 or 2 => day ? WeatherIconKind.PartlyCloudyDay : WeatherIconKind.PartlyCloudyNight,
         3 or null => WeatherIconKind.Cloudy,
         5 => WeatherIconKind.Haze,
-        7 => WeatherIconKind.Dust,
+        6 or 7 or 9 or 34 => WeatherIconKind.Dust,
         18 => WeatherIconKind.Wind,
-        45 or 48 => WeatherIconKind.Fog,
+        10 or 45 or 47 or 48 => WeatherIconKind.Fog,
         51 or 53 or 55 or 56 or 57 or 61 or 66 or 80 => WeatherIconKind.RainLight,
         63 or 67 or 81 => WeatherIconKind.Rain,
         65 or 82 => WeatherIconKind.RainHeavy,
         68 or 69 => WeatherIconKind.Sleet,
         71 or 77 or 85 => WeatherIconKind.SnowLight,
         73 => WeatherIconKind.Snow,
-        75 or 86 => WeatherIconKind.SnowHeavy,
-        95 => WeatherIconKind.Thunderstorm,
+        38 or 75 or 86 => WeatherIconKind.SnowHeavy,
+        95 or 97 => WeatherIconKind.Thunderstorm,
         96 or 99 => WeatherIconKind.Hail,
         _ => WeatherIconKind.Cloudy
     };

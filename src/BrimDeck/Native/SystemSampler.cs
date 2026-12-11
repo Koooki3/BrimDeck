@@ -218,11 +218,11 @@ internal sealed class SystemSampler : IDisposable
     {
         if (_disposed) return;
         _frames.Want(frames);
-        bool newly = power && !_powerWanted || gpu && !_gpuWanted;
+        bool newly = power && !_powerWanted || gpu && !_gpuWanted || storage && driveActivity && !_driveActivity;
         _temperatures = temperatures; _storageWanted = storage; _driveTemperatures = storage && driveTemperatures; _driveActivity = storage && driveActivity;
         _powerWanted = power; _batteryWanted = power || battery;
         _gpuWanted = gpu || power;
-        // Power or the adapters asked for while the sampler already runs (the collapsed row's readings kept it going): the counters are read
+        // Power, the adapters or the drives' activity asked for while the sampler already runs (the collapsed row's readings kept it going): the counters are read
         // at once and again after the short priming window, so the first figure comes with the next snapshot and not a second reading later.
         if (newly && _wanted && _thread is not null) { _primeCounters = true; _wake.Set(); }
         if (storage && (_storage.Drives == SensorState.Unknown || _driveTemperatures && _storage.Temperatures == SensorState.Unknown)) _storage.Start(_driveTemperatures);
@@ -395,12 +395,14 @@ internal sealed class SystemSampler : IDisposable
         _history.Clear(); _cpuHistory.Clear(); _gpuHistories.Clear(); _powerHistory.Clear(); _powerStats.Reset(); _powerSource = null; _cpuPower.Clear(); _gpuPower.Clear();
     }
 
-    // The counters just asked for, read once: the power meter's, and the adapters' when they have just joined their query. Whether
-    // the adapters' did.
+    // The counters just asked for, read once: the power meter's, the drives' activity, and the adapters' when they have just joined
+    // their query. Whether the adapters' did.
     private bool PrimeCounters()
     {
         if (!_cpu!.Attached) return false;
         _power!.Prepare(_powerWanted);
+        // The drives' activity is a rate: its first collection here, so the snapshot after the priming window already has it.
+        _disks!.Sample(_driveActivity);
         // The zones' first collection too, so the next pass holds two and has the temperature.
         _zones!.Sample(_temperatures && !_processorHeat, Now());
         if (!_gpu!.Want(_gpuWanted)) return false;

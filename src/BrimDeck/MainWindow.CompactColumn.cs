@@ -20,6 +20,9 @@ public partial class MainWindow
     // each reading (UpdateCompactStrips).
     private readonly List<MonitorStrip> _columnStrips = [];
     private readonly List<ReadingsCarousel> _columnReadings = [];
+    // Pinned quota detail carousels in column mode keep per-app scroll progress separate from monitor/device readings.
+    private readonly Dictionary<Guid, ReadingsCarousel> _columnQuotaCarousels = [];
+    private readonly Dictionary<Guid, TimeSpan> _columnQuotaElapsed = [];
 
     // The column across the notch: its depth less ColumnPad on either side.
     private static double ColumnWidth(CollapsedShape shape)
@@ -39,9 +42,10 @@ public partial class MainWindow
         var transfer = TransferBadge(scale);
         var devices = CompactDevices(scale);
         var weather = CompactWeather(scale);
-        // The notices give up what is wider than the column, a step at a time (CompactAttention).
-        var notices = CompactAttention(scale, 0);
-        for (int level = 1; level < AttentionLevels && (notices?.Width ?? 0) > column + .5; level++) notices = CompactAttention(scale, level);
+        // The notices give up what is wider than the column, a step at a time (CompactAttention). A column has no room for a line of
+        // words: the newest notice's words are left out from the start.
+        var notices = CompactAttention(scale, 1);
+        for (int level = 2; level < AttentionLevels && (notices?.Width ?? 0) > column + .5; level++) notices = CompactAttention(scale, level);
         // The planner's part stands its kinds one below the other (AgendaStripView.Column).
         var agenda = CompactAgendaColumn(scale, column);
         var layout = CompactMusicLayout.Calculate(10000, scale, media, apps.Count, text.Length > 0, FixedFace(scale, clock?.ReservedWidth ?? 0, transfer?.Width ?? 0, devices?.PreferredWidth ?? 0, weather?.Width ?? 0, notices?.Width ?? 0, agenda?.Width ?? 0), 0, equalizer, Settings.EqualizerBars, ring: QuotaRing.Diameter(Settings.QuotaRingStyle));
@@ -75,6 +79,7 @@ public partial class MainWindow
         devices?.Stack(gap);
         double edge = Math.Min(Snap(layout.TextEdge, dpi), CompactMusicLayout.Whole(CollapsedLimits.ColumnPad * scale));
 
+        double ringsColumnWidth = apps.Count > 0 ? layout.RingSize : 0;
         var lines = new List<(FrameworkElement Element, double Height)>();
         // A line carries what its part opens the panel on, as the row's parts do (HoverPartAt, MainWindow.Hover.cs). The whole line
         // is the part, so the column is shared out by lines.
@@ -97,7 +102,32 @@ public partial class MainWindow
             switch (part)
             {
                 case CompactPart.Rings when apps.Count > 0:
-                    Add(ColumnRings(apps, layout, ringGap, column, out double ringsHeight), ringsHeight, CompactPart.Rings); break;
+                    if (Settings.ShowsQuotaDetails)
+                    {
+                        var items = QuotaDetailItems(apps);
+                        var quotaStrip = new QuotaStrip(items, layout, ringGap, dpi, Look);
+                        double maxItemWidth = quotaStrip.ItemWidths.Count == 0 ? layout.RingSize : quotaStrip.ItemWidths.Max();
+                        ringsColumnWidth = Math.Min(maxItemWidth, CompactColumn.ReadingCap * scale);
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            if (quotaStrip.ItemWidths[i] > column + .5)
+                            {
+                                Guid appId = apps[i].InstanceId;
+                                var elapsed = _columnQuotaElapsed.GetValueOrDefault(appId);
+                                var pinnedRow = QuotaStrip.CreatePinnedRow(items[i], layout, dpi, column, edge, elapsed, animate, 0, Look, out var carousel);
+                                if (carousel is not null) _columnQuotaCarousels[appId] = carousel;
+                                Add(pinnedRow, quotaStrip.RowHeight, CompactPart.Rings);
+                            }
+                            else
+                            {
+                                var singleStrip = new QuotaStrip([items[i]], layout, ringGap, dpi, Look);
+                                Add(singleStrip, singleStrip.RowHeight, CompactPart.Rings);
+                            }
+                        }
+                    }
+                    else
+                        Add(ColumnRings(apps, layout, ringGap, column, out double ringsHeight), ringsHeight, CompactPart.Rings);
+                    break;
                 case CompactPart.Music when text.Length > 0:
                     Add(_compactMarquee = CompactTitle(text, column, layout), layout.TextHeight, CompactPart.Music); break;
                 case CompactPart.Monitor:
@@ -145,7 +175,7 @@ public partial class MainWindow
         // The column's width and length for the shape (CollapsedGeometry.Resolve): the widest fixed part, the readings up to the cap,
         // and every line with the gaps; the surface never shortens below its tallest line.
         var stack = CompactColumn.Stack([.. lines.Select(line => line.Height)], gap);
-        double wantedColumn = CompactColumn.Width(scale, [layout.CoverSize * (cover ? 1 : 0), equalizer ? layout.EqualizerSize : 0, clock?.ReservedWidth ?? 0, transfer?.Width ?? 0, devices?.PreferredWidth ?? 0, weather?.Width ?? 0, notices?.Width ?? 0, apps.Count > 0 ? layout.RingSize : 0],
+        double wantedColumn = CompactColumn.Width(scale, [layout.CoverSize * (cover ? 1 : 0), equalizer ? layout.EqualizerSize : 0, clock?.ReservedWidth ?? 0, transfer?.Width ?? 0, devices?.PreferredWidth ?? 0, weather?.Width ?? 0, notices?.Width ?? 0, ringsColumnWidth],
             strips.Select(strip => strip.PreferredWidth));
         double wanted = DevicePixels.Up(stack.Length, dpi);
         double required = lines.Count == 0 ? 0 : Math.Ceiling(lines.Max(line => line.Height));
@@ -168,13 +198,13 @@ public partial class MainWindow
         _stripShowing = false; UpdateMonitorDemand();
     }
 
-    // The quota rings in lines across the column, each line centred; the tooltip lists every quota.
+    // The quota rings in lines across the column, each line centred.
     private FrameworkElement ColumnRings(IReadOnlyList<AppEntry> apps, CompactMusicLayout layout, double gap, double column, out double height)
     {
         var rings = QuotaRings(apps);
         var (perLine, count) = CompactColumn.Rings(rings.Length, layout.RingSize, gap, column);
         height = count * layout.RingSize + Math.Max(0, count - 1) * gap;
-        var canvas = new Canvas { Width = column, Height = height, ToolTip = string.Join("\n", rings.Select(ring => ring.Tip)) };
+        var canvas = new Canvas { Width = column, Height = height };
         for (int i = 0; i < rings.Length; i++)
         {
             int line = i / perLine, inLine = Math.Min(perLine, rings.Length - line * perLine);
@@ -184,7 +214,7 @@ public partial class MainWindow
             Canvas.SetTop(ring, line * (layout.RingSize + gap));
             canvas.Children.Add(ring);
         }
-        System.Windows.Automation.AutomationProperties.SetName(canvas, Loc.T("配额环 ", "Quota rings ") + canvas.ToolTip);
+        System.Windows.Automation.AutomationProperties.SetName(canvas, Loc.T("配额环 ", "Quota rings ") + string.Join("\n", rings.Select(ring => ring.Tip)));
         return canvas;
     }
 

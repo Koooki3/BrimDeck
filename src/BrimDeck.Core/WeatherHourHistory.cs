@@ -19,6 +19,7 @@ public static class WeatherHourHistory
     private static readonly JsonSerializerOptions Json = new()
     {
         IncludeFields = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
@@ -66,6 +67,11 @@ public static class WeatherHourHistory
     public static Dictionary<string, HourPoint> Read(string key)
     {
         lock (Lock) return new Dictionary<string, HourPoint>(LoadLocked(key), StringComparer.Ordinal);
+    }
+
+    internal static HourPoint? Find(string key, string hour)
+    {
+        lock (Lock) return LoadLocked(key).GetValueOrDefault(hour);
     }
 
     // 把一份快照里的整点数据并入历史，写盘失败不影响刷新。保留当前整点之前 KeepHours 小时以来的数据：预报里的小时

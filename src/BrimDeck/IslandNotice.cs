@@ -67,8 +67,11 @@ internal sealed partial class IslandNotice : Window
     private readonly Border _hit = new() { Background = Brushes.Transparent, Cursor = Cursors.Hand };
     // Clipped to the island's outline (Dress), which lies within its bounds. Not ClipToBounds as well: WPF then intersects the two in a
     // CombinedGeometry that it combines afresh on every frame in which the content or the light changes.
-    private readonly Canvas _staticContentHost = new() { IsHitTestVisible = false };
     private readonly Canvas _content = new() { IsHitTestVisible = false, RenderTransformOrigin = new Point(.5, .5) };
+    // The content's container, as see-through as the island's content (DeckSettings.CompactContentTransparency); the content's own
+    // opacity is the notice's fade. The rebound's slot for the content and the pointer's area round the buttons take the same
+    // opacity, as the buttons' own opacity is their fade too.
+    private readonly Canvas _contentLayer = new() { IsHitTestVisible = false };
     private readonly Image _returnImage = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0, Stretch = Stretch.Fill, Visibility = Visibility.Collapsed, RenderTransformOrigin = new Point(.5, .5) };
     // Native retained-mode rebound visual tree: uses WPF's IslandBorder + storyboard clock instead of per-frame DrawingVisual redraws.
     private readonly Grid _reboundHost = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed, UseLayoutRounding = true };
@@ -157,7 +160,7 @@ internal sealed partial class IslandNotice : Window
 
     private void AttachContentHost(bool rebound)
     {
-        Panel target = rebound ? _reboundContentSlot : _staticContentHost;
+        Panel target = rebound ? _reboundContentSlot : _contentLayer;
         if (ReferenceEquals(VisualTreeHelper.GetParent(_content), target)) return;
         if (VisualTreeHelper.GetParent(_content) is Panel current) current.Children.Remove(_content);
         target.Children.Add(_content);
@@ -250,9 +253,7 @@ internal sealed partial class IslandNotice : Window
         // The content is clipped to the island's outline. It lies in a container of its own: a frame that draws anything makes
         // WPF work out the bounds of every child of the stage again, and for a clipped child that is the bounds of its clip, each
         // time. Straight under the stage, the content's clip took about a quarter of what a frame of the liquid cost this thread.
-        _staticContentHost.Children.Add(_content);
-        _stage.Children.Add(_staticContentHost);
-        _stage.Children.Add(_hit);
+        _contentLayer.Children.Add(_content); _stage.Children.Add(_contentLayer); _stage.Children.Add(_hit);
         _hit.Child = _buttons;
         _shadow.Draw = DrawShadow; _shade.Draw = DrawShade; _glowWide.Draw = d => DrawGlow(d, wide: true); _glowCore.Draw = d => DrawGlow(d, wide: false);
         _bloomWide.Draw = d => DrawBloom(d, 3, 4); _bloomMiddle.Draw = d => DrawBloom(d, 1.5, 1.5); _bloomSmall.Draw = d => DrawBloom(d, .5, 0);
@@ -563,6 +564,12 @@ internal sealed partial class IslandNotice : Window
     private void NameHit()
     {
         if (Track is { } track) { AutomationProperties.SetName(_hit, Loc.T("正在播放：", "Now playing: ") + track.Title); return; }
+        if (ClipboardNotices.Owns(Notice) || MemoryNotice.Owns(Notice))
+        {
+            var (title, summary) = Texts();
+            AutomationProperties.SetName(_hit, summary.Length > 0 ? title + Loc.T("：", ": ") + summary : title);
+            return;
+        }
         AutomationProperties.SetName(_hit, Loc.T("通知", "Notice"));
     }
 
@@ -572,6 +579,9 @@ internal sealed partial class IslandNotice : Window
     {
         // A track change's title is not a notice: the panel opens as it does from the island itself.
         if (Track is not null) { _deck.OpenFromHotkey(byKey: byKey); return; }
+        if (ClipboardNotices.Owns(Notice)) { _deck.OpenClipboardPage(byKey); return; }
+        // A release of memory's notice is in no list and has no page: a click ends it.
+        if (MemoryNotice.Owns(Notice)) { Center.Dismiss(_deck, reportToSource: false); return; }
         if (acted && _item is { Persistent: true } && !DeckPages.Shown(Settings, DeckPage.Notices)) { Center.Dismiss(_deck, reportToSource: false); return; }
         string? id = Notice?.Id;
         _deck.OpenNoticesPage(byKey, id);
@@ -812,7 +822,10 @@ internal sealed partial class IslandNotice : Window
         _fill = null; _rim = null; _rimPen = null; _shadePen = null; _edgeBrushes = null; _edgeMask = null; _rimBrush = null; _gradient = null;
         _edgeLight = null;
         _reboundNotchMask = null; _reboundGlowWidePen = null; _reboundGlowCorePen = null; _reboundEdgePens = null;
-        _surfaceOpacity = _deck.Island is { } shown ? Math.Clamp(shown.SurfaceOpacity, 0, 1) : 1;
+        _surfaceOpacity = _deck.Island is { } shown ? Math.Clamp(shown.SurfaceOpacity, IslandBorder.LeastSurface, 1) : 1;
+        _rimOpacity = _deck.Island is { } edged ? Math.Clamp(edged.RimOpacity, 0, 1) : 1;
+        double content = _deck.CompactContentOpacity;
+        _contentLayer.Opacity = content; _reboundContentSlot.Opacity = content; _hit.Opacity = content;
         DressEffects();
         if (_shape is not null && _reboundUsed) DressReboundVisuals();
         foreach (var layer in Layers) layer.Fit(dpi, _stageRect.Width, _stageRect.Height);
@@ -1419,15 +1432,17 @@ internal sealed partial class IslandNotice : Window
     private Brush? _fill, _rim, _gradient, _rimBrush;
 
     private Brush Fill => _fill ??= Freeze(new SolidColorBrush(_look.Surface));
-    // How opaque the island's material is drawn: the island's own (MainWindow.ApplySurface, DeckSettings.SurfaceTransparency), so the
-    // notice is as see-through as the island it covers. The rim, the light and the content keep their strength, as on the island.
-    private double _surfaceOpacity = 1;
+    // How opaque the island's material is drawn: the island's own (MainWindow.ApplySurface, DeckSettings.CompactSurfaceTransparency),
+    // so the notice is as see-through as the island it covers. The rim takes the island's rim opacity, the content the island's
+    // content opacity; the light keeps its strength.
+    private double _surfaceOpacity = 1, _rimOpacity = 1;
     // Whether the desktop shows through the material: a see-through setting or a theme whose surface color is.
     private bool SeeThrough => _look.Surface.A < 255 || _surfaceOpacity < 1;
     // Draws the material (the base color and the theme's layers) as see-through as the island's surface.
     private void PushMaterial(DrawingContext drawing) { if (_surfaceOpacity < 1) drawing.PushOpacity(_surfaceOpacity); }
     private void PopMaterial(DrawingContext drawing) { if (_surfaceOpacity < 1) drawing.Pop(); }
-    private Brush Rim => _rim ??= Freeze(_look.Rim.Clone());
+    private Brush Rim => _rim ??= Freeze(RimAt(_look.Rim.Clone(), _rimOpacity));
+    private static Brush RimAt(Brush rim, double opacity) { rim.Opacity *= opacity; return rim; }
 
     // The island at rest, kept until the island changes.
     private Geometry? _rest;
@@ -2253,7 +2268,8 @@ internal sealed partial class IslandNotice : Window
         if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice) return 0;
         bool ask = AgentAsk(notice) is not null;
         if (!NoticeActions.OnIsland(Settings.ClickToExpand, Settings.OpenDelay, Form, _part is not null, Settings.NoticeHoverStays, ask)) return 0;
-        var picked = !ask ? NoticeActions.Pick(Center.Buttons(notice), NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null, Center.CanOpen(notice))
+        bool offerCode = !ClipboardNotices.Owns(notice) && !MemoryNotice.Owns(notice) && NoticeCodes.Code(notice, Settings.NoticeCodeCopy) is not null;
+        var picked = !ask ? NoticeActions.Pick(Center.Buttons(notice), offerCode, Center.CanOpen(notice))
             : notice.Questions.Count > 0 ? NoticeActions.ForQuestions(notice.Questions) : NoticeActions.ForApproval(Center.Buttons(notice));
         if (picked.Count == 0) return 0;
         double islandHeight = _restMonitor.Height > 0 ? _restMonitor.Height : _island.Height;

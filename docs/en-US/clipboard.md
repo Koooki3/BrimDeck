@@ -19,6 +19,7 @@ BrimDeck keeps the text and pictures you copy, newest first.
 
 - **Display**: text shows its first line, with the number of further lines at the end; a link shows its domain and path in two colors, code in a monospaced font, a color value with a swatch, and a picture as a thumbnail with its size.
 - **Click**: pastes the entry into the window you are working in. With "Click copies only" on under Settings › Clipboard, a click only copies the entry, which moves to the top, and you paste it yourself.
+- **Hover**: buttons appear at the right of the entry: Add to favorites, Paste as plain text (not on pictures), Delete, and Details.
 - **Right-click**: Paste, Paste as plain text, Copy only, Details, Edit (text), Add to category, Add to favorites, Delete.
 - **Details**: the whole panel shows the entry in full, with the app it came from, the time, and its length or size; a link can be opened in the browser.
 - **Drag out**: drag the entry into another app.
@@ -43,6 +44,18 @@ BrimDeck keeps the text and pictures you copy, newest first.
 Favorites is the fixed first category, and what is in it is always kept. Right-click any entry and choose "Add to favorites" to put it there.
 
 A phrase is text you write directly, without copying it first: choose "New phrase" under Settings › Clipboard › Favorites, type it and save.
+
+### Emoji and symbols
+
+After Favorites come two pages, Emoji and Symbols, used as the Windows emoji panel (Win + .) is:
+
+- **Click**: types the emoji or symbol straight into the window you are typing in; the panel stays open, so you can type several in a row. Typing does not go through the clipboard: what you copied stays there, and nothing is added to the history. With no window to type into, it is copied instead, and "Copied" shows at the right of the column's title. A window run as administrator works as pasting does: the first time, you approve the system's permission prompt.
+- **Recently used**: the top row of each page holds what you used last, up to 30, kept apart for the two pages.
+- **Groups**: the emoji page has Smileys & Emotion, People & Body, Animals & Nature, Food & Drink, Travel & Places, Activities, Objects, Symbols and flags, and Kaomoji; the symbols page has Punctuation, Numbering, Math, Superscripts and subscripts, Arrows, Units and currency, Shapes, Greek letters, Pinyin and Other. Click a group's icon above the list to go to it.
+- **Search**: use the toolbar's search box to find them by their Chinese or English names and keywords, such as "heart" or "degree".
+- **Right-click**: Copy; in the recent row, Remove from recently used as well.
+
+The emoji page lists only the emoji this PC's emoji font draws as one picture; most flags and family groups show on Windows as letters or as several people, and are left out. The emoji's names and keywords come from Unicode CLDR.
 
 ## File transfer
 
@@ -83,3 +96,11 @@ The clipboard history, the file transfer's list and the categories are stored in
 Settings › File transfer › Drag files out has two choices: "Left copies, right moves" (the default) and "Left moves, right copies". A right drag does its action directly, without the shell's drop menu. A right click without dragging still opens the entry menu.
 
 The optional remove-after-copy/link setting defaults off. When enabled, a moving drag successfully accepted as Copy or Link by an external application removes its transfer entries without deleting the original files. Canceled or rejected drops, Explorer, internal drops and Ctrl-copy gestures retain entries. Success means the target reported accepting the drop, not that an attachment finished uploading. Other file managers reporting Copy are also subject to this option.
+
+### Copy notices
+
+Settings › Clipboard › Notify on the island when copying is on by default. After text or an image is copied, the unified [notices](notices.md) system briefly shows "Copied" with a text summary or image dimensions on the collapsed island as a level-1 (plain) notice; it is not kept in notice history.
+
+- Text longer than the island scrolls automatically; rapid copies update the active notice in place so only the latest shows. The indicator brightens once.
+- Clicking or hovering the notice opens the clipboard page.
+- Copy notices require clipboard recording, the clipboard page, and island notices enabled, respecting excluded apps, clipboard privacy markers, and BrimDeck's own clipboard writes. File copies are excluded.

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -133,7 +134,8 @@ public sealed partial class SettingsWindow
 
         // ---- 显示 ----
         SectionTitle(Loc.T("显示", "Display"));
-        Group(Row(Loc.T("温度单位", "Temperature unit"), ProfileCombo(Loc.T("温度单位", "Temperature unit"), [Loc.T("摄氏度 °C", "Celsius °C"), Loc.T("华氏度 °F", "Fahrenheit °F")],
+        Group(WeatherStyleRow(() => { Notify(); FillPreview(); }),
+            Row(Loc.T("温度单位", "Temperature unit"), ProfileCombo(Loc.T("温度单位", "Temperature unit"), [Loc.T("摄氏度 °C", "Celsius °C"), Loc.T("华氏度 °F", "Fahrenheit °F")],
                 (int)S.Weather.Temperature, index => { Change(s => s.Weather.Temperature = (TemperatureUnit)index); FillPreview(); }, 160)),
             Row(Loc.T("风速单位", "Wind speed unit"), ProfileCombo(Loc.T("风速单位", "Wind speed unit"), [Loc.T("风力等级", "Beaufort scale"), "km/h", "m/s", "mph"],
                 (int)S.Weather.Wind, index => Change(s => s.Weather.Wind = (WindUnit)index), 160)));
@@ -327,11 +329,31 @@ public sealed partial class SettingsWindow
         shell.Window.ShowModal();
     }
 
+    // The weather page's look: the classic two columns with charts, or the dot-matrix sky (whose dot icon the collapsed part takes).
+    private FrameworkElement WeatherStyleRow(Action notify)
+    {
+        var title = Loc.T("外观样式", "View style");
+        var options = new UniformGrid { Columns = 2, Width = 216 };
+        foreach (var (style, label) in new[] { (WeatherViewStyle.Standard, Loc.T("经典", "Classic")), (WeatherViewStyle.DotMatrix, Loc.T("点阵天空", "Dot matrix")) })
+        {
+            var option = new RadioButton { Content = label, Style = (Style)FindResource("SettingsSegment"), GroupName = "WeatherStyle", IsChecked = S.Weather.Style == style };
+            AutomationProperties.SetName(option, title + " · " + label);
+            option.Checked += (_, _) => { Change(s => s.Weather.Style = style); notify(); };
+            options.Children.Add(option);
+        }
+        return Row(title, SegmentBorder(options));
+    }
+
     private void WeatherSizeControls()
     {
+        bool dot = S.Weather.Style == WeatherViewStyle.DotMatrix;
         var dimensions = new Grid { Margin = new Thickness(0, 8, 0, 0) }; dimensions.ColumnDefinitions.Add(new()); dimensions.ColumnDefinitions.Add(new());
-        var width = Dimension(Loc.T("宽度", "Width"), S.WeatherWidth, 440, 1200, value => Resize(s => s.WeatherWidth = value, DeckPage.Weather)); width.Margin = new Thickness(0, 0, 20, 0); dimensions.Children.Add(width);
-        var height = Dimension(Loc.T("高度", "Height"), S.WeatherHeight, 140, 400, value => Resize(s => s.WeatherHeight = value, DeckPage.Weather)); height.Margin = new Thickness(20, 0, 0, 0); Grid.SetColumn(height, 1); dimensions.Children.Add(height);
+        var width = Dimension(Loc.T("宽度", "Width"), dot ? S.WeatherDotWidth : S.WeatherWidth, 440, 1200,
+            value => Resize(s => { if (s.Weather.Style == WeatherViewStyle.DotMatrix) s.WeatherDotWidth = value; else s.WeatherWidth = value; }, DeckPage.Weather));
+        width.Margin = new Thickness(0, 0, 20, 0); dimensions.Children.Add(width);
+        var height = Dimension(Loc.T("高度", "Height"), dot ? S.WeatherDotHeight : S.WeatherHeight, 140, 400,
+            value => Resize(s => { if (s.Weather.Style == WeatherViewStyle.DotMatrix) s.WeatherDotHeight = value; else s.WeatherHeight = value; }, DeckPage.Weather));
+        height.Margin = new Thickness(20, 0, 0, 0); Grid.SetColumn(height, 1); dimensions.Children.Add(height);
         Target.Children.Add(dimensions);
     }
 }
