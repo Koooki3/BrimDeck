@@ -116,7 +116,9 @@ public partial class MainWindow
     private IVolumeLevel? _volumeHandle;
     // Hears the player's sessions change their volume, and whether they are muted.
     private PlayerVolume? _volumeWatch;
-    // The player _volumeWatch holds the sessions of: another player (or none) replacing it lets the watch go (MediaChanged).
+    // Waits for the first session of a player that has none yet (PlayerVolume.HasSessions), in place of _volumeWatch.
+    private PlayerVolume? _volumeWait;
+    // The player _volumeWatch or _volumeWait is for: another player (or none) replacing it lets the watch go (MediaChanged).
     private MediaAppOwner? _volumeOwner;
     private bool _volumeMuted;
     // When a session was last looked for, apart from when the level was last read: a notice updates the latter, and would
@@ -489,13 +491,9 @@ public partial class MainWindow
         shift.BeginAnimation(TranslateTransform.YProperty, rise);
         titles.BeginAnimation(OpacityProperty, fade);
     }
-    // What the empty page lists: the players found on this PC, in the order the launcher detects them. A detection that is
-    // running leaves the page as it is until it ends, when the page is built again with the players.
-    private string MusicLauncherKey => _musicLaunchers is null ? "?"
-        : string.Join(",", _musicLaunchers.Select(p => $"{p.Kind}|{p.Executable}|{p.AppUserModelId}"));
-
     // The players found on this PC, in the order the launcher detects them, take the empty page's top spot; a detection that is
-    // running leaves the page as it is until it ends, when the page is built again with the players. Returns whether the tiles were added.
+    // running leaves the page as it is until it ends, when the page is built again with the players (RefreshMusicLaunchersAsync
+    // clears the render key then, so the key itself need not carry the list). Returns whether the tiles were added.
     private bool AddMusicLaunchers(StackPanel empty)
     {
         // MusicLauncher owns the five-minute cache: ask on every empty-page render so a newly installed player is picked up
@@ -546,7 +544,7 @@ public partial class MainWindow
         Image? icon = MusicLauncher.Art(player.Kind) is { } art
             ? new Image { Source = art, Width = 34, Height = 34, Stretch = Stretch.Uniform }
             : null;
-        // A 128-pixel icon drawn at 34 DIP: without WPF's best downscale filter it looks soft and steps along its edges.
+        // An icon of up to 88 pixels (MusicLauncher.Art) drawn at 34 DIP: without WPF's best downscale filter it looks soft and steps along its edges.
         if (icon is not null) RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
         string opens = Loc.T("打开", "Open ") + MusicLauncher.FullName(player.Kind);
         var tile = new Button { Style = (Style)FindResource("MusicLauncherTile"), Content = icon, ToolTip = opens };
@@ -628,7 +626,7 @@ public partial class MainWindow
         bool splitLyrics = Settings.MusicLyricsLayout == MusicLyricsLayout.Columns && !bare;
         bool lyricColumn = splitLyrics && (lyricsArea || message.Length > 0);
         bool albumPending = (splitLyrics || bare) && track is not null && AlbumPending(track);
-        string key = $"{track?.Id}|{albumPending}|{track?.SongCacheKey}|{logMode}|{appleEntry}|{cloudyEntry}|{kugouEntry}|{_media?.RestartingNetease}|{_media?.RestartingKugou}|{track?.State}|{track?.CanToggle}|{track?.CanPrevious}|{track?.CanNext}|{track?.CanSeek}|{track?.CanRepeat}|{track?.CanShuffle}|{track?.Shuffle}|{track?.Repeat}|{track?.CanLike}|{track?.Liked}|{track?.HasTimeline}|{timeline}|{playerLyrics}|{hasPlayerLyric}|{_lyricsState}|{w}|{h}|{LyricsForm(_lyrics).GetHashCode()}|{(track is null ? false : LyricsAwaitTimeline(track))}|{_mediaCover?.GetHashCode()}|{_media?.Error}|{_media?.KugouError}|{Settings.LyricsEnabled}|{Settings.MusicPageCover}|{Settings.MusicLyricsLayout}|{Settings.MusicLyricsAlign}|{Settings.MusicCaptionOrder}|{Settings.EqualizerColor}|{Settings.EqualizerCustomColor}|{Settings.MusicLyricColor}|{Settings.MusicLyricCustomColor}|{Settings.MusicEqualizerBars}|{Settings.UiFont}|{MusicLauncherKey}|{Loc.Language}|{animate}";
+        string key = $"{track?.Id}|{albumPending}|{track?.SongCacheKey}|{logMode}|{appleEntry}|{cloudyEntry}|{kugouEntry}|{_media?.RestartingNetease}|{_media?.RestartingKugou}|{track?.State}|{track?.CanToggle}|{track?.CanPrevious}|{track?.CanNext}|{track?.CanSeek}|{track?.CanRepeat}|{track?.CanShuffle}|{track?.Shuffle}|{track?.Repeat}|{track?.CanLike}|{track?.Liked}|{track?.HasTimeline}|{timeline}|{playerLyrics}|{hasPlayerLyric}|{_lyricsState}|{w}|{h}|{LyricsForm(_lyrics).GetHashCode()}|{(track is null ? false : LyricsAwaitTimeline(track))}|{_mediaCover?.GetHashCode()}|{_media?.Error}|{_media?.KugouError}|{Settings.LyricsEnabled}|{Settings.MusicPageCover}|{Settings.MusicLyricsLayout}|{Settings.MusicLyricsAlign}|{Settings.MusicCaptionOrder}|{Settings.EqualizerColor}|{Settings.EqualizerCustomColor}|{Settings.MusicLyricColor}|{Settings.MusicLyricCustomColor}|{Settings.MusicEqualizerBars}|{Settings.UiFont}|{Loc.Language}|{animate}";
         // The page is otherwise the same, but the player's volume moves while the page is folded, where its notices only keep
         // the state: the speaker and its lever are brought up to it here, as this is where the page comes back into view.
         if (_musicRenderKey == key)
@@ -1039,38 +1037,67 @@ public partial class MainWindow
     // ----- The player's own volume -----
 
     // The level also moves without the wheel or the lever: the player's own slider, the music gesture's drag, the system mixer.
-    // The sessions tell of every such change themselves (PlayerVolume.Changed), so nothing is polled; a player that has not
-    // opened a session yet is tried again when the page renders, once a second at most.
+    // The sessions tell of every such change themselves (PlayerVolume.Changed), and of the player's new sessions and the devices'
+    // changes (PlayerVolume.Stale), so nothing is polled: a page rendered again with the watch in place reads nothing. A player
+    // that has not opened a session yet is waited for the same way (_volumeWait) rather than looked for at each render: opening
+    // the sessions costs about 5 ms of CPU (measured 2026-12-12), and the page renders at each update the player sends.
     private void StartVolumeWatch()
     {
-        // Already watching: still read once, as the page may have been folded while the level moved. A watch whose sessions have
-        // all expired tells of nothing more (its notices may have been missed), so it is let go and the sessions looked for again.
+        // A watch whose sessions have all expired tells of nothing more (its notices may have been missed), so it is let go and
+        // the sessions looked for again.
         if (_volumeWatch is not null)
         {
-            if (_volumeWatch.Alive) { ReadVolume(); return; }
+            if (_volumeWatch.Alive) return;
+            StopVolumeWatch();
+        }
+        if (_media?.CurrentOwner is not { } owner) { StopVolumeWatch(); _volumeLevel = null; _volumeMuted = false; return; }
+        if (_volumeWait is not null)
+        {
+            if (_volumeOwner == owner) return;
             StopVolumeWatch();
         }
         long now = Environment.TickCount64;
-        // A player that has opened no session yet is looked for again when the page renders, once a second at most.
-        if (now - _volumeOpenAt < 1000 || _media?.CurrentOwner is not { } owner) { _volumeLevel = null; _volumeMuted = false; return; }
+        // Opening failed outright (the devices could not be read): tried again when the page renders, once a second at most.
+        if (now - _volumeOpenAt < 1000) { _volumeLevel = null; _volumeMuted = false; return; }
         _volumeOpenAt = now;
-        if ((_volumeWatch = PlayerVolume.Open(owner, watch: true)) is null) { _volumeLevel = null; _volumeMuted = false; return; }
+        _volumeLevel = null; _volumeMuted = false;
+        if (PlayerVolume.Open(owner, watch: true) is not { } opened) return;
         _volumeOwner = owner;
-        _volumeWatch.Changed += VolumeChanged;
-        _volumeWatch.Stale += VolumeStale;
-        ReadVolume();
+        opened.Stale += VolumeSessionsChanged;
+        if (opened.HasSessions)
+        {
+            _volumeWatch = opened;
+            opened.Changed += VolumeChanged;
+            ReadVolume();
+        }
+        else _volumeWait = opened;
+        // A change that came while the sessions were read, before the handler was in place.
+        if (opened.IsStale) VolumeSessionsChanged();
     }
 
     private void StopVolumeWatch()
     {
         _volumeReadBack?.Stop();
-        if (_volumeWatch is null) return;
-        _volumeWatch.Changed -= VolumeChanged;
-        _volumeWatch.Stale -= VolumeStale;
-        _volumeWatch.Dispose(); _volumeWatch = null; _volumeOwner = null;
+        if (_volumeWait is { } wait)
+        {
+            wait.Stale -= VolumeSessionsChanged;
+            wait.Dispose(); _volumeWait = null;
+        }
+        if (_volumeWatch is { } watch)
+        {
+            watch.Changed -= VolumeChanged;
+            watch.Stale -= VolumeSessionsChanged;
+            watch.Dispose(); _volumeWatch = null;
+        }
+        _volumeOwner = null;
         // Let go with the page: expanding looks for the sessions at once rather than waiting for the next second.
         _volumeOpenAt = 0;
     }
+
+    // The player's volume for a gesture or the lever: through the watch when it holds the current player's sessions, as it is
+    // kept up to date (Stale), otherwise opened for the occasion.
+    private IVolumeLevel? PlayerVolumeNow() =>
+        _volumeWatch is { } watch && _volumeOwner is { } owner && owner == _media?.CurrentOwner ? new BorrowedVolume(watch) : OpenVolume();
 
     // Read the level and mute back once a drag settles: a change arriving inside the suppression window is dropped, so the
     // mixer may end on a different level than the one read at the drop. Writes read their own value back and need no wait.
@@ -1104,25 +1131,32 @@ public partial class MainWindow
         StopVolumeWatch();
     }
 
-    // A session changed its volume or its mute. What the speaker shows is read from the playing session rather than taken from
-    // the notice: the player also holds a silent session on another device, whose level is set apart in the mixer.
-    private void VolumeChanged(float volume, bool muted) => Dispatcher.BeginInvoke(() =>
+    // A session changed its volume or its mute, or started or stopped playing. What the speaker shows is read from the session
+    // heard rather than taken from the notice: the player may hold sessions on other devices, whose levels are set apart in the
+    // mixer. A drag writes many levels, each told once for every session written: they come as one read, not one each.
+    private int _volumeChangePosted;
+    private void VolumeChanged()
     {
-        if (_volumeWatch is null) return;
-        // The pointer is writing the level itself, or has just let go of it: the notices it caused are not read back.
-        if (_volumeDragging || _volumeHandle is not null || Environment.TickCount64 < _volumeIgnoreUntil) return;
-        // Kept whether or not the page shows, so unfolding it shows the level as it is now.
-        ReadVolume();
-        if (!MusicContent.IsVisible) return;
-        PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0); UpdateVolumeLever();
-    });
+        if (Interlocked.Exchange(ref _volumeChangePosted, 1) != 0) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            Volatile.Write(ref _volumeChangePosted, 0);
+            if (_volumeWatch is null) return;
+            // The pointer is writing the level itself, or has just let go of it: the notices it caused are not read back.
+            if (_volumeDragging || _volumeHandle is not null || Environment.TickCount64 < _volumeIgnoreUntil) return;
+            // Kept whether or not the page shows, so unfolding it shows the level as it is now.
+            ReadVolume();
+            if (!MusicContent.IsVisible) return;
+            PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0); UpdateVolumeLever();
+        });
+    }
 
-    // The player opened a session the watch does not hold (it moved to another device, or plays from another process), or the
-    // playback devices changed: the watch is opened again, so the wheel, the mute and the level shown follow the device the
-    // player is heard on now. A drag under way keeps its own handle until it lets go.
-    private void VolumeStale() => Dispatcher.BeginInvoke(() =>
+    // The player opened a session the watch does not hold (its first one, it moved to another device, or it plays from another
+    // process), or the playback devices changed: the watch is opened again, so the wheel, the mute and the level shown follow
+    // the device the player is heard on now. A drag under way keeps its own handle until it lets go.
+    private void VolumeSessionsChanged() => Dispatcher.BeginInvoke(() =>
     {
-        if (_volumeWatch is null) return;
+        if (_volumeWatch is null && _volumeWait is null) return;
         StopVolumeWatch();
         StartVolumeWatch();
         if (_musicVolume is null || !MusicContent.IsVisible) return;
@@ -1162,7 +1196,8 @@ public partial class MainWindow
             try { _volumeLevel = _volumeWatch.Level; _volumeMuted = _volumeWatch.Muted; return; }
             catch { StopVolumeWatch(); }
         }
-        if (_media?.CurrentOwner is not { } owner) { _volumeLevel = null; _volumeMuted = false; return; }
+        // Waiting for the player's first session: it has no level yet, and is told when it has one.
+        if (_volumeWait is not null || _media?.CurrentOwner is not { } owner) { _volumeLevel = null; _volumeMuted = false; return; }
         using var volume = PlayerVolume.Open(owner);
         _volumeLevel = volume?.Level; _volumeMuted = volume?.Muted ?? false;
     }
@@ -1269,7 +1304,7 @@ public partial class MainWindow
         Canvas.SetLeft(_volumeKnob, (24 - VolumeKnobSize) / 2); Canvas.SetTop(_volumeKnob, 0); lever.Children.Add(_volumeKnob);
         lever.MouseLeftButtonDown += (_, e) =>
         {
-            _volumeHandle = _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
+            _volumeHandle = PlayerVolumeNow();
             _volumeDragging = true;
             lever.CaptureMouse(); DragVolume(e);
         };

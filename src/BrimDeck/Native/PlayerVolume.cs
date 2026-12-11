@@ -17,6 +17,17 @@ internal interface IVolumeLevel : IDisposable
     bool? TrySetMuted(bool muted);
 }
 
+// A volume used through another holder, which keeps it: letting this go leaves the holder's open. A gesture or the lever writes
+// through the music page's watch this way rather than opening the player's sessions again (about 5 ms of CPU each time).
+internal sealed class BorrowedVolume(IVolumeLevel held) : IVolumeLevel
+{
+    public float Level => held.Level;
+    public bool Muted => held.Muted;
+    public float? TrySetLevel(float level) => held.TrySetLevel(level);
+    public bool? TrySetMuted(bool muted) => held.TrySetMuted(muted);
+    public void Dispose() { }
+}
+
 // The current player's own volume, as the system's volume mixer shows it, on the playback device it is heard on: the sessions
 // its processes have there, matched to the player as the level bars match it (AppIdentity.Plays). Windows keeps an application's
 // level for each device apart and restores it when the application plays there again (measured 2026-12-12: a session left at
@@ -30,112 +41,130 @@ internal sealed class PlayerVolume : IVolumeLevel
     private sealed record Held(AudioSessionControl Session, string Device);
 
     private readonly MediaAppOwner _owner;
-    private readonly MMDeviceEnumerator _enumerator;
-    private readonly List<MMDevice> _devices;
-    private readonly List<Held> _sessions;
-    private readonly string? _default;
-    private readonly SessionEvents? _events;
-    private readonly DeviceEvents? _deviceEvents;
+    private readonly bool _watch;
+    private readonly MMDeviceEnumerator _enumerator = new();
+    private readonly List<MMDevice> _devices = [];
+    private readonly List<Held> _sessions = [];
+    private string? _default;
+    private SessionEvents? _events;
+    private DeviceEvents? _deviceEvents;
     private int _stale;
 
-    private PlayerVolume(MediaAppOwner owner, MMDeviceEnumerator enumerator, List<MMDevice> devices, List<Held> sessions, string? defaultDevice, bool watch)
-    {
-        _owner = owner; _enumerator = enumerator; _devices = devices; _sessions = sessions; _default = defaultDevice;
-        if (!watch) return;
-        // The sessions tell of every change to their volume themselves: the player's own slider and the music gesture's drag are
-        // told the same way as this program's writes.
-        _events = new SessionEvents(this);
-        foreach (var held in sessions) { try { held.Session.RegisterEventClient(_events); } catch { } }
-        // The sessions held are those there were when this opened. A session the player opens later (it moves to another device,
-        // or plays from another process) and a change of the devices make them stale. Both are told, not polled: each device's
-        // session manager already registers for new sessions when it is made (NAudio's AudioSessionManager), so listening to it
-        // costs nothing while nothing changes. Measured 2026-12-12: the notice comes on an audio thread whether the manager was
-        // made on a pumping STA thread, as the window's, or on an MTA one.
-        foreach (var device in devices) { try { device.AudioSessionManager.OnSessionCreated += SessionCreated; } catch { } }
-        _deviceEvents = new DeviceEvents(this);
-        try { enumerator.RegisterEndpointNotificationCallback(_deviceEvents); } catch { _deviceEvents = null; }
-    }
-    // Raised on a session's own thread whenever any of them changes its volume, with that session's own level and mute state;
-    // the listener marshals it.
-    public event Action<float, bool>? Changed;
-    // Raised once, on an audio thread, when the sessions held no longer cover the player: it opened a session this one does not
-    // hold, or a playback device came, went or became the default. The listener opens the player's sessions again.
-    public event Action? Stale;
+    private PlayerVolume(MediaAppOwner owner, bool watch) { _owner = owner; _watch = watch; }
 
-    // Null when the player has no audio session or the sessions cannot be read. watch: the sessions are listened to for their
-    // volume and for the player's new sessions (Changed, Stale), as the speaker on the music page does; a write alone needs neither.
+    // Raised on a session's own thread whenever one of them changes its volume or starts or stops playing: the listener marshals
+    // it and reads the level again, as the device heard may be another one now.
+    public event Action? Changed;
+    // Raised once, on an audio thread, when the sessions held no longer cover the player: it opened a session this one does not
+    // hold (its first one, for a watch that has none yet), or a playback device came, went or became the default. The listener
+    // opens the player's sessions again. IsStale says whether it was raised before the listener came.
+    public event Action? Stale;
+    public bool IsStale => Volatile.Read(ref _stale) != 0;
+    // Whether the player has a session to read and write. A watch opened before the player has one holds none: it only waits
+    // for the first (Stale), so nothing looks for it again while the page renders.
+    public bool HasSessions => _sessions.Count > 0;
+
+    // Null when the sessions cannot be read, and, unless watched, when the player has none. watch: the sessions are listened to
+    // for their volume and for the player's new sessions (Changed, Stale), as the speaker on the music page does; a write alone
+    // needs neither.
     public static PlayerVolume? Open(MediaAppOwner owner, bool watch = false)
     {
-        var enumerator = new MMDeviceEnumerator();
-        List<MMDevice> devices = []; List<Held> sessions = [];
+        var volume = new PlayerVolume(owner, watch);
         try
         {
-            var endpoints = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+            if (watch)
+            {
+                // Listened to before the devices are read, so a device that changes while they are read is not missed.
+                volume._deviceEvents = new DeviceEvents(volume.MarkStale);
+                try { volume._enumerator.RegisterEndpointNotificationCallback(volume._deviceEvents); } catch { volume._deviceEvents = null; }
+            }
+            // A process has one session on each device it played to: it is matched once.
+            Dictionary<uint, bool> mine = [];
+            var endpoints = volume._enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
             for (int d = 0; d < endpoints.Count; d++)
             {
-                var device = endpoints[d]; devices.Add(device);
+                var device = endpoints[d]; volume._devices.Add(device);
                 string id = device.ID;
-                // Counting the sessions also starts the new session notices (IAudioSessionManager2::RegisterSessionNotification).
-                var listed = device.AudioSessionManager.Sessions;
+                // The manager registers for new sessions when it is made (NAudio's AudioSessionManager), and counting its sessions
+                // starts the notices (IAudioSessionManager2::RegisterSessionNotification): handled from before the count, a session
+                // the player opens while the devices are read is not missed either. Measured 2026-12-12: the notice comes on an
+                // audio thread whether the manager was made on a pumping STA thread, as the window's, or on an MTA one.
+                var manager = device.AudioSessionManager;
+                if (watch) manager.OnSessionCreated += volume.SessionCreated;
+                var listed = manager.Sessions;
                 for (int i = 0; i < listed.Count; i++)
                 {
                     var session = listed[i]; bool keep = false;
-                    try { keep = Belongs(owner, session); }
+                    try
+                    {
+                        if (!session.IsSystemSoundsSession)
+                        {
+                            uint pid = session.GetProcessID;
+                            if (!mine.TryGetValue(pid, out keep)) mine[pid] = keep = AppIdentity.Plays(owner, (int)pid);
+                        }
+                    }
                     catch { }
-                    if (keep) sessions.Add(new Held(session, id)); else session.Dispose();
+                    if (keep) volume._sessions.Add(new Held(session, id)); else session.Dispose();
                 }
             }
-            if (sessions.Count > 0)
+            if (volume._sessions.Count > 0)
             {
-                string? defaultDevice = null;
-                try { using var current = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); defaultDevice = current.ID; } catch { }
-                var volume = new PlayerVolume(owner, enumerator, devices, sessions, defaultDevice, watch);
+                try { using var current = volume._enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); volume._default = current.ID; } catch { }
+                if (watch)
+                {
+                    // The sessions tell of every change to their volume themselves: the player's own slider and the music gesture's
+                    // drag are told the same way as this program's writes.
+                    volume._events = new SessionEvents(volume);
+                    foreach (var held in volume._sessions) { try { held.Session.RegisterEventClient(volume._events); } catch { } }
+                }
                 _ = volume.Level;
                 return volume;
             }
+            if (watch) return volume;
         }
         catch { }
-        Release(enumerator, devices, sessions);
+        volume.Dispose();
         return null;
     }
-
-    private static bool Belongs(MediaAppOwner owner, AudioSessionControl session) =>
-        !session.IsSystemSoundsSession && AppIdentity.Plays(owner, (int)session.GetProcessID);
 
     private static bool Active(Held held) => held.Session.State == AudioSessionState.AudioSessionStateActive;
 
     // The device the player is heard on: the one a session of it is playing to. With none playing (paused, or between songs),
     // the default playback device when the player has a session there, as a player that follows the default plays there next;
     // otherwise the first device it has a session on, as a player kept to one device in the system's settings has.
-    private string Target
+    private string Target()
     {
-        get
-        {
-            foreach (var held in _sessions) if (Active(held)) return held.Device;
-            if (_default is not null) foreach (var held in _sessions) if (held.Device == _default) return _default;
-            return _sessions[0].Device;
-        }
+        foreach (var held in _sessions) if (Active(held)) return held.Device;
+        if (_default is not null) foreach (var held in _sessions) if (held.Device == _default) return _default;
+        return _sessions[0].Device;
     }
 
-    // The player's sessions on that device, the one playing first, so a write that fails on another session there has still
-    // set the one heard. Only these are read and written; the other devices keep the levels the mixer holds for them.
-    private List<AudioSessionControl> Heard()
+    // The session the level is read from: the one playing on that device, or its first.
+    private AudioSessionControl Shown()
     {
-        string device = Target;
-        return [.. _sessions.Where(held => held.Device == device).OrderByDescending(Active).Select(held => held.Session)];
+        string device = Target();
+        Held? first = null;
+        foreach (var held in _sessions)
+        {
+            if (held.Device != device) continue;
+            if (Active(held)) return held.Session;
+            first ??= held;
+        }
+        return first!.Session;
     }
 
     // The level of the session heard.
-    public float Level => Heard()[0].SimpleAudioVolume.Volume;
+    public float Level => Shown().SimpleAudioVolume.Volume;
 
     // Whether the session heard is muted, as the system's volume mixer shows it: the level itself is kept, so unmuting
     // restores it.
-    public bool Muted => Heard()[0].SimpleAudioVolume.Mute;
+    public bool Muted => Shown().SimpleAudioVolume.Mute;
 
     // Every session the player has on the device it is heard on is written, as one process may play through several (Soda
-    // Music's main process and its audio process), and the level read back is the first one's. The sessions are looked for
-    // inside the catch too: a device that has gone makes the lookup itself throw, which is a failed write like any other, not an
-    // exception for the caller.
+    // Music's main process and its audio process); only these, so the other devices keep the levels the mixer holds for them.
+    // The one playing is written first, so a write that fails on another session there has still set the one heard, and the
+    // level read back is its. The sessions are looked for inside the catch too: a device that has gone makes the lookup itself
+    // throw, which is a failed write like any other, not an exception for the caller.
     public float? TrySetLevel(float level)
     {
         float taken = 0;
@@ -143,15 +172,21 @@ internal sealed class PlayerVolume : IVolumeLevel
         try
         {
             var clamp = Math.Clamp(level, 0f, 1f);
-            foreach (var session in Heard())
-            {
-                var volume = session.SimpleAudioVolume;
-                volume.Volume = clamp;
-                if (!written) { taken = volume.Volume; written = true; }
-            }
+            var shown = Shown();
+            string device = Target();
+            taken = Write(shown, clamp); written = true;
+            foreach (var held in _sessions)
+                if (held.Device == device && !ReferenceEquals(held.Session, shown)) Write(held.Session, clamp);
         }
         catch { }
         return written ? taken : null;
+
+        static float Write(AudioSessionControl session, float level)
+        {
+            var volume = session.SimpleAudioVolume;
+            volume.Volume = level;
+            return volume.Volume;
+        }
     }
 
     public bool? TrySetMuted(bool muted)
@@ -159,15 +194,21 @@ internal sealed class PlayerVolume : IVolumeLevel
         bool? taken = null;
         try
         {
-            foreach (var session in Heard())
-            {
-                var volume = session.SimpleAudioVolume;
-                volume.Mute = muted;
-                taken ??= volume.Mute;
-            }
+            var shown = Shown();
+            string device = Target();
+            taken = Write(shown, muted);
+            foreach (var held in _sessions)
+                if (held.Device == device && !ReferenceEquals(held.Session, shown)) Write(held.Session, muted);
         }
         catch { }
         return taken;
+
+        static bool Write(AudioSessionControl session, bool muted)
+        {
+            var volume = session.SimpleAudioVolume;
+            volume.Mute = muted;
+            return volume.Mute;
+        }
     }
 
     // Whether any of the sessions is still there: one that ended is expired and no longer tells of its volume.
@@ -183,9 +224,14 @@ internal sealed class PlayerVolume : IVolumeLevel
     // A session made on one of the devices, by any application: only one of the player's makes these sessions stale.
     private void SessionCreated(object sender, IAudioSessionControl created)
     {
-        if (Volatile.Read(ref _stale) != 0) return;
+        if (IsStale) return;
         bool mine = false;
-        try { mine = Belongs(_owner, new AudioSessionControl(created)); } catch { }
+        try
+        {
+            var session = new AudioSessionControl(created);
+            mine = !session.IsSystemSoundsSession && AppIdentity.Plays(_owner, (int)session.GetProcessID);
+        }
+        catch { }
         if (mine) MarkStale();
     }
 
@@ -199,38 +245,42 @@ internal sealed class PlayerVolume : IVolumeLevel
         Interlocked.Exchange(ref _stale, 1);
         if (_deviceEvents is not null) { try { _enumerator.UnregisterEndpointNotificationCallback(_deviceEvents); } catch { } }
         if (_events is not null) foreach (var held in _sessions) { try { held.Session.UnRegisterEventClient(_events); } catch { } }
-        if (_events is not null) foreach (var device in _devices) { try { device.AudioSessionManager.OnSessionCreated -= SessionCreated; } catch { } }
-        Release(_enumerator, _devices, _sessions);
-    }
-    private static void Release(MMDeviceEnumerator enumerator, List<MMDevice> devices, List<Held> sessions)
-    {
-        foreach (var held in sessions) { try { held.Session.Dispose(); } catch { } }
-        sessions.Clear();
-        foreach (var device in devices) { try { device.AudioSessionManager.Dispose(); device.Dispose(); } catch { } }
-        devices.Clear();
-        enumerator.Dispose();
+        foreach (var held in _sessions) { try { held.Session.Dispose(); } catch { } }
+        _sessions.Clear();
+        foreach (var device in _devices)
+        {
+            try
+            {
+                if (_watch) device.AudioSessionManager.OnSessionCreated -= SessionCreated;
+                device.AudioSessionManager.Dispose(); device.Dispose();
+            }
+            catch { }
+        }
+        _devices.Clear();
+        _enumerator.Dispose();
     }
 
-    // Only the volume is wanted; every other session notice is dropped.
+    // The volume, and a session starting or stopping playing (the device heard may be another one then); every other session
+    // notice is dropped.
     private sealed class SessionEvents(PlayerVolume owner) : IAudioSessionEventsHandler
     {
-        public void OnVolumeChanged(float volume, bool isMuted) => owner.Changed?.Invoke(volume, isMuted);
+        public void OnVolumeChanged(float volume, bool isMuted) => owner.Changed?.Invoke();
+        public void OnStateChanged(AudioSessionState state) => owner.Changed?.Invoke();
         public void OnDisplayNameChanged(string displayName) { }
         public void OnIconPathChanged(string iconPath) { }
         public void OnChannelVolumeChanged(uint channelCount, IntPtr newChannelVolume, uint changedChannel) { }
         public void OnGroupingParamChanged(ref Guid groupingId) { }
-        public void OnStateChanged(AudioSessionState state) { }
         public void OnSessionDisconnected(AudioSessionDisconnectReason disconnectReason) { }
     }
 
     // A playback device that came, went, changed its state or became the default: the devices listened to for new sessions,
     // and the device a paused player is taken to be heard on, are those of before. A property change is not one of these.
-    private sealed class DeviceEvents(PlayerVolume owner) : IMMNotificationClient
+    private sealed class DeviceEvents(Action changed) : IMMNotificationClient
     {
-        public void OnDeviceStateChanged(string deviceId, DeviceState newState) => owner.MarkStale();
-        public void OnDeviceAdded(string pwstrDeviceId) => owner.MarkStale();
-        public void OnDeviceRemoved(string deviceId) => owner.MarkStale();
-        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId) { if (flow == DataFlow.Render) owner.MarkStale(); }
+        public void OnDeviceStateChanged(string deviceId, DeviceState newState) => changed();
+        public void OnDeviceAdded(string pwstrDeviceId) => changed();
+        public void OnDeviceRemoved(string deviceId) => changed();
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId) { if (flow == DataFlow.Render) changed(); }
         public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { }
     }
 }

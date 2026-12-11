@@ -35,17 +35,21 @@ internal static class MusicVisuals
         var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);
         return new Viewbox { Width = size, Height = size, Child = canvas };
     }
+    // The four speakers, parsed once and frozen: the icon is drawn again whenever the level crosses a third or the look changes.
+    private static readonly Geometry[] SpeakerShapes = [.. new[]
+    {
+        " M 14.5,10 L 18.5,14 M 18.5,10 L 14.5,14",
+        " M 13.5,9.5 Q 15,12 13.5,14.5",
+        " M 13.5,9.5 Q 15,12 13.5,14.5 M 16.5,7.5 Q 18.5,12 16.5,16.5",
+        " M 13.5,9.5 Q 15,12 13.5,14.5 M 16.5,7.5 Q 18.5,12 16.5,16.5 M 19.5,5.5 Q 22,12 19.5,18.5"
+    }.Select(waves => { var shape = Geometry.Parse("M 3,9 H 6.5 L 11,5 V 19 L 6.5,15 H 3 Z" + waves); shape.Freeze(); return shape; })];
     // The player's own volume: a speaker whose right side carries one more wave for each level of three, and a cross when it
     // is silent: none up to 30%, one up to 70%, then all three.
     internal static FrameworkElement VolumeIcon(double level, double size, Brush brush, PanelLook look)
     {
-        string waves = level <= .001 ? " M 14.5,10 L 18.5,14 M 18.5,10 L 14.5,14"
-            : level < .30 ? " M 13.5,9.5 Q 15,12 13.5,14.5"
-            : level < .70 ? " M 13.5,9.5 Q 15,12 13.5,14.5 M 16.5,7.5 Q 18.5,12 16.5,16.5"
-            : " M 13.5,9.5 Q 15,12 13.5,14.5 M 16.5,7.5 Q 18.5,12 16.5,16.5 M 19.5,5.5 Q 22,12 19.5,18.5";
         var path = new Path
         {
-            Data = Geometry.Parse("M 3,9 H 6.5 L 11,5 V 19 L 6.5,15 H 3 Z" + waves), Stroke = brush, StrokeThickness = 1.8,
+            Data = SpeakerShapes[level <= .001 ? 0 : level < .30 ? 1 : level < .70 ? 2 : 3], Stroke = brush, StrokeThickness = 1.8,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round
         };
         var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);
