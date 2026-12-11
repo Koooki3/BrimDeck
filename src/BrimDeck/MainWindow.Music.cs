@@ -1054,9 +1054,10 @@ public partial class MainWindow
         // A player that has opened no session yet is looked for again when the page renders, once a second at most.
         if (now - _volumeOpenAt < 1000 || _media?.CurrentOwner is not { } owner) { _volumeLevel = null; _volumeMuted = false; return; }
         _volumeOpenAt = now;
-        if ((_volumeWatch = PlayerVolume.Open(owner)) is null) { _volumeLevel = null; _volumeMuted = false; return; }
+        if ((_volumeWatch = PlayerVolume.Open(owner, watch: true)) is null) { _volumeLevel = null; _volumeMuted = false; return; }
         _volumeOwner = owner;
         _volumeWatch.Changed += VolumeChanged;
+        _volumeWatch.Stale += VolumeStale;
         ReadVolume();
     }
 
@@ -1065,6 +1066,7 @@ public partial class MainWindow
         _volumeReadBack?.Stop();
         if (_volumeWatch is null) return;
         _volumeWatch.Changed -= VolumeChanged;
+        _volumeWatch.Stale -= VolumeStale;
         _volumeWatch.Dispose(); _volumeWatch = null; _volumeOwner = null;
         // Let go with the page: expanding looks for the sessions at once rather than waiting for the next second.
         _volumeOpenAt = 0;
@@ -1113,6 +1115,20 @@ public partial class MainWindow
         ReadVolume();
         if (!MusicContent.IsVisible) return;
         PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0); UpdateVolumeLever();
+    });
+
+    // The player opened a session the watch does not hold (it moved to another device, or plays from another process), or the
+    // playback devices changed: the watch is opened again, so the wheel, the mute and the level shown follow the device the
+    // player is heard on now. A drag under way keeps its own handle until it lets go.
+    private void VolumeStale() => Dispatcher.BeginInvoke(() =>
+    {
+        if (_volumeWatch is null) return;
+        StopVolumeWatch();
+        StartVolumeWatch();
+        if (_musicVolume is null || !MusicContent.IsVisible) return;
+        PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0);
+        _musicVolume.IsEnabled = _volumeLevel is not null;
+        UpdateVolumeLever();
     });
 
     // A click on the speaker mutes the player, the next one lifts it: the level itself is never changed, so it comes back as it
