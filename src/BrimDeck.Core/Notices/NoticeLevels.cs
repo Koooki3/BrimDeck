@@ -45,10 +45,17 @@ public static class NoticeLevels
             if (form == IslandForm.Line) return NoticeEffect.Brighten;
             return !subdued && motion == NoticeShapeMotion.Rebound ? NoticeEffect.Rebound : NoticeEffect.Still;
         }
+        // A notice that stays plays something that repeats: the backlight, or the liquid. With the rebound it springs in once and
+        // keeps its width while the backlight flashes again (the indicator has no rebound: the backlight alone).
         if (effective == NoticeLevel.Persistent)
         {
-            bool useLiquid = motion is { } persistentMotion ? persistentMotion == NoticeShapeMotion.Liquid : liquid is not false;
-            return useLiquid ? (light ? NoticeEffect.Liquid : NoticeEffect.LiquidOnly) : NoticeEffect.Glow;
+            var stay = motion ?? (liquid is false ? NoticeShapeMotion.None : NoticeShapeMotion.Liquid);
+            return stay switch
+            {
+                NoticeShapeMotion.Liquid => light ? NoticeEffect.Liquid : NoticeEffect.LiquidOnly,
+                NoticeShapeMotion.Rebound when form != IslandForm.Line => light ? NoticeEffect.ReboundGlow : NoticeEffect.Rebound,
+                _ => NoticeEffect.Glow
+            };
         }
         if (motion is { } chosenMotion)
         {

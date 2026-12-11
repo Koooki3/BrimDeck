@@ -160,7 +160,7 @@ internal sealed partial class IslandNotice : Window
         AutomationProperties.SetName(_hit, Loc.T("通知", "Notice"));
         _hoverOpen = new(Dispatcher, () => { _hoverOpen!.Stop(); if (_item is not null && !_leaving && _hit.IsMouseOver) OpenPage(byKey: false); });
         // A notice that stays until handled plays its motion again while it shows.
-        _replay = new(Dispatcher, () => { _replay!.Stop(); if (_item is { Persistent: true } && !_leaving && IsVisible) StartMotion(); });
+        _replay = new(Dispatcher, () => { _replay!.Stop(); if (_item is { Persistent: true } && !_leaving && IsVisible) StartMotion(replay: true); });
         _hit.MouseEnter += (_, _) => PointerEntered();
         _hit.MouseLeave += (_, _) => PointerLeft();
         _hit.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (_item is not null && !_leaving) Activate(byKey: false); };
@@ -814,8 +814,11 @@ internal sealed partial class IslandNotice : Window
     // A short rest after a notice's motion before the next notice may take the island with its own.
     private const double Rest = .25;
 
-    private void StartMotion()
+    // replay: a staying notice plays again (_replay); one shown with the rebound and the backlight then only flashes its backlight.
+    private void StartMotion(bool replay = false)
     {
+        if (replay && _reboundUsed && _reboundPhase != ReboundPhase.Exit && MotionAllowed && Played == NoticeEffect.ReboundGlow
+            && UsesRebound(NoticeEffect.ReboundGlow, _part is not null)) { ReplayReboundGlow(); return; }
         StopMotion(resetRebound: false);
         _awaitingStart = false;
         _replay.Stop();

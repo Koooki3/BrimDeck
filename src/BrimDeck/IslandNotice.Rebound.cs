@@ -99,11 +99,18 @@ internal sealed partial class IslandNotice
     // a notice without the rebound fades its words in itself (Begin), and stopping its motion must not leave them unseen.
     private void ClearReboundMotion()
     {
-        _widthGen++; _glowGen++;
+        _widthGen++;
         _reboundBody.BeginAnimation(WidthProperty, null);
         _reboundShadowGrid.BeginAnimation(WidthProperty, null);
         _reboundShadeGrid.BeginAnimation(WidthProperty, null);
         _reboundGlowGrid.BeginAnimation(WidthProperty, null);
+        ClearReboundGlow();
+    }
+
+    // Stops the backlight's flash alone.
+    private void ClearReboundGlow()
+    {
+        _glowGen++;
         _reboundShadeGrid.BeginAnimation(OpacityProperty, null);
         _reboundGlowGrid.BeginAnimation(OpacityProperty, null);
         _reboundEdgeGrid.BeginAnimation(OpacityProperty, null);
@@ -274,7 +281,7 @@ internal sealed partial class IslandNotice
         ClearReboundMotion();
         ClearReboundFades();
         ClearReturnSnapshot();
-        int widths = _widthGen, glows = _glowGen, fades = _fadeGen;
+        int widths = _widthGen, fades = _fadeGen;
         _reboundHost.Visibility = Visibility.Visible;
         AttachContentHost(true);
         DressReboundVisuals();
@@ -299,21 +306,10 @@ internal sealed partial class IslandNotice
 
         if (_effect == NoticeEffect.ReboundGlow)
         {
-            EnsureReboundGlowSlices();
+            StartReboundGlow(NoticeRebound.GlowDelay);
             double extraPad = 2 * _slicePad;
-            _reboundShadeGrid.Visibility = _sliceShade is not null ? Visibility.Visible : Visibility.Collapsed;
-            _reboundGlowGrid.Visibility = _sliceGlow is not null ? Visibility.Visible : Visibility.Collapsed;
-            _reboundEdgeGrid.Visibility = _sliceEdge is not null ? Visibility.Visible : Visibility.Collapsed;
-
             _reboundShadeGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring, extraPad));
             _reboundGlowGrid.BeginAnimation(WidthProperty, MakeTwoStageWidthAnim(fromW, _pinchedWidth, _targetWidth, NoticeRebound.ContractSeconds, NoticeRebound.ReboundSeconds, spring, extraPad));
-
-            double shadePeak = ShadeMost * new ThemeColor(255, _light.R, _light.G, _light.B).Luminance;
-            var glowOpacityAnim = MakeGlowOpacityAnim(NoticeRebound.GlowDelay, 1);
-            glowOpacityAnim.Completed += (_, _) => { if (glows == _glowGen) HideReboundGlow(); };
-            _reboundGlowGrid.BeginAnimation(OpacityProperty, glowOpacityAnim);
-            _reboundShadeGrid.BeginAnimation(OpacityProperty, MakeGlowOpacityAnim(NoticeRebound.GlowDelay, shadePeak));
-            _reboundEdgeGrid.BeginAnimation(OpacityProperty, MakeGlowOpacityAnim(NoticeRebound.GlowDelay, EdgeLight().Strength));
         }
         else HideReboundGlow();
 
@@ -322,6 +318,40 @@ internal sealed partial class IslandNotice
         if (shadowAnim is not null) _reboundShadowGrid.BeginAnimation(WidthProperty, shadowAnim);
         _content.BeginAnimation(OpacityProperty, contentFade);
         _buttons.BeginAnimation(OpacityProperty, buttonsFade);
+    }
+
+    // The backlight's flash round the island: its shade, glow and edge light brighten twice and fade (MakeGlowOpacityAnim), after
+    // delay seconds. The widths are left to the caller: they move with the island on its way in, and stay as they are after.
+    private void StartReboundGlow(double delay)
+    {
+        ClearReboundGlow();
+        int glows = _glowGen;
+        EnsureReboundGlowSlices();
+        _reboundShadeGrid.Visibility = _sliceShade is not null ? Visibility.Visible : Visibility.Collapsed;
+        _reboundGlowGrid.Visibility = _sliceGlow is not null ? Visibility.Visible : Visibility.Collapsed;
+        _reboundEdgeGrid.Visibility = _sliceEdge is not null ? Visibility.Visible : Visibility.Collapsed;
+        double shadePeak = ShadeMost * new ThemeColor(255, _light.R, _light.G, _light.B).Luminance;
+        var glowOpacityAnim = MakeGlowOpacityAnim(delay, 1);
+        glowOpacityAnim.Completed += (_, _) => { if (glows == _glowGen) HideReboundGlow(); };
+        _reboundGlowGrid.BeginAnimation(OpacityProperty, glowOpacityAnim);
+        _reboundShadeGrid.BeginAnimation(OpacityProperty, MakeGlowOpacityAnim(delay, shadePeak));
+        _reboundEdgeGrid.BeginAnimation(OpacityProperty, MakeGlowOpacityAnim(delay, EdgeLight().Strength));
+    }
+
+    // A staying notice that came in with the rebound (AttentionCoordinator.PersistentReplay): the island keeps its place and
+    // width, and only the backlight flashes again.
+    private void ReplayReboundGlow()
+    {
+        var light = Light();
+        if (light != _light) { _light = light; Relight(); }
+        if (_reboundPhase == ReboundPhase.None)
+        {
+            _reboundShadeGrid.Width = Padded(_targetWidth);
+            _reboundGlowGrid.Width = Padded(_targetWidth);
+        }
+        StartReboundGlow(0);
+        _replay.Interval = AttentionCoordinator.PersistentReplay; _replay.Start();
+        if (_item is { IsNotice: true }) Center.Playing(_deck, TimeSpan.FromSeconds(IslandLiquid.GlowLength / Pace + Rest));
     }
 
     // The notice changed in place and asks for another width: the island glides there from the width it shows. On its way in,

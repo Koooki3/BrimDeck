@@ -589,7 +589,7 @@ public sealed partial class SettingsWindow
         string colorTitle = Loc.T("辉光颜色", "Glow color");
         var colors = LookCell(colorTitle, LightSwatches(look, edit, group, name + " " + colorTitle, appColor));
         string effect = Loc.T("形态", "Motion"), glowTitle = Loc.T("辉光", "Glow");
-        double motionWidth = level == NoticeLevel.Persistent ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 260 : 230);
+        double motionWidth = Loc.IsEnglish ? 260 : 230;
         var (motion, glow) = MotionAndGlow(level, look, edit, name + " " + effect, group + "Motion", name + " " + glowTitle, colors, motionWidth);
 
         form.Children.Add(LookCell(effect, motion));

@@ -127,7 +127,7 @@ public sealed partial class SettingsWindow
         bool stay = level == NoticeLevel.Persistent;
         var colors = LightRow(style, edit, name);
         var (motion, glow) = MotionAndGlow(level, style, edit, Loc.T("形态", "Motion"), "NoticeMotion" + name, LevelTitle(level) + " · " + Loc.T("辉光", "Glow"),
-            colors, stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 270 : 240));
+            colors, Loc.IsEnglish ? 270 : 240);
 
         var rows = new List<FrameworkElement>
         {
@@ -145,19 +145,18 @@ public sealed partial class SettingsWindow
     }
 
 
-    // A look's motion (none, the liquid, or the rebound; a look that stays has no rebound) and its backlight's switch, shared by
-    // the General page (LevelRows) and the looks of their own (LookForm). A look that stays needs one of the two: turning the
-    // last one off turns the other on. colors (the backlight's color) shows while the backlight is on. title names the motion's
+    // A look's motion (none, the liquid, or the rebound) and its backlight's switch, shared by the General page (LevelRows) and the
+    // looks of their own (LookForm). A look that stays needs the backlight or the liquid, which repeat: without the liquid, turning
+    // the backlight off turns the liquid on, and choosing another motion with the backlight off turns it on. colors (the backlight's color) shows while the backlight is on. title names the motion's
     // segments and group their radio group; glowName names the switch for screen readers.
     private (Border Motion, CheckBox Glow) MotionAndGlow(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string title, string group,
         string glowName, FrameworkElement colors, double width)
     {
         bool stay = level == NoticeLevel.Persistent;
-        var current = stay && style.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : style.EffectiveMotion;
-        (NoticeShapeMotion Value, string Label)[] options = stay
-            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
-            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
-        bool light = stay && current == NoticeShapeMotion.None || style.Light;
+        var current = style.EffectiveMotion;
+        (NoticeShapeMotion Value, string Label)[] options =
+            [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
+        bool light = stay && current != NoticeShapeMotion.Liquid || style.Light;
         colors.Visibility = light ? Visibility.Visible : Visibility.Collapsed;
         CheckBox? glow = null;
         // Set while a control is changed from here, whose own handler then does nothing.
@@ -166,7 +165,7 @@ public sealed partial class SettingsWindow
         {
             if (syncing) return;
             current = value;
-            bool forceLight = stay && value == NoticeShapeMotion.None && glow?.IsChecked != true;
+            bool forceLight = stay && value != NoticeShapeMotion.Liquid && glow?.IsChecked != true;
             edit(s => { s.Motion = value; s.Liquid = value == NoticeShapeMotion.Liquid; if (forceLight) s.Light = true; });
             if (!forceLight || glow is null) return;
             syncing = true; glow.IsChecked = true; syncing = false;
@@ -175,7 +174,7 @@ public sealed partial class SettingsWindow
         glow = NoticeToggle(glowName, light, on =>
         {
             if (syncing) return;
-            bool forceLiquid = stay && !on && current == NoticeShapeMotion.None;
+            bool forceLiquid = stay && !on && current != NoticeShapeMotion.Liquid;
             edit(s => { s.Light = on; if (forceLiquid) { s.Motion = NoticeShapeMotion.Liquid; s.Liquid = true; } });
             colors.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (!forceLiquid || motion.Child is not UniformGrid grid) return;

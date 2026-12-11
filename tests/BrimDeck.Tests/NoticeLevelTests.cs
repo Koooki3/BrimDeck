@@ -140,12 +140,13 @@ internal static class NoticeLevelTests
             && NoticeLevels.Effect(NoticeLevel.Glow, false, IslandForm.Line, light: false, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Brighten
             && shapeForms.All(f => NoticeLevels.Effect(NoticeLevel.Glow, false, f, light: false, motion: NoticeShapeMotion.None) == NoticeEffect.Still)
             && NoticeLevels.Effect(NoticeLevel.Glow, false, IslandForm.Line, light: false, motion: NoticeShapeMotion.None) == NoticeEffect.Brighten
-            && forms.All(f => NoticeLevels.Effect(NoticeLevel.Persistent, false, f, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Glow)
+            && shapeForms.All(f => NoticeLevels.Effect(NoticeLevel.Persistent, false, f, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.ReboundGlow)
+            && NoticeLevels.Effect(NoticeLevel.Persistent, false, IslandForm.Line, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Glow
             && NoticeLevels.Effect(NoticeLevel.Lively, true, IslandForm.Capsule) == NoticeEffect.Still
             && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Line) == NoticeEffect.Brighten
             && unlit.NoticeStyles.Text is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: false }
             && unlit.NoticeStyles.Flash is { EffectiveMotion: NoticeShapeMotion.None, Liquid: false, Light: false }
-            && unlit.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.None, Liquid: false, Light: true }
+            && unlit.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: true }
             && ReferenceEquals(NoticeLevelStyles.Of(NoticeLevel.Plain, ownRule, unlit.NoticeStyles), unlit.NoticeStyles.Text));
     }
 

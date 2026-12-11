@@ -44,17 +44,17 @@ public sealed class NoticeStyle
     public static double Step(double seconds)
         => double.IsFinite(seconds) ? SecondsSteps.MinBy(step => Math.Abs(step - seconds)) : DefaultSeconds;
 
-    internal void Normalize() => Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
+    internal void Normalize() => Normalize(allowLiquid: true, allowLight: true, requireVisual: false);
 
-    internal void Normalize(bool allowRebound, bool allowLiquid, bool allowLight, bool requireVisual)
+    // requireVisual: a look that stays needs something that repeats, the backlight or the liquid (NoticeLevels.Effect).
+    internal void Normalize(bool allowLiquid, bool allowLight, bool requireVisual)
     {
         Seconds = Step(Seconds);
         var motion = EffectiveMotion;
         if (!Enum.IsDefined(motion)) motion = NoticeShapeMotion.None;
         if (!allowLiquid && motion == NoticeShapeMotion.Liquid) motion = NoticeShapeMotion.None;
-        if (!allowRebound && motion == NoticeShapeMotion.Rebound) motion = NoticeShapeMotion.None;
         if (!allowLight) Light = false;
-        if (requireVisual && motion == NoticeShapeMotion.None && !Light) Light = true;
+        if (requireVisual && motion != NoticeShapeMotion.Liquid && !Light) Light = true;
         Motion = motion;
         Liquid = motion == NoticeShapeMotion.Liquid;
         var color = (Color ?? "").Trim();
@@ -91,12 +91,12 @@ public sealed class NoticeLevelStyles
     internal void Normalize(bool own = false)
     {
         if (own) Text = null;
-        else (Text ??= DefaultText()).Normalize(allowRebound: true, allowLiquid: false, allowLight: false, requireVisual: false);
+        else (Text ??= DefaultText()).Normalize(allowLiquid: false, allowLight: false, requireVisual: false);
         Flash ??= new();
         Stay ??= new() { Motion = NoticeShapeMotion.Liquid, Liquid = true };
-        Flash.Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
-        Stay.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
-        Call?.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
+        Flash.Normalize(allowLiquid: true, allowLight: true, requireVisual: false);
+        Stay.Normalize(allowLiquid: true, allowLight: true, requireVisual: true);
+        Call?.Normalize(allowLiquid: true, allowLight: true, requireVisual: true);
     }
 
     // The look a notice of this level shows with: subtle notices (level 1) follow the settings' own look; others use the
