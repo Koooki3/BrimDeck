@@ -152,10 +152,8 @@ public static class AgentHook
             (session, transcript) = parent;
         }
         var scope = new Scope(format, id, name, session, Project(input), transcript, T, ide);
-        // Antigravity runs a subagent (invoke_subagent) as a conversation of its own, with rootConversationId naming the parent;
-        // it starts, runs and stops like one (2.39.0, 2026-12-11). It is no session of its own: the parent's events tell how it goes.
-        if (format == AgentHookFormats.Antigravity && Text(input, "rootConversationId") is { Length: > 0 } root && root != session)
-            return new() { Quiet = Quiet(format, evt) };
+        // Antigravity runs a subagent (invoke_subagent) as a conversation of its own (rootConversationId names the parent) that
+        // starts, runs and stops like one: it shows as a session of its own, its task as its prompt (2.39.0, 2026-12-11).
         if (format == AgentHookFormats.Antigravity) return Antigravity(scope, evt, input);
         // Cursor runs the hooks of Claude Code's settings too (its "third-party hooks"), in Claude Code's words: with Cursor's own
         // hooks installed the session would show twice, so only those report it.

@@ -273,11 +273,11 @@ internal static partial class AgentHookTests
             && cursorCall("""{"hook_event_name":"postToolUse","conversation_id":"983e","session_id":"983e","generation_id":"983e","tool_name":"Shell"}""").Report is { Session: "983e", State: "working" }
             && cursorCall("""{"hook_event_name":"stop","conversation_id":"983e","session_id":"983e","generation_id":"e7bf","status":"completed"}""").Report is { Session: "983e" });
 
-        // Antigravity: a subagent is a conversation of its own whose rootConversationId names the parent; it still reads JSON.
-        check("Hook plan: an Antigravity subagent (rootConversationId is another conversation) is no session, and still gets its JSON",
-            Antigravity("""{"hookEventName":"SessionStart","conversationId":"3838","rootConversationId":"b0fb"}""") is { Report: null, Notice: null, Quiet: "{}" }
-            && Antigravity("""{"hookEventName":"Stop","conversationId":"3838","rootConversationId":"b0fb","terminationReason":"NO_TOOL_CALL","fullyIdle":true}""") is { Report: null, Notice: null, Quiet: """{"decision":"stop"}""" }
-            && Antigravity("""{"hookEventName":"PreInvocation","conversationId":"b0fb","rootConversationId":"b0fb","lastUserInput":"hi"}""").Report is { Session: "b0fb", State: "working" });
+        // Antigravity: a subagent is a conversation of its own whose rootConversationId names the parent; it shows as a session
+        // of its own, its task as its prompt (the user's decision, 2026-12-11).
+        check("Hook plan: an Antigravity subagent (rootConversationId is another conversation) is a session of its own with its task",
+            Antigravity("""{"hookEventName":"PreInvocation","conversationId":"3838","rootConversationId":"b0fb","lastUserInput":"Run echo D"}""").Report is { Session: "3838", State: "working", Title: "Run echo D" }
+            && Antigravity("""{"hookEventName":"Stop","conversationId":"3838","rootConversationId":"b0fb","terminationReason":"NO_TOOL_CALL","fullyIdle":true}""") is { Report.Session: "3838", Quiet: """{"decision":"stop"}""" });
 
         var approval = Claude("""
             {"hook_event_name":"PermissionRequest","session_id":"s1","cwd":"C:\\x\\app","tool_name":"Bash","tool_input":{"command":"dotnet test","description":"Run the tests"},
