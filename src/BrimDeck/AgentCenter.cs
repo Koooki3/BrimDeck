@@ -73,7 +73,7 @@ internal sealed class AgentCenter
         var before = _sessions.Find(harness, id);
         if (_sessions.Apply(message, DateTimeOffset.UtcNow)) Changed?.Invoke();
         var session = _sessions.Find(harness, id);
-        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) _notices.MarkAgentSeen(harness);
+        if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness, message.Distro);
         // Every new prompt shows, with its words, when the tool's style shows it (NoticeCenter.PostAgentPrompt). A tool that tells
         // the same prompt again within its turn (Antigravity, with each call of the model) shows it once. A session not known
         // before says it started, with no prompt, and a terminal may open one long before the user types: its start shows with its
@@ -144,6 +144,15 @@ internal sealed class AgentCenter
         _tails.Remove(session.Key);
         UpdateTimers();
         Changed?.Invoke();
+    }
+
+    // A tool of the catalog that reports a session is connected: the settings remember it (DeckSettings.AgentHarnessesSeen) until
+    // its hooks are installed again, updated or removed. Saved once per tool (and per WSL distribution), not with every report.
+    private void Seen(string harness, string? distro)
+    {
+        if (AgentHarnesses.Find(harness) is null) return;
+        string key = string.IsNullOrWhiteSpace(distro) ? harness : WslAgentHarnesses.SeenKey(distro.Trim(), harness);
+        _notices.MarkAgentSeen(key);
     }
 
     private static bool IsLocalDrivePath(string? file)
