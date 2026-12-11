@@ -1442,7 +1442,7 @@ internal sealed partial class IslandNotice : Window
         var accent = notice is null ? PanelTheme.ColorOf("accent") : _look.AppColor(Center.Icons.AccentFor(notice, Settings.NoticeRule(notice.AppKey)));
         // The application's icon round, as the collapsed row shows it (CompactStacks.Icon).
         if (notice is not null && _item?.Kind != AttentionKind.Summary) return CompactStacks.Icon(image, size, _shape.Scale, PanelLook.Of(_deck), notice.AppName, accent, notice.IconRef);
-        return NoticeLetter.Plate(notice?.AppName, size, accent, bell: notice is null);
+        return NoticeLetter.Plate(notice?.AppName, size, accent, bell: notice is null, look: PanelLook.Of(_deck));
     }
 
     private void IconLoaded(string iconRef)

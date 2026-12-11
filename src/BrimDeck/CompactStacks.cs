@@ -44,8 +44,9 @@ internal static class CompactStacks
         FrameworkElement face;
         if (image is null)
         {
-            face = NoticeLetter.Plate(name, inner, accent, iconRef: iconRef);
-            face.Clip = StreamedGeometry.Circle(new Point(inner / 2, inner / 2), inner / 2, filled: true);
+            // BrimDeck's own notices that name a glyph draw their ring (NoticeMarks), which needs no cutting round.
+            face = NoticeLetter.Plate(name, inner, accent, iconRef: iconRef, look: look);
+            if (face is not NoticeMark) face.Clip = StreamedGeometry.Circle(new Point(inner / 2, inner / 2), inner / 2, filled: true);
         }
         else
         {
@@ -90,21 +91,34 @@ internal static class CompactStacks
         return grid;
     }
 
-    // A call's mark: while it rings, a phone on a disc of the success color with a ring that keeps spreading out from it (animate
-    // false: still); once it has stopped, a phone in the danger color on the panel's fill.
+    // BrimDeck's own marks (NoticeMarks) inside the same gap as an icon: a ring in the mark's color with its glyph inside.
+    public static FrameworkElement Marked(double size, double s, PanelLook look, NoticeMarkKind kind, Color ring)
+    {
+        var grid = Round(size);
+        var mark = NoticeMarks.Mark(kind, size - 2 * Outline(s), ring, look);
+        mark.HorizontalAlignment = HorizontalAlignment.Center; mark.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(mark);
+        return grid;
+    }
+
+    // The bell of the notices' count when the applications' icons are off.
+    public static FrameworkElement Bell(double size, double s, PanelLook look) => Marked(size, s, look, NoticeMarkKind.Bell, NoticeMarks.Bell(look));
+
+    // A call's mark: a phone in a ring, green while it rings, with a ring that keeps spreading out from it (animate false: still);
+    // in the danger color once it has stopped.
     public static FrameworkElement Call(double size, double s, PanelLook look, bool ringing, bool animate)
     {
-        if (!ringing) return Plate(size, s, look, NoticeBadges.Glyph(Core.Notices.NoticeGlyph.Call, Math.Round(size * .5), look.ColorOf("danger")));
+        if (!ringing) return Marked(size, s, look, NoticeMarkKind.Phone, look.ColorOf("danger"));
         var green = look.ColorOf("success");
-        var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false, UseLayoutRounding = false };
-        double waveStroke = Math.Max(1, s);
-        var wave = RingShape(size, waveStroke, UI.Brush(Color.FromArgb(150, green.R, green.G, green.B)));
+        var grid = Round(size);
+        double inner = size - 2 * Outline(s);
+        var wave = RingShape(inner, Math.Max(1, s), UI.Brush(Color.FromArgb(150, green.R, green.G, green.B)));
+        wave.HorizontalAlignment = HorizontalAlignment.Center; wave.VerticalAlignment = VerticalAlignment.Center;
         wave.Opacity = 0;
-        var spread = new ScaleTransform(1, 1, size / 2, size / 2);
+        var spread = new ScaleTransform(1, 1, inner / 2, inner / 2);
         wave.RenderTransform = spread;
         grid.Children.Add(wave);
-        grid.Children.Add(Disc(size, UI.Brush(green)));
-        var phone = NoticeBadges.Glyph(Core.Notices.NoticeGlyph.Call, Math.Round(size * .55), Color.FromRgb(0x10, 0x10, 0x12));
+        var phone = NoticeMarks.Mark(NoticeMarkKind.Phone, inner, green, look);
         phone.HorizontalAlignment = HorizontalAlignment.Center; phone.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(phone);
         if (animate)

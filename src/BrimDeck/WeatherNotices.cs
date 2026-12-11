@@ -122,7 +122,7 @@ internal static class WeatherNotices
             var tone = WeatherText.Tone(warning);
             app.Notices.Post(new NoticeInput
             {
-                Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"), IconRef = "glyph:warning",
+                Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"), IconRef = NoticeMarks.WarningRef(tone),
                 InstanceKey = key, EventId = key,
                 Title = WeatherText.WarningName(warning), Body = warning.Text, Context = city.Brief,
                 Category = NoticeCategory.Warning, Level = NoticeLevel.Glow, CreatedAt = now,
