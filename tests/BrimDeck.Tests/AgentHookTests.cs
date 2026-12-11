@@ -138,6 +138,8 @@ internal static partial class AgentHookTests
             && AgentHarnesses.State(mimo, mimoPlugin, brim) == HookState.Installed
             && mimo.SettingsFile(new AgentPaths(@"C:\Users\me", "", "", name => name == "MIMOCODE_HOME" ? @"D:\mimo" : null)) == @"D:\mimo\config\plugins\brimdeck.js");
 
+        DeepSeekHarness(check, paths, brim);
+
         check("Cursor: ignores Claude Code hooks when cursor_version is present so sessions report once",
             Claude("""{"hook_event_name":"Stop","session_id":"s1","cursor_version":"3.27.22"}""") is { Report: null, Notice: null }
             && AgentHook.Plan(AgentHookFormats.Cursor, "cursor", "Cursor", Input("""{"hook_event_name":"stop","conversation_id":"c1","status":"completed","cursor_version":"3.27.22"}"""), true).Report?.State == "done");
@@ -154,6 +156,54 @@ internal static partial class AgentHookTests
             form is { Ask: null, Report: { State: "question", Call: null }, Notice: { Title: "Style", Body: "Which style?", Level: "persistent", ReplaceId: "agent:opencode:ses_1" } }
             && Claude("""{"hook_event_name":"Notification","session_id":"s","notification_type":"ask_user_question","message":"Q"}""") is { Report: null, Notice: null }
             && AgentHook.Plan(AgentHookFormats.OpenCode, "opencode", "OpenCode", Input("""{"hook_event_name":"PostToolUse","session_id":"ses_1","tool_name":"session"}"""), true).Report is { State: "working", Call.Length: 16 });
+    }
+
+    // DeepSeek Harness: the plugin, the row of its home patch layer that loads it, and both written and taken out together.
+    private static void DeepSeekHarness(Action<string, bool> check, AgentPaths paths, string brim)
+    {
+        var dsh = AgentHarnesses.Find("dsh")!;
+        string plugin = AgentHarnesses.Installed(dsh, null, brim)!;
+        const string pluginPath = @"C:\Users\me\.dsh\brimdeck.mjs";
+        const string user = "# mine\n- id: ui-chat\n  config:\n    transcriptView: standard\n";
+        string? registered = DshPlugin.Registered(user, pluginPath);
+        check("DeepSeek Harness: plugin speaks Claude Code's hooks under its own name, beside cordis.patch.yml of DSH_HOME",
+            dsh.SettingsFile(paths) == pluginPath && dsh.Registration!.File(paths) == @"C:\Users\me\.dsh\cordis.patch.yml"
+            && dsh.SettingsFile(new AgentPaths(@"C:\Users\me", "", "", name => name == "DSH_HOME" ? @"D:\dsh" : null)) == @"D:\dsh\brimdeck.mjs"
+            && plugin.Contains("[\"hook\", \"claude\", \"--name\", \"DeepSeek Harness\", \"--id\", \"dsh\"]", StringComparison.Ordinal)
+            && plugin.Contains("const BRIM = " + JsonSerializer.Serialize(brim), StringComparison.Ordinal)
+            && AgentHarnesses.State(dsh, plugin, brim) == HookState.Installed && AgentHarnesses.State(dsh, plugin, @"D:\B\brim.exe") == HookState.Outdated
+            && AgentHook.ApprovalHolds(AgentHookFormats.Claude, "dsh") && dsh.HoldsApprovals && dsh.HoldsQuestions);
+        check("DeepSeek Harness: its row is added after the user's rows, replaces an empty list, and comes out whole",
+            registered is not null && registered == user + "\n" + DshPlugin.PatchMarker + "\n- insert:\n    - id: brimdeck\n      name: 'C:\\Users\\me\\.dsh\\brimdeck.mjs'\n"
+            && DshPlugin.RegistrationState(registered, pluginPath) == HookState.Installed && DshPlugin.RegistrationState(registered, @"D:\x.mjs") == HookState.Outdated
+            && DshPlugin.RegistrationState(user, pluginPath) == HookState.Missing && DshPlugin.RegistrationState(null, pluginPath) == HookState.Missing
+            && DshPlugin.Registered(registered, pluginPath) == registered && DshPlugin.Unregistered(registered) == user && DshPlugin.Unregistered(user) == user
+            && DshPlugin.Registered("[]\n", pluginPath) is { } fromEmpty && !fromEmpty.Contains("[]", StringComparison.Ordinal)
+            && DshPlugin.Unregistered(DshPlugin.Registered(null, pluginPath)!) == "" && DshPlugin.Unregistered(DshPlugin.Registered("# note\n[]\n", pluginPath)!) == "# note\n[]\n"
+            && DshPlugin.Registered("[{id: x}]\n", pluginPath) is null && DshPlugin.Registered(@"C:\it's", @"C:\it's") is null
+            && DshPlugin.Registered(null, @"C:\it's\brimdeck.mjs")!.Contains(@"name: 'C:\it''s\brimdeck.mjs'", StringComparison.Ordinal));
+
+        string home = Path.Combine(Path.GetTempPath(), "brimdeck-dsh-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var here = new AgentPaths(home, home, home, _ => null);
+            string patch = Path.Combine(home, ".dsh", "cordis.patch.yml");
+            Directory.CreateDirectory(Path.GetDirectoryName(patch)!);
+            File.WriteAllText(patch, user);
+            bool installed = AgentHookFiles.Install(dsh, here, brim) is null && File.Exists(dsh.SettingsFile(here)) && AgentHookFiles.State(dsh, here, brim) == HookState.Installed;
+            File.WriteAllText(patch, user);
+            bool unnamed = AgentHookFiles.State(dsh, here, brim) == HookState.Outdated;
+            bool removed = AgentHookFiles.Install(dsh, here, brim) is null && AgentHookFiles.Uninstall(dsh, here) is null
+                && File.ReadAllText(patch) == user && !File.Exists(dsh.SettingsFile(here)) && AgentHookFiles.State(dsh, here, brim) == HookState.Missing;
+            File.Delete(patch);
+            bool created = AgentHookFiles.Install(dsh, here, brim) is null && File.Exists(patch) && AgentHookFiles.Uninstall(dsh, here) is null && !File.Exists(patch);
+            check("DeepSeek Harness: installing writes both files, a plugin nothing loads needs updating, and removing restores the file",
+                installed && unnamed && removed && created);
+        }
+        finally
+        {
+            try { Directory.Delete(home, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     private static void CodexShellCompletion(Action<string, bool> check)

@@ -46,7 +46,7 @@ internal sealed partial class Renderer
         _deck.SetExpanded(false, true);
         // The icons built in for the tools that may be installed as a command line alone, read directly (brand:agent-<id>).
         hub.Clear();
-        foreach (var tool in new[] { "claude", "codex", "cursor", "antigravity", "kimi", "opencode", "commandcode" })
+        foreach (var tool in new[] { "claude", "codex", "cursor", "antigravity", "kimi", "opencode", "commandcode", "dsh" })
         {
             int minutes = ++serial;
             hub.Receive(new NoticeInput
