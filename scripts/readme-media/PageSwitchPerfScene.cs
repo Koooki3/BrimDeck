@@ -20,7 +20,7 @@ internal sealed partial class Renderer
 {
     private async Task PageSwitchPerfScene()
     {
-        _settings.Animations = true; _settings.NoticeIsland = true;
+        _settings.Animations = true;
         _settings.UsagePage = _settings.MusicPage = _settings.MonitorPage = _settings.ClipboardPage = _settings.DevicesPage = _settings.NoticesPage = _settings.AgendaPage = true;
         var center = Activator.CreateInstance(Type.GetType("BrimDeck.NoticeCenter, BrimDeck")!, Program.Any, null, [app], null)!;
         Program.SetProperty(app, "Notices", center);

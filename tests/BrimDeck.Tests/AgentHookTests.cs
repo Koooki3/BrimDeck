@@ -147,12 +147,30 @@ internal static partial class AgentHookTests
             && AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", Input("""{"hook_event_name":"SessionStart","session_id":"m","cwd":"C:\\w\\memories","transcript_path":"C:\\r.jsonl"}"""), true).Report?.State == "started"
             && AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", Input("""{"hook_event_name":"SessionEnd","session_id":"t","cwd":"C:\\w\\app"}"""), true).Report?.State == "ended"
             && AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", Input("""{"hook_event_name":"PermissionRequest","session_id":"t","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch"}}"""), true).Ask?.Title == "请求修改文件");
+        CodexShellCompletion(check);
 
         var form = AgentHook.Plan(AgentHookFormats.OpenCode, "opencode", "OpenCode", Input("""{"hook_event_name":"Notification","session_id":"ses_1","notification_type":"ask_user_question","title":"Style","message":"Which style?"}"""), true);
         check("OpenCode: ask_user_question notification reports question without waiting and Claude ignores it",
             form is { Ask: null, Report: { State: "question", Call: null }, Notice: { Title: "Style", Body: "Which style?", Level: "persistent", ReplaceId: "agent:opencode:ses_1" } }
             && Claude("""{"hook_event_name":"Notification","session_id":"s","notification_type":"ask_user_question","message":"Q"}""") is { Report: null, Notice: null }
             && AgentHook.Plan(AgentHookFormats.OpenCode, "opencode", "OpenCode", Input("""{"hook_event_name":"PostToolUse","session_id":"ses_1","tool_name":"session"}"""), true).Report is { State: "working", Call.Length: 16 });
+    }
+
+    private static void CodexShellCompletion(Action<string, bool> check)
+    {
+        const string pending = """{"hook_event_name":"PermissionRequest","session_id":"m","turn_id":"t","agent_id":"agent-a","tool_name":"Bash","tool_input":{"command":"git status","description":"Read repository status"}}""";
+        const string completed = """{"hook_event_name":"PostToolUse","session_id":"m","turn_id":"t","agent_id":"agent-a","tool_name":"Bash","tool_use_id":"c1","tool_input":{"command":"git status"}}""";
+        static NoticeMessage Report(string json) => AgentHook.Plan(AgentHookFormats.Codex, "codex", "Codex", Input(json), false).Report!;
+        var shell = new AgentSessions();
+        var now = DateTimeOffset.UtcNow;
+        shell.Apply(Report(pending), now);
+        check("Codex: another command, turn or subagent does not clear a shell approval",
+            !shell.Apply(Report(completed.Replace("git status", "git log", StringComparison.Ordinal)), now)
+            && !shell.Apply(Report(completed.Replace("\"turn_id\":\"t\"", "\"turn_id\":\"previous\"", StringComparison.Ordinal)), now)
+            && !shell.Apply(Report(completed.Replace("agent-a", "agent-b", StringComparison.Ordinal)), now)
+            && shell.Find("codex", "m")?.State == AgentState.Approval);
+        check("Codex: Bash completion closes the approval when the approval alone carried a description",
+            shell.Apply(Report(completed), now) && shell.Find("codex", "m")?.State == AgentState.Working);
     }
 
     private static JsonElement Input(string json) { using var document = JsonDocument.Parse(json); return document.RootElement.Clone(); }

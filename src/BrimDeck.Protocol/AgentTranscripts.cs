@@ -89,6 +89,90 @@ public static class AgentTranscripts
     }
 }
 
+// What a Codex session's transcript (its rollout file) says that its hooks do not: who answers its approvals. Each turn begins
+// with a record of the turn's settings, {"type":"turn_context","payload":{"approval_policy":"on-request","approvals_reviewer":
+// "user",...}}. approvals_reviewer is "auto_review" (formerly "guardian_subagent") in the Codex app's "Approve for me" (Auto),
+// where its automatic reviewer decides; a PermissionRequest hook's input says "default" for both (codex-rs/core/src/
+// hook_runtime.rs, hook_permission_mode).
+public static class CodexTranscripts
+{
+    private static readonly byte[] TurnMark = "\"type\":\"turn_context\""u8.ToArray();
+    // Read at once, from the end; a line longer than LongestLine is none of the turn's settings (they take about 1 KB). A turn
+    // of Codex wrote up to 16 MB (measured 2026-12-09); no record found within Furthest of the end says nothing.
+    private const int Block = 1 << 20, LongestLine = 1 << 20;
+    private const long Furthest = 64L << 20;
+
+    public static bool AutoReviewed(string? file) => Reviewer(file) is "auto_review" or "guardian_subagent";
+
+    // The reviewer of the latest turn's approvals, from the file's last turn_context record; null when there is none near its
+    // end, it names none, or the file cannot be read.
+    public static string? Reviewer(string? file)
+    {
+        if (string.IsNullOrEmpty(file)) return null;
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long position = stream.Length, stop = Math.Max(0, position - Furthest);
+            var block = new byte[Block];
+            // The start of a line that went on past the block read last; skipping: a line too long was dropped, and the next
+            // block's bytes after its last line break belong to it.
+            byte[] rest = [];
+            bool skipping = false;
+            while (position > stop)
+            {
+                int size = (int)Math.Min(Block, position - stop);
+                position -= size;
+                stream.Seek(position, SeekOrigin.Begin);
+                stream.ReadExactly(block, 0, size);
+                ReadOnlySpan<byte> read = block.AsSpan(0, size);
+                byte[] text;
+                if (skipping)
+                {
+                    int end = read.LastIndexOf((byte)'\n');
+                    if (end < 0) continue;
+                    text = read[..(end + 1)].ToArray();
+                    skipping = false;
+                }
+                else text = [.. read, .. rest];
+                // Before the first line break: the end of a line that began further back.
+                int first = position > 0 ? Array.IndexOf(text, (byte)'\n') : -1;
+                if (first >= 0 || position == 0)
+                {
+                    ReadOnlySpan<byte> lines = text.AsSpan(first + 1);
+                    while (lines.LastIndexOf(TurnMark) is >= 0 and var at)
+                    {
+                        int start = lines[..at].LastIndexOf((byte)'\n') + 1, length = lines[at..].IndexOf((byte)'\n');
+                        var line = length < 0 ? lines[start..] : lines[start..(at + length)];
+                        if (TurnReviewer(line, out string? reviewer)) return reviewer;
+                        lines = lines[..start];
+                    }
+                }
+                rest = first >= 0 ? text[..first] : text;
+                if (rest.Length > LongestLine) { rest = []; skipping = true; }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) { }
+        return null;
+    }
+
+    // Whether the line is a turn_context record, and the reviewer it names.
+    private static bool TurnReviewer(ReadOnlySpan<byte> line, out string? reviewer)
+    {
+        reviewer = null;
+        try
+        {
+            using var record = JsonDocument.Parse(line.ToArray());
+            var root = record.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "turn_context") return false;
+            if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object
+                && payload.TryGetProperty("approvals_reviewer", out var value) && value.ValueKind == JsonValueKind.String)
+                reviewer = value.GetString();
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+}
+
 // Reads what is added to a transcript, from a place in it: the whole lines added since the last read. The tool keeps the file
 // open and appends to it, so it is opened for a moment each time and shared with every other use.
 public sealed class TranscriptTail(string file, long from)

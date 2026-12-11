@@ -178,7 +178,7 @@ public partial class MainWindow
     // only one plays.
     private string? NeighbourSource(int step)
     {
-        var tracks = _mediaTracks.ToList();
+        var tracks = SourcesInMenuOrder.ToList();
         int at = _mediaTrack is { } track ? tracks.FindIndex(t => t.Id == track.Id) : -1;
         return at >= 0 && tracks.Count > 1 ? tracks[((at + step) % tracks.Count + tracks.Count) % tracks.Count].Id : null;
     }

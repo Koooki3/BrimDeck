@@ -81,8 +81,8 @@ public sealed partial class SettingsWindow
         add.Margin = new Thickness(0, 0, -7, 0);
         // Each line short enough for the description's width (320), so that none breaks with a word or two left over.
         SectionTitle(Loc.T("提示样式", "Notice styles"), add, () => Loc.T(
-            "每个工具使用一个样式，新开启的工具使用“默认”。\n\n仅显示文字：显示几秒图标和文字，没有效果和声音。\n闪动：播放一次效果和提示音，随后恢复原样。\n常驻：留在岛上定时闪动，直到处理或超过最长停留时间。\n\n通用样式即通知“通用”页中闪动与常驻的设置。",
-            "Each tool uses one style; a tool just turned on uses “Default”.\n\nText only: the icon and words for a few seconds, no effect or sound.\nFlash: the effect and sound play once, then it goes back.\nStay: it stays and flashes until handled or the longest stay is over.\n\nThe general style is Flash and Stay on the notices’ “General” page."));
+            "每个工具使用一个样式，新开启的工具使用“默认”。\n\n仅显示文字：显示几秒图标和文字，没有声音，形态同通知的轻提示。\n闪动：播放一次效果和提示音，随后恢复原样。\n常驻：留在岛上定时闪动，直到处理或超过最长停留时间。\n\n通用样式即通知“通用”页中闪动与常驻的设置。",
+            "Each tool uses one style; a tool just turned on uses “Default”.\n\nText only: the icon and words for a few seconds, no sound; moves as Subtle does.\nFlash: the effect and sound play once, then it goes back.\nStay: it stays and flashes until handled or the longest stay is over.\n\nThe general style is Flash and Stay on the notices’ “General” page."));
 
         // Choosing a tab moves the selection among the tabs and slides the style's rows (StyleBody) over, the old ones leaving
         // toward the side of the tab left and the new ones coming in from the other; neither the tabs nor the page are built again.
@@ -568,12 +568,7 @@ public sealed partial class SettingsWindow
         else
         {
             string title = Loc.T("最长停留时间", "Stays at most");
-            string hint = Loc.T("超过此时间仍未处理时，提示从岛上移除，并保留在通知页。", "Not handled by then, the notice leaves the island and stays on the notices page.") + moment switch
-            {
-                AgentMoment.Approval => Loc.T("设为“仅在岛上审批”的工具随后在工具内显示确认框。", " A tool set to “Island only” then shows its own prompt."),
-                AgentMoment.Question => Loc.T("设为“仅在岛上回答”的工具随后在工具内显示提问。", " A tool set to “Island only” then asks in its own window."),
-                _ => ""
-            };
+            string hint = Loc.T("超过此时间仍未处理时，提示从岛上移除，并保留在通知页。", "Not handled by then, the notice leaves the island and stays on the notices page.");
             time = LookCell(title, LookSlider(name + " " + title, look.StaySeconds, [.. AgentMomentLook.StaySteps.Select(step => (double)step)],
                 StayText, seconds => Edit(own => own.StaySeconds = (int)seconds)), hint);
         }
@@ -593,21 +588,18 @@ public sealed partial class SettingsWindow
         if (time is not null) form.Children.Add(time);
         string colorTitle = Loc.T("辉光颜色", "Glow color");
         var colors = LookCell(colorTitle, LightSwatches(look, edit, group, name + " " + colorTitle, appColor));
-        bool Glows(bool liquid, bool light) => light || !liquid;
-        colors.Visibility = Glows(look.Liquid, look.Light) ? Visibility.Visible : Visibility.Collapsed;
-        string effect = Loc.T("效果", "Effect");
-        form.Children.Add(LookCell(effect, NoticeSegments<(bool Liquid, bool Light)>(name + " " + effect, group + "Effect", (look.Liquid, Glows(look.Liquid, look.Light)),
-            [((false, true), Loc.T("辉光", "Glow")), ((true, false), Loc.T("液态", "Liquid")), ((true, true), Loc.T("辉光 + 液态", "Glow + liquid"))], value =>
-            {
-                edit(own => { own.Liquid = value.Liquid; own.Light = value.Light; });
-                colors.Visibility = Glows(value.Liquid, value.Light) ? Visibility.Visible : Visibility.Collapsed;
-            }, EffectWidth)));
+        string effect = Loc.T("形态", "Motion"), glowTitle = Loc.T("辉光", "Glow");
+        double motionWidth = level == NoticeLevel.Persistent ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 260 : 230);
+        var (motion, glow) = MotionAndGlow(level, look, edit, name + " " + effect, group + "Motion", name + " " + glowTitle, colors, motionWidth);
+
+        form.Children.Add(LookCell(effect, motion));
+        form.Children.Add(LookCell(glowTitle, glow));
         form.Children.Add(colors);
         string sound = Loc.T("提示音", "Sound");
         form.Children.Add(LookCell(sound, SoundCombo(level, look, edit, name + " " + sound, 160)));
         // Two to a line while each cell holds its widest control (the effect, or the slider with its value), else one: a narrow
         // window would cut them off.
-        double need = Math.Max(EffectWidth, LookSliderWidth + 12 + 56);
+        double need = Math.Max(motionWidth, LookSliderWidth + 12 + 56);
         form.SizeChanged += (_, e) =>
         {
             int columns = e.NewSize.Width / 2 - 40 >= need ? 2 : 1;

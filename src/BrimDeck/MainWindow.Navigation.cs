@@ -69,6 +69,7 @@ public partial class MainWindow
         // priority in the middle of the switch, which stalled it. Marked now, the change arrives while another page still shows.
         if (page == DeckPage.Notices && changed && _expanded) NoticesPageShown();
         ShowPage(page, animatePage: changed && _expanded && !_preview);
+        if (changed) _app.PresentMusicPage(this, MusicPageShown);
         if (picture is not null)
         {
             bool back = Settings.PageOrder.IndexOf(page) < Settings.PageOrder.IndexOf(before);

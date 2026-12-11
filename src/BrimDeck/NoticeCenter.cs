@@ -345,7 +345,7 @@ internal sealed partial class NoticeCenter : IDisposable
         if (!refresh && lanes.Count > 0 && Attention.AnyOpen) PlayOnce(Item(lanes[0], notice, show, now));
     }
 
-    // The panels that show an arriving notice: each one whose profile shows notices (NoticeIsland) and that can show one now. A
+    // The panels that show an arriving notice: each one whose profile shows notices (NoticesPage) and that can show one now. A
     // panel hidden at the moment (by a full-screen rule, or by the user) does not show it later; the notice stays in the list.
     private IReadOnlyList<string> Lanes() =>
         _app.Decks.Where(deck => deck.ShowsNewNotices && deck.CanShowNotices).Select(deck => deck.NoticeLane).Distinct(StringComparer.Ordinal).ToList();
@@ -376,23 +376,22 @@ internal sealed partial class NoticeCenter : IDisposable
             if (message.Type == NoticeTypes.List) return Admit("pipe") ? new(ListReply(message)) : Refuse("rate-limited");
             if (message.Type != NoticeTypes.Notify) return Refuse("unknown-type");
             if (!Admit("pipe")) return Refuse("rate-limited");
-            var input = NoticeIntake.FromPipe(message);
-            // A coding agent's approval or question that its hook waits on (AgentShows.Wait; the hook asks no time of its own):
-            // only told, its hook hears at once that nobody waits and the tool asks in its own window; else the hook waits as long
-            // as the notice is on the island, or, beside the tool's own prompt, as long as a sender may.
-            var agentWait = AgentShows.Wait(Settings, message, Settings.NoticeRule(input.AppKey));
-            if (agentWait?.Kind == AgentWaitKind.Tell) { AgentAsks.Tell(message); input = NoticeIntake.FromPipe(message); }
-            // A coding agent's hook names no icon: its notices carry the tool's own (AgentIcons).
-            if (input.IconRef is null && AgentIcons.ForNotice(input.ReplaceKey) is { } agentIcon) input = input with { IconRef = agentIcon };
+            var (input, agentWait) = AgentAsks.FromPipe(message, Settings, AgentIcons.ForNotice);
             var outcome = Receive(input);
             var reply = Reply(outcome, message.EventId);
             // The sender waits for how its notice ends (NoticeMessage.Wait): the connection is kept, and gets the result.
             if (!input.Awaited || outcome is not { Notice: { } notice, Receipt: NoticeReceipt.Accepted or NoticeReceipt.Updated }) return new(reply);
             reply.Waiting = true;
-            var wait = agentWait is { Kind: not AgentWaitKind.Tell } planned ? BeginWait(notice, planned.For, untilClosed: planned.Kind == AgentWaitKind.Island) : BeginWait(notice);
+            var wait = WaitAsPlanned(notice, agentWait);
             return new NoticePipeServer.Answer(reply, wait.Task, () => _dispatcher.BeginInvoke(() => Abandon(notice.Id, wait)));
         });
     }
+
+    // A sender's wait for the notice it sent, as AgentAsks planned it for a coding agent's ask (agentWait): a hook that is only
+    // told hears at once that nobody waits and its tool asks in its own window; else it waits until answered, up to the longest
+    // time a sender may. Any other sender waits as it asked.
+    private TaskCompletionSource<NoticeMessage> WaitAsPlanned(Notice notice, AgentWait? agentWait)
+        => BeginWait(notice, agentWait is { Kind: AgentWaitKind.Answer } planned ? planned.For : null);
 
     // ----- brim notify list and remove -----
 
@@ -428,21 +427,16 @@ internal sealed partial class NoticeCenter : IDisposable
     // ----- Notices whose sender waits for an answer -----
 
     // The senders that wait, by their notice's id: each is told once how the notice ended (NoticeWaits) and then waits no more.
-    // UntilClosed: the wait is as long as the notice is on the island (AgentWaitKind.Island), and its time does not run out
-    // while a panel is open; the waits whose time ran out meanwhile are Overdue, and end as the panel closes (EndOverdue).
-    private sealed record Waiter(TaskCompletionSource<NoticeMessage> Result, DispatcherTimer Timer, bool UntilClosed);
+    private sealed record Waiter(TaskCompletionSource<NoticeMessage> Result, DispatcherTimer Timer);
     private readonly Dictionary<string, Waiter> _waits = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _overdue = new(StringComparer.Ordinal);
     // The waits of senders inside WSL distributions, by distribution and message id, for the agent's word that one went away.
     private readonly Dictionary<string, (string Notice, TaskCompletionSource<NoticeMessage> Wait)> _agentWaits = new(StringComparer.Ordinal);
 
-    // wait: how long the sender waits, when BrimDeck decides it (a coding agent's ask, AgentShows.Wait); untilClosed: its time
-    // does not run out while a panel is open (Waiter.UntilClosed).
-    private TaskCompletionSource<NoticeMessage> BeginWait(Notice notice, TimeSpan? wait = null, bool untilClosed = false)
+    // wait: how long the sender waits, when BrimDeck decides it (a coding agent's ask, AgentShows.Wait).
+    private TaskCompletionSource<NoticeMessage> BeginWait(Notice notice, TimeSpan? wait = null)
     {
         // The same notice sent again to be answered: the sender that waited before hears that another took its place.
         if (_waits.Remove(notice.Id, out var before)) Tell(before, NoticeWaits.Replaced, null);
-        _overdue.Remove(notice.Id);
         var result = new TaskCompletionSource<NoticeMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         // The time BrimDeck gave, else the notice's own (--timeout), else as long as it may stay on the island; it runs whether
         // or not the notice shows there (the panel may be open, or the island hidden), so a sender never waits without end.
@@ -451,27 +445,12 @@ internal sealed partial class NoticeCenter : IDisposable
         string id = notice.Id;
         timer.Tick += (_, _) => Expire(id);
         timer.Start();
-        _waits[id] = new Waiter(result, timer, untilClosed);
+        _waits[id] = new Waiter(result, timer);
         return result;
     }
 
-    // The wait's time ran out: the sender hears so, and its tool asks in its own window. One that lasts as long as the notice is
-    // on the island is not taken from under the eyes of a user who reads the notices page: it ends once the panel closes.
-    private void Expire(string id)
-    {
-        if (!_waits.TryGetValue(id, out var waiter)) return;
-        if (waiter.UntilClosed && Attention.AnyOpen) { waiter.Timer.Stop(); _overdue.Add(id); return; }
-        EndWait(id, NoticeWaits.Expired);
-    }
-
-    // No panel is open any more: the waits whose time ran out meanwhile end.
-    private void EndOverdue()
-    {
-        if (_overdue.Count == 0 || Attention.AnyOpen) return;
-        var overdue = _overdue.ToList();
-        _overdue.Clear();
-        foreach (var id in overdue) if (_waits.ContainsKey(id)) EndWait(id, NoticeWaits.Expired);
-    }
+    // The wait's time ran out: the sender hears so, and its tool asks in its own window.
+    private void Expire(string id) => EndWait(id, NoticeWaits.Expired);
 
     private static void Tell(Waiter waiter, string result, string? key, List<NoticeAnswer>? answers = null)
     {
@@ -488,7 +467,6 @@ internal sealed partial class NoticeCenter : IDisposable
     {
         Hub.MarkViewed(notice.Id);
         if (!_waits.Remove(notice.Id, out var waiter)) return false;
-        _overdue.Remove(notice.Id);
         Tell(waiter, NoticeWaits.Action, AnswerKey, answers);
         Hub.Answered(notice.Id);
         Withdraw(notice.Id);
@@ -524,7 +502,6 @@ internal sealed partial class NoticeCenter : IDisposable
     private void EndWait(string id, string result, string? key = null)
     {
         if (!_waits.Remove(id, out var waiter)) return;
-        _overdue.Remove(id);
         Tell(waiter, result, key);
         Hub.Answered(id);
         Withdraw(id);
@@ -623,12 +600,9 @@ internal sealed partial class NoticeCenter : IDisposable
     private void FromAgent(string distro, NoticeMessage message)
     {
         if (_disposed) return;
-        string? refusal = !_enabled ? "notices-off" : !Settings.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase) ? "distro-off" : NoticeProtocol.Validate(message);
-        if (refusal is not null)
+        if (NoticeIntake.RefusalFromAgent(message, _enabled, Settings.NoticeWslDistros.Contains(distro, StringComparer.OrdinalIgnoreCase)) is { } refusal)
         {
-            // brim-notify inside the distribution waits for a reply through the agent: it hears why at once (core-M2).
-            if (message.Type is NoticeTypes.Notify or NoticeTypes.List or NoticeTypes.Remove && message.Origin == "cli" && message.EventId is { } id)
-                _wsl.Send(distro, NoticeProtocol.Reply(NoticeResults.Rejected, refusal, id));
+            if (NoticeIntake.AnswersFromAgent(message)) _wsl.Send(distro, NoticeProtocol.Reply(NoticeResults.Rejected, refusal, message.EventId));
             return;
         }
         bool server = _wsl.States.TryGetValue(distro, out var state) && state.State == WslAgentState.Server;
@@ -641,7 +615,7 @@ internal sealed partial class NoticeCenter : IDisposable
                     if (message.Origin == "cli" && message.EventId is { } refused) _wsl.Send(distro, NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", refused));
                     break;
                 }
-                var input = NoticeIntake.FromAgent(message, distro, server);
+                var (input, agentWait) = AgentAsks.FromAgent(message, distro, server, Settings, AgentIcons.ForNotice);
                 var outcome = Receive(input);
                 // brim-notify inside the distribution waits for this reply through the agent.
                 if (message.Origin == "cli" && message.EventId is { } id)
@@ -652,7 +626,7 @@ internal sealed partial class NoticeCenter : IDisposable
                     if (input.Awaited && outcome is { Notice: { } notice, Receipt: NoticeReceipt.Accepted or NoticeReceipt.Updated })
                     {
                         reply.Waiting = true;
-                        var wait = BeginWait(notice);
+                        var wait = WaitAsPlanned(notice, agentWait);
                         string key = distro + "\n" + id;
                         _agentWaits[key] = (notice.Id, wait);
                         _ = wait.Task.ContinueWith(done => _dispatcher.BeginInvoke(() =>
@@ -666,6 +640,14 @@ internal sealed partial class NoticeCenter : IDisposable
                     }
                     _wsl.Send(distro, reply);
                 }
+                break;
+            }
+            // A coding agent's report of its session (brim hook, brim agent report inside the distribution): taken by AgentCenter
+            // as one from the pipe is, and answered through the agent by the message's id. Its own count, as the pipe's.
+            case NoticeTypes.Agent:
+            {
+                var reply = NoticeIntake.DispatchAgentReport(message, distro, AgentReport is not null && Admit("agent:wsl:" + distro), AgentReport);
+                if (message.Origin == "cli" && message.EventId is not null) _wsl.Send(distro, reply);
                 break;
             }
             // brim notify list and remove inside the distribution, answered through the agent by the message's id.
@@ -757,7 +739,9 @@ internal sealed partial class NoticeCenter : IDisposable
     // A track change shows only if nothing else does right now. True when it shows.
     public bool TryTrack(MainWindow deck, TimeSpan duration)
     {
-        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = duration, Level = NoticeLevel.Plain }, DateTimeOffset.UtcNow);
+        var style = Settings.NoticeStyles.For(NoticeLevel.Plain);
+        var shown = style.Seconds > 0 ? TimeSpan.FromSeconds(style.Seconds) : duration;
+        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = shown, Level = NoticeLevel.Plain, Style = style }, DateTimeOffset.UtcNow);
         Apply(changes);
         return Attention.Current(deck.NoticeLane) is { Kind: AttentionKind.Track };
     }
@@ -779,11 +763,10 @@ internal sealed partial class NoticeCenter : IDisposable
     public void Hold(MainWindow deck, bool held) => Apply(Attention.Hold(deck.NoticeLane, held, DateTimeOffset.UtcNow));
     // The panel opened or closed. Opened on any screen, the user is looking at BrimDeck: the notices on every screen's island end,
     // including those waiting there, whatever each screen's profile shows (AttentionCoordinator.SetBusy).
-    // A wait whose time ran out while the panel was open ends once none is (EndOverdue).
-    public void DeckExpanded(MainWindow deck, bool expanded) { Apply(Attention.SetBusy(deck.NoticeLane, expanded, DateTimeOffset.UtcNow)); EndOverdue(); }
+    public void DeckExpanded(MainWindow deck, bool expanded) => Apply(Attention.SetBusy(deck.NoticeLane, expanded, DateTimeOffset.UtcNow));
     // The pointer left the open panel, or came back to it (AttentionCoordinator.SetLeaving).
-    public void DeckLeaving(MainWindow deck, bool leaving) { Attention.SetLeaving(deck.NoticeLane, leaving); EndOverdue(); }
-    public void DeckRetired(MainWindow deck) { Attention.RemoveLane(deck.NoticeLane); SyncLoop(); Schedule(); EndOverdue(); }
+    public void DeckLeaving(MainWindow deck, bool leaving) => Attention.SetLeaving(deck.NoticeLane, leaving);
+    public void DeckRetired(MainWindow deck) { Attention.RemoveLane(deck.NoticeLane); SyncLoop(); Schedule(); }
     // A panel stopped being able to show anything (hidden by the user or a full-screen rule): what it shows ends, and its
     // waiting notices are not shown later (they stay in the recent list; CanShow refuses them while the panel is hidden).
     public void DeckHidden(MainWindow deck)
@@ -955,11 +938,14 @@ internal sealed partial class NoticeCenter : IDisposable
     // with a NoticeInput that names its Level and Align.
     public void SendTest(NoticeLevel level, NoticeAlign? align = null)
     {
+        bool plain = level == NoticeLevel.Plain;
         Receive(new NoticeInput
         {
             Origin = NoticeOrigin.Test, AppKey = TestAppKey, AppName = "BrimDeck", InstanceKey = "test:" + Guid.NewGuid().ToString("N"),
-            Title = Loc.T("通知测试", "Notice test"),
-            Body = Loc.T("通知会在岛上显示。鼠标移上去即可打开通知页。", "Notices show on the island. Rest the pointer on it to open the notices page."),
+            Title = plain ? Loc.T("轻提示示例", "Subtle notice") : Loc.T("通知测试", "Notice test"),
+            Body = plain
+                ? Loc.T("切歌、剪贴板、配额和设备电量提醒会按此样式显示。", "Track changes, clipboard, quota and battery notices show like this.")
+                : Loc.T("通知会在岛上显示。鼠标移上去即可打开通知页。", "Notices show on the island. Rest the pointer on it to open the notices page."),
             Category = NoticeCategory.Info, Level = level, Align = align
         });
     }
@@ -1477,7 +1463,7 @@ internal sealed partial class NoticeCenter : IDisposable
         // BrimDeck exits: the senders that wait hear nothing more (their connections end with the pipe), and no timer of
         // theirs fires afterwards.
         foreach (var waiter in _waits.Values) { waiter.Timer.Stop(); waiter.Result.TrySetCanceled(); }
-        _waits.Clear(); _agentWaits.Clear(); _overdue.Clear(); _samples.Clear(); _lookSamples.Clear();
+        _waits.Clear(); _agentWaits.Clear(); _samples.Clear(); _lookSamples.Clear();
         Flush();
         _attentionTimer.Stop(); _saveTimer.Stop(); _maintenance.Stop(); _quietCheck.Stop(); _resumeLimit.Stop(); _timeDue.Stop(); _liveTick.Stop();
         _changeTimer.Stop(); _refreshTimer.Stop();

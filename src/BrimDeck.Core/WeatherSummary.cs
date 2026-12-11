@@ -4,7 +4,7 @@ namespace BrimDeck.Core;
 // fifteen, each the millimetres that fall in its span (0 where dry, NaN where the source's minutes do not reach), and when it starts and stops, in
 // minutes from now (whole spans). Snow: the precipitation at its start is
 // snow. A bar the minutes do not cover says nothing: it is neither rain nor dry.
-public sealed record RainOutlook(double[] Bars, int? StartsIn, int? StopsIn, bool Snow, int BarMinutes = WeatherSummary.BarMinutes)
+public sealed record RainOutlook(double[] Bars, int? StartsIn, int? StopsIn, bool Snow, int BarMinutes = WeatherSummary.BarMinutes, bool Sleet = false)
 {
     public bool Raining => StartsIn == 0;
     public bool Any => StartsIn is not null;
@@ -25,21 +25,23 @@ public static class WeatherSummary
     {
         if (s.Minutes.Length == 0) return null;
         var points = s.Minutes
-            .Select(point => (At: WeatherClock.MinuteAt(s, point.Time), Span: point.SpanMinutes > 0 ? point.SpanMinutes : BarMinutes, point.Precip))
+            .Select(point => (At: WeatherClock.MinuteAt(s, point.Time), Span: point.SpanMinutes > 0 ? point.SpanMinutes : BarMinutes, point.Precip, point.PrecipType))
             .Where(point => point.At is not null && point.Precip is not null)
-            .Select(point => (At: point.At!.Value, point.Span, Precip: point.Precip!.Value))
+            .Select(point => (At: point.At!.Value, point.Span, Precip: point.Precip!.Value, point.PrecipType))
             .OrderBy(point => point.At).ToList();
         if (points.Count == 0) return null;
         // The bars are as long as the source's spans: 24 of five minutes (QWeather), 8 of fifteen (Open-Meteo's regional models).
         int span = Math.Clamp(points.Max(point => point.Span), BarMinutes, 60), count = 120 / span;
         var bars = Enumerable.Repeat(double.NaN, count).ToArray();
+        var barTypes = new string?[count];
         for (int i = 0; i < count; i++)
         {
             var at = now.AddMinutes(i * span + span / 2.0);
-            foreach (var (from, length, precip) in points)
+            foreach (var (from, length, precip, pType) in points)
             {
                 if (at < from || at >= from.AddMinutes(length)) continue;
                 bars[i] = Math.Max(0, precip) * span / length;
+                barTypes[i] = pType;
                 break;
             }
         }
@@ -54,8 +56,27 @@ public static class WeatherSummary
             int stop = Array.FindIndex(bars, start, bar => !(bar > 0));
             if (stop > 0 && !double.IsNaN(bars[stop])) stopsIn = stop * span;
         }
-        bool snow = start >= 0 && (HourAt(s, now.AddMinutes(start * span)) is { } hour ? WeatherText.Snow(hour.Code) : s.PrecipType == "snow");
-        return new RainOutlook(bars, startsIn, stopsIn, snow, span);
+        bool sleet = false, snow = false;
+        if (start >= 0)
+        {
+            string? barType = barTypes[start];
+            if (!string.IsNullOrEmpty(barType))
+            {
+                sleet = string.Equals(barType, "sleet", StringComparison.OrdinalIgnoreCase);
+                snow = !sleet && string.Equals(barType, "snow", StringComparison.OrdinalIgnoreCase);
+            }
+            else if (HourAt(s, now.AddMinutes(start * span)) is { } hour)
+            {
+                sleet = WeatherText.Sleet(hour.Code);
+                snow = !sleet && WeatherText.Snow(hour.Code);
+            }
+            else
+            {
+                sleet = string.Equals(s.PrecipType, "sleet", StringComparison.OrdinalIgnoreCase);
+                snow = !sleet && string.Equals(s.PrecipType, "snow", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return new RainOutlook(bars, startsIn, stopsIn, snow, span, sleet);
     }
 
     // The hour of the hours list that holds a time, by the city's clock.
@@ -96,11 +117,14 @@ public static class WeatherSummary
             {
                 var (hour, time) = hours[wet];
                 bool snow = WeatherText.Snow(hour.Code);
+                bool sleet = WeatherText.Sleet(hour.Code);
                 DateTime? dry = null;
                 foreach (var item in hours.Skip(wet)) if (!Wet(item.Hour)) { dry = item.Time; break; }
+                string noun = sleet ? "雨夹雪" : snow ? "雪" : "雨";
+                string nounEn = sleet ? "Sleet" : snow ? "Snow" : "Rain";
                 parts.Add(time <= local
-                    ? Until(snow, dry)
-                    : Loc.T($"{Period(time, local)}起有{(snow ? "雪" : "雨")}。", $"{(snow ? "Snow" : "Rain")} from {EnglishPeriod(time, local)}."));
+                    ? Until(noun, nounEn, dry)
+                    : Loc.T($"{Period(time, local)}起有{noun}。", $"{nounEn} from {EnglishPeriod(time, local)}."));
             }
             else parts.Add(Change(s, hours, local) ?? Loc.T("24 小时内无降水。", "No rain in the next 24 hours."));
         }
@@ -119,7 +143,8 @@ public static class WeatherSummary
 
     private static string MinuteWords(RainOutlook rain, List<(HourPoint Hour, DateTime Time)> hours, DateTime now)
     {
-        string what = rain.Snow ? "雪" : "雨", whatEn = rain.Snow ? "Snow" : "Rain";
+        string what = rain.Sleet ? "雨夹雪" : rain.Snow ? "雪" : "雨";
+        string whatEn = rain.Sleet ? "Sleet" : rain.Snow ? "Snow" : "Rain";
         // Where the minutes do not see it stop, the first dry hour after its start does.
         DateTime? dryHour = null;
         if (rain.StopsIn is null)
@@ -129,7 +154,7 @@ public static class WeatherSummary
             if (dry != default) dryHour = dry.Time;
         }
         if (rain.Raining)
-            return rain.StopsIn is { } stops ? Loc.T($"{what}将在 {stops} 分钟后停。", $"{whatEn} stopping in {stops} min.") : Until(rain.Snow, dryHour);
+            return rain.StopsIn is { } stops ? Loc.T($"{what}将在 {stops} 分钟后停。", $"{whatEn} stopping in {stops} min.") : Until(what, whatEn, dryHour);
         string begin = Loc.T($"{rain.StartsIn} 分钟后开始下{what}", $"{whatEn} starting in {rain.StartsIn} min");
         // Its end by the clock, "16 时前后停": minutes after a start would be read as minutes from now.
         if (rain.StopsIn is { } stop)
@@ -142,8 +167,10 @@ public static class WeatherSummary
     }
 
     private static string Until(bool snow, DateTime? dry)
+        => Until(snow ? "雪" : "雨", snow ? "Snow" : "Rain", dry);
+
+    private static string Until(string what, string whatEn, DateTime? dry)
     {
-        string what = snow ? "雪" : "雨", whatEn = snow ? "Snow" : "Rain";
         return dry is { } end
             ? Loc.T($"{what}将持续到 {end.Hour} 时前后。", $"{whatEn} continuing until around {WeatherText.Hour(end.Hour)}.")
             : Loc.T($"{what}将持续一整天。", $"{whatEn} continuing all day.");
@@ -214,5 +241,9 @@ public static class WeatherSummary
 
     // The rain alert's words: "25 分钟后有雨" / "Rain in 25 min".
     public static string RainAlert(RainOutlook rain)
-        => Loc.T($"{rain.StartsIn} 分钟后有{(rain.Snow ? "雪" : "雨")}", $"{(rain.Snow ? "Snow" : "Rain")} in {rain.StartsIn} min");
+    {
+        string what = rain.Sleet ? "雨夹雪" : rain.Snow ? "雪" : "雨";
+        string whatEn = rain.Sleet ? "Sleet" : rain.Snow ? "Snow" : "Rain";
+        return Loc.T($"{rain.StartsIn} 分钟后有{what}", $"{whatEn} in {rain.StartsIn} min");
+    }
 }

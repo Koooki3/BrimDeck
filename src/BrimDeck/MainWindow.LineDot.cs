@@ -6,7 +6,7 @@ using BrimDeck.Core;
 
 namespace BrimDeck;
 
-// The indicator's unread dot: whenever the notices are on (the notices page shown) and a notice is unread, a dot in the theme's accent past the
+// The indicator's unread dot: whenever the notices are on (the notices page shown), the dot is (DeckSettings.NoticeLineDot) and a notice is unread, a dot in the theme's accent past the
 // indicator's end, LineDotGap from it and centred on its midline, as wide as the indicator is thick and LineDotGrow more (at most
 // LineDotMost), in a ring of the surface's color, so that a dot whose accent is close to the wallpaper still shows. It counts
 // as part of the indicator for the pointer (HoverZoneOnStage).
@@ -34,8 +34,8 @@ public partial class MainWindow
     private double LineDotReach => _lineDot is { Visibility: Visibility.Visible } dot && Collapsed.Style == CompactStyle.Line
         ? System.Windows.Controls.Canvas.GetLeft(dot) - Island.ActualWidth + dot.Width : 0;
 
-    // Whether a notice is unread for the dot: the indicator at rest and the notices page shown. It has no switch of its own.
-    private bool LineDotWanted => !_expanded && Collapsed.Style == CompactStyle.Line
+    // Whether a notice is unread for the dot: the indicator at rest, the dot switched on and the notices page shown.
+    private bool LineDotWanted => !_expanded && Collapsed.Style == CompactStyle.Line && Settings.NoticeLineDot
         && DeckPages.Shown(Settings, DeckPage.Notices) && _app.Notices is { } center && UnreadCount(center.Hub) > 0;
 
     // Places the dot for the surface SetExpanded moves to (width, height, top: the indicator's at rest) and fades it in with the

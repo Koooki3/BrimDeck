@@ -10,6 +10,7 @@ The music page and the collapsed view show the song that is playing and offer pl
 | KuGou Music | Track, cover<br>With full control: also the actual progress | Play, pause, previous and next |
 | Soda Music | The track, cover and progress the player shares with Windows media controls; Soda Music's own word-by-word lyrics come first | Play, pause, previous and next, seeking |
 | Other players | The track, cover and progress the player shares with Windows media controls | The play, pause, previous, next and seeking the player supports |
+| Cloudy | Track, progress and artwork supplied by the system media session | Play, pause, skip and seek through SMTC. Full control adds four playback modes and liking or unliking the current track |
 
 "Other players" are players that use Windows media controls, that is, players that appear in the media card of the Windows volume flyout while they play.
 
@@ -49,6 +50,14 @@ No setup is needed. Soda Music uses Windows media controls itself, and BrimDeck 
 While nothing is playing, the music page lists the players installed on this PC (NetEase Cloud Music, QQ Music, KuGou Music, Soda Music and Apple Music) under "Nothing is playing"; select one to open it. BrimDeck only opens the program and sends no playback command: whether the player resumes its last song or starts playing is up to the player's own settings.
 
 When no player is found, the page shows the plain message as before.
+
+## Cloudy
+
+Turn on **Enable full control** under **Settings › Players › Cloudy**, or enable it on the music page while Cloudy is playing. Playback, skipping and seeking use Cloudy's Windows media session (SMTC). The panel enables each control when the session offers it. Full control checks the current song and sign-in state through Cloudy's local interface and syncs the playback mode and heart through Windows accessibility controls. You can use the panel while Cloudy is hidden and click its tray icon to reopen the window.
+
+Playback mode and the heart follow the controls Cloudy exposes for the current track. Selecting the heart in Cloudy updates the panel too. The heart appears when you are signed in and the track supports likes. Widen Cloudy's main window if its compact layout has folded the playback mode button away.
+
+With full control and lyrics enabled, BrimDeck prefers lyrics for the exact NetEase song ID reported by Cloudy, including for local files matched to a NetEase track. For tracks without a NetEase ID, BrimDeck searches by song metadata.
 
 ## Several players and ignored apps
 

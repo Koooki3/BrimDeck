@@ -214,5 +214,253 @@ internal static class WeatherDotSkyTests
             }
         }
         check("DotSky: all built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
+
+        // 10. Theme-derived WeatherDotThemeColors preserves theme hue and contrast across every built-in theme (day & night)
+        bool allDotPalettesValid = PanelThemes.BuiltIns.Count >= 10;
+        foreach (var entry in PanelThemes.BuiltIns)
+        {
+            foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
+            {
+                var pal = PanelThemes.Resolve(entry, dl);
+                var c = WeatherDotThemeColors.From(pal);
+                var surfaceStops = pal.SurfaceStops;
+                var wellStops = surfaceStops.Select(s => c.WellBg.Over(s)).Distinct().ToArray();
+                bool skyOk =
+                    c.Sun.MinimumContrast(wellStops) >= 3.0
+                    && c.Rain.MinimumContrast(wellStops) >= 3.0
+                    && c.Snow.MinimumContrast(wellStops) >= 3.0
+                    && c.Moon.MinimumContrast(wellStops) >= 4.4
+                    && c.Star.MinimumContrast(wellStops) >= 3.0
+                    && c.Cloud.MinimumContrast(wellStops) >= 3.0
+                    && c.Dust.MinimumContrast(wellStops) >= 2.9;
+                bool surfaceOk =
+                    c.Glyphs.Sun.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Rain.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Snow.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Moon.MinimumContrast(surfaceStops) >= 4.4
+                    && c.Glyphs.Star.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Cloud.MinimumContrast(surfaceStops) >= 3.0
+                    && c.Glyphs.Dust.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarSun.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarRain.MinimumContrast(surfaceStops) >= 2.9
+                    && c.BarCloud.MinimumContrast(surfaceStops) >= 2.7
+                    && c.BarDust.MinimumContrast(surfaceStops) >= 2.9;
+                bool WarnContrast(ThemeColor bg, ThemeColor border, ThemeColor ink)
+                {
+                    var bgStops = wellStops.Select(s => bg.Over(s)).Distinct().ToArray();
+                    return border.MinimumContrast(wellStops) >= 2.7 && ink.MinimumContrast(bgStops) >= 4.4;
+                }
+                bool warnOk = WarnContrast(c.WarnBlueBg, c.WarnBlueBorder, c.WarnBlueInk)
+                    && WarnContrast(c.WarnYellowBg, c.WarnYellowBorder, c.WarnYellowInk)
+                    && WarnContrast(c.WarnOrangeBg, c.WarnOrangeBorder, c.WarnOrangeInk)
+                    && WarnContrast(c.WarnRedBg, c.WarnRedBorder, c.WarnRedInk);
+                var barOffRef = c.BarOff.Over(pal.SurfaceStops[0]);
+                bool distinctOk =
+                    ThemeColor.Difference(c.Cloud, c.CloudDark) >= 0.04
+                    && ThemeColor.Difference(c.Cloud, c.Off.Over(c.WellRef)) >= 0.12
+                    && ThemeColor.Difference(c.Hill, c.Off.Over(c.WellRef)) >= 0.06
+                    && ThemeColor.Difference(c.BarRain, barOffRef) >= 0.10
+                    && ThemeColor.Difference(c.BarCloud, barOffRef) >= 0.10;
+                if (!skyOk || !surfaceOk || !warnOk || !distinctOk) allDotPalettesValid = false;
+            }
+        }
+        check("DotSky: WeatherDotThemeColors meets contrast and layer separation across all built-in themes", allDotPalettesValid);
+
+        // High-transparency (50% and 90% transparency) visual resilience across all built-in themes (day & night).
+        bool highTransparencyOk = true;
+        foreach (var theme in PanelThemes.BuiltIns)
+        {
+            foreach (var look in theme.File.Night is not null ? new[] { DaylightLook.Day, DaylightLook.Night } : new[] { DaylightLook.Day })
+            {
+                var pal = PanelThemes.Resolve(theme, look);
+                var c90 = WeatherDotThemeColors.From(pal, surfaceOpacity: 0.10);
+                var c50 = WeatherDotThemeColors.From(pal, surfaceOpacity: 0.50);
+                var wellStops90 = pal.SurfaceStops.Select(s => c90.WellBg.Over(s)).Distinct().ToArray();
+                bool ok90 = c90.BarOff.A >= 0x38
+                    && c90.Divider.A >= 0x3C
+                    && c90.Glyphs.Fog.A >= 0xC0
+                    && c90.TimeInk.MinimumContrast(pal.SurfaceStops) >= 4.2
+                    && c90.Glyphs.Cloud.MinimumContrast(pal.SurfaceStops) >= 4.5
+                    && c90.Glyphs.CloudDark.MinimumContrast(pal.SurfaceStops) >= 3.2
+                    && c90.BarCloud.MinimumContrast(pal.SurfaceStops) >= 4.2
+                    && c90.BarSun.MinimumContrast(pal.SurfaceStops) >= 3.8
+                    && c90.Sun.MinimumContrast(wellStops90) >= 3.0
+                    && c90.Cloud.MinimumContrast(wellStops90) >= 3.0
+                    && ThemeColor.Difference(c90.BarCloud, c90.BarOff.Over(pal.SurfaceStops[0])) >= 0.10;
+                bool ok50 = c50.BarOff.A >= 0x30 && c50.Divider.A >= 0x30 && c50.Glyphs.Fog.A >= 0xA8;
+                if (!ok90 || !ok50) highTransparencyOk = false;
+            }
+        }
+        check("DotSky: WeatherDotThemeColors preserves glyphs, range bars, divider, and time ink at 50%-90% transparency across all themes", highTransparencyOk);
+
+        // Adversarial custom theme: bright input well (#FFFFFF) over a mid-gray surfaceGradient (#6D6D6D) with dark surface (#000000).
+        // Sky canvas layers calibrate against composited well stops, while 7x7 glyphs & range bars calibrate independently against SurfaceStops.
+        var clashPalette = PanelThemes.Build("clash-gradient", new PanelThemeFile
+        {
+            Base = "dark",
+            Colors = new() { ["surface"] = "#000000", ["popup"] = "#000000", ["input"] = "#FFFFFF", ["accent"] = "#FFFFFF" },
+            Effects = new() { SurfaceGradient = ["#6D6D6D", "#6D6D6D"] }
+        });
+        var clashDot = WeatherDotThemeColors.From(clashPalette);
+        var clashWellStops = clashPalette.SurfaceStops.Select(s => clashDot.WellBg.Over(s)).Distinct().ToArray();
+        check("DotSky: WeatherDotThemeColors keeps sky and surface glyphs legible separately when input well clashes with surfaceGradient",
+            clashDot.Rain.MinimumContrast(clashWellStops) >= 3.0
+            && clashDot.Glyphs.Rain.MinimumContrast(clashPalette.SurfaceStops) >= 3.0
+            && clashDot.BarRain.MinimumContrast(clashPalette.SurfaceStops) >= 3.0
+            && clashDot.Cloud.MinimumContrast(clashWellStops) >= 3.0
+            && clashDot.Glyphs.Cloud.MinimumContrast(clashPalette.SurfaceStops) >= 3.0);
+
+        var cyber = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.Demo, true, []), DaylightLook.Night));
+        var dracula = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find("dracula", true, []), DaylightLook.Night));
+        var holiday = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.IslandHoliday, false, []), DaylightLook.Day));
+        var pixel = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.PixelBlocks, true, []), DaylightLook.Night));
+        check("DotSky: WeatherDotThemeColors adapts well, clouds, rain, and sun hues to each theme identity",
+            cyber.WellRef.B > cyber.WellRef.R && cyber.Cloud.B > cyber.Cloud.R && cyber.Rain.G > 200 && cyber.Rain.B > 200 && cyber.Rain.R < 80
+            && cyber.Sun.R > 200 && cyber.Sun.G > 200 && cyber.WellBg.A < 255
+            && dracula.WellRef.B > dracula.WellRef.G && dracula.Rain.B > dracula.Rain.G
+            && holiday.IsLight && holiday.WellRef.R > holiday.WellRef.B && holiday.Rain.G > holiday.Rain.R
+            && !pixel.IsLight && pixel.Rain.G > 200 && pixel.Rain.G > pixel.Rain.R && pixel.Rain.G > pixel.Rain.B);
+
+        // P2: Exhaustive No-Fake-Weather & Parametric Engine Invariants across all WMO codes, day/night, thermal, unknown, and zero-alloc rendering.
+        int?[] allCodes = [null, 0, 1, 2, 3, 5, 6, 7, 9, 10, 18, 34, 38, 45, 47, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 68, 69, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99];
+        bool invariantsOk = true;
+        foreach (var code in allCodes)
+        {
+            var p = WeatherPhenomenon.Resolve(code);
+            if ((p.PrecipKind == WeatherPrecipKind.None) != (p.PrecipIntensity == 0)) invariantsOk = false;
+            if ((p.Obscuration == WeatherObscuration.None) != (p.ObscurationDensity == 0)) invariantsOk = false;
+            if (p.HasThunder && (p.CloudCover < 0.85 || !p.CloudDark)) invariantsOk = false;
+            if (p.HasPrecipitation && p.CloudCover < 0.45) invariantsOk = false;
+            foreach (bool isDay in new[] { true, false })
+            {
+                var g = WeatherDotSky.GlyphGrid(p, isDay);
+                if (g.Length != 49) invariantsOk = false;
+                bool anyLit = false;
+                foreach (var cell in g) if (cell != WeatherDotLayer.Off) anyLit = true;
+                if (!anyLit) invariantsOk = false;
+            }
+        }
+        var pClearDay = new WeatherSceneParams(WeatherPhenomenon.Resolve(0, tempC: 22), 13.0, 6.0, 18.0, true, 0.5);
+        var gClearDay = WeatherDotSky.RenderScene(46, 24, 18, in pClearDay, 0);
+        var pHotDay = new WeatherSceneParams(WeatherPhenomenon.Resolve(0, tempC: 38), 14.0, 6.0, 18.0, true, 0.5);
+        var pHotNight = new WeatherSceneParams(WeatherPhenomenon.Resolve(0, tempC: 38), 23.0, 6.0, 18.0, false, 0.5);
+        var gHotDay = WeatherDotSky.RenderScene(46, 24, 18, in pHotDay, 1);
+        var gHotNight = WeatherDotSky.RenderScene(46, 24, 18, in pHotNight, 1);
+        var pCold = new WeatherSceneParams(WeatherPhenomenon.Resolve(0, tempC: -15), 12.0, 7.0, 17.0, true, 0.5);
+        var gCold = WeatherDotSky.RenderScene(46, 24, 18, in pCold, 0);
+        var pStormNoHail = new WeatherSceneParams(WeatherPhenomenon.Resolve(97), 15.0, 6.0, 18.0, true, 0.5);
+        var pStormHail = new WeatherSceneParams(WeatherPhenomenon.Resolve(96), 15.0, 6.0, 18.0, true, 0.5);
+        var gStormNoHail = WeatherDotSky.RenderScene(46, 24, 18, in pStormNoHail, 0);
+        var gStormHail = WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, 0);
+        var pDust = new WeatherSceneParams(WeatherPhenomenon.Resolve(9), 14.0, 6.0, 18.0, true, 0.5);
+        var gDust = WeatherDotSky.RenderScene(46, 24, 18, in pDust, 2);
+        var pRime = new WeatherSceneParams(WeatherPhenomenon.Resolve(48), 8.0, 7.0, 17.0, true, 0.5);
+        var gRime = WeatherDotSky.RenderScene(46, 24, 18, in pRime, 2);
+        var pUnknown = new WeatherSceneParams(WeatherPhenomenon.Resolve((int?)null), 12.0, 6.0, 18.0, true, 0.5);
+        var gUnknown = WeatherDotSky.RenderScene(46, 24, 18, in pUnknown, 0);
+        var pTwilightNight = new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 5.6, 6.0, 18.0, false, 0.5);
+        var gTwilightNight = WeatherDotSky.RenderScene(46, 24, 18, in pTwilightNight, 0);
+
+        // Zero-allocation proof for span-based parametric RenderScene
+        var spanBuf = new WeatherDotLayer[46 * 24];
+        WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, 0, spanBuf.AsSpan());
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int t = 0; t < 100; t++)
+            WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, t, spanBuf.AsSpan());
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+        bool solarOk = WeatherPhenomenon.SolarIsDay(51.5, 0.0, new DateTimeOffset(2026, 6, 21, 12, 0, 0, TimeSpan.Zero))
+            && !WeatherPhenomenon.SolarIsDay(51.5, 0.0, new DateTimeOffset(2026, 6, 21, 0, 0, 0, TimeSpan.Zero))
+            && WeatherPhenomenon.SolarIsDay(78.2, 15.6, new DateTimeOffset(2026, 6, 21, 0, 0, 0, TimeSpan.Zero))
+            && !WeatherPhenomenon.SolarIsDay(78.2, 15.6, new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
+
+        check("P2: No-Fake-Weather invariants, daytime-only heat, storm 97 vs 96 hail, dust/rime/unknown, twilight, NOAA solar, and 0B RenderScene alloc",
+            invariantsOk
+            && !gClearDay.Contains(WeatherDotLayer.Cloud) && !gClearDay.Contains(WeatherDotLayer.Rain) && !gClearDay.Contains(WeatherDotLayer.Fog) && !gClearDay.Contains(WeatherDotLayer.Dust)
+            && gHotDay.Contains(WeatherDotLayer.Heat) && !gHotNight.Contains(WeatherDotLayer.Heat)
+            && !gCold.Contains(WeatherDotLayer.Bird) && gCold.Contains(WeatherDotLayer.Snow)
+            && gStormNoHail.Contains(WeatherDotLayer.Bolt) && gStormNoHail.Contains(WeatherDotLayer.Rain) && !gStormNoHail.Contains(WeatherDotLayer.Snow)
+            && gStormHail.Contains(WeatherDotLayer.Bolt) && gStormHail.Contains(WeatherDotLayer.Snow)
+            && gDust.Contains(WeatherDotLayer.Dust) && !gDust.Contains(WeatherDotLayer.Fog)
+            && gRime.Contains(WeatherDotLayer.Fog) && gRime.Contains(WeatherDotLayer.Snow)
+            && gUnknown.Contains(WeatherDotLayer.Horizon) && gUnknown.Contains(WeatherDotLayer.Hill)
+            && !gUnknown.Contains(WeatherDotLayer.Sun) && !gUnknown.Contains(WeatherDotLayer.Cloud) && !gUnknown.Contains(WeatherDotLayer.Rain)
+            && gTwilightNight.Contains(WeatherDotLayer.Glow) && gTwilightNight.Contains(WeatherDotLayer.Moon) && !gTwilightNight.Contains(WeatherDotLayer.Sun)
+            && solarOk
+            && (allocAfter - allocBefore) == 0);
+
+        // Non-finite celestial and extreme range-bar overflow invariants.
+        var nonFiniteScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(0), double.NaN, double.PositiveInfinity, double.NegativeInfinity, false, double.NaN);
+        var nfGrid = WeatherDotSky.RenderScene(24, 14, 10, in nonFiniteScene, 5);
+        var hugeBar = WeatherDotSky.PlanRangeBar(-10, int.MaxValue, double.NegativeInfinity, double.PositiveInfinity, double.NaN, maxCells: 18);
+        check("DotSky: non-finite celestial inputs and int.MaxValue range-bar span stay bounded without overflow",
+            nfGrid.Length == 24 * 14
+            && hugeBar.Count == 18 && hugeBar.LowIndex >= 0 && hugeBar.HighIndex >= hugeBar.LowIndex && hugeBar.HighIndex < hugeBar.Count && hugeBar.NowIndex is null);
+
+        // CodeRabbit review regression checks: span overflow guard, hail+rain per frame, polar-night IsDay preservation,
+        // whitespace raw Condition fallback, and sleet minute outlook / rain alert.
+        WeatherDotSky.RenderScene(65536, 65536, 16, in pUnknown, 0, Span<WeatherDotLayer>.Empty);
+        var gStormHailT0 = WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, 0);
+        var gStormHailT1 = WeatherDotSky.RenderScene(46, 24, 18, in pStormHail, 1);
+        var polarNightSnap = new WeatherSnapshot
+        {
+            Today = "2026-12-21",
+            Current = new CurrentPart { Code = 0, IsDay = false, Condition = "   " },
+            Days = []
+        };
+        var polarScene = WeatherSceneParams.FromSnapshot(polarNightSnap, new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
+        string blankFallback = WeatherText.Condition(new WeatherSnapshot { Current = new CurrentPart { Code = null, IsDay = true, Condition = "   " } });
+        var sleetNow = new DateTimeOffset(2026, 12, 10, 14, 0, 0, TimeSpan.FromHours(8));
+        var sleetSnap = new WeatherSnapshot
+        {
+            Today = "2026-12-10",
+            UtcOffsetMinutes = 480,
+            Current = new CurrentPart { Code = 68, IsDay = true },
+            Hours = [new HourPoint { Time = "2026-12-10T14:00", Code = 68 }],
+            Minutes = [new MinutePoint { Time = "2026-12-10T14:00", Precip = 0 }, new MinutePoint { Time = "2026-12-10T14:05", Precip = 0.5, PrecipType = null }]
+        };
+        var sleetOutlook = WeatherSummary.Outlook(sleetSnap, sleetNow);
+        string sleetAlert = sleetOutlook is not null ? WeatherSummary.RainAlert(sleetOutlook) : "";
+        string sleetSentence = WeatherSummary.Sentence(sleetSnap, sleetNow, TemperatureUnit.Celsius);
+        check("DotSky: 65536x65536 span overflow guard, hail+rain on adjacent ticks, polar-night IsDay, blank raw Condition, and sleet minute outlook",
+            gStormHailT0.Contains(WeatherDotLayer.Rain) && gStormHailT0.Contains(WeatherDotLayer.Snow)
+            && gStormHailT1.Contains(WeatherDotLayer.Rain) && gStormHailT1.Contains(WeatherDotLayer.Snow)
+            && !polarScene.IsDay
+            && !string.IsNullOrWhiteSpace(blankFallback)
+            && sleetOutlook is { Sleet: true, Snow: false }
+            && (sleetAlert.Contains("雨夹雪", StringComparison.Ordinal) || sleetAlert.Contains("Sleet", StringComparison.Ordinal))
+            && (sleetSentence.Contains("雨夹雪", StringComparison.Ordinal) || sleetSentence.Contains("Sleet", StringComparison.Ordinal)));
+
+        // Xiaomi supplemental Open-Meteo budget: when prior fetch took >10s (e.g. 12s of 15s source budget),
+        // supplement times out inside remaining budget with headroom for embedded fallback, while user cancellation propagates.
+        var bFast = XiaomiSource.ComputeHourlyFallbackBudget(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(1));
+        var bLate = XiaomiSource.ComputeHourlyFallbackBudget(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(12));
+        var bExhausted = XiaomiSource.ComputeHourlyFallbackBudget(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(14));
+        using var outerSourceTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var timedOutSupplement = XiaomiSource.TrySupplementHourlyAsync(
+            async ct => { await Task.Delay(TimeSpan.FromSeconds(10), ct); return new WeatherPart(); },
+            sourceTimeout: TimeSpan.FromSeconds(15),
+            elapsed: TimeSpan.FromSeconds(13.2),
+            token: outerSourceTimeout.Token).GetAwaiter().GetResult();
+        bool userCancelPropagated = false;
+        using (var userCts = new CancellationTokenSource())
+        {
+            userCts.Cancel();
+            try
+            {
+                _ = XiaomiSource.TrySupplementHourlyAsync(
+                    async ct => { await Task.Delay(TimeSpan.FromSeconds(10), ct); return new WeatherPart(); },
+                    sourceTimeout: TimeSpan.FromSeconds(15),
+                    elapsed: TimeSpan.FromSeconds(1),
+                    token: userCts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) { userCancelPropagated = true; }
+        }
+        check("Xiaomi: supplemental Open-Meteo respects remaining source budget (>10s prior fetch falls back cleanly; user cancel propagates)",
+            bFast == TimeSpan.FromSeconds(5)
+            && bLate > TimeSpan.Zero && bLate <= TimeSpan.FromSeconds(1.5)
+            && bExhausted == TimeSpan.Zero
+            && timedOutSupplement is null && !outerSourceTimeout.IsCancellationRequested
+            && userCancelPropagated);
     }
 }

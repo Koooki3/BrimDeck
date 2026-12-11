@@ -154,7 +154,7 @@ public partial class MainWindow
     private MusicBackdrop MusicWashMode => MusicBackdropRules.ActiveMode(
         _preview, Look.HighContrast, _expanded, IsMusicPage, EffectiveStyle, Settings.MusicBackdrop, Settings.MusicCompactBackdrop);
     // Modulate the wash with the surface transparency so a translucent panel stays transparent on music too.
-    private double MusicWashTargetOpacity(MusicBackdrop mode) => MusicBackdropRules.TargetOpacity(mode, Settings.SurfaceTransparency);
+    private double MusicWashTargetOpacity(MusicBackdrop mode) => MusicBackdropRules.TargetOpacity(mode, Settings.SurfaceTransparencyOf(_expanded));
     private bool MusicWashWanted
     {
         get
@@ -247,29 +247,30 @@ public partial class MainWindow
         front.Layer.BeginAnimation(UIElement.OpacityProperty, fadeOut);
         _musicWashFront = back.Image;
     }
-    private void SyncMusicWash()
+    private void SyncMusicWash(bool instant = false)
     {
         // Flush deferred Music page rebuild when expanding onto the Music page (RenderMusic calls SyncMusicWash itself).
         if (_expanded && IsMusicPage && _musicStale) { RenderMusic(); return; }
         int gen = ++_musicWashGeneration;
         if (!PrepareMusicWash()) return;
         var mode = MusicWashMode;
-        double target = MusicWashTargetOpacity(mode);
+        double target = !_expanded && (_compactFaded || _islandCovered) ? 0 : MusicWashTargetOpacity(mode);
+        bool animate = !instant && Animates;
         bool pendingCover = mode == MusicBackdrop.Cover && _musicWashCover is not null && !_musicWashCoverReady;
         bool pendingGlow = mode == MusicBackdrop.Glow && _coverGlow is { } glow && (_musicWashColor != glow || _musicWashDark != Look.Current.IsDark);
         if (!MusicWashWanted || target <= 0)
         {
             StageMusicWash();
-            Soft.Glide(_musicWash!, UIElement.OpacityProperty, 0, Animates, Soft.Short, .02);
+            Soft.Glide(_musicWash!, UIElement.OpacityProperty, 0, animate ? Animates : false, Soft.Short, .02);
             return;
         }
         if (pendingCover)
         {
-            StageMusicWash(crossfadeCover: _musicWash!.Opacity > .05);
-            Soft.Glide(_musicWash!, UIElement.OpacityProperty, target, Animates, Soft.Short, .02);
+            StageMusicWash(crossfadeCover: animate && _musicWash!.Opacity > .05);
+            Soft.Glide(_musicWash!, UIElement.OpacityProperty, target, animate, Soft.Short, .02);
             return;
         }
-        if (pendingGlow && _musicWash!.Opacity > .05 && Animates)
+        if (pendingGlow && _musicWash!.Opacity > .05 && animate)
         {
             var fadeOut = Soft.Fade(_musicWash.Opacity, 0, Soft.Quick, Soft.Follow);
             fadeOut.FillBehavior = FillBehavior.Stop;
@@ -287,7 +288,7 @@ public partial class MainWindow
             return;
         }
         StageMusicWash();
-        Soft.Glide(_musicWash!, UIElement.OpacityProperty, target, Animates, Soft.Short, .02);
+        Soft.Glide(_musicWash!, UIElement.OpacityProperty, target, animate, Soft.Short, .02);
     }
 
     // Called after the settings' ReleaseAfter, so trying a backdrop switch can reuse the pictures.

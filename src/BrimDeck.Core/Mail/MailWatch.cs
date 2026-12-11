@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using MailKit;
 using MailKit.Net.Imap;
+using MailKit.Net.Proxy;
 using MailKit.Search;
 using MailKit.Security;
 
@@ -103,8 +104,8 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
         }
     }
 
-    // What breaks a connection without saying anything about the account: the network, the server, a timeout.
-    private static bool Transient(Exception ex) => ex is IOException or SocketException or ImapProtocolException or ImapCommandException or TimeoutException
+    // What breaks a connection without saying anything about the account: the network, the proxy, the server, a timeout.
+    private static bool Transient(Exception ex) => ex is IOException or SocketException or ProxyProtocolException or ImapProtocolException or ImapCommandException or TimeoutException
         or ServiceNotConnectedException or ServiceNotAuthenticatedException or SslHandshakeException or OperationCanceledException or InvalidOperationException or FolderNotFoundException;
 
     // The server's own words where it gave any, on one line.
@@ -122,6 +123,8 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
         // As the app's HTTP requests: the certificate's chain and name are checked, its revocation list is not fetched (a list that
         // cannot be reached would fail the connection).
         client.CheckCertificateRevocation = false;
+        // Every real mailbox (TLS) goes through the system proxy as the app's HTTPS requests do; the tests' local server does not.
+        if (endpoint.Tls) client.ProxyClient = MailProxy.System(endpoint.Host, endpoint.Port);
         await client.ConnectAsync(endpoint.Host, endpoint.Port, endpoint.Tls ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.None, stop).ConfigureAwait(false);
         if (secret.AccessToken is { Length: > 0 } token) await client.AuthenticateAsync(new SaslMechanismOAuth2(endpoint.UserName, token), stop).ConfigureAwait(false);
         else
@@ -217,7 +220,13 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
                     finally { idle = null; }
                 }
                 else await Task.Delay(_pace.Poll, stop).ConfigureAwait(false);
-                if (!changed) await client.NoOpAsync(stop).ConfigureAwait(false);
+                if (!changed)
+                {
+                    await client.NoOpAsync(stop).ConfigureAwait(false);
+                    // Not every server pushes new mail while idle (QQ's read-only session does not): search every round anyway,
+                    // so one more UID search is all it costs to find it within one interval.
+                    await ReportNewAsync(inbox, stop).ConfigureAwait(false);
+                }
             }
         }
         finally

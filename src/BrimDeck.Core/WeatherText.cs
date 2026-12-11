@@ -12,33 +12,62 @@ public static class WeatherText
 {
     // ---- Conditions ----
 
-    // The WMO code's condition, as the weather page writes it beside the icon. Codes 5 (haze), 7 (dust) and 18 (squalls) are
-    // the extra codes WeatherCodes gives QWeather's and China Weather's haze, dust and squalls.
+    // The WMO code's condition, as the weather page writes it beside the icon. Includes QWeather/CMA extensions:
+    // 5 (haze), 6 (dust), 7 (blowing sand), 9 (sandstorm), 10 (mist), 18 (squalls), 34 (severe sandstorm),
+    // 38 (blizzard), 47 (dense fog), 48 (freezing fog), 97 (heavy thunderstorm without hail).
+    public static string Condition(int? code, bool day = true)
+        => code is { } value ? Condition(value, day) : Loc.T("未知", "Unknown");
+
     public static string Condition(int code, bool day = true) => code switch
     {
         0 => day ? Loc.T("晴", "Sunny") : Loc.T("晴", "Clear"),
-        1 or 2 => Loc.T("多云", "Partly cloudy"),
+        1 => Loc.T("少云", "Mainly clear"),
+        2 => Loc.T("多云", "Partly cloudy"),
         3 => Loc.T("阴", "Cloudy"),
         5 => Loc.T("霾", "Haze"),
-        7 => Loc.T("沙尘", "Dust"),
+        6 => Loc.T("浮尘", "Dust"),
+        7 => Loc.T("扬沙", "Blowing sand"),
+        9 => Loc.T("沙尘暴", "Sandstorm"),
+        10 => Loc.T("薄雾", "Mist"),
         18 => Loc.T("飑", "Squalls"),
-        45 or 48 => Loc.T("雾", "Fog"),
-        51 or 53 or 55 => Loc.T("毛毛雨", "Drizzle"),
+        34 => Loc.T("强沙尘暴", "Severe sandstorm"),
+        38 => Loc.T("暴雪", "Blizzard"),
+        45 => Loc.T("雾", "Fog"),
+        47 => Loc.T("浓雾", "Dense fog"),
+        48 => Loc.T("冻雾", "Freezing fog"),
+        51 => Loc.T("毛毛雨", "Light drizzle"),
+        53 => Loc.T("毛毛雨", "Drizzle"),
+        55 => Loc.T("浓毛毛雨", "Dense drizzle"),
         56 or 57 or 66 or 67 => Loc.T("冻雨", "Freezing rain"),
         61 => Loc.T("小雨", "Light rain"),
         63 => Loc.T("中雨", "Rain"),
         65 => Loc.T("大雨", "Heavy rain"),
         68 or 69 => Loc.T("雨夹雪", "Sleet"),
-        71 or 77 => Loc.T("小雪", "Light snow"),
+        71 => Loc.T("小雪", "Light snow"),
         73 => Loc.T("中雪", "Snow"),
         75 => Loc.T("大雪", "Heavy snow"),
+        77 => Loc.T("米雪", "Snow grains"),
         80 or 81 => Loc.T("阵雨", "Showers"),
         82 => Loc.T("强阵雨", "Heavy showers"),
         85 or 86 => Loc.T("阵雪", "Snow showers"),
         95 => Loc.T("雷阵雨", "Thunderstorm"),
-        96 or 99 => Loc.T("冰雹", "Hail"),
-        _ => Loc.T("多云", "Partly cloudy")
+        97 => Loc.T("强雷阵雨", "Heavy thunderstorm"),
+        96 or 99 => Loc.T("雷阵雨伴冰雹", "Thunderstorm with hail"),
+        _ => Loc.T("未知", "Unknown")
     };
+
+    // Snapshot condition label: preserves QWeather 900/901 (Hot/Cold) and raw text when code is unknown.
+    public static string Condition(WeatherSnapshot s)
+    {
+        if (s.Current.Condition is { Length: > 0 } raw)
+        {
+            string trimmed = raw.Trim();
+            if (trimmed is "热" or "Hot") return Loc.T("高温", "Hot");
+            if (trimmed is "冷" or "Cold") return Loc.T("严寒", "Cold");
+            if (trimmed.Length > 0 && s.Current.Code is null && (!Loc.IsEnglish || trimmed.All(ch => ch < 128))) return trimmed;
+        }
+        return Condition(s.Current.Code, s.IsDay);
+    }
 
     // A day's weather: the day's, and "多云转小雨" when the night's differs. The source's own words come first.
     public static string DayCondition(DayPoint day)
@@ -52,8 +81,9 @@ public static class WeatherText
 
     private static string Lower(string text) => text.Length > 0 && char.IsUpper(text[0]) && (text.Length == 1 || !char.IsUpper(text[1])) ? char.ToLowerInvariant(text[0]) + text[1..] : text;
 
-    public static bool Precipitation(int? code) => code is >= 51 and <= 69 or >= 71 and <= 77 or >= 80 and <= 86 or >= 95;
-    public static bool Snow(int? code) => code is >= 71 and <= 77 or 85 or 86;
+    public static bool Precipitation(int? code) => code is 38 or (>= 51 and <= 69) or (>= 71 and <= 77) or (>= 80 and <= 86) or (>= 95 and <= 99);
+    public static bool Snow(int? code) => code is 38 or (>= 71 and <= 77) or 85 or 86;
+    public static bool Sleet(int? code) => code is 68 or 69;
     // Clear (0, 1), partly cloudy (2) or overcast (3 and the fogs, haze and dust): what "转晴" and "转阴" compare.
     public static int Sky(int? code) => code switch { 0 or 1 => 0, 2 => 1, null => -1, _ when Precipitation(code) => -1, _ => 2 };
 
@@ -167,13 +197,11 @@ public static class WeatherText
         _ => null
     };
 
-    // The moon's phase on a date: the source's name where it gave one, else counted from the date (a mean synodic month from the
-    // new moon of 2000-01-06 18:14 UTC).
+    // The moon's phase on a date: unified on the 2026-09-26 16:49 UTC full moon epoch with WeatherDotSky.MoonAge.
     public static string MoonPhase(DateOnly date)
     {
-        var known = new DateTime(2000, 1, 6, 18, 14, 0, DateTimeKind.Utc);
-        double age = ((date.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc) - known).TotalDays % 29.530588853 + 29.530588853) % 29.530588853;
-        int phase = (int)Math.Floor(age / 29.530588853 * 8 + .5) % 8;
+        double age = WeatherDotSky.MoonAge(new DateTimeOffset(date.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc)));
+        int phase = (int)Math.Floor(age * 8.0 + 0.5) % 8;
         return phase switch
         {
             0 => Loc.T("新月", "New moon"), 1 => Loc.T("蛾眉月", "Waxing crescent"), 2 => Loc.T("上弦月", "First quarter"),
