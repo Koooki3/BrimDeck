@@ -68,8 +68,8 @@ internal sealed partial class WeatherView : Grid
         ClipToBounds = false;
         Background = Brushes.Transparent;
         _timer.Tick += async (_, _) => { _timer.Stop(); if (IsVisible && !_fetching) await Refresh(); };
-        // The time moves the "now" of the hours, the summary's minutes, and the dot-matrix sun arc; the page redraws only on visible changes.
-        _minute.Tick += (_, _) => { if (!IsVisible) return; Show(); MoveNow?.Invoke(); RefreshDotSky(); };
+        // The time moves the "now" of the hours and the summary's minutes; the page is drawn again only when what it shows changed.
+        _minute.Tick += (_, _) => { if (!IsVisible) return; Show(); MoveNow?.Invoke(); };
         IsVisibleChanged += async (_, _) =>
         {
             if (!IsVisible) { Pause(); return; }

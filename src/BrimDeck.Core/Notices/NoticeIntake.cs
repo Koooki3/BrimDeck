@@ -55,10 +55,10 @@ public static class NoticeIntake
     // Stamps the link's distribution onto a forwarded coding-agent report and dispatches it through AgentReport:
     // the Linux agent clears message.Distro so senders cannot spoof another distribution, and Windows restores
     // the authoritative connection distro here before AgentCenter records the connection.
-    public static NoticeMessage DispatchAgentReport(NoticeMessage message, string distro, bool admitted, Func<NoticeMessage, NoticeMessage>? report)
+    public static Task<NoticeMessage> DispatchAgentReport(NoticeMessage message, string distro, bool admitted, Func<NoticeMessage, Task<NoticeMessage>>? report)
     {
-        if (report is null) return NoticeProtocol.Reply(NoticeResults.Rejected, "unknown-type", message.EventId);
-        if (!admitted) return NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", message.EventId);
+        if (report is null) return Task.FromResult(NoticeProtocol.Reply(NoticeResults.Rejected, "unknown-type", message.EventId));
+        if (!admitted) return Task.FromResult(NoticeProtocol.Reply(NoticeResults.Rejected, "rate-limited", message.EventId));
         message.Distro = distro;
         return report(message);
     }

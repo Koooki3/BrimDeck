@@ -5,23 +5,6 @@ namespace BrimDeck.Core;
 // Dot-matrix sky simulation and 7x7 pixel weather glyphs.
 // Ported from jiuyang5354/bilibili-margin (src/content/ui/dotsky.ts, MIT License, Copyright (c) 2026 jiuyang5354),
 // which itself adapts 21st "Weather Widget" by vijayksingh (MIT License); see ThirdPartyNotices.txt.
-public enum WeatherDotKind
-{
-    Clear,
-    Partly,
-    Cloud,
-    Drizzle,
-    Rain,
-    Storm,
-    Snow,
-    Sleet,
-    Mist,
-    Haze,
-    Dust,
-    Windy,
-    Heat
-}
-
 public enum WeatherDotLayer : byte
 {
     Off = 0,
@@ -45,42 +28,26 @@ public enum WeatherDotLayer : byte
     Dust
 }
 
-public readonly record struct WeatherDotCloud(double X, double Y, int Size, bool Dark = false);
-
-public sealed record WeatherDotSkySpec(
-    WeatherDotCloud[] Clouds,
-    bool Overcast = false,
-    double Rain = 0,
-    double Snow = 0,
-    bool Thunder = false,
-    double Mist = 0,
-    double Wind = 0,
-    int WindFrom = 1,
-    double Heat = 0,
-    int Birds = 0);
-
 // Time is the hour's start in the city's time; null for the "now" slot.
 public readonly record struct WeatherDotHourSlot(
     string Label,
     DateTime? Time,
-    WeatherDotKind Kind,
+    WeatherPhenomenon Phenomenon,
     double? Temp,
     int? RainProb,
     double? WindKmh,
-    int? Code,
-    WeatherPhenomenon? Phenomenon = null);
+    int? Code);
 
 public readonly record struct WeatherDotDayRow(
     string Date,
     string Label,
-    WeatherDotKind Kind,
+    WeatherPhenomenon Phenomenon,
     double Low,
     double High,
     bool IsToday,
     int? Code,
     int? RainProb,
-    double? WindMaxKmh,
-    WeatherPhenomenon? Phenomenon = null);
+    double? WindMaxKmh);
 
 public readonly record struct WeatherDotDailyPlan(
     WeatherDotDayRow[] Rows,
@@ -103,65 +70,6 @@ public static class WeatherDotSky
     // Avoid duplicating the island's own clock: show city local time only when the city is in another time zone.
     public static bool ShouldShowCityClock(DateTimeOffset cityNow, TimeSpan systemOffset)
         => cityNow.Offset != systemOffset;
-
-    public static WeatherDotKind FromWmo(int? code, double? windKmh = null, double? tempC = null)
-    {
-        if (code is not { } c || c < 0) return WeatherDotKind.Partly;
-        if (c >= 95) return WeatherDotKind.Storm;
-        if (c is 68 or 69) return WeatherDotKind.Sleet;
-        if (c is 38 or (>= 71 and <= 77) or 85 or 86) return WeatherDotKind.Snow;
-        if (c is >= 61 and <= 67 or >= 80 and <= 82) return WeatherDotKind.Rain;
-        if (c is >= 51 and <= 57) return WeatherDotKind.Drizzle;
-        if (c is 10 or 45 or 47 or 48) return WeatherDotKind.Mist;
-        if (c == 5) return WeatherDotKind.Haze;
-        if (c is 6 or 7 or 9 or 34) return WeatherDotKind.Dust;
-        if (c == 18) return WeatherDotKind.Windy;
-        if (c == 3) return WeatherDotKind.Cloud;
-        if (c is 1 or 2) return windKmh is >= 42 ? WeatherDotKind.Windy : WeatherDotKind.Partly;
-        if (c == 0)
-        {
-            if (tempC is >= 35) return WeatherDotKind.Heat;
-            if (windKmh is >= 38) return WeatherDotKind.Windy;
-            return WeatherDotKind.Clear;
-        }
-        return WeatherDotKind.Partly;
-    }
-
-    public static WeatherPhenomenon PhenomenonFromKind(WeatherDotKind kind) => kind switch
-    {
-        WeatherDotKind.Clear => WeatherPhenomenon.Resolve(0),
-        WeatherDotKind.Partly => WeatherPhenomenon.Resolve(2),
-        WeatherDotKind.Cloud => WeatherPhenomenon.Resolve(3),
-        WeatherDotKind.Drizzle => WeatherPhenomenon.Resolve(53),
-        WeatherDotKind.Rain => WeatherPhenomenon.Resolve(63),
-        WeatherDotKind.Storm => WeatherPhenomenon.Resolve(95),
-        WeatherDotKind.Snow => WeatherPhenomenon.Resolve(73),
-        WeatherDotKind.Sleet => WeatherPhenomenon.Resolve(68),
-        WeatherDotKind.Mist => WeatherPhenomenon.Resolve(45),
-        WeatherDotKind.Haze => WeatherPhenomenon.Resolve(5),
-        WeatherDotKind.Dust => WeatherPhenomenon.Resolve(7, windKmh: 45),
-        WeatherDotKind.Windy => WeatherPhenomenon.Resolve(1, windKmh: 50),
-        WeatherDotKind.Heat => WeatherPhenomenon.Resolve(0, tempC: 38),
-        _ => WeatherPhenomenon.Resolve(2)
-    };
-
-    public static WeatherDotSkySpec SpecFor(WeatherDotKind kind) => kind switch
-    {
-        WeatherDotKind.Clear => new([], Birds: 2),
-        WeatherDotKind.Partly => new([new(0.18, 0.24, 3), new(0.62, 0.42, 5)]),
-        WeatherDotKind.Cloud => new([new(0.10, 0.24, 4), new(0.45, 0.40, 5, true), new(0.80, 0.20, 4), new(0.65, 0.62, 3)], Overcast: true),
-        WeatherDotKind.Drizzle => new([new(0.30, 0.20, 5), new(0.75, 0.28, 4)], Overcast: true, Rain: 0.3),
-        WeatherDotKind.Rain => new([new(0.22, 0.20, 5, true), new(0.68, 0.30, 5, true)], Overcast: true, Rain: 0.6),
-        WeatherDotKind.Storm => new([new(0.12, 0.18, 6, true), new(0.52, 0.24, 6, true), new(0.92, 0.14, 5, true)], Overcast: true, Rain: 1.0, Thunder: true, Wind: 0.5),
-        WeatherDotKind.Snow => new([new(0.25, 0.14, 5), new(0.72, 0.20, 4)], Overcast: true, Snow: 0.8),
-        WeatherDotKind.Sleet => new([new(0.25, 0.16, 5, true), new(0.70, 0.22, 4)], Overcast: true, Rain: 0.4, Snow: 0.4),
-        WeatherDotKind.Mist => new([], Mist: 0.8),
-        WeatherDotKind.Haze => new([], Mist: 0.6),
-        WeatherDotKind.Dust => new([], Mist: 0.55, Wind: 0.7),
-        WeatherDotKind.Windy => new([new(0.40, 0.26, 3)], Wind: 0.9),
-        WeatherDotKind.Heat => new([], Heat: 1.0),
-        _ => new([new(0.18, 0.24, 3), new(0.62, 0.42, 5)])
-    };
 
     // Moon age in [0, 1): 0 = new moon, 0.5 = full moon.
     public static double MoonAge(DateTimeOffset utcNow)
@@ -190,43 +98,6 @@ public static class WeatherDotSky
         (0.10, 0.36, 4, true),
         (0.56, 0.46, 3, false),
     ];
-
-    // Legacy adapter: maps fixed WeatherDotKind onto the zero-alloc parametric renderer while preserving buffer reuse.
-    public static WeatherDotLayer[] RenderScene(
-        int cols,
-        int rows,
-        int horizon,
-        double localHour,
-        WeatherDotKind kind,
-        int tick,
-        double moonPhase = 0.5,
-        double sunrise = 6,
-        double sunset = 18,
-        bool? day = null,
-        WeatherDotLayer[]? buffer = null)
-    {
-        double h = WrapDouble(localHour, 24);
-        if (!(sunrise >= 0 && sunset <= 24 && sunrise < sunset)) (sunrise, sunset) = (6, 18);
-        bool isDay = day ?? (h >= sunrise && h < sunset);
-        var scene = new WeatherSceneParams(PhenomenonFromKind(kind), h, sunrise, sunset, isDay, moonPhase);
-        return RenderScene(cols, rows, horizon, in scene, tick, buffer);
-    }
-
-    public static WeatherDotLayer[] RenderScene(
-        int cols,
-        int rows,
-        int horizon,
-        in WeatherSceneParams scene,
-        int tick,
-        WeatherDotLayer[]? buffer = null)
-    {
-        cols = Math.Max(10, cols);
-        rows = Math.Max(8, rows);
-        int total = cols * rows;
-        var grid = buffer is not null && buffer.Length == total ? buffer : new WeatherDotLayer[total];
-        RenderScene(cols, rows, horizon, in scene, tick, grid.AsSpan());
-        return grid;
-    }
 
     // Zero-allocation parametric multi-layer renderer writing directly into a caller-owned cols * rows span.
     public static void RenderScene(
@@ -844,28 +715,6 @@ public static class WeatherDotSky
         return BuiltGlyphs[isDay ? "sun" : "moon"];
     }
 
-    public static ReadOnlySpan<WeatherDotLayer> GlyphGrid(WeatherDotKind kind, bool isDay)
-    {
-        string key = kind switch
-        {
-            WeatherDotKind.Clear => isDay ? "sun" : "moon",
-            WeatherDotKind.Partly => isDay ? "partly" : "partlyNight",
-            WeatherDotKind.Cloud => "cloud",
-            WeatherDotKind.Drizzle => "drizzle",
-            WeatherDotKind.Rain => "rain",
-            WeatherDotKind.Storm => "storm",
-            WeatherDotKind.Snow => "snow",
-            WeatherDotKind.Sleet => "sleet",
-            WeatherDotKind.Mist => "mist",
-            WeatherDotKind.Haze => isDay ? "haze" : "hazeNight",
-            WeatherDotKind.Dust => "dust",
-            WeatherDotKind.Windy => "windy",
-            WeatherDotKind.Heat => "heat",
-            _ => "cloud"
-        };
-        return BuiltGlyphs[key];
-    }
-
     // Selects up to `count` evenly spaced hourly slots starting with "now" (step = 3h by default, matching bilibili-margin).
     public static WeatherDotHourSlot[] SelectHourlySlots(WeatherSnapshot snapshot, DateTimeOffset localNow, int count = 6, int stepHours = 3, string nowLabel = "现在")
     {
@@ -873,7 +722,6 @@ public static class WeatherDotSky
         stepHours = Math.Max(1, stepHours);
         var list = new List<WeatherDotHourSlot>(count);
 
-        var currentKind = FromWmo(snapshot.WeatherCode, snapshot.WindKmh, snapshot.Temperature);
         var currentPhen = WeatherPhenomenon.Resolve(snapshot);
         int? nowRainProb = null;
         if (snapshot.Hours.Length > 0)
@@ -882,7 +730,7 @@ public static class WeatherDotSky
             int nowIndex = FindNearestHourIndex(parsed, localNow.DateTime);
             if (nowIndex >= 0) nowRainProb = parsed[nowIndex].Point.RainProb;
 
-            list.Add(new WeatherDotHourSlot(nowLabel, null, currentKind, snapshot.Temperature, nowRainProb, snapshot.WindKmh, snapshot.WeatherCode, currentPhen));
+            list.Add(new WeatherDotHourSlot(nowLabel, null, currentPhen, snapshot.Temperature, nowRainProb, snapshot.WindKmh, snapshot.WeatherCode));
 
             if (parsed.Count > 0)
             {
@@ -908,22 +756,20 @@ public static class WeatherDotSky
                     if (best < 0) continue;
                     used.Add(best);
                     var hp = parsed[best];
-                    var kind = FromWmo(hp.Point.Code, hp.Point.WindKmh, hp.Point.Temperature);
                     list.Add(new WeatherDotHourSlot(
                         hp.Time.ToString("HH", CultureInfo.InvariantCulture),
                         hp.Time,
-                        kind,
+                        WeatherPhenomenon.Resolve(hp.Point),
                         hp.Point.Temperature,
                         hp.Point.RainProb,
                         hp.Point.WindKmh,
-                        hp.Point.Code,
-                        WeatherPhenomenon.Resolve(hp.Point)));
+                        hp.Point.Code));
                 }
             }
         }
         else if (snapshot.Temperature.HasValue || snapshot.WeatherCode.HasValue)
         {
-            list.Add(new WeatherDotHourSlot(nowLabel, null, currentKind, snapshot.Temperature, null, snapshot.WindKmh, snapshot.WeatherCode, currentPhen));
+            list.Add(new WeatherDotHourSlot(nowLabel, null, currentPhen, snapshot.Temperature, null, snapshot.WindKmh, snapshot.WeatherCode));
         }
 
         return list.ToArray();
@@ -958,8 +804,7 @@ public static class WeatherDotSky
                 : offset == 1
                     ? tomorrowLabel
                     : weekdayFormatter?.Invoke(d.DayOfWeek) ?? DefaultChineseWeekday(d.DayOfWeek);
-            var kind = FromWmo(day.Code, day.WindMaxKmh, hi);
-            rows.Add(new WeatherDotDayRow(day.Date, label, kind, lo, hi, offset == 0, day.Code, day.RainProb, day.WindMaxKmh, WeatherPhenomenon.Resolve(day, day: true)));
+            rows.Add(new WeatherDotDayRow(day.Date, label, WeatherPhenomenon.Resolve(day, day: true), lo, hi, offset == 0, day.Code, day.RainProb, day.WindMaxKmh));
         }
 
         if (rows.Count == 0)

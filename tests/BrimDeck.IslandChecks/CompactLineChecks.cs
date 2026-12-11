@@ -248,7 +248,7 @@ internal static class CompactLineChecks
         MonitorStrip Strip(CompactReading reading)
         {
             var strip = new MonitorStrip([reading], colors, scale, false, new StripPresence(), dpi);
-            strip.Update(snapshot, false, 30);
+            strip.Update(snapshot, false);
             strip.Width = strip.PreferredWidth;
             return strip;
         }

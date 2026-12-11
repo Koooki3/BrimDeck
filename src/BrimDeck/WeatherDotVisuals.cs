@@ -16,21 +16,38 @@ internal sealed class WeatherDotPalette
 {
     private static readonly int LayerCount = Enum.GetValues<WeatherDotLayer>().Length;
     private static readonly ConditionalWeakTable<PanelLook, Cached> Cache = new();
-    private sealed class Cached { public int Generation; public bool HighContrast; public int OpacityBucket; public WeatherDotPalette? Value; }
-
-    internal static WeatherDotPalette For(PanelLook look) => For(look, look.SurfaceOpacity);
+    // The collapsed badge and the open page can be set to different transparencies and ask for their palettes in turn, so a few
+    // are kept for each look (by whole percent); a new theme or High Contrast starts them over.
+    private sealed class Cached
+    {
+        public bool Ready;
+        public int Generation;
+        public bool HighContrast;
+        public int Next;
+        public readonly int[] Buckets = new int[4];
+        public readonly WeatherDotPalette?[] Values = new WeatherDotPalette?[4];
+    }
 
     internal static WeatherDotPalette For(PanelLook look, double surfaceOpacity)
     {
         double clamped = look.HighContrast ? 1.0 : (double.IsFinite(surfaceOpacity) ? Math.Clamp(surfaceOpacity, 0.0, 1.0) : 1.0);
         int bucket = (int)Math.Round(clamped * 100);
         var entry = Cache.GetOrCreateValue(look);
-        if (entry.Value is not null && entry.Generation == look.Generation && entry.HighContrast == look.HighContrast && entry.OpacityBucket == bucket)
-            return entry.Value;
-        entry.Generation = look.Generation;
-        entry.HighContrast = look.HighContrast;
-        entry.OpacityBucket = bucket;
-        return entry.Value = new WeatherDotPalette(look, clamped);
+        if (!entry.Ready || entry.Generation != look.Generation || entry.HighContrast != look.HighContrast)
+        {
+            Array.Clear(entry.Values);
+            entry.Next = 0;
+            entry.Generation = look.Generation;
+            entry.HighContrast = look.HighContrast;
+            entry.Ready = true;
+        }
+        for (int i = 0; i < entry.Values.Length; i++)
+            if (entry.Values[i] is { } kept && entry.Buckets[i] == bucket) return kept;
+        var made = new WeatherDotPalette(look, bucket / 100.0);
+        entry.Buckets[entry.Next] = bucket;
+        entry.Values[entry.Next] = made;
+        entry.Next = (entry.Next + 1) % entry.Values.Length;
+        return made;
     }
     private readonly double _surfaceOpacity;
     internal bool IsLight { get; }
@@ -65,9 +82,7 @@ internal sealed class WeatherDotPalette
     private readonly Brush[] _warnBorder;
     private readonly Brush[] _warnInk;
 
-    internal WeatherDotPalette(PanelLook look) : this(look, look.SurfaceOpacity) { }
-
-    internal WeatherDotPalette(PanelLook look, double surfaceOpacity)
+    private WeatherDotPalette(PanelLook look, double surfaceOpacity)
     {
         _surfaceOpacity = look.HighContrast ? 1.0 : (double.IsFinite(surfaceOpacity) ? Math.Clamp(surfaceOpacity, 0.0, 1.0) : 1.0);
         var palette = look.Current;
@@ -231,7 +246,6 @@ internal sealed class WeatherDotPalette
         }
     }
 
-    internal Brush Layer(WeatherDotLayer layer) => _layers[(int)layer];
     internal Brush SkyLayer(WeatherDotLayer layer) => _skyLayers[(int)layer];
     internal Brush GlyphLayer(WeatherDotLayer layer) => _glyphLayers[(int)layer];
     internal Brush WarnBg(WarningTone tone) => _warnBg[(int)tone];
@@ -247,8 +261,6 @@ internal sealed class WeatherDotPalette
         if (p.Obscuration != WeatherObscuration.None || p.CloudCover >= 0.78 || p.WindLevel >= 0.70) return BarCloud;
         return BarSun;
     }
-
-    internal Brush BarFill(WeatherDotKind kind) => BarFill(WeatherDotSky.PhenomenonFromKind(kind));
 
     private static Color WithAlpha(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
     private static Brush Freeze(ThemeColor c) => Freeze(PanelTheme.ToColor(c));
@@ -367,21 +379,6 @@ internal sealed class WeatherDotGlyph : FrameworkElement
         SnapsToDevicePixels = true;
     }
 
-    internal WeatherDotGlyph(WeatherPhenomenon phenomenon, bool day, PanelLook look)
-        : this(phenomenon, day, WeatherDotPalette.For(look))
-    {
-    }
-
-    internal WeatherDotGlyph(WeatherDotKind kind, bool day, WeatherDotPalette palette)
-        : this(WeatherDotSky.PhenomenonFromKind(kind), day, palette)
-    {
-    }
-
-    internal WeatherDotGlyph(int wmoCode, bool day, PanelLook look)
-        : this(WeatherPhenomenon.Resolve(wmoCode), day, WeatherDotPalette.For(look))
-    {
-    }
-
     protected override void OnRender(DrawingContext dc)
     {
         double size = Math.Min(ActualWidth, ActualHeight);
@@ -426,11 +423,6 @@ internal sealed class WeatherDotRangeBar : FrameworkElement
         SnapsToDevicePixels = true;
     }
 
-    internal WeatherDotRangeBar(int scaleLow, int span, double dayLow, double dayHigh, double? currentTemp, WeatherDotKind kind, WeatherDotPalette palette)
-        : this(scaleLow, span, dayLow, dayHigh, currentTemp, WeatherDotSky.PhenomenonFromKind(kind), palette)
-    {
-    }
-
     protected override void OnRender(DrawingContext dc)
     {
         double width = ActualWidth, height = ActualHeight;
@@ -461,9 +453,11 @@ internal sealed class WeatherDotRangeBar : FrameworkElement
     }
 }
 
-// Animated dot-matrix sky canvas riding on BrimDeck's shared MotionTicker (zero private timers, respects Soft.At + MotionEnvironment).
-// On opaque wells the background Off grid is built once on resize and only active layers (layer >= 1) rebuild when dirty,
-// cutting per-frame StreamGeometry allocations by ~90%. On glass/High Contrast wells, exact Off cell exclusion is preserved.
+// Animated dot-matrix sky canvas on its own timer of a few frames a second. It moves only while it can be seen: shown, the panel's
+// animations on (Soft.At), the weather known, and the screen on and unlocked (DisplayPower.Unseen), as the other panel animations.
+// Each tick works out the next frame and compares it with the one shown: an unchanged frame is not drawn again, and of a changed
+// one only the layers whose dots moved get a new shape. On opaque wells the unlit grid is one shape built when the size changes,
+// drawn under the lit layers; on glass and High Contrast wells the unlit dots are left out where a lit one stands.
 internal sealed class WeatherDotSkyCanvas : FrameworkElement
 {
     private static readonly int LayerCount = Enum.GetValues<WeatherDotLayer>().Length;
@@ -505,10 +499,6 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         if (Advance() || newPalette) InvalidateVisual();
     }
 
-    // Legacy adapter preserving existing callers.
-    internal void SetState(WeatherDotKind kind, double localHour, double sunrise, double sunset, bool day, double moonPhase, WeatherDotPalette palette)
-        => SetState(new WeatherSceneParams(WeatherDotSky.PhenomenonFromKind(kind), localHour, sunrise, sunset, day, moonPhase), palette);
-
     internal void SetPaused(bool paused)
     {
         if (_paused == paused) return;
@@ -526,14 +516,20 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
         Array.Clear(_shapes);
     }
 
-    internal void RefreshMotion() => SyncMotion();
-
     private void WatchSystem(bool on)
     {
         if (_watchingSystem == on) return;
         _watchingSystem = on;
-        if (on) SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
-        else SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
+        if (on)
+        {
+            SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
+            Native.DisplayPower.Changed += SyncMotion;
+        }
+        else
+        {
+            SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
+            Native.DisplayPower.Changed -= SyncMotion;
+        }
     }
 
     private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
@@ -543,7 +539,7 @@ internal sealed class WeatherDotSkyCanvas : FrameworkElement
     }
 
     private bool ShouldAnimate()
-        => IsLoaded && IsVisible && !_paused && !_scene.Sky.IsUnknown && Soft.At(this);
+        => IsLoaded && IsVisible && !_paused && !_scene.Sky.IsUnknown && !Native.DisplayPower.Unseen && Soft.At(this);
 
     private void SyncMotion()
     {

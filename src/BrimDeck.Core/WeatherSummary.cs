@@ -56,28 +56,22 @@ public static class WeatherSummary
             int stop = Array.FindIndex(bars, start, bar => !(bar > 0));
             if (stop > 0 && !double.IsNaN(bars[stop])) stopsIn = stop * span;
         }
+        // What falls at the start: sleet when the minute's type says so ("mixed", as QWeather's and Open-Meteo's current conditions
+        // write it) or the hour it falls in is sleet (68, 69), whatever the minute's own type; else the minute's type, else the
+        // hour's code. Without either, the current conditions' type.
         bool sleet = false, snow = false;
         if (start >= 0)
         {
-            string? barType = barTypes[start];
-            if (!string.IsNullOrEmpty(barType))
-            {
-                sleet = string.Equals(barType, "sleet", StringComparison.OrdinalIgnoreCase);
-                snow = !sleet && string.Equals(barType, "snow", StringComparison.OrdinalIgnoreCase);
-            }
-            else if (HourAt(s, now.AddMinutes(start * span)) is { } hour)
-            {
-                sleet = WeatherText.Sleet(hour.Code);
-                snow = !sleet && WeatherText.Snow(hour.Code);
-            }
-            else
-            {
-                sleet = string.Equals(s.PrecipType, "sleet", StringComparison.OrdinalIgnoreCase);
-                snow = !sleet && string.Equals(s.PrecipType, "snow", StringComparison.OrdinalIgnoreCase);
-            }
+            var hour = HourAt(s, now.AddMinutes(start * span));
+            string? type = barTypes[start] is { Length: > 0 } own ? own : hour is null ? s.PrecipType : null;
+            sleet = Sleet(type) || hour is not null && WeatherText.Sleet(hour.Code);
+            snow = !sleet && (type is { Length: > 0 } ? string.Equals(type, "snow", StringComparison.OrdinalIgnoreCase) : hour is not null && WeatherText.Snow(hour.Code));
         }
         return new RainOutlook(bars, startsIn, stopsIn, snow, span, sleet);
     }
+
+    private static bool Sleet(string? type)
+        => string.Equals(type, "mixed", StringComparison.OrdinalIgnoreCase) || string.Equals(type, "sleet", StringComparison.OrdinalIgnoreCase);
 
     // The hour of the hours list that holds a time, by the city's clock.
     private static HourPoint? HourAt(WeatherSnapshot s, DateTimeOffset at)

@@ -113,7 +113,7 @@ internal static class WslTranscriptWatchTests
             // Case C: Rejected Working rolls back watcher cleanly if no newer report superseded it.
             var rejStart = Agent(AgentSessionStates.Working, raceFile, title: "rejected", session: "s3-rej");
             var rejObs = raceWatcher.ObserveTracked(rejStart, T0.AddSeconds(32));
-            if (rejObs is { } ro) raceWatcher.RollbackIfCurrent(ro.Key, ro.Generation);
+            if (rejObs is { } ro) raceWatcher.Rollback(ro);
             check("WSL transcript: stale turn-1 interrupt cannot overwrite turn-2 Working under either send-lock order",
                 staleDropped
                 && raceAfterDrop is { State: AgentState.Working } && raceAfterDrop.Turns[^1].End == AgentTurnEnd.Running
@@ -135,6 +135,47 @@ internal static class WslTranscriptWatchTests
             File.WriteAllText(delayedFile, InterruptLine() + "\n");
             check("WSL transcript: delayed transcript creation is detected on Poll without another hook",
                 watcher.Poll(T0.AddSeconds(46)) is [{ State: AgentSessionStates.Idle, Session: "s4" }] && !watcher.HasActive);
+
+            // 5d. A refused report is taken back to what the session was: a turn being watched still is, and an interrupt
+            // written meanwhile is still found; a new session that was refused is forgotten.
+            string keptFile = Path.Combine(temp, "kept.jsonl");
+            File.WriteAllText(keptFile, "");
+            var kept = new WslTranscriptWatcher(Path.IsPathFullyQualified);
+            kept.Observe(Agent(AgentSessionStates.Working, keptFile, title: "turn", session: "k1"), T0);
+            var refused = kept.ObserveTracked(Agent(AgentSessionStates.Approval, keptFile, session: "k1"), T0.AddSeconds(1));
+            File.AppendAllText(keptFile, InterruptLine() + "\n");
+            if (refused is { } back) kept.Rollback(back);
+            check("WSL transcript: a refused report mid-turn is taken back and the turn is still watched for Esc",
+                refused is not null && kept.HasActive && kept.Poll(T0.AddSeconds(3)) is [{ State: AgentSessionStates.Idle, Session: "k1" }]);
+            var unknown = kept.ObserveTracked(Agent(AgentSessionStates.Working, keptFile, title: "new", session: "k2"), T0.AddSeconds(4));
+            if (unknown is { } gone) kept.Rollback(gone);
+            check("WSL transcript: a refused report of a new session forgets it", unknown is not null && !kept.HasActive);
+
+            // 5e. A refused report is not taken back over a later one: the later report's state stays.
+            kept.Observe(Agent(AgentSessionStates.Done, keptFile, session: "k1"), T0.AddSeconds(5));
+            var early = kept.ObserveTracked(Agent(AgentSessionStates.Working, keptFile, title: "a", session: "k1"), T0.AddSeconds(6));
+            kept.Observe(Agent(AgentSessionStates.Working, keptFile, session: "k1"), T0.AddSeconds(6));
+            if (early is { } late) kept.Rollback(late);
+            File.AppendAllText(keptFile, InterruptLine() + "\n");
+            check("WSL transcript: taking back a refused report never undoes a later accepted one",
+                kept.HasActive && kept.Poll(T0.AddSeconds(8)) is [{ State: AgentSessionStates.Idle, Session: "k1" }]);
+
+            // 5f. The turn's count moves only when a turn begins: a report within the turn, or one of the interrupted turn that
+            // arrives just after the poll ended it, leaves the interrupt read in that turn to be sent.
+            string countFile = Path.Combine(temp, "count.jsonl");
+            File.WriteAllText(countFile, "");
+            var count = new WslTranscriptWatcher(Path.IsPathFullyQualified);
+            count.Observe(Agent(AgentSessionStates.Working, countFile, title: "turn", session: "c1"), T0);
+            var withinTurn = count.ObserveTracked(Agent(AgentSessionStates.Approval, countFile, session: "c1"), T0.AddSeconds(1));
+            var started = count.ObserveTracked(Agent(AgentSessionStates.Started, countFile, session: "c1"), T0.AddSeconds(2));
+            File.AppendAllText(countFile, InterruptLine() + "\n");
+            var read = count.PollInterrupts(T0.AddSeconds(3));
+            count.Observe(Agent(AgentSessionStates.Working, countFile, session: "c1"), T0.AddSeconds(3));
+            bool lateKept = read is [var interrupt] && count.IsCurrent(interrupt.Key, interrupt.Generation);
+            count.Observe(Agent(AgentSessionStates.Working, countFile, title: "next", session: "c1"), T0.AddSeconds(4));
+            bool nextDrops = read is [var old] && !count.IsCurrent(old.Key, old.Generation);
+            check("WSL transcript: the turn's count moves only when a turn begins, not with reports within it",
+                withinTurn is { } w && started is { } st && w.Generation == st.Generation && lateKept && nextDrops);
 
             // 6. Silent expiry prunes stale busy sessions after WorkingSilence (30 min).
             watcher.Observe(Agent(AgentSessionStates.Working, file, title: "stale", session: "s5"), T0.AddSeconds(50));

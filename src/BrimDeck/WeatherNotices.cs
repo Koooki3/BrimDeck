@@ -145,7 +145,7 @@ internal static class WeatherNotices
         return new NoticeInput
         {
             Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"),
-            IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Warning),
+            IconRef = NoticeMarks.WarningRef(tone),
             InstanceKey = key, EventId = $"{key}:{(int)tone}",
             Title = WeatherText.WarningName(warning), Body = BuildNoticeBody(warning, now), Context = city.Brief,
             Category = NoticeCategory.Warning, Level = NoticeLevel.Glow, CreatedAt = now,
@@ -201,7 +201,7 @@ internal static class WeatherNotices
         var input = new NoticeInput
         {
             Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"),
-            IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Cloud),
+            IconRef = "glyph:cloud",
             InstanceKey = "weather:rain:" + place, Title = WeatherSummary.RainAlert(rain), Context = city.Brief,
             Category = NoticeCategory.Info, Level = NoticeLevel.Glow, CreatedAt = DateTimeOffset.Now, Unlisted = true,
             Glow = NoticeStyle.Swatches[0], Ink = "accent"

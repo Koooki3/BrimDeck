@@ -839,9 +839,6 @@ public sealed class DeckSettings
     // The panel window can be captured on its own by recording apps (OBS window capture). Off, the window keeps the no-activate
     // style that recording apps cannot capture, and that keeps it out of Alt+Tab.
     public bool WindowCapture { get; set; }
-    // WPF is kept from loading d3d9.dll and draws in software (Direct3D9Block), so NVIDIA Advanced Optimus can switch the laptop
-    // panel between GPUs while BrimDeck runs. It costs CPU and memory, and it applies from the next start.
-    public bool AvoidDirect3D9 { get; set; }
     public WindowBehavior Maximized { get; set; } = WindowBehavior.Line;
     public WindowBehavior Borderless { get; set; } = WindowBehavior.Hide;
     public WindowBehavior Exclusive { get; set; } = WindowBehavior.Hide;
@@ -912,8 +909,6 @@ public sealed class DeckSettings
     // theme's warning and critical colors. The expanded page does not change color by level.
     public string? CompactWarningColor { get; set; }
     public string? CompactCriticalColor { get; set; }
-    // The collapsed readings' dials and core columns ease to each reading at this many frames a second, or not at all.
-    public CompactSmoothing CompactSmoothing { get; set; } = CompactSmoothing.Ten;
     // How the processor's cores are drawn, collapsed and expanded: columns, a dot matrix, or by the count and the room (Auto).
     public CoreDisplay CoreDisplay { get; set; } = CoreDisplay.Auto;
     public int CoreMatrixColumns { get; set; }
@@ -924,8 +919,6 @@ public sealed class DeckSettings
     public List<ExpandedGridTile>? ExpandedGridTiles { get; set; }
     public bool ExpandedCustomCards { get; set; }
     public List<ExpandedCard> ExpandedCardOrder { get; set; } = [];
-    // Seconds between readings: 1 or 2.
-    public int MonitorInterval { get; set; } = 1;
     // The span the traffic shown beside the network's rates is summed over, from Windows' own record (TrafficPeriods).
     public TrafficPeriod MonitorTrafficPeriod { get; set; } = TrafficPeriod.Today;
     // Memory and the drives show what is free in place of what is in use, collapsed and expanded alike: the figures, the dials and
@@ -1036,8 +1029,6 @@ public sealed class DeckSettings
     public List<string> AgentHarnessesFound { get; set; } = [];
     // The coding agents found inside WSL distributions the last time the settings looked.
     public List<BrimDeck.Core.Agents.WslAgentEntry> AgentWslFound { get; set; } = [];
-    // When true, looking for WSL coding agents only scans distributions enabled under Notices > WSL (default: scan all installed).
-    public bool AgentWslEnabledOnly { get; set; } = true;
     // The coding agents (AgentHarnesses ids) whose approvals, and whose questions, are answered on the island although the tool
     // then shows no prompt of its own while the island waits (AgentHarness.HoldsApprovals, HoldsQuestions). A tool not listed
     // asks in its own window as it always does, and the island only tells that it waits.
@@ -1423,14 +1414,12 @@ public sealed class DeckSettings
         MonitorCustomColors.Normalize();
         CompactWarningColor = AppPresets.NormalizeColor(CompactWarningColor) is { Length: > 0 } warning ? warning : null;
         CompactCriticalColor = AppPresets.NormalizeColor(CompactCriticalColor) is { Length: > 0 } critical ? critical : null;
-        MonitorInterval = Math.Clamp(MonitorInterval, 1, 2);
         if (!Enum.IsDefined(MonitorTrafficPeriod)) MonitorTrafficPeriod = TrafficPeriod.Today;
         if (!Enum.IsDefined(MonitorSort)) MonitorSort = ProcessSort.Cpu;
         if (!Enum.IsDefined(MonitorMain)) MonitorMain = MonitorMain.Cpu;
         if (!Enum.IsDefined(MonitorGpuUsage)) MonitorGpuUsage = GpuUsageSource.Driver;
         MonitorGpu = string.IsNullOrWhiteSpace(MonitorGpu) ? null : MonitorGpu.Trim();
         MonitorGpuName = MonitorGpu is null || string.IsNullOrWhiteSpace(MonitorGpuName) ? null : MonitorGpuName.Trim();
-        if (!Enum.IsDefined(CompactSmoothing)) CompactSmoothing = CompactSmoothing.Ten;
         if (!Enum.IsDefined(CoreDisplay)) CoreDisplay = CoreDisplay.Auto;
         CoreMatrixColumns = CoreMatrix.NormalizeColumns(CoreMatrixColumns);
         if (ExpandedGridTiles is not null) ExpandedGridTiles = ExpandedGrid.Normalize(ExpandedGridTiles);

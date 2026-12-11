@@ -44,6 +44,7 @@
 | OpenCode（CLI、桌面版） | 插件 `%USERPROFILE%\.config\opencode\plugins\brimdeck.js` | 显示状态、完成通知、审批（允许一次、总是允许、拒绝）；1.x 还可以回答提问，2.x 提问时提醒 |
 | MiMo Code（CLI） | 插件 `%USERPROFILE%\.config\mimocode\plugins\brimdeck.js` | 显示状态、完成通知、审批、回答提问 |
 | Command Code（CLI、桌面版） | 插件 `%USERPROFILE%\.commandcode\mods\brimdeck.ts` | 显示状态、完成通知、审批（允许、拒绝）、回答提问（均需打开开关） |
+| DeepSeek Harness（桌面版、Web、Headless） | 插件 `%USERPROFILE%\.dsh\brimdeck.mjs`（或 `DSH_HOME`），并在同目录的 `cordis.patch.yml` 中加入一行 | 显示状态、完成通知、审批（允许、拒绝）、回答提问（均需打开开关） |
 | Kimi Code（桌面版、CLI） | `%USERPROFILE%\.kimi-code\config.toml`（或 `KIMI_CODE_HOME`） | 显示状态、完成通知；待审批、待回答时提醒 |
 | TRAE（含 TRAE SOLO） | `%USERPROFILE%\.trae\hooks.json` | 显示状态、完成通知；待审批、待回答时提醒 |
 | TRAE CN（含 TRAE SOLO CN） | `%USERPROFILE%\.trae-cn\hooks.json` | 显示状态、完成通知；待审批、待回答时提醒 |
@@ -63,6 +64,7 @@
 - **OpenCode** 没有命令钩子。BrimDeck 在它的插件目录中写入插件 `brimdeck.js`，OpenCode 启动时自动加载；卸载时删除这个文件。安装后需要重新启动 OpenCode。OpenCode 自己的确认框与岛上的按钮同时有效，先回答的一方生效；在 OpenCode 中先回答后，岛上的通知随之关闭。同一个文件适用于 OpenCode 2.x 与 1.18.29 及以上的 1.x。OpenCode 桌面版是否加载这个插件尚未验证。OpenCode 2.x 的插件不能回答提问：提问时岛上显示一条提醒，在 OpenCode 中回答后提醒自动收起。
 - **MiMo Code** 基于 OpenCode 1.x，用同样的插件接入。Xiaomi MiMo 桌面版每次启动都会清空自己的插件目录，不加载用户插件，因此只有 MiMo Code CLI 的会话会显示。
 - **Command Code** 的命令钩子没有审批事件，BrimDeck 改为写入插件（mod）`brimdeck.ts`，CLI 与桌面版在新的会话中自动加载；卸载时删除这个文件。Command Code 先等待插件、再显示自己的确认框，所以审批与提问默认只在岛上提醒；打开开关后先在岛上等待，交回后由 Command Code 照常询问。Command Code 出于安全强制询问的操作不接受插件的“允许”，始终在 Command Code 中确认。
+- **DeepSeek Harness** 没有命令钩子。BrimDeck 写入插件 `brimdeck.mjs`，并在同目录的 `cordis.patch.yml`（DeepSeek Harness 的个人启动配置，桌面版、Web 与 Headless 都读取）末尾加入加载这个插件的一行；卸载时删除这一行和插件文件。安装后需要重新启动 DeepSeek Harness。DeepSeek Harness 先等待插件、再显示自己的审批卡片和提问卡片，所以审批与提问默认只在岛上提醒；打开开关后先在岛上等待，交回后由 DeepSeek Harness 照常询问。用于审阅计划或授权的提问不经过岛上，直接在 DeepSeek Harness 中回答。子代理不单独显示，它的工作算在发起它的会话上；DeepSeek Harness 不允许子代理申请审批或提问，这类申请会被直接拒绝，岛上和 DeepSeek Harness 中都不会出现。
 - **Kimi Code** 的钩子写在 `config.toml` 末尾的 `[[hooks]]` 表中，安装后需要重新启动 Kimi Code。它的钩子不能作出决定：需要审批或提问时，岛上显示一条留在岛上的提醒，在 Kimi Code 中处理后提醒自动收起。
 - **TRAE、TRAE CN** 各有自己的 `hooks.json`，分别安装。安装后，还需要在 TRAE 的“设置 › Hooks”中打开“已配置的 Hooks”，并把“Hooks 命令运行方式”从默认的“沙箱运行”改为“本地自动运行”：在沙箱中钩子不会运行，也没有任何提示。它的钩子不能回答 TRAE 自己的确认框：TRAE 等待审批或回答时，岛上显示一条留在岛上的提醒，在 TRAE 中处理后提醒自动收起。在 TRAE 中中断时没有任何钩子事件，会话会一直显示为运行中，30 分钟没有消息后移除。
 - **ZCode** 的配置文件钩子默认关闭。安装时 BrimDeck 在该文件的 `hooks` 中打开 `enabled`，卸载时只在其中没有其他钩子时一并移除。安装只作用于 ZCode 自带的代理；在 ZCode 中选用的 Claude Code、Codex 等内置代理使用各自的配置，不受影响。
@@ -73,7 +75,6 @@
 
 | 工具 | 原因 |
 |---|---|
-| DeepSeek Harness | 没有命令钩子，只能通过插件和启动配置接入 |
 | 千问办公、QwenWork | 只在部分对话引擎下运行用户钩子，且钩子不能回答审批 |
 
 ## 审批与提问
@@ -91,7 +92,7 @@
 
 ### 等待期间工具不显示确认框
 
-适用于 Codex、WorkBuddy、WorkBuddy AI、Qoder IDE、Qoder CN IDE 的审批，Command Code 的审批与提问，CodeAgent、Qoder 桌面版、Qoder CN 桌面版、ZCode 的提问。这些工具先等待钩子返回，再显示自己的确认框或提问框。
+适用于 Codex、WorkBuddy、WorkBuddy AI、Qoder IDE、Qoder CN IDE 的审批，Command Code、DeepSeek Harness 的审批与提问，CodeAgent、Qoder 桌面版、Qoder CN 桌面版、ZCode 的提问。这些工具先等待钩子返回，再显示自己的确认框或提问框。
 
 - 默认：岛上只提醒，不带按钮和选项；工具照常显示自己的确认框，在工具中处理后提醒自动收起。
 - 在 设置 › 通知 › Agent 的表格中，把该工具的“审批”或“提问”一项从“仅提醒”改为“仅在岛上审批”或“仅在岛上回答”后：改为在岛上回答，期间工具不显示自己的确认框。以下情况交回工具，按工具原来的方式确认：
@@ -140,6 +141,7 @@ Kimi Code、TRAE、TRAE CN 的审批与提问，以及 Antigravity、OpenCode 2.
 ```
 
 - `--name` 是在 BrimDeck 中显示的名称；`--id` 可另外指定标识，不填时由名称生成。
+- `--icon` 可指定会话显示的图标，用法与下文 `brim agent report` 的 `--icon` 相同。
 - 审批事件（`PermissionRequest`）和提问（`PreToolUse` 中的 `AskUserQuestion`）需要等待回答，钩子超时应设为 30 分钟以上；其他事件可以设为后台运行。
 - 工具能否接受钩子返回的审批结果和回答，取决于工具本身。
 
@@ -163,7 +165,11 @@ brim agent report --tool "工具名称" --session 会话ID --state working --pro
 | `idle` | 空闲，等待下一条指令 |
 | `ended` | 会话结束，从收起栏移除 |
 
-可选：`--title` 为当前任务，`--message` 为最后一条回复。
+可选：`--title` 为当前任务，`--message` 为最后一条回复，`--icon` 为会话的图标。
+
+`--icon` 填本机磁盘上图片文件的路径，支持 PNG、ICO、JPEG 和 BMP，文件不超过 2 MB，每边不超过 1024 像素。不接受网址和网络共享上的文件。BrimDeck 收到后会把图片缩小到每边最多 128 像素，另存一份副本，之后只使用这份副本：原文件被移动或删除，会话的图标不变。同一会话以后的报告不带 `--icon` 时沿用原来的图标；在同一路径换了图片后，下一次带 `--icon` 的报告会更新图标；填 `none` 则去掉会话的图标。会话没有图标时显示工具名称的首字母。
+
+文件不存在或格式不支持时，命令会提示原因，状态仍然照常报告。
 
 需要在岛上审批时，用 `brim notify send` 发送带按钮并等待结果的通知，按输出的按钮键继续：
 
