@@ -102,9 +102,8 @@ public partial class MainWindow
     private double _volumeSize;
     private PanelLook _volumeLook = PanelTheme.Main;
     private Popup? _volumePopup;
-    // The look, accent and theme the open lever was built with: one built for another look, accent or theme is built again, and a
-    // fold never builds one (ShowVolumeLever reopens it after).
-    private (PanelLook Look, Brush Accent, long Generation, bool Folded) _volumeLeverBuilt;
+    // The look, accent and theme the open lever was built with: one built for another is built again rather than kept.
+    private (PanelLook Look, Brush Accent, long Generation) _volumeLeverBuilt;
     private Canvas? _volumeLever;
     private Border? _volumeFill;
     private System.Windows.Shapes.Ellipse? _volumeKnob;
@@ -1071,6 +1070,8 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
             {
                 _volumeReadBack.Stop();
                 if (_volumeWatch is null) return;
+                // A click inside this wait is not read back: the session would report the mute it had before it.
+                if (Environment.TickCount64 < _volumeIgnoreUntil) return;
                 ReadVolume();
                 if (MusicContent.IsVisible) { PaintVolumeIcon(_volumeMuted ? 0 : _volumeLevel ?? 0); UpdateVolumeLever(); }
             };
@@ -1117,8 +1118,10 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     // device has gone) is written once more through a session looked up anew, with the same value asked for.
     private bool? SetMuted(bool muted)
     {
-        if ((_volumeHandle ?? _volumeWatch)?.TrySetMuted(muted) is { } written) return written;
-        StopVolumeWatch();
+        var held = _volumeHandle ?? _volumeWatch;
+        if (held?.TrySetMuted(muted) is { } written) return written;
+        // The watch takes no write, so it is let go: the render binds the player's current sessions.
+        if (ReferenceEquals(held, _volumeWatch)) StopVolumeWatch();
         using var fresh = OpenVolume();
         return fresh?.TrySetMuted(muted);
     }
@@ -1162,10 +1165,10 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (open)
         {
             // The lever takes the theme and the accent the page has now: one left from another theme or song is put away and
-            // built again. One folded with the page is not built at all, but when the page and the lever are back.
+            // built again.
             bool stale = _volumePopup is not null && (_volumeLeverBuilt.Generation != Look.Generation || !ReferenceEquals(_volumeLeverBuilt.Accent, _musicAccent));
             if (stale) CloseVolumeLever();
-            if (!_volumeLeverBuilt.Folded) BuildVolumeLever();
+            BuildVolumeLever();
             if (_volumePopup is null) return;
             PlaceVolumeLever();
             _volumePopup.PlacementTarget = _musicVolume;
@@ -1188,8 +1191,6 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (_volumePopup is { IsOpen: true } popup) popup.IsOpen = false;
         _volumePopup = null; _volumeLever = null; _volumeFill = null; _volumeKnob = null; _volumeText = null;
         _volumeArrow = null; _volumeBubble = null; _volumeStack = null;
-        // Folded with the page: not built again until the page is back and the pointer rests on the speaker.
-        _volumeLeverBuilt = (Look, _musicAccent, Look.Generation, Folded: true);
     }
 
     // Above the button, or below it when the button is too near the top of its own screen: the arrow turns to point at it either
@@ -1224,7 +1225,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         // Built for the look and the accent the page has now, both recorded so a lever left from another is built again rather
         // than keeping the first theme's colors.
         var look = Look;
-        _volumeLeverBuilt = (look, _musicAccent, look.Generation, false);
+        _volumeLeverBuilt = (look, _musicAccent, look.Generation);
         // The knob's own radius is left free above and below the rail, so it is never cut by the bubble.
         double top = VolumeKnobSize / 2;
         var lever = new Canvas
