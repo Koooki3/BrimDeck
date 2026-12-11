@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -408,7 +408,7 @@ public sealed partial class SettingsWindow
         if (MusicLauncher.Art(kind) is { } art)
         {
             var picture = new Image { Source = art, Width = 20, Height = 20, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
-            // 与通知的应用图标一样，缩小到 20 DIP 时用最高质量的缩放，免得边缘发虚带锯齿。
+            // As with the notices' application icons, drawn at 20 DIP with the best downscale filter, so its edges stay crisp.
             RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
             icon = picture;
         }

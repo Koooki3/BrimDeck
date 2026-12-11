@@ -77,30 +77,47 @@ internal sealed class PlayerVolume : IVolumeLevel
     // restores it.
     public bool Muted => Playing.SimpleAudioVolume.Mute;
 
-    // Written through one session and read back through it, so the speaker shows the level the mixer settled on rather than
-    // the one the pointer asked for. The session that is playing is looked for inside the catch too: a device that has gone
-    // makes the lookup itself throw, which is a failed write like any other, not an exception for the caller.
+    // Every session the player holds is written: the mixer has one row for the player, and a device it is not playing to keeps
+    // the same level, so switching to it does not change how loud the player is. The level read back is the playing session's,
+    // the one the speaker shows. The playing session is looked for inside the catch too: a device that has gone makes the lookup
+    // itself throw, which is a failed write like any other, not an exception for the caller.
     public float? TrySetLevel(float level)
     {
+        float taken = 0;
+        bool written = false;
         try
         {
-            var volume = Playing.SimpleAudioVolume;
-            volume.Volume = Math.Clamp(level, 0f, 1f);
-            return volume.Volume;
+            var clamp = Math.Clamp(level, 0f, 1f);
+            foreach (var session in InPlayingOrder())
+            {
+                var volume = session.SimpleAudioVolume;
+                volume.Volume = clamp;
+                if (!written) { taken = volume.Volume; written = true; }
+            }
         }
-        catch { return null; }
+        catch { }
+        return written ? taken : null;
     }
 
     public bool? TrySetMuted(bool muted)
     {
+        bool? taken = null;
         try
         {
-            var volume = Playing.SimpleAudioVolume;
-            volume.Mute = muted;
-            return volume.Mute;
+            foreach (var session in InPlayingOrder())
+            {
+                var volume = session.SimpleAudioVolume;
+                volume.Mute = muted;
+                taken ??= volume.Mute;
+            }
         }
-        catch { return null; }
+        catch { }
+        return taken;
     }
+
+    // The sessions with the one that is playing first, so a write that fails on another device has still set the one heard.
+    private IEnumerable<AudioSessionControl> InPlayingOrder()
+        => _sessions.OrderByDescending(s => s.State == AudioSessionState.AudioSessionStateActive);
 
     // Whether any of the sessions is still there: one that ended is expired and no longer tells of its volume.
     public bool Alive

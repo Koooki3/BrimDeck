@@ -102,6 +102,9 @@ public partial class MainWindow
     private double _volumeSize;
     private PanelLook _volumeLook = PanelTheme.Main;
     private Popup? _volumePopup;
+    // The look, accent and theme the open lever was built with: one built for another look, accent or theme is built again, and a
+    // fold never builds one (ShowVolumeLever reopens it after).
+    private (PanelLook Look, Brush Accent, long Generation, bool Folded) _volumeLeverBuilt;
     private Canvas? _volumeLever;
     private Border? _volumeFill;
     private System.Windows.Shapes.Ellipse? _volumeKnob;
@@ -539,7 +542,7 @@ public partial class MainWindow
         Image? icon = MusicLauncher.Art(player.Kind) is { } art
             ? new Image { Source = art, Width = 34, Height = 34, Stretch = Stretch.Uniform }
             : null;
-        // 128 像素的图标画到 34 DIP：不交给 WPF 最好的缩小滤波器就会发虚带锯齿。
+        // A 128-pixel icon drawn at 34 DIP: without WPF's best downscale filter it looks soft and steps along its edges.
         if (icon is not null) RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
         string opens = Loc.T("打开", "Open ") + MusicLauncher.FullName(player.Kind);
         var tile = new Button { Style = (Style)FindResource("MusicLauncherTile"), Content = icon, ToolTip = opens };
@@ -565,7 +568,7 @@ public partial class MainWindow
     {
         if (_musicLauncherNote is null) return;
         _musicLauncherNote.Text = Loc.T("无法打开播放器：", "Could not open the player: ") + (error ?? Loc.T("未知错误", "unknown error"));
-        _musicLauncherNote.Foreground = UI.Brush("#E58C8C");
+        _musicLauncherNote.Foreground = UI.Brush(Look.Hex("danger"));
         _musicLauncherNote.Visibility = Visibility.Visible;
     }
 
@@ -673,7 +676,7 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (track is null)
         {
             MusicContent.Children.Clear(); _musicControls = null; _musicFullControl = null; _musicSmtcHint = null; _musicControlButtons.Clear();
-            _musicVolume = null; if (_volumePopup is not null) _volumePopup.IsOpen = false;
+            _musicVolume = null; CloseVolumeLever(); _volumeLeverBuilt = default;
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = Math.Max(200, w - 60) };
             // The installed players take the top spot that the music icon used to hold; without any, the icon stays in its place.
             if (!AddMusicLaunchers(empty))
@@ -920,14 +923,17 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (track is { SeparateModes: true })
         {
             // Two switches instead of the mode button: shuffle in its place left of previous, repeat in the heart's place
-            // right of next. A switch that is on is drawn in the primary color, one that is off in the tertiary.
+            // right of next. A switch that is on is drawn in the primary color, one that is off in the tertiary. A player that
+            // names neither state offers no switch: it is not shown as merely off.
             string On(bool on) => on ? Look.Primary : Look.Tertiary;
-            Add(MediaCommand.Shuffle, Loc.T("随机播放 · ", "Shuffle · ") + (track.Shuffle ? Loc.T("开", "on") : Loc.T("关", "off")), "shuffle",
-                c.Mode, layout.ModeX, track.CanShuffle, () => RunMediaCommand(track, MediaCommand.Shuffle), true, color: On(track.Shuffle));
-            Add(MediaCommand.Repeat, Loc.T("重复 · ", "Repeat · ") + (track.Repeat switch
-                { MediaRepeat.List => Loc.T("全部", "all"), MediaRepeat.Track => Loc.T("单曲", "one"), _ => Loc.T("关", "off") }), "repeat",
-                c.Mode, layout.TripletX + layout.TripletWidth + (layout.TripletX - layout.ModeX - c.Mode), track.CanRepeat,
-                () => RunMediaCommand(track, MediaCommand.Repeat), true, track.Repeat == MediaRepeat.Track, On(track.Repeat != MediaRepeat.None));
+            if (track.CanShuffle)
+                Add(MediaCommand.Shuffle, Loc.T("随机播放 · ", "Shuffle · ") + (track.Shuffle ? Loc.T("开", "on") : Loc.T("关", "off")), "shuffle",
+                    c.Mode, layout.ModeX, true, () => RunMediaCommand(track, MediaCommand.Shuffle), true, color: On(track.Shuffle));
+            if (track.CanRepeat)
+                Add(MediaCommand.Repeat, Loc.T("重复 · ", "Repeat · ") + (track.Repeat switch
+                    { MediaRepeat.List => Loc.T("全部", "all"), MediaRepeat.Track => Loc.T("单曲", "one"), _ => Loc.T("关", "off") }), "repeat",
+                    c.Mode, layout.TripletX + layout.TripletWidth + (layout.TripletX - layout.ModeX - c.Mode), true,
+                    () => RunMediaCommand(track, MediaCommand.Repeat), true, track.Repeat == MediaRepeat.Track, On(track.Repeat != MediaRepeat.None));
         }
         else if (modes.Count > 0)
         {
@@ -1077,11 +1083,10 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     // is taken down. Both are found again when it comes back (StartVolumeWatch at the render, the lever on the next hover).
     private void ReleaseVolume()
     {
-        if (_volumePopup is { IsOpen: true } popup) popup.IsOpen = false;
-        // A drag holds its own handle on the old player's sessions and the mouse capture. Dropping the capture runs the
-        // lever's Drop, which disposes the handle and clears the drag state; later moves then cannot write to that player.
+        // The drag, if one is on, lets go with the capture this release takes: its handle is let go in the lever's Drop.
         if (_volumeLever is { IsMouseCaptured: true }) _volumeLever.ReleaseMouseCapture();
         else { _volumeHandle?.Dispose(); _volumeHandle = null; _volumeDragging = false; }
+        CloseVolumeLever();
         StopVolumeWatch();
     }
 
@@ -1156,7 +1161,11 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         if (_musicVolume is null) return;
         if (open)
         {
-            BuildVolumeLever();
+            // The lever takes the theme and the accent the page has now: one left from another theme or song is put away and
+            // built again. One folded with the page is not built at all, but when the page and the lever are back.
+            bool stale = _volumePopup is not null && (_volumeLeverBuilt.Generation != Look.Generation || !ReferenceEquals(_volumeLeverBuilt.Accent, _musicAccent));
+            if (stale) CloseVolumeLever();
+            if (!_volumeLeverBuilt.Folded) BuildVolumeLever();
             if (_volumePopup is null) return;
             PlaceVolumeLever();
             _volumePopup.PlacementTarget = _musicVolume;
@@ -1172,12 +1181,26 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         }));
     }
 
-    // Above the button, or below it when the button is too near the screen's top: the arrow turns to point at it either way.
+    // The lever put away and its pieces let go, so the next resting on the speaker builds it for the look and the accent the page
+    // has then.
+    private void CloseVolumeLever()
+    {
+        if (_volumePopup is { IsOpen: true } popup) popup.IsOpen = false;
+        _volumePopup = null; _volumeLever = null; _volumeFill = null; _volumeKnob = null; _volumeText = null;
+        _volumeArrow = null; _volumeBubble = null; _volumeStack = null;
+        // Folded with the page: not built again until the page is back and the pointer rests on the speaker.
+        _volumeLeverBuilt = (Look, _musicAccent, Look.Generation, Folded: true);
+    }
+
+    // Above the button, or below it when the button is too near the top of its own screen: the arrow turns to point at it either
+    // way. The work area of the screen the panel is on, not the main screen's, as a panel on a second monitor is above or below
+    // that screen's top.
     private void PlaceVolumeLever()
     {
         if (_musicVolume is null || _volumeStack is null || _volumeArrow is null || _volumeBubble is null) return;
         _volumeStack.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        bool below = _musicVolume.PointToScreen(new Point(0, 0)).Y - _volumeStack.DesiredSize.Height - 28 < SystemParameters.WorkArea.Top;
+        double workTop = _monitorOriginPx.Y + _screenWork.Y * _pixelsPerDip;
+        bool below = _musicVolume.PointToScreen(new Point(0, 0)).Y - _volumeStack.DesiredSize.Height - 28 < workTop;
         if (below == _volumeLeverBelow) return;
         _volumeLeverBelow = below;
         _volumeStack.Children.Clear();
@@ -1198,7 +1221,10 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
     private void BuildVolumeLever()
     {
         if (_volumePopup is not null) return;
-        var look = PanelTheme.Main;
+        // Built for the look and the accent the page has now, both recorded so a lever left from another is built again rather
+        // than keeping the first theme's colors.
+        var look = Look;
+        _volumeLeverBuilt = (look, _musicAccent, look.Generation, false);
         // The knob's own radius is left free above and below the rail, so it is never cut by the bubble.
         double top = VolumeKnobSize / 2;
         var lever = new Canvas
