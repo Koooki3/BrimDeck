@@ -79,11 +79,6 @@ public sealed partial class SettingsWindow
             details.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
             details.Children.Add(PartRow(part, sizes, problems, opens));
         }
-        var note = TextLine(Loc.T("单独设置后，更改数据位置时这一项不随之移动。“更改…”中可以选择“改为跟随数据位置”，文件随之迁回。价格与额度缓存、天气缓存和日志始终保存在数据位置。",
-            "A part kept elsewhere stays where it is when the data folder moves. \"Change…\" can make it follow the data folder again, and its files move back. Price and quota caches, the weather cache and the logs are always kept in the data folder."), 12, TextSecondary);
-        note.TextWrapping = TextWrapping.Wrap; note.Margin = new Thickness(0, 10, 0, 0);
-        details.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
-        details.Children.Add(note);
 
         var row = new StackPanel(); row.Children.Add(header); row.Children.Add(details);
         header.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is not Button) { Show(!_dataOpen); e.Handled = true; } };
@@ -137,22 +132,8 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetLiveSetting(problem, AutomationLiveSetting.Polite);
         labels.Children.Add(problem); problems[part] = problem;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var change = ActionButton(Loc.T("更改…", "Change…"), () => { }); change.Style = (Style)FindResource("SettingsOutlineButton");
+        var change = ActionButton(Loc.T("更改…", "Change…"), () => ChangeData(part)); change.Style = (Style)FindResource("SettingsOutlineButton");
         AutomationProperties.SetName(change, Loc.T("更改", "Change") + " " + PartName(part));
-        change.Click += (_, _) =>
-        {
-            var menu = new ContextMenu { PlacementTarget = change, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-            var pick = new MenuItem { Header = Loc.T("选择文件夹…", "Choose a folder…") };
-            pick.Click += (_, _) => ChangeData(part);
-            menu.Items.Add(pick);
-            if (apart)
-            {
-                var follow = new MenuItem { Header = Loc.T("改为跟随数据位置", "Follow the data folder") };
-                follow.Click += (_, _) => AskDataMove(part, DataHome.Root);
-                menu.Items.Add(follow);
-            }
-            menu.IsOpen = true;
-        };
         buttons.Children.Add(change);
         if (apart)
         {
@@ -162,6 +143,11 @@ public sealed partial class SettingsWindow
             AutomationProperties.SetName(open, Loc.T("打开", "Open") + " " + PartName(part));
             buttons.Children.Add(open); opens[part] = open;
         }
+        // A part's default place is the data folder: going back moves its files there.
+        var back = ActionButton(Loc.T("恢复默认", "Use default"), () => AskDataMove(part, DataHome.Root));
+        back.Style = (Style)FindResource("SettingsOutlineButton"); back.Margin = new Thickness(8, 0, 0, 0); back.IsEnabled = apart;
+        AutomationProperties.SetName(back, Loc.T("恢复默认", "Use default") + " " + PartName(part));
+        buttons.Children.Add(back);
         var row = new Grid { MinHeight = 44 };
         row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.Children.Add(labels); Grid.SetColumn(buttons, 1); row.Children.Add(buttons);
@@ -205,49 +191,48 @@ public sealed partial class SettingsWindow
 
     // ---- Choosing a place ----
 
-    private void ChangeData(DataPart? part)
-    {
-        var dialog = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = part is { } chosen ? Loc.T($"选择{PartName(chosen)}的位置", $"Choose where to keep the {PartName(chosen).ToLowerInvariant()}") : Loc.T("选择数据位置", "Choose the data folder"),
-        };
-        if (dialog.ShowDialog(this) != true) return;
-        string target;
-        try { target = DataHome.Inside(dialog.FolderName); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { SaveStatus(Loc.T("无法使用这个文件夹。", "This folder cannot be used."), true); return; }
-        // A part put in the data folder follows it.
-        if (part is not null && DataHome.Same(target, DataHome.Root)) target = DataHome.Root;
-        AskDataMove(part, target);
-    }
+    // Opens the move window with the current place filled in, to edit or to browse from.
+    private void ChangeData(DataPart? part) => AskDataMove(part, part is { } p ? DataHome.Folder(p) : DataHome.Root);
 
     private sealed record DataCheck(bool Ok, string Text);
     private sealed record DataTarget(List<DataCheck> Checks, bool Existing, DateTime? Saved, long ExistingSize);
 
-    // Whether the data can go to the target: room, writing, no folder inside the other, no link, not the install folder.
+    // Whether the data can go to the target: room, writing, a folder that can hold the data, no folder inside the other, no link,
+    // not the install folder itself.
     private static DataTarget CheckDataTarget(DataPart? part, string from, string to)
     {
         var checks = new List<DataCheck>();
         var names = part is { } p ? DataHome.Names(p) : null;
         long need = FolderSize(from, names);
-        if (DataHome.Same(from, to)) checks.Add(new(false, Loc.T("数据已在这个位置。", "The data is already here.")));
+        if (DataHome.Same(from, to)) checks.Add(new(false, Loc.T("数据已在这个位置", "The data is already here")));
         long? free = Native.DiskSpace.FreeFor(to);
         string drive = Path.GetPathRoot(to)?.TrimEnd('\\') ?? to;
         string named = drive.Length == 2 && drive[1] == ':' ? drive[..1] + " 盘" : drive;
-        if (free is null) checks.Add(new(false, Loc.T($"找不到 {named}。", $"{drive} cannot be found.")));
-        else checks.Add(new(free >= need + 16L * 1024 * 1024, Loc.T($"可用空间：需要 {DataMoveWindow.Size(Math.Max(need, 0))}，{named}剩余 {DataMoveWindow.Size(free.Value)}",
-            $"Free space: {DataMoveWindow.Size(Math.Max(need, 0))} needed, {DataMoveWindow.Size(free.Value)} free on {drive}")));
+        if (free is null) checks.Add(new(false, Loc.T($"找不到 {named}", $"{drive} cannot be found")));
+        else
+        {
+            bool room = free >= need + 16L * 1024 * 1024;
+            string sizes = Loc.T($"需要 {DataMoveWindow.Size(Math.Max(need, 0))}，{named}剩余 {DataMoveWindow.Size(free.Value)}",
+                $"{DataMoveWindow.Size(Math.Max(need, 0))} needed, {DataMoveWindow.Size(free.Value)} free on {drive}");
+            checks.Add(new(room, (room ? Loc.T("可用空间：", "Free space: ") : Loc.T("空间不足：", "Not enough space: ")) + sizes));
+        }
         checks.Add(Writable(to));
-        bool overlaps = !DataHome.Same(from, to) && (DataHome.Within(to, from) || DataHome.Within(from, to));
-        if (part is null)
-            overlaps |= DataHome.Places.Parts.Values.Any(folder => DataHome.Within(folder, to) || DataHome.Within(to, folder));
-        else if (!DataHome.Same(to, DataHome.Root))
-            overlaps |= DataHome.Within(to, DataHome.Root) || DataHome.Within(DataHome.Root, to);
-        checks.Add(new(!overlaps, part is null ? Loc.T("不在当前数据位置之内，也不包含当前数据位置", "Neither inside the current data folder nor holding it")
-            : Loc.T("不在数据位置之内，也不包含数据位置", "Neither inside the data folder nor holding it")));
+        bool there = Reachable(to);
+        if (!there) checks.Add(new(true, Loc.T("文件夹不存在，迁移时新建", "The folder does not exist; the move makes it")));
+        else if (part is null)
+            checks.Add(DataHome.CanHoldData(to) ? new(true, Loc.T("文件夹为空，或是 BrimDeck 的数据文件夹", "The folder is empty, or holds BrimDeck's data"))
+                : new(false, Loc.T("文件夹中有其他文件。数据位置中的所有文件都会随数据迁移，卸载时也会一并删除，请选择空文件夹或新文件夹",
+                    "The folder holds other files. Everything in the data folder moves with the data and is deleted with it on uninstall; choose an empty or new folder")));
+        checks.Add(Overlap(part, from, to));
+        // A folder inside the install folder is fine: installs and updates replace only BrimDeck's own files. The install folder
+        // itself is not, nor, for the data folder, one holding it, as everything in the data folder moves with the data.
         string install = AppContext.BaseDirectory;
         bool linked = false;
-        try { linked = Directory.Exists(to) && (new DirectoryInfo(to).Attributes & FileAttributes.ReparsePoint) != 0; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        checks.Add(new(!linked && !DataHome.Within(to, install) && !DataHome.Within(install, to), Loc.T("不是链接，也不在 BrimDeck 安装目录内", "Not a link, and not in BrimDeck's install folder")));
+        try { linked = there && (new DirectoryInfo(to).Attributes & FileAttributes.ReparsePoint) != 0; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        if (linked) checks.Add(new(false, Loc.T("这个文件夹是链接，不能使用", "This folder is a link and cannot be used")));
+        else if (DataHome.Same(to, install)) checks.Add(new(false, Loc.T("不能使用 BrimDeck 的安装目录本身，可以使用其中的文件夹", "BrimDeck's install folder itself cannot be used; a folder inside it can")));
+        else if (part is null && DataHome.Within(install, to)) checks.Add(new(false, Loc.T("不能使用包含 BrimDeck 安装目录的文件夹", "A folder that holds BrimDeck's install folder cannot be used")));
+        else checks.Add(new(true, Loc.T("不是链接，也不是 BrimDeck 的安装目录", "Not a link, and not BrimDeck's install folder")));
 
         bool existing = false; DateTime? saved = null; long existingSize = 0;
         try
@@ -268,13 +253,38 @@ public sealed partial class SettingsWindow
         return new(checks, existing, saved, existingSize);
     }
 
-    // Writing is tried in the target itself: made if missing, then removed again.
+    // The new place against the folders the data is in now: neither inside one nor holding one. The data folder is checked
+    // against where it is and every part kept apart (a part's folder holds only its own names, so the data folder cannot share it);
+    // a part only against the data folder, which it may also be put back in. A failure says which folder it meets, and how.
+    private static DataCheck Overlap(DataPart? part, string from, string to)
+    {
+        var folders = new List<(string Folder, string Name)>();
+        if (part is null)
+        {
+            folders.Add((from, Loc.T("当前数据位置", "the current data folder")));
+            foreach (var (apart, folder) in DataHome.Places.Parts) folders.Add((folder, Loc.T($"“{PartName(apart)}”单独设置的位置", $"the folder the {PartName(apart).ToLowerInvariant()} are kept in")));
+        }
+        else if (!DataHome.Same(to, DataHome.Root)) folders.Add((DataHome.Root, Loc.T("数据位置", "the data folder")));
+        foreach (var (folder, name) in folders)
+        {
+            if (DataHome.Same(folder, from) && DataHome.Same(to, from)) continue;
+            if (DataHome.Same(to, folder)) return new(false, Loc.T($"新位置就是{name}", $"The new place is {name}"));
+            if (DataHome.Within(to, folder)) return new(false, Loc.T($"新位置在{name}之内", $"The new place is inside {name}"));
+            if (DataHome.Within(folder, to)) return new(false, Loc.T($"新位置包含{name}", $"The new place holds {name}"));
+        }
+        return new(true, part is null
+            ? DataHome.Places.Parts.Count > 0 ? Loc.T("不在当前数据位置和各项单独设置的位置之内，也不包含它们", "Neither inside the current data folder or a part's own folder, nor holding one")
+                : Loc.T("不在当前数据位置之内，也不包含当前数据位置", "Neither inside the current data folder nor holding it")
+            : Loc.T("不在数据位置之内，也不包含数据位置", "Neither inside the data folder nor holding it"));
+    }
+
+    // Writing is tried in the target itself: made if missing, then removed again with the folders above it made for it.
     private static DataCheck Writable(string to)
     {
-        bool made = false;
+        string? had = null;
         try
         {
-            made = !Directory.Exists(to);
+            had = Native.DiskSpace.Existing(to);
             Directory.CreateDirectory(to);
             string probe = Path.Combine(to, ".brimdeck-write-" + Guid.NewGuid().ToString("N") + ".tmp");
             File.WriteAllText(probe, "");
@@ -283,17 +293,34 @@ public sealed partial class SettingsWindow
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            return new(false, ex is UnauthorizedAccessException ? Loc.T("无法写入：没有权限", "Cannot be written to: access denied") : Loc.T("无法写入：", "Cannot be written to: ") + ex.Message);
+            return new(false, ex is UnauthorizedAccessException ? Loc.T("无法写入：没有权限", "Cannot be written to: access denied") : Loc.T("无法写入：", "Cannot be written to: ") + ex.Message.Trim().TrimEnd('.', '。'));
         }
-        finally { if (made) DataMove.RemoveIfEmpty(to); }
+        finally
+        {
+            if (had is not null)
+                for (string? at = to; at is not null && !DataHome.Same(at, had); at = Path.GetDirectoryName(at)) DataMove.RemoveIfEmpty(at);
+        }
     }
 
-    // The window that says where the data goes, checks the place and starts the move.
-    private void AskDataMove(DataPart? part, string to)
+    // The folder a move goes to, from what was chosen or typed; null when it is not a full path. A part put in the data folder
+    // follows it.
+    private static string? DataTargetPath(DataPart? part, string text)
+    {
+        string? to = DataHome.FullPath(text);
+        return to is not null && part is not null && DataHome.Same(to, DataHome.Root) ? DataHome.Root : to;
+    }
+
+    // The window that says where the data goes, checks the place and starts the move. The new place can be edited; it is
+    // checked again once typing stops.
+    private void AskDataMove(DataPart? part, string chosen)
     {
         string from = part is { } p ? DataHome.Folder(p) : DataHome.Root;
         string title = part is { } named ? Loc.T($"更改{PartName(named)}的位置", $"Move the {PartName(named).ToLowerInvariant()}") : Loc.T("更改数据位置", "Change the data folder");
         var shell = SyncDialog(title, 480);
+        // Laid out on whole device pixels, as the settings window is: each check's letters are drawn from a baseline rounded to a
+        // pixel, and StepLine centers the tick or cross on them as drawn from where the line starts. Started between pixels, the
+        // letters came out up to a pixel lower than the mark's middle.
+        shell.Window.UseLayoutRounding = true;
         var body = shell.Body;
         FrameworkElement PathBox(string label, string path)
         {
@@ -305,18 +332,23 @@ public sealed partial class SettingsWindow
             return box;
         }
         body.Children.Add(PathBox(Loc.T("当前位置", "Now"), from));
-        body.Children.Add(PathBox(Loc.T("新位置", "New place"), to));
+        var newPlace = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+        newPlace.Children.Add(TextLine(Loc.T("新位置", "New place"), 12, TextSecondary));
+        var input = new TextBox { Style = (Style)FindResource("SettingsField"), Height = 33, FontSize = 12.5, Padding = new Thickness(9, 0, 9, 0),
+            Text = DataTargetPath(part, chosen) ?? chosen };
+        AutomationProperties.SetName(input, Loc.T("新位置", "New place"));
+        var browse = ActionButton(Loc.T("浏览…", "Browse…"), () => { }); browse.Style = (Style)FindResource("SettingsOutlineButton"); browse.Margin = new Thickness(8, 0, 0, 0);
+        AutomationProperties.SetName(browse, Loc.T("浏览新位置", "Browse for the new place"));
+        var inputRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        inputRow.ColumnDefinitions.Add(new ColumnDefinition()); inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        inputRow.Children.Add(input); Grid.SetColumn(browse, 1); inputRow.Children.Add(browse);
+        newPlace.Children.Add(inputRow);
+        body.Children.Add(newPlace);
         var checks = new StackPanel();
         var checkCard = new Border { Background = UI.Brush(_palette.Inset), CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 14, 0, 0), Child = checks };
-        checks.Children.Add(TextLine(Loc.T("正在检查新位置…", "Checking the new place…"), 12, TextSecondary));
+        AutomationProperties.SetLiveSetting(checks, AutomationLiveSetting.Polite);
         body.Children.Add(checkCard);
-        string moving = part is null
-            ? Loc.T("迁移时 BrimDeck 先关闭，由迁移程序复制文件，完成后自动重新打开。迁移成功后删除原位置的文件；删除失败时会提示。", "BrimDeck closes while the files are copied and opens again when done. Once moved, the files in the old place are deleted; you are told if some cannot be.")
-                + (DataHome.Places.Parts.Count > 0 ? Loc.T("单独设置了位置的项目不随之移动。", " Parts kept elsewhere stay where they are.") : "")
-            : Loc.T("迁移时 BrimDeck 先关闭，由迁移程序复制文件，完成后自动重新打开。迁移成功后删除原位置的文件；删除失败时会提示。", "BrimDeck closes while the files are copied and opens again when done. Once moved, the files in the old place are deleted; you are told if some cannot be.");
-        var explain = TextLine(moving, 12, TextSecondary); explain.TextWrapping = TextWrapping.Wrap; explain.Margin = new Thickness(0, 14, 0, 0);
-        body.Children.Add(explain);
-        var keep = new CheckBox { Content = TextLine(Loc.T("迁移后保留原位置的文件", "Keep the files in the old place"), 12.5, TextPrimary), Margin = new Thickness(0, 12, 0, 0), IsChecked = false };
+        var keep = new CheckBox { Content = TextLine(Loc.T("迁移后保留原位置的文件", "Keep the files in the old place"), 12.5, TextPrimary), Margin = new Thickness(0, 14, 0, 0), IsChecked = false };
         body.Children.Add(keep);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
         var cancel = ActionButton(Loc.T("取消", "Cancel"), shell.Window.Close); cancel.Style = (Style)FindResource("SettingsOutlineButton");
@@ -324,34 +356,82 @@ public sealed partial class SettingsWindow
         buttons.Children.Add(cancel); buttons.Children.Add(go);
         body.Children.Add(buttons);
         DataTarget? target = null;
+        string? to = null;
+        int round = 0;
         go.Click += (_, _) =>
         {
-            if (target is null) return;
+            if (target is null || to is null) return;
             var request = new DataMoveRequest { Kind = part is null ? "root" : "part", Part = part, From = from, To = to, KeepOld = keep.IsChecked == true, Mode = "move", Theme = S.Theme.ToString(), Language = S.Language };
             if (target.Existing) AskExisting(shell, part, request, target);
             else StartDataMove(shell.Window, request);
         };
-        _ = Task.Run(() => CheckDataTarget(part, from, to)).ContinueWith(task =>
+        // Each check is a round; one that comes back after the text changed again is dropped.
+        void Check()
         {
+            int mine = ++round;
+            target = null; go.IsEnabled = false;
             checks.Children.Clear();
-            if (!task.IsCompletedSuccessfully) { checks.Children.Add(CheckLine(new(false, Loc.T("无法检查新位置。", "The new place could not be checked.")))); return; }
-            target = task.Result;
-            foreach (var check in target.Checks) checks.Children.Add(CheckLine(check));
-            go.IsEnabled = target.Checks.All(check => check.Ok);
-        }, TaskScheduler.FromCurrentSynchronizationContext());
+            to = DataTargetPath(part, input.Text);
+            if (to is null)
+            {
+                checks.Children.Add(CheckLine(new(false, Loc.T(@"请输入完整的文件夹路径，例如 D:\BrimDeck", @"Enter a full folder path, such as D:\BrimDeck"))));
+                return;
+            }
+            // The window opens on the current place: nothing to check until another is typed or chosen.
+            if (DataHome.Same(to, from))
+            {
+                var hint = TextLine(Loc.T("输入新位置，或点击“浏览…”选择文件夹。文件夹不存在时自动新建。", "Type the new place, or choose a folder with Browse…. A folder that does not exist is made."), 12, TextSecondary);
+                hint.TextWrapping = TextWrapping.Wrap; checks.Children.Add(hint);
+                return;
+            }
+            checks.Children.Add(TextLine(Loc.T("正在检查新位置…", "Checking the new place…"), 12, TextSecondary));
+            string place = to;
+            _ = Task.Run(() => CheckDataTarget(part, from, place)).ContinueWith(task =>
+            {
+                if (mine != round) return;
+                checks.Children.Clear();
+                if (!task.IsCompletedSuccessfully) { checks.Children.Add(CheckLine(new(false, Loc.T("无法检查新位置", "The new place could not be checked")))); return; }
+                target = task.Result;
+                foreach (var check in target.Checks) checks.Children.Add(CheckLine(check));
+                go.IsEnabled = target.Checks.All(check => check.Ok);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        var typing = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        typing.Tick += (_, _) => { typing.Stop(); Check(); };
+        input.TextChanged += (_, _) =>
+        {
+            // Until the check of what was typed comes back, nothing can start.
+            round++; target = null; go.IsEnabled = false;
+            typing.Stop(); typing.Start();
+        };
+        input.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { typing.Stop(); Check(); e.Handled = true; } };
+        browse.Click += (_, _) =>
+        {
+            var dialog = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = part is { } chosenPart ? Loc.T($"选择{PartName(chosenPart)}的位置", $"Choose where to keep the {PartName(chosenPart).ToLowerInvariant()}") : Loc.T("选择数据位置", "Choose the data folder"),
+            };
+            // Starts at the folder in the box, or the nearest one above it that exists.
+            if (DataHome.FullPath(input.Text) is { } typed && Native.DiskSpace.Existing(typed) is { } near) dialog.InitialDirectory = near;
+            if (dialog.ShowDialog(shell.Window) != true) return;
+            input.Text = dialog.FolderName;
+            input.CaretIndex = input.Text.Length;
+            typing.Stop(); Check();
+        };
+        shell.Window.Closed += (_, _) => typing.Stop();
+        Check();
         shell.Window.ShowModal();
     }
 
     private FrameworkElement CheckLine(DataCheck check)
     {
-        var line = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-        var mark = new System.Windows.Shapes.Path { Width = 14, Height = 14, Margin = new Thickness(0, 2, 8, 0), VerticalAlignment = VerticalAlignment.Top, StrokeThickness = 1.6,
-            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
-            Data = Geometry.Parse(check.Ok ? "M 3,7.2 L 5.6,9.8 L 11,4.4" : "M 4,4 L 10,10 M 10,4 L 4,10"), Stroke = UI.Brush(check.Ok ? _palette.Positive : _palette.Negative) };
-        DockPanel.SetDock(mark, Dock.Left); line.Children.Add(mark);
+        // Both marks are drawn about the middle of their 14 DIP box (the tick spans 4.3 to 9.7, the cross 4 to 10); MarkedLine puts
+        // that middle on the middle of the first line's letters.
+        var mark = new System.Windows.Shapes.Path { Width = 14, Height = 14, StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round, Data = Geometry.Parse(check.Ok ? "M 3,7.1 L 5.6,9.7 L 11,4.3" : "M 4,4 L 10,10 M 10,4 L 4,10"),
+            Stroke = UI.Brush(check.Ok ? _palette.Positive : _palette.Negative) };
         var text = TextLine(check.Text, 12, check.Ok ? TextPrimary : _palette.Negative); text.TextWrapping = TextWrapping.Wrap;
-        line.Children.Add(text);
-        return line;
+        return new MarkedLine(mark, text, 8) { Margin = new Thickness(0, 3, 0, 3) };
     }
 
     // The new place already holds data: use it, or put it aside and move the current data there.

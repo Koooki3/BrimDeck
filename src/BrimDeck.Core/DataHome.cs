@@ -13,8 +13,8 @@ public sealed record DataLeftoverFile(string Path, string Reason);
 // What a move left behind: the folder it moved from and the files still there.
 public sealed record DataLeftover(string Folder, IReadOnlyList<DataLeftoverFile> Files);
 
-// Where the data is: the data folder (null: the default one) and the parts kept elsewhere. Every folder is one BrimDeck made
-// for itself, named BrimDeck, inside the folder the user chose, so removing it never touches the user's own files.
+// Where the data is: the data folder (null: the default one) and the parts kept elsewhere. The data folder is one that was
+// empty, new or BrimDeck's own when chosen (CanHoldData); a part kept elsewhere only ever has its own names in its folder.
 public sealed record DataPlaces
 {
     public string? Root { get; init; }
@@ -117,21 +117,26 @@ public static class DataHome
 
     private static bool Usable(string? folder) => folder is { Length: > 0 } && Path.IsPathFullyQualified(folder);
 
-    // The folder BrimDeck uses inside the one the user chose: chosen\BrimDeck. A chosen folder named BrimDeck is used itself only
-    // when it is BrimDeck's (empty, or holding BrimDeck's data), so a folder of the user's own is never taken over, nor deleted
-    // with BrimDeck's data later.
-    public static string Inside(string chosen)
+    // The folder the user chose or typed, as a full path; null when the text is not a full path. Quotes around it are dropped.
+    public static string? FullPath(string text)
     {
-        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(chosen));
-        if (!string.Equals(Path.GetFileName(full), FolderName, StringComparison.OrdinalIgnoreCase)) return Path.Combine(full, FolderName);
+        text = text.Trim().Trim('"').Trim();
+        if (text.Length == 0 || !Path.IsPathFullyQualified(text)) return null;
+        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(text)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+    }
+
+    // Whether a folder can become the data folder: not there yet, empty, or holding BrimDeck's settings. Everything in the data
+    // folder is taken as BrimDeck's (it moves with the data, and uninstalling with the data deleted removes it), so a folder of
+    // the user's own files is refused. What stays in the default folder (StaysHome) does not count.
+    public static bool CanHoldData(string folder)
+    {
         try
         {
-            if (!Directory.Exists(full) || !Directory.EnumerateFileSystemEntries(full).Any() || File.Exists(Path.Combine(full, "settings.json"))
-                || Enum.GetValues<DataPart>().SelectMany(Names).Any(name => File.Exists(Path.Combine(full, name)) || Directory.Exists(Path.Combine(full, name))))
-                return full;
+            if (!Directory.Exists(folder) || File.Exists(Path.Combine(folder, "settings.json"))) return true;
+            return DataMove.Entries(folder, null, StaysHome).Count == 0;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        return Path.Combine(full, FolderName);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     public static bool Same(string a, string b) =>

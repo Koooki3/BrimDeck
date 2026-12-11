@@ -255,6 +255,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             // About › 数据存储 with the data moved, parts kept apart (one unreachable) and files left behind, and the windows of a
             // move: its progress and the question at start when the data folder cannot be reached; for checking.
             if (scenes.Contains("data-storage")) await DataStorageScene();
+            // The checks of a new data place: each tick's and cross's ink against its first line's letters; for checking.
+            if (scenes.Contains("data-checks")) await DataChecksScene();
             // The apps page with applications' "提示样式" open at three widths; for checking.
             if (scenes.Contains("notice-own-looks")) await NoticeOwnLooksScene();
             // The windows that ask before DingTalk's and WeChat's messages are read, beside NetEase's full control; for checking.

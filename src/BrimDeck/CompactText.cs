@@ -39,6 +39,14 @@ internal static class CompactText
         return Rise(face, size, kind, 1).Height;
     }
 
+    // How far the middle of the ink of a piece of this kind lies above its baseline as the screen draws it at this scale (dpi:
+    // device pixels per DIP), in DIPs. Also for a mark set beside a line of text outside the collapsed row (MarkedLine).
+    public static double InkRise(Typeface face, double size, InkKind kind, double dpi)
+    {
+        KeepFresh();
+        return Rise(face, size, kind, Scale(dpi)).Drawn;
+    }
+
     // The text the row's words of a kind are centred by (InkKind).
     public static string Sample(InkKind kind) => kind switch { InkKind.Wide => "国中永", InkKind.Digits => "0123456789", _ => "HEXZ" };
 

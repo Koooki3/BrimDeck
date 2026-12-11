@@ -1,7 +1,7 @@
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
 
-// Moving the data (About › 数据存储): where it is (data-location.json), the folder BrimDeck uses inside the one chosen, copying
+// Moving the data (About › 数据存储): where it is (data-location.json), which folder the data can move to, copying
 // with its check and its undo, deleting what was moved and remembering what could not be, and a planner whose chosen folder is
 // missing.
 static class DataMoveTests
@@ -12,7 +12,7 @@ static class DataMoveTests
         try
         {
             Places(Path.Combine(root, "data-places"), check);
-            Inside(Path.Combine(root, "data-inside"), check);
+            Target(Path.Combine(root, "data-target"), check);
             CopyAndDelete(Path.Combine(root, "data-copy"), check);
             Undo(Path.Combine(root, "data-undo"), check);
             Leftovers(Path.Combine(root, "data-leftover"), check);
@@ -48,19 +48,32 @@ static class DataMoveTests
         File.Delete(DataHome.PlacePath);
     }
 
-    private static void Inside(string folder, Action<string, bool> check)
+    private static void Target(string folder, Action<string, bool> check)
     {
         Directory.CreateDirectory(folder);
-        check("data inside: a folder BrimDeck is made in the one chosen", DataHome.Inside(Path.Combine(folder, "Data")) == Path.Combine(folder, "Data", "BrimDeck"));
-        string empty = Path.Combine(folder, "BrimDeck");
+        string chosen = Path.Combine(folder, "Data");
+        check("data target: the folder chosen is used as it is", DataHome.FullPath(chosen) == chosen);
+        check("data target: quotes, spaces and a trailing separator are dropped", DataHome.FullPath("  \"" + chosen + "\\\" ") == chosen);
+        check("data target: a relative path or no path is refused", DataHome.FullPath(@"Data\BrimDeck") is null && DataHome.FullPath(@"\Data") is null && DataHome.FullPath("  ") is null);
+        check("data target: a drive root keeps its separator", DataHome.FullPath(@"D:\") == @"D:\");
+        check("data target: a folder not there yet can hold the data", DataHome.CanHoldData(Path.Combine(folder, "new", "deeper")));
+        string empty = Path.Combine(folder, "empty");
         Directory.CreateDirectory(empty);
-        check("data inside: an empty folder named BrimDeck is used itself", DataHome.Inside(empty) == empty);
-        File.WriteAllText(Path.Combine(empty, "settings.json"), "{}");
-        check("data inside: a folder with BrimDeck's data is used itself", DataHome.Inside(empty + "\\") == empty);
-        string mine = Path.Combine(folder, "mine", "BrimDeck");
-        Directory.CreateDirectory(mine);
+        check("data target: an empty folder can hold the data", DataHome.CanHoldData(empty));
+        string home = Path.Combine(folder, "home");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, DataHome.PlaceFile), "{}");
+        File.WriteAllText(Path.Combine(home, "notice-banners.json"), "{}");
+        check("data target: the default folder with only what stays there can hold the data", DataHome.CanHoldData(home));
+        string data = Path.Combine(folder, "data");
+        Directory.CreateDirectory(Path.Combine(data, "shelf"));
+        File.WriteAllText(Path.Combine(data, "settings.json"), "{}");
+        File.WriteAllText(Path.Combine(data, "my notes.txt"), "mine");
+        check("data target: a folder with BrimDeck's settings can hold the data", DataHome.CanHoldData(data));
+        string mine = Path.Combine(folder, "mine");
+        Directory.CreateDirectory(Path.Combine(mine, "backups"));
         File.WriteAllText(Path.Combine(mine, "my notes.txt"), "mine");
-        check("data inside: a user's own folder named BrimDeck is not taken over", DataHome.Inside(mine) == Path.Combine(mine, "BrimDeck"));
+        check("data target: a folder of the user's own files cannot hold the data", !DataHome.CanHoldData(mine));
     }
 
     private static void CopyAndDelete(string folder, Action<string, bool> check)
