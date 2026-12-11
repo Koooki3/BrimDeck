@@ -220,7 +220,13 @@ public sealed class MailWatch(MailEndpoint endpoint, Func<CancellationToken, Tas
                     finally { idle = null; }
                 }
                 else await Task.Delay(_pace.Poll, stop).ConfigureAwait(false);
-                if (!changed) await client.NoOpAsync(stop).ConfigureAwait(false);
+                if (!changed)
+                {
+                    await client.NoOpAsync(stop).ConfigureAwait(false);
+                    // Not every server pushes new mail while idle (QQ's read-only session does not): search every round anyway,
+                    // so one more UID search is all it costs to find it within one interval.
+                    await ReportNewAsync(inbox, stop).ConfigureAwait(false);
+                }
             }
         }
         finally

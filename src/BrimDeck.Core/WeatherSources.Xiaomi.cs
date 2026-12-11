@@ -36,8 +36,38 @@ public sealed class XiaomiSource : IWeatherSource
     // 仅供测试替换地址（模拟接口地址写错）。
     internal static string Base = Host;
 
+    internal static readonly TimeSpan MaxHourlyFallbackTimeout = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan FallbackHeadroom = TimeSpan.FromMilliseconds(1500);
+    internal static readonly TimeSpan MinHourlyFallbackBudget = TimeSpan.FromMilliseconds(200);
+
+    // Computes the independent timeout for supplemental Open-Meteo hourly fetch so it always finishes
+    // with headroom inside the aggregator's source timeout and never discards already-fetched Xiaomi data.
+    internal static TimeSpan ComputeHourlyFallbackBudget(TimeSpan sourceTimeout, TimeSpan elapsed)
+    {
+        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+        var remaining = sourceTimeout - elapsed - FallbackHeadroom;
+        if (remaining < MinHourlyFallbackBudget) return TimeSpan.Zero;
+        return remaining < MaxHourlyFallbackTimeout ? remaining : MaxHourlyFallbackTimeout;
+    }
+
+    internal static async Task<WeatherPart?> TrySupplementHourlyAsync(
+        Func<CancellationToken, Task<WeatherPart?>> fetchSupplement,
+        TimeSpan sourceTimeout,
+        TimeSpan elapsed,
+        CancellationToken token)
+    {
+        var budget = ComputeHourlyFallbackBudget(sourceTimeout, elapsed);
+        if (budget <= TimeSpan.Zero) return null;
+        using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        fallbackCts.CancelAfter(budget);
+        try { return await fetchSupplement(fallbackCts.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
     public async Task<WeatherPart?> FetchAsync(City city, WeatherSettings settings, IReadOnlyCollection<WeatherDomain> need, CancellationToken token)
     {
+        long startedAt = Environment.TickCount64;
         if (await WeatherRoute.KeyAsync(city, token).ConfigureAwait(false) is not { } key || !WeatherRoute.InChina(key)) return null;
         string location = FormattableString.Invariant($"latitude={city.Latitude:0.####}&longitude={city.Longitude:0.####}&locationKey={key}");
         bool chinese = !Loc.IsEnglish;
@@ -50,17 +80,15 @@ public sealed class XiaomiSource : IWeatherSource
         await Task.WhenAll(all, hourly, grid).ConfigureAwait(false);
         if (wantAll && all.Result is null) return null;
         var part = Combine(all.Result, hourly.Result, grid.Result);
-        // 逐小时接口失败而其余取到时，优先由 Open-Meteo 补齐；若 Open-Meteo 也不可用，再降级使用 weather/all 内嵌的未来 23 小时预报。
+        // 逐小时接口失败而其余取到时，优先在剩余来源预算内由 Open-Meteo 补齐；超时或预算不足时降级使用 weather/all 内嵌的未来 23 小时预报。
         if (need.Contains(WeatherDomain.Hourly) && part?.Hours is not { Count: > 0 })
         {
             if (WeatherSources.Find(WeatherRoute.OpenMeteo) is { } openMeteo)
             {
-                WeatherPart? other = null;
-                using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                fallbackCts.CancelAfter(TimeSpan.FromSeconds(5));
-                try { other = await openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], fallbackCts.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch { }
+                var elapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - startedAt));
+                var other = await TrySupplementHourlyAsync(
+                    ct => openMeteo.FetchAsync(city, settings, [WeatherDomain.Hourly], ct),
+                    WeatherAggregator.SourceTimeout, elapsed, token).ConfigureAwait(false);
                 if (other?.Hours is { Count: > 0 } hours)
                 {
                     part ??= new WeatherPart { TimeZone = other.TimeZone };

@@ -892,9 +892,9 @@ public static partial class SettingsCatalog
             GroupEntry("notices.general.styles", PageNoticesGeneral, "通知分级样式与停留时长", "Notification styles & duration",
                 [nameof(DeckSettings.NoticeStyles), nameof(DeckSettings.NoticeStaySeconds), nameof(DeckSettings.NoticeSoundVolume)],
                 kind: SettingControlKind.Composite,
-                descZh: "配置一闪而过、重要停留通知的光效、液态波纹、颜色、提示音与音量",
-                descEn: "Customize flash/stay notification light, liquid ripple, color, sound, and volume",
-                kwZh: ["通知", "提示音", "铃声", "音量", "光效", "液态波纹", "停留时间", "静音"], kwEn: ["notice", "notification", "sound", "volume", "ringtone", "ripple", "glow", "stay seconds"],
+                descZh: "配置轻提示、闪动、常驻通知的回弹/液态形态、辉光颜色、提示音与音量",
+                descEn: "Customize subtle/flash/stay notification rebound/liquid motion, glow color, sound, and volume",
+                kwZh: ["通知", "轻提示", "回弹", "形态", "提示音", "铃声", "音量", "辉光", "液态波纹", "停留时间", "静音"], kwEn: ["notice", "notification", "subtle", "rebound", "motion", "sound", "volume", "ringtone", "ripple", "glow", "stay seconds"],
                 isModified: s => s.NoticeStaySeconds != DefaultSettings.NoticeStaySeconds
                     || s.NoticeSoundVolume != DefaultSettings.NoticeSoundVolume
                     || !ValuesEqual(s.NoticeStyles, DefaultSettings.NoticeStyles),

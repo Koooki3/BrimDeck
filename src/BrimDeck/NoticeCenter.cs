@@ -388,10 +388,10 @@ internal sealed partial class NoticeCenter : IDisposable
     }
 
     // A sender's wait for the notice it sent, as AgentAsks planned it for a coding agent's ask (agentWait): a hook that is only
-    // told hears at once that nobody waits and its tool asks in its own window; else it waits as long as the notice is on the
-    // island, or, beside the tool's own prompt, as long as a sender may. Any other sender waits as it asked.
+    // told hears at once that nobody waits and its tool asks in its own window; else it waits until answered, up to the longest
+    // time a sender may. Any other sender waits as it asked.
     private TaskCompletionSource<NoticeMessage> WaitAsPlanned(Notice notice, AgentWait? agentWait)
-        => agentWait is { Kind: AgentWaitKind.Answer } planned ? BeginWait(notice, planned.For) : BeginWait(notice);
+        => BeginWait(notice, agentWait is { Kind: AgentWaitKind.Answer } planned ? planned.For : null);
 
     // ----- brim notify list and remove -----
 
@@ -739,7 +739,9 @@ internal sealed partial class NoticeCenter : IDisposable
     // A track change shows only if nothing else does right now. True when it shows.
     public bool TryTrack(MainWindow deck, TimeSpan duration)
     {
-        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = duration, Level = NoticeLevel.Plain }, DateTimeOffset.UtcNow);
+        var style = Settings.NoticeStyles.For(NoticeLevel.Plain);
+        var shown = style.Seconds > 0 ? TimeSpan.FromSeconds(style.Seconds) : duration;
+        var changes = Attention.Submit(new AttentionItem { Lane = deck.NoticeLane, Kind = AttentionKind.Track, Key = "track", Duration = shown, Level = NoticeLevel.Plain, Style = style }, DateTimeOffset.UtcNow);
         Apply(changes);
         return Attention.Current(deck.NoticeLane) is { Kind: AttentionKind.Track };
     }
@@ -937,11 +939,14 @@ internal sealed partial class NoticeCenter : IDisposable
     // with a NoticeInput that names its Level and Align.
     public void SendTest(NoticeLevel level, NoticeAlign? align = null)
     {
+        bool plain = level == NoticeLevel.Plain;
         Receive(new NoticeInput
         {
             Origin = NoticeOrigin.Test, AppKey = TestAppKey, AppName = "BrimDeck", InstanceKey = "test:" + Guid.NewGuid().ToString("N"),
-            Title = Loc.T("通知测试", "Notice test"),
-            Body = Loc.T("通知会在岛上显示。鼠标移上去即可打开通知页。", "Notices show on the island. Rest the pointer on it to open the notices page."),
+            Title = plain ? Loc.T("轻提示示例", "Subtle notice") : Loc.T("通知测试", "Notice test"),
+            Body = plain
+                ? Loc.T("切歌、剪贴板、配额和设备电量提醒会按此样式显示。", "Track changes, clipboard, quota and battery notices show like this.")
+                : Loc.T("通知会在岛上显示。鼠标移上去即可打开通知页。", "Notices show on the island. Rest the pointer on it to open the notices page."),
             Category = NoticeCategory.Info, Level = level, Align = align
         });
     }

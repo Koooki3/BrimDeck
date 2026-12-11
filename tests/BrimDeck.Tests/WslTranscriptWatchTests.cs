@@ -97,17 +97,20 @@ internal static class WslTranscriptWatchTests
             File.AppendAllText(raceFile, InterruptLine() + "\n");
             var pendingInterrupts = raceWatcher.PollInterrupts(T0.AddSeconds(32));
             var t2Start = Agent(AgentSessionStates.Working, raceFile, title: "turn 2", session: "s3-race");
+            // Case A: Working wins the send lock before pending Idle is written -> stale Idle is dropped by IsCurrent.
             var t2Obs = raceWatcher.ObserveTracked(t2Start, T0.AddSeconds(32));
             bool staleDropped = pendingInterrupts.Count == 1 && t2Obs is not null && !raceWatcher.IsCurrent(pendingInterrupts[0].Key, pendingInterrupts[0].Generation);
             raceSessions.Apply(t2Start, T0.AddSeconds(32));
             if (pendingInterrupts.Count == 1 && raceWatcher.IsCurrent(pendingInterrupts[0].Key, pendingInterrupts[0].Generation))
                 raceSessions.Apply(pendingInterrupts[0].Message, T0.AddSeconds(32));
             var raceAfterDrop = raceSessions.Find("claude", "s3-race");
+            // Case B: Idle wins the send lock before Working -> [Idle(turn 1), Working(turn 2)] ends turn 1 and keeps turn 2 Running.
             var orderedSessions = new AgentSessions();
             orderedSessions.Apply(t1Start, T0.AddSeconds(31));
             orderedSessions.Apply(pendingInterrupts[0].Message, T0.AddSeconds(32));
             orderedSessions.Apply(t2Start, T0.AddSeconds(32));
             var raceAfterOrder = orderedSessions.Find("claude", "s3-race");
+            // Case C: Rejected Working rolls back watcher cleanly if no newer report superseded it.
             var rejStart = Agent(AgentSessionStates.Working, raceFile, title: "rejected", session: "s3-rej");
             var rejObs = raceWatcher.ObserveTracked(rejStart, T0.AddSeconds(32));
             if (rejObs is { } ro) raceWatcher.RollbackIfCurrent(ro.Key, ro.Generation);

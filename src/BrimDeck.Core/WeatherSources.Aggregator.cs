@@ -11,7 +11,7 @@ namespace BrimDeck.Core;
 // 国外由 Open-Meteo 的补充通道补齐日期轴缺口。
 public static class WeatherAggregator
 {
-    private static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(15);
     // 时光机（昨天一天）单独计时，不与预警/指数共用 15 秒预算。
     private static readonly TimeSpan HistoryTimeout = TimeSpan.FromSeconds(25);
     // 日预报补充通道的补回结果与来源名：合并时按实际贡献记到页脚来源里。
