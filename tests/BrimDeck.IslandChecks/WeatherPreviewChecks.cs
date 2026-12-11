@@ -1,11 +1,18 @@
 using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using BrimDeck;
 using BrimDeck.Core;
 
 internal static class WeatherPreviewChecks
 {
-    internal static int Run()
+    internal static int Run(string? pngOut = null)
     {
         string original = WeatherFiles.Root;
         string root = Path.Combine(Path.GetTempPath(), $"BrimDeck-weather-preview-{Guid.NewGuid():N}");
@@ -45,7 +52,9 @@ internal static class WeatherPreviewChecks
                 throw new InvalidOperationException("The current location moved to another city but kept the old city's reading.");
 
             CheckForecast();
+            CheckDotMatrixCompactAndTransparency(pngOut);
             Console.WriteLine("PASS: stale observations use only a matching cached hour and fresh observations take priority.");
+            Console.WriteLine("PASS: dot-matrix weather renders hourly strip and translucent palette cleanly across compact height and 90% transparency.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -79,5 +88,167 @@ internal static class WeatherPreviewChecks
                 || WeatherLive.ChooseReading(city, "other", observation, midnight, out _) != observation)
                 throw new InvalidOperationException($"Incorrect observation or forecast selected for {source}.");
         }
+    }
+
+    private static void CheckDotMatrixCompactAndTransparency(string? pngOut)
+    {
+        Loc.Use(Loc.Chinese);
+        var now = new DateTimeOffset(2026, 12, 8, 16, 16, 0, TimeSpan.FromHours(8));
+        var snap = new WeatherSnapshot
+        {
+            FetchedAt = now,
+            Current = new() { ObservedAt = now, Temperature = 10, FeelsLike = 15, Code = 45, IsDay = true, WindKmh = 9, Humidity = 72 },
+            Hours =
+            [
+                new() { Time = "2026-12-08T16:00", Temperature = 10, Code = 45, RainProb = 0, WindKmh = 9 },
+                new() { Time = "2026-12-08T19:00", Temperature = 9, Code = 3, RainProb = 10, WindKmh = 11 },
+                new() { Time = "2026-12-08T22:00", Temperature = 7, Code = 61, RainProb = 40, WindKmh = 14 },
+                new() { Time = "2026-12-09T01:00", Temperature = 6, Code = 61, RainProb = 35, WindKmh = 12 },
+                new() { Time = "2026-12-09T04:00", Temperature = 5, Code = 45, RainProb = 15, WindKmh = 8 },
+                new() { Time = "2026-12-09T07:00", Temperature = 5, Code = 2, RainProb = 5, WindKmh = 7 },
+            ],
+            Days =
+            [
+                new() { Date = "2026-12-08", LowC = 5, HighC = 12, Code = 45, Sunrise = "2026-12-08T07:22", Sunset = "2026-12-08T17:58" },
+                new() { Date = "2026-12-09", LowC = 4, HighC = 8, Code = 3, Sunrise = "2026-12-09T07:23", Sunset = "2026-12-09T17:58" },
+                new() { Date = "2026-12-10", LowC = 3, HighC = 11, Code = 0, Sunrise = "2026-12-10T07:24", Sunset = "2026-12-10T17:58" },
+            ],
+            Warnings =
+            [
+                new() { Id = "w1", Title = "观山湖寒潮黄色预警", Level = "黄色", Type = "寒潮", Text = "预计未来24小时降温明显。", IssuedAt = now.AddHours(-2), ExpireTime = now.AddHours(10) }
+            ]
+        };
+
+        (string ThemeId, DaylightLook Look, string Label, int Trans, double W, double H, Color Bg)[] cases =
+        [
+            ("night-owl", DaylightLook.Day, "Night Owl · 90% Trans · Compact 460x180 (Light BG)", 90, 460, 180, Color.FromRgb(175, 182, 190)),
+            ("night-owl", DaylightLook.Day, "Night Owl · 90% Trans · Std 650x250 (Light BG)", 90, 650, 250, Color.FromRgb(175, 182, 190)),
+            ("dark", DaylightLook.Day, "Dark · 90% Trans · Compact 460x180 (Light BG)", 90, 460, 180, Color.FromRgb(175, 182, 190)),
+            ("light", DaylightLook.Day, "Light · 90% Trans · Compact 460x180 (Dark BG)", 90, 460, 180, Color.FromRgb(26, 30, 38)),
+            ("cyberpunk-edgerunners", DaylightLook.Night, "Cyberpunk · 90% Trans · Std 650x250 (Light BG)", 90, 650, 250, Color.FromRgb(175, 182, 190)),
+            ("dracula", DaylightLook.Day, "Dracula · 90% Trans · Std 650x250 (Dark BG)", 90, 650, 250, Color.FromRgb(22, 26, 34)),
+            ("island-holiday", DaylightLook.Day, "Island Holiday Day · 90% Trans · 650x250 (Light BG)", 90, 650, 250, Color.FromRgb(175, 182, 190)),
+            ("pixel-blocks", DaylightLook.Day, "Pixel Blocks · 90% Trans · 650x250 (Light BG)", 90, 650, 250, Color.FromRgb(175, 182, 190)),
+        ];
+
+        var grid = pngOut is not null ? new UniformGrid { Columns = 2, Background = new SolidColorBrush(Color.FromRgb(18, 20, 24)) } : null;
+        foreach (var c in cases)
+        {
+            var settings = new DeckSettings
+            {
+                PanelTheme = c.ThemeId,
+                ThemeDaylight = c.Look == DaylightLook.Night ? "00:00-00:01" : "00:00-23:59",
+                ExpandedSurfaceTransparency = c.Trans,
+                CompactSurfaceTransparency = c.Trans,
+                Weather = new WeatherSettings { Style = WeatherViewStyle.DotMatrix },
+                WeatherCities = [new City("观山湖区 贵阳", 26.62, 106.62, "101260110")],
+                WeatherSelected = 0
+            };
+            var look = new PanelLook(null);
+            look.Use(settings, reload: true);
+            var pal = look.Current;
+
+            var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
+            SetAutoProp(app, "Settings", settings);
+            var deck = (MainWindow)RuntimeHelpers.GetUninitializedObject(typeof(MainWindow));
+            SetField(deck, "_app", app);
+            SetField(deck, "_ownLook", look);
+
+            var view = new WeatherView(app, deck) { Clock = () => now };
+            var header = PanelHeader.ForPanel(c.H);
+            double innerW = c.W - header.ContentSide * 2;
+            double innerH = c.H - header.Row - 14;
+            view.Width = innerW;
+            view.Height = innerH;
+            view.Render(c.W, c.H, innerW, innerH);
+            view.Present(snap);
+
+            var hoursGrid = FindDescendants<UniformGrid>(view).FirstOrDefault();
+            int rangeBars = FindDescendants<WeatherDotRangeBar>(view).Count();
+            int skyCanvases = FindDescendants<WeatherDotSkyCanvas>(view).Count();
+            if (hoursGrid is null || hoursGrid.Children.Count < 5 || rangeBars < 2 || skyCanvases != 1)
+                throw new InvalidOperationException($"Dot-matrix missing components on {c.Label}: hours={hoursGrid?.Children.Count ?? 0}, bars={rangeBars}, sky={skyCanvases}");
+
+            if (grid is not null)
+            {
+                var surfaceColor = PanelTheme.ToColor(pal["surface"]);
+                double effOpacity = 1.0 - c.Trans / 100.0;
+                surfaceColor.A = (byte)Math.Round(surfaceColor.A * effOpacity);
+
+                var panelBorder = new Border
+                {
+                    Width = c.W,
+                    Height = innerH + 20,
+                    CornerRadius = new CornerRadius(18),
+                    Background = new SolidColorBrush(surfaceColor),
+                    Padding = new Thickness(header.ContentSide, 10, header.ContentSide, 10),
+                    Child = view,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var wallpaper = new Border
+                {
+                    Width = 680,
+                    Height = 232,
+                    Background = new SolidColorBrush(c.Bg),
+                    Child = panelBorder,
+                    CornerRadius = new CornerRadius(8),
+                    Margin = new Thickness(10, 4, 10, 10)
+                };
+                var cell = new StackPanel { Margin = new Thickness(6) };
+                cell.Children.Add(new TextBlock
+                {
+                    Text = c.Label,
+                    Foreground = Brushes.White,
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(12, 6, 10, 2)
+                });
+                cell.Children.Add(wallpaper);
+                grid.Children.Add(cell);
+            }
+        }
+
+        if (grid is not null && pngOut is not null)
+        {
+            grid.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            grid.Arrange(new Rect(grid.DesiredSize));
+            grid.UpdateLayout();
+            var rtb = new RenderTargetBitmap((int)Math.Ceiling(grid.DesiredSize.Width), (int)Math.Ceiling(grid.DesiredSize.Height), 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(grid);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(pngOut))!);
+            using var fs = File.Create(pngOut);
+            enc.Save(fs);
+            Console.WriteLine($"SAVED {pngOut} ({rtb.PixelWidth}x{rtb.PixelHeight})");
+        }
+    }
+
+    private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match) yield return match;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var item in FindDescendants<T>(child)) yield return item;
+    }
+
+    private static void SetAutoProp(object obj, string name, object val)
+    {
+        for (var t = obj.GetType(); t is not null; t = t.BaseType)
+        {
+            var f = t.GetField($"<{name}>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (f is not null) { f.SetValue(obj, val); return; }
+        }
+        throw new InvalidOperationException("No backing field for " + name);
+    }
+
+    private static void SetField(object obj, string name, object val)
+    {
+        for (var t = obj.GetType(); t is not null; t = t.BaseType)
+        {
+            var f = t.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (f is not null) { f.SetValue(obj, val); return; }
+        }
+        throw new InvalidOperationException("No field " + name);
     }
 }

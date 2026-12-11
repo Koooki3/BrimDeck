@@ -35,6 +35,8 @@ try
     AgentShowTests.Run(Check);
     NoticeSoundTests.Run(Check);
     BrimCliTests.Run(Check);
+    await WslAgentRelayTests.Run(Check);
+    WslTranscriptWatchTests.Run(Check);
     AgentHookTests.Run(Check);
     AgentConnectTests.Run(Check);
     await MailTests.Run(Check);

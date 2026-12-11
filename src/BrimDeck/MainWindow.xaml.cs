@@ -815,11 +815,14 @@ public partial class MainWindow : Window
         SetImmediate(Island, IslandBorder.SurfaceOpacityProperty, wanted.Surface);
         SetImmediate(Island, IslandBorder.RimOpacityProperty, wanted.Rim);
         SetImmediate(ContentLayer, OpacityProperty, wanted.Content);
+        if (_weatherView is { IsVisible: true }) _weatherView.Show();
     }
     // The opacities last set or moved to.
     private (double Surface, double Rim, double Content)? _seeThrough;
     // How opaque the collapsed panel's content is, for a notice drawn over it (IslandNotice).
     internal double CompactContentOpacity => SeeThroughOf(false).Content;
+    internal double ExpandedSurfaceOpacity => Look.HighContrast ? 1 : SeeThroughOf(true).Surface;
+    internal double CollapsedSurfaceOpacity => Look.HighContrast ? 1 : SeeThroughOf(false).Surface;
     private (double Surface, double Rim, double Content) SeeThroughOf(bool expanded) => (1 - Settings.SurfaceTransparencyOf(expanded) / 100d,
         1 - Settings.RimTransparencyOf(expanded) / 100d, 1 - Settings.ContentTransparencyOf(expanded) / 100d);
     // Opening or closing: the surface takes the other form's opacity with its size, the rim with its own fade, the content as it
