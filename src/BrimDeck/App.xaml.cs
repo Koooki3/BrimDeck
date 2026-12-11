@@ -181,7 +181,11 @@ public partial class App : Application
         });
         LastSeen = new UsageLastSeen(Path.Combine(folder, UsageLastSeen.FileName));
         WindowDrags = new WindowDrags();
-        Shelf = new ShelfService(DataHome.Folder(DataPart.Shelf), Dispatcher, DataHome.KeptApart(DataPart.Shelf)); Shelf.Apply(Settings);
+        Shelf = new ShelfService(DataHome.Folder(DataPart.Shelf), Dispatcher, DataHome.KeptApart(DataPart.Shelf))
+        {
+            CanTrimAfterSave = () => CanTrimBackgroundWork,
+        };
+        Shelf.Apply(Settings);
         _clipboardNotices = new ClipboardNotices(this);
         Shelf.CopyCaptured += _clipboardNotices.Observe;
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();

@@ -185,7 +185,7 @@ public partial class MainWindow : Window
         InitializeMotion();
         Island.Background = _surface;
         _refresh.Tick += async (_, _) => await RefreshAutomaticallyAsync();
-        _clock.Tick += (_, _) => { UpdateClock(); ScheduleClock(); if (_expanded) RenderUsage(); else { if (OffPeakChanged() || CompactResetsChanged()) RenderCompact(); QueueNoticePrebuild(PrebuildAfterClosing); } if (_lead is null) _app.CheckUpdatesIfDue(); };
+        _clock.Tick += (_, _) => { UpdateClock(); ScheduleClock(); if (_expanded) RenderUsage(); else if (OffPeakChanged() || CompactResetsChanged()) RenderCompact(); if (_lead is null) _app.CheckUpdatesIfDue(); };
         _seconds.Tick += (_, _) => { if (_compactClock is not null) _compactClock.Time = DateTime.Now; _seconds.Interval = SecondDelay(DateTime.Now); };
         // An open panel closes as a closing, after the new context is laid out, so the notices' coordinator and the hotkey hear
         // of it (DeckExpanded, HotkeyPanelCollapsed) and what follows a closing is done (PanelClosed); clearing _expanded first
@@ -1224,6 +1224,7 @@ public partial class MainWindow : Window
         bool resizing = _contentResize && !turning && !expanded && carried == 0 && !morphing && !booting && duration > 0;
         bool resizeUnderWay = resizing && now < _contentResizeEnds;
         if (resizing) _contentResizeEnds = now + duration;
+        if (_compactSnapshotFading) CancelCompactFade(restoreContent: true, handOffFade: resizing && !line);
         Island.SettledClip = false;
         if (!expanded) SettleClip(duration);
         // The opening spring is most of the way there within a fifth of the move, so the content follows soon after it.
@@ -1451,6 +1452,11 @@ public partial class MainWindow : Window
         bool inCompact = area.Contains(cursor) && grip == ResizeEdges.None && !Covered();
         double dx = Math.Max(0, Math.Max(area.Left - cursor.X, cursor.X - area.Right)), dy = Math.Max(0, Math.Max(area.Top - cursor.Y, cursor.Y - area.Bottom));
         if (!_expanded && dx * dx + dy * dy <= 240 * 240) _app.OnPointerApproaching();
+        if (!_preview && !_expanded && !NoticeCovering && grip == ResizeEdges.None && !_app.WindowDrags.Active && NeedsApproachPrebuild())
+        {
+            double reach = Math.Max(MinApproach, IslandShadow.ShadowReach) * VisualTreeHelper.GetDpi(this).DpiScaleX;
+            if (dx * dx + dy * dy <= reach * reach && !Covered()) QueueApproachPrebuild();
+        }
         // Whole 20 ms steps, so small movements far away do not reschedule the timer on every check.
         double wait = _expanded ? TrackNear : Math.Clamp(Math.Floor(Math.Sqrt(dx * dx + dy * dy) / ApproachSpeed / 20) * 20, TrackNear, TrackFar);
         // The capsule of the line is left as quickly as the open panel is.
@@ -1504,6 +1510,22 @@ public partial class MainWindow : Window
         if (_peek.Resting) { _cursorInCompact = inCompact; return; }
         if (inCompact != _cursorInCompact) { _cursorInCompact = inCompact; PointerChanged(inCompact); }
         else if (!inCompact && _pointerInside) PointerChanged(false);
+    }
+
+    // Demand-driven single-monitor prebuild: runs only on the deck the pointer is approaching, never on idle timers across all displays.
+    private bool _approachPrebuildQueued;
+    private bool NeedsApproachPrebuild() => !_approachPrebuildQueued && (NeedsNoticesApproachPrebuild || NeedsShelfApproachPrebuild);
+    private void QueueApproachPrebuild()
+    {
+        if (!NeedsApproachPrebuild()) return;
+        _approachPrebuildQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            _approachPrebuildQueued = false;
+            if (_expanded || _preview) return;
+            if (NeedsNoticesApproachPrebuild) PrebuildNotices();
+            if (NeedsShelfApproachPrebuild) RenderShelf();
+        });
     }
     internal void PointerChanged(bool inside)
     {

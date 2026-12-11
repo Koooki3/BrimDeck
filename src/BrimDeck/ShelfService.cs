@@ -553,16 +553,18 @@ internal sealed class ShelfService : IDisposable
         OfflineChanged?.Invoke();
         Changed?.Invoke();
     }
-    // The list is turned into bytes here, on the thread that changes it, so what is written is whole; the writing itself is done
-    // on a worker thread, one write after another, so a later save never lands before an earlier one. wait: written before this
-    // returns (leaving BrimDeck).
+    // A shallow snapshot is taken here, on the thread that changes the lists, so what is written is whole; streaming JSON
+    // serialization and file I/O run on a worker thread, one write after another, avoiding LOH byte[] buffers on the UI thread.
+    // wait: written before this returns (leaving BrimDeck).
+    internal Func<bool>? CanTrimAfterSave { get; set; }
     private Task _writing = Task.CompletedTask;
     public void Save(bool wait = false)
     {
         _save.Stop();
         if (_unreadable || Offline) return;
-        var bytes = Data.Serialize();
-        _writing = _writing.ContinueWith(_ => Write(bytes), TaskScheduler.Default);
+        var snapshot = Data.SnapshotForSave();
+        bool trimAfter = !wait && HeapPages.Out && CanTrimAfterSave?.Invoke() == true;
+        _writing = _writing.ContinueWith(_ => Write(snapshot, trimAfter), TaskScheduler.Default);
         if (wait)
         {
             Task fileIo;
@@ -570,16 +572,19 @@ internal sealed class ShelfService : IDisposable
             Task.WaitAll(fileIo, _writing);
         }
     }
-    private void Write(byte[] bytes)
+    private void Write(ShelfData snapshot, bool trimAfter)
     {
         try
         {
             Directory.CreateDirectory(_folder);
             var temp = _file + ".tmp";
-            File.WriteAllBytes(temp, bytes);
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 16384))
+                snapshot.SerializeTo(stream);
             File.Move(temp, _file, true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        // Re-unlock heap pages touched while serializing history if panels are still collapsed and no pointer approached.
+        if (trimAfter && HeapPages.Out) HeapPages.Trim();
     }
     // Leaving BrimDeck: the history goes, unless it is kept past an exit (then only what has grown too old); what is kept
     // (ShelfData.Kept) stays. The pictures written for dragging go too.

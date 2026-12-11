@@ -284,7 +284,7 @@ public partial class MainWindow
         int gen = ++_musicWashGeneration;
         if (!PrepareMusicWash()) return;
         var mode = MusicWashMode;
-        double target = !_expanded && (_compactFaded || _islandCovered) ? 0 : MusicWashTargetOpacity(mode);
+        double target = !_expanded && (_compactFaded || _islandCovered || _compactSnapshotFading) ? 0 : MusicWashTargetOpacity(mode);
         bool animate = !instant && Animates;
         bool pendingCover = mode == MusicBackdrop.Cover && _musicWashCover is not null && !_musicWashCoverReady;
         bool pendingGlow = mode == MusicBackdrop.Glow && _coverGlow is { } glow && (_musicWashColor != glow || _musicWashDark != Look.Current.IsDark);

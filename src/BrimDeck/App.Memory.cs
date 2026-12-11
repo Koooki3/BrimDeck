@@ -153,6 +153,8 @@ public partial class App
     private bool PanelOrSettingsBusy() =>
         Decks.Any(deck => deck.IsExpanded || deck.IsResizing) || _settingsWindow is { WindowState: not WindowState.Minimized };
 
+    internal bool CanTrimBackgroundWork => !Exiting && !PanelOrSettingsBusy();
+
     private void ScheduleTrim()
     {
         _trim?.Stop();

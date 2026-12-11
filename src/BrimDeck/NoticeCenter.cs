@@ -1453,7 +1453,17 @@ internal sealed partial class NoticeCenter : IDisposable
         long order = history.NextOrder();
         bool written = false;
         var agents = AgentHistory?.Invoke() ?? [];
-        try { await _deleting; written = await Task.Run(() => history.Save(notices, apps, () => _keepHistory && _history == history, order, agents)); }
+        bool trimAfter = HeapPages.Out && _app.CanTrimBackgroundWork;
+        try
+        {
+            await _deleting;
+            written = await Task.Run(() =>
+            {
+                bool saved = history.Save(notices, apps, () => _keepHistory && _history == history, order, agents);
+                if (trimAfter && HeapPages.Out) HeapPages.Trim();
+                return saved;
+            });
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { }
         finally { _saving = false; }
         if (written) Retire(history);
