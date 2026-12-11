@@ -366,9 +366,9 @@ public sealed partial class SettingsWindow
         return panel;
     }
     // Each player is one row, as the notices' application rows: the player's icon, its name with the arrow that opens its
-    // settings, a line on how it goes, and the full control switch at the right, in a column of its own. Players that need
-    // nothing set (QQ Music, Soda Music) show the switch on and dimmed, out of reach. Opened, a row shows the player's
-    // settings under it.
+    // settings, a line on how it goes, and the full control switch at the right, in a column of its own. QQ Music and Soda
+    // Music have no full control of their own, so their rows carry no switch. Opened, a row shows the player's settings
+    // under it.
     private void Players()
     {
         SectionTitle(Loc.T("播放来源", "Playback sources"));
@@ -387,19 +387,19 @@ public sealed partial class SettingsWindow
         var row = new Grid { MinHeight = 44, Background = Brushes.Transparent };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(124) });
         return row;
     }
     // The heading at the right of the players' section title, over the full control column.
     private FrameworkElement FullControlHeading()
     {
-        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("打开后，可以在面板中拖动播放进度、切换播放模式等。QQ 音乐和汽水音乐由它们自己上报播放信息，无需设置，这一项始终开启。",
-            "When on, the panel can drag the playback position, switch the playback mode and more. QQ Music and Soda Music report playback themselves and need nothing set; this stays on for them."), 12);
+        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("打开后，可以在面板中拖动播放进度、切换播放模式等。QQ 音乐和汽水音乐由它们自己上报播放信息，没有这一项设置。",
+            "When on, the panel can drag the playback position, switch the playback mode and more. QQ Music and Soda Music report playback themselves, so they have no such setting."), 12);
         info.Margin = new Thickness(0);
         return new HelpHeading(TextLine(Loc.T("完整控制", "Full control"), 11, TextTertiary), info) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 20, 0) };
     }
     // One player's row: the icon at the left, the name with the arrow and the line on how it goes at the middle, the full
-    // control switch at the right. A player that needs nothing set has its switch on, dimmed, and cannot be touched.
+    // control switch at the right; a player that needs nothing set carries the word there instead.
     private FrameworkElement PlayerRow(MusicPlayerKind kind)
     {
         string name = MusicLauncher.FullName(kind);
@@ -438,19 +438,30 @@ public sealed partial class SettingsWindow
         }
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 7, 12, 7) };
         labels.Children.Add(heading);
-        CheckBox toggle; TextBlock? status;
+        CheckBox? toggle; TextBlock? status;
         switch (kind)
         {
             case MusicPlayerKind.Netease: (toggle, status) = NeteaseSwitch(); break;
             case MusicPlayerKind.Kugou: (toggle, status) = KugouSwitch(); break;
             case MusicPlayerKind.AppleMusic: (toggle, status) = AppleMusicSwitch(name); break;
-            default: (toggle, status) = SettledPlayerSwitch(name); break;
+            // Neither has a full control to set: QQ Music reads its own playback, Soda Music reports it by itself.
+            default:
+                toggle = null; status = null;
+                break;
         }
         if (status is not null) labels.Children.Add(status);
         Grid.SetColumn(labels, 1); row.Children.Add(labels);
-        toggle.HorizontalAlignment = HorizontalAlignment.Right;
-        toggle.Margin = new Thickness(0, 0, 20, 0);
-        Grid.SetColumn(toggle, 2); row.Children.Add(toggle);
+        if (toggle is not null)
+        {
+            toggle.HorizontalAlignment = HorizontalAlignment.Right;
+            toggle.Margin = new Thickness(0, 0, 20, 0);
+            Grid.SetColumn(toggle, 2); row.Children.Add(toggle);
+        }
+        else
+        {
+            var note = SettledNote();
+            Grid.SetColumn(note, 2); row.Children.Add(note);
+        }
         if (!details) return row;
         var stack = new StackPanel(); stack.Children.Add(row);
         detailView = PlayerDetails(kind);
@@ -458,12 +469,18 @@ public sealed partial class SettingsWindow
         stack.Children.Add(detailView);
         return stack;
     }
-    // A player whose full control needs nothing set: the switch is on, dimmed and out of reach.
-    private (CheckBox Toggle, TextBlock? Status) SettledPlayerSwitch(string name)
+    // The word for a player that needs nothing set, on a chip drawn as a chosen segment that takes no press.
+    private FrameworkElement SettledNote()
     {
-        var toggle = new CheckBox { Style = (Style)FindResource("SettingsToggle"), IsChecked = true, IsEnabled = false, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(toggle, name + " · " + Loc.T("完整控制", "Full control"));
-        return (toggle, null);
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(8, 4, 8, 4),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 20, 0), IsHitTestVisible = false, Child = TextLine(Loc.T("无需设置", "No setup required"), 12, TextSecondary)
+        };
+        chip.SetResourceReference(Border.BackgroundProperty, "SettingsFillSelected");
+        chip.SetResourceReference(Border.BorderBrushProperty, "SettingsInputBorder");
+        return chip;
     }
     // Apple Music's full control: the switch against the same setting as before.
     private (CheckBox Toggle, TextBlock? Status) AppleMusicSwitch(string name)
