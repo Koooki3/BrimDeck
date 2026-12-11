@@ -191,7 +191,10 @@ public partial class MainWindow
         // Another player took the place of the one being followed, or none is left: the watch holds that player's sessions, so
         // it is let go here and looked up again for the current one when the page renders. Another song in the same player
         // keeps the watch, as its sessions are the same.
-        if (_volumeWatch is not null && _volumeOwner != _media.CurrentOwner) StopVolumeWatch();
+        // The speaker and its lever hold sessions of the player that was followed when they opened. A different player now
+        // playing makes those sessions stale: let go of the whole volume hold, including a drag in progress, so the next
+        // render binds the new one. A new song in the same player keeps them.
+        if (_volumeOwner != _media.CurrentOwner) ReleaseVolume();
         ApplyMediaUpdate(_media.Current, _media.Tracks, _media.Cover);
     }
     private void ApplyMediaUpdate(MediaTrack? track, IReadOnlyList<MediaTrack> tracks, BitmapSource? cover, bool notice = true)
@@ -1021,11 +1024,15 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         _volumeOpenAt = 0;
     }
 
-    // The speaker's hold on the player's sessions, and its lever, let go: the page is folded or taken down, and both are found
-    // again when it comes back (StartVolumeWatch at the render, the lever on the next hover).
+    // The speaker's hold on the player's sessions, and its lever, let go: the page is folded, the player changed, or the window
+    // is taken down. Both are found again when it comes back (StartVolumeWatch at the render, the lever on the next hover).
     private void ReleaseVolume()
     {
         if (_volumePopup is { IsOpen: true } popup) popup.IsOpen = false;
+        // A drag holds its own handle on the old player's sessions and the mouse capture. Dropping the capture runs the
+        // lever's Drop, which disposes the handle and clears the drag state; later moves then cannot write to that player.
+        if (_volumeLever is { IsMouseCaptured: true }) _volumeLever.ReleaseMouseCapture();
+        else { _volumeHandle?.Dispose(); _volumeHandle = null; _volumeDragging = false; }
         StopVolumeWatch();
     }
 
@@ -2154,6 +2161,6 @@ string key = $"{track?.Id}|{albumPending}|{track?.SongKey}|{logMode}|{appleEntry
         _lyricsRequest?.Cancel(); _app.MediaChanged -= MediaChanged;
         if (_audioEventMedia is not null) { _audioEventMedia.AudioResumed -= OnAudioResumed; _audioEventMedia = null; }
         _app.Lyrics.AppleLyricsWritten -= LocalLyricsWritten; _app.Lyrics.KugouLyricsWritten -= LocalLyricsWritten;
-        DisplayPower.Changed -= DisplayPowerChanged; _app.PresentMedia(this, false, false);
+        DisplayPower.Changed -= DisplayPowerChanged; ReleaseVolume(); _app.PresentMedia(this, false, false);
     }
 }

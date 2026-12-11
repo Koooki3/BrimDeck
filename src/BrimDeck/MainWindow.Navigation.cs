@@ -53,7 +53,7 @@ public partial class MainWindow
         if (!DeckPages.Shown(Settings, page)) return;
         var before = CurrentPage;
         bool changed = before != page;
-        if (changed) { CloseSourceMenu(); PageToolTips.CloseWithin(PageContent(before)); if (before == DeckPage.Agenda) LeaveAgenda(); if (before == DeckPage.Notices) { CloseNoticeForm(); ResetNoticeSearch(); } }
+        if (changed) { CloseSourceMenu(); if (before == DeckPage.Music) ReleaseVolume(); PageToolTips.CloseWithin(PageContent(before)); if (before == DeckPage.Agenda) LeaveAgenda(); if (before == DeckPage.Notices) { CloseNoticeForm(); ResetNoticeSearch(); } }
         if (changed && _expanded && !_preview)
         {
             // Start before resizing: the shrinking surface can immediately fire MouseLeave.
