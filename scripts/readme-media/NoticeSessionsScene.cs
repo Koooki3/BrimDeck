@@ -130,7 +130,7 @@ internal sealed partial class Renderer
         Make();
         string[] tools = ["claude", "codex", "cursor", "opencode", "antigravity"];
         string[] names = ["Claude Code", "Codex", "Cursor", "OpenCode", "Antigravity"];
-        for (int i = 0; i < AgentSessions.Limit; i++)
+        for (int i = 0; i < 32; i++)
         {
             int t = i % tools.Length;
             string state = i < 3 ? "approval" : i < 15 ? "working" : i < 30 ? "done" : "idle";

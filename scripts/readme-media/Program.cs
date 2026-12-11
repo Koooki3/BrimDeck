@@ -228,6 +228,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("agent-tools")) await AgentToolsScene();
             if (scenes.Contains("agent-styles")) await AgentStylesScene();
             if (scenes.Contains("agent-connect")) await AgentConnectScene();
+            // The same page with WSL distributions: those left out of the search, tools found in them, a stopped one; for checking.
+            if (scenes.Contains("agent-wsl")) await AgentWslScene();
             // The mailboxes' settings page in each state and the window that adds a mailbox; for checking.
             if (scenes.Contains("mail")) await MailScene();
             // The island's light when a notice arrives, in every theme on a light and a dark desktop, and a long island's motion; for checking.

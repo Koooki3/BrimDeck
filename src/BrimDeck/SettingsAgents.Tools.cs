@@ -98,13 +98,6 @@ public sealed partial class SettingsWindow
             find.Padding = new Thickness(14, 6, 14, 6); find.Margin = new Thickness(0, 18, 0, 0); find.HorizontalAlignment = HorizontalAlignment.Center;
             find.IsEnabled = !_agentsLooking;
             panel.Children.Add(find);
-            if (AgentWslDistros().Count > 0)
-            {
-                var wslNote = TextLine(Loc.T("默认仅扫描已在“通知 › WSL”中开启的发行版；扫描已停止的 WSL 发行版会将其启动。",
-                    "By default only WSL distributions enabled under Notices › WSL are scanned; scanning a stopped distribution starts it."), 11.5, TextTertiary);
-                wslNote.TextWrapping = TextWrapping.Wrap; wslNote.TextAlignment = TextAlignment.Center; wslNote.MaxWidth = 340; wslNote.Margin = new Thickness(0, 10, 0, 0);
-                panel.Children.Add(wslNote);
-            }
         }
         return panel;
     }
@@ -387,9 +380,9 @@ public sealed partial class SettingsWindow
                 return (StatusLabel(Loc.T("尚未收到会话", "No session yet"), AnswerDot(false, _palette.Caution), TextSecondary, null), null);
             case HookState.Missing when target.IsWsl && _agentWslStopped.Contains(target.Key) && !s_agentWslStates.ContainsKey(target.Key):
             {
-                var stopped = StatusLabel(Loc.T("发行版未运行", "Distro stopped"), AnswerDot(false, _palette.InputBorder), TextTertiary, null);
-                stopped.ToolTip = Loc.T("打开页面时不自动启动已停止的 WSL 发行版；点“重新查找”或开启开关时会读取。",
-                    "Stopped WSL distributions are not started when opening this page; click Look again or toggle the switch to read it.");
+                var stopped = StatusLabel(Loc.T("发行版未运行", "Not running"), AnswerDot(false, _palette.InputBorder), TextTertiary, null);
+                stopped.ToolTip = Loc.T("为免启动该发行版，打开本页时不读取它的设置。单击“重新查找”或开启此工具时读取。",
+                    "This page does not read its settings, so that the distribution is not started. Select Look again or turn the tool on to read them.");
                 return (stopped, null);
             }
             default:

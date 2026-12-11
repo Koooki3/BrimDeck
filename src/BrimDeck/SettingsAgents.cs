@@ -104,15 +104,8 @@ public sealed partial class SettingsWindow
         WatchAgents(targets);
         AgentToolsGroup(targets, states, brim);
 
-        if (AgentWslDistros().Count > 0 || wslTargets.Count > 0)
-        {
-            string title = Loc.T("仅扫描已启用通知的 WSL 发行版", "Only scan WSL distributions with notices enabled");
-            var sub = TextLine(Loc.T("默认开启，避免查找时启动未使用的 WSL 发行版；关闭后会扫描全部已安装的 WSL 发行版（扫描已停止的发行版会将其启动）。",
-                "On by default so unused WSL distributions stay stopped. Turn off to scan all installed WSL distributions (scanning a stopped distribution starts it)."), 11.5, TextSecondary);
-            sub.TextWrapping = TextWrapping.Wrap;
-            var toggle = NoticeToggle(title, S.AgentWslEnabledOnly, v => Change(s => s.AgentWslEnabledOnly = v));
-            Group(Row(title, toggle, sub));
-        }
+        var distros = AgentWslDistros();
+        if (distros.Count > 0 || wslTargets.Count > 0) AgentWslGroup(distros);
 
         AgentStylesSection([.. targets.Where(t => IsOn(states[t.Key])).Select(t => t.Harness).DistinctBy(h => h.Id)]);
         OtherToolsSection();
@@ -323,6 +316,30 @@ public sealed partial class SettingsWindow
                 s.NoticeWslDistros.Add(distro);
         });
         ShowPage(AgentsSettingsPage);
+    }
+
+    // WSL: where the tools are looked for. Looking reads the distribution's files, which starts a stopped one, so only those
+    // with notices on are looked in by default; each one left out is listed, with the button that turns its notices on and
+    // looks again, so that a tool installed there is not simply missing from the table.
+    private void AgentWslGroup(IReadOnlyList<string> distros)
+    {
+        SectionTitle("WSL");
+        string title = Loc.T("仅查找已开启通知的发行版", "Only look in distributions with notices on");
+        var sub = TextLine(Loc.T("关闭后查找全部发行版，已停止的发行版会因此启动。", "When off, every distribution is looked in, and a stopped one starts."), 11.5, TextSecondary);
+        sub.TextWrapping = TextWrapping.Wrap;
+        var toggle = NoticeToggle(title, S.AgentWslEnabledOnly, v => { Change(s => s.AgentWslEnabledOnly = v); ShowPage(AgentsSettingsPage); });
+        var rows = new List<FrameworkElement> { Row(title, toggle, sub) };
+        if (S.AgentWslEnabledOnly)
+            foreach (var distro in distros.Where(d => !S.NoticeWslDistros.Contains(d, StringComparer.OrdinalIgnoreCase)))
+            {
+                var look = ActionButton(Loc.T("开启通知并查找", "Turn on and look"), () => { EnableWslDistro(distro); FindAgents(); });
+                look.Style = (Style)FindResource("SettingsOutlineButton");
+                look.IsEnabled = !_agentsLooking;
+                System.Windows.Automation.AutomationProperties.SetName(look, Loc.T($"开启 {distro} 的通知并查找", $"Turn on {distro} notices and look"));
+                var off = TextLine(Loc.T("未开启 WSL 通知", "WSL notices are off"), 11.5, TextSecondary);
+                rows.Add(Row(distro, look, off));
+            }
+        Group([.. rows]);
     }
 
     // The first report from a listed tool changes its status to "Connected". A list the user is choosing from
