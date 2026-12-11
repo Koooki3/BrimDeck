@@ -1485,11 +1485,12 @@ public partial class MainWindow
         return CompactLyricText(track, _compactLyric);
     }
     // The collapsed lyric: the line, or the title / status without one, and for an instrumental when chosen (DeckSettings.MusicInstrumentalTitle).
-    // A song no lyrics were found for shows its title, not "No lyrics": the row then still says what is playing.
+    // A song no lyrics were found for shows its title, not "No lyrics": the row then still says what is playing. The
+    // instrumental's choice comes first, as an instrumental's line is "♪" (Lyrics.At), never empty.
     private string CompactLyricText(MediaTrack track, string line)
     {
-        if (line.Length > 0) return line;
         if (Settings.MusicInstrumentalTitle && _lyrics.Instrumental) return TrackCaption(track);
+        if (line.Length > 0) return line;
         if (_lyricsState != MusicLyricsState.None && LyricsStatusLabel is { Length: > 0 } status) return status;
         return TrackCaption(track);
     }
