@@ -152,6 +152,10 @@ public static class AgentHook
             (session, transcript) = parent;
         }
         var scope = new Scope(format, id, name, session, Project(input), transcript, T, ide);
+        // Antigravity runs a subagent (invoke_subagent) as a conversation of its own, with rootConversationId naming the parent;
+        // it starts, runs and stops like one (2.39.0, 2026-12-11). It is no session of its own: the parent's events tell how it goes.
+        if (format == AgentHookFormats.Antigravity && Text(input, "rootConversationId") is { Length: > 0 } root && root != session)
+            return new() { Quiet = Quiet(format, evt) };
         if (format == AgentHookFormats.Antigravity) return Antigravity(scope, evt, input);
         // Cursor runs the hooks of Claude Code's settings too (its "third-party hooks"), in Claude Code's words: with Cursor's own
         // hooks installed the session would show twice, so only those report it.
@@ -168,6 +172,12 @@ public static class AgentHook
         // CodeAgent names a subagent's own tool calls by the subagent (session_id is its agent_id; its approvals still name the
         // parent, 2026-12-11): they are no session of their own, and the parent's events tell how it goes.
         if (format == AgentHookFormats.Claude && Text(input, "agent_id") is { Length: > 0 } agent && agent == session) return new();
+        // Cursor names a subagent's tool calls by the subagent's own conversation, with the parent's as generation_id; the
+        // parent's calls carry its own id there, or its prompt's generation (Cursor 3.34.8, 2026-12-11). A call whose
+        // generation is not its session is no session of its own: the parent's prompt and stop tell how it goes.
+        if (format == AgentHookFormats.Cursor && evt is "pretooluse" or "posttooluse" or "posttoolusefailure" or "afterfileedit" or "aftershellexecution" or "aftermcpexecution"
+            && Text(input, "generation_id") is { Length: > 0 } generation && generation != session)
+            return new();
         string? tool = Tool(input);
         var args = Arguments(input);
         switch (evt)

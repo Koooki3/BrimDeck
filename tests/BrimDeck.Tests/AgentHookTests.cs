@@ -266,6 +266,19 @@ internal static partial class AgentHookTests
             && codeAgent("""{"hook_event_name":"PermissionRequest","session_id":"b64f4af9","agent_id":"abae9b0119cdd827f","tool_name":"Bash","tool_input":{"command":"echo ok"}}""") is { Ask: not null, Report.Session: "b64f4af9" }
             && Claude("""{"hook_event_name":"PostToolUse","session_id":"s1","agent_id":"a61c8c","tool_name":"Bash","tool_input":{"command":"echo ok"}}""").Report is { Session: "s1", State: "working" });
 
+        // Cursor: a subagent's calls name its own conversation, with the parent's as generation_id; the parent's name itself.
+        var cursorCall = (string json) => AgentHook.Plan(AgentHookFormats.Cursor, "cursor", "Cursor", Input(json), chinese: true);
+        check("Hook plan: a Cursor subagent's calls (generation_id is another conversation) are no session; the parent's still are",
+            cursorCall("""{"hook_event_name":"postToolUse","conversation_id":"e6b9","session_id":"e6b9","generation_id":"983e","tool_name":"Shell"}""") is { Report: null, Notice: null, Ask: null }
+            && cursorCall("""{"hook_event_name":"postToolUse","conversation_id":"983e","session_id":"983e","generation_id":"983e","tool_name":"Shell"}""").Report is { Session: "983e", State: "working" }
+            && cursorCall("""{"hook_event_name":"stop","conversation_id":"983e","session_id":"983e","generation_id":"e7bf","status":"completed"}""").Report is { Session: "983e" });
+
+        // Antigravity: a subagent is a conversation of its own whose rootConversationId names the parent; it still reads JSON.
+        check("Hook plan: an Antigravity subagent (rootConversationId is another conversation) is no session, and still gets its JSON",
+            Antigravity("""{"hookEventName":"SessionStart","conversationId":"3838","rootConversationId":"b0fb"}""") is { Report: null, Notice: null, Quiet: "{}" }
+            && Antigravity("""{"hookEventName":"Stop","conversationId":"3838","rootConversationId":"b0fb","terminationReason":"NO_TOOL_CALL","fullyIdle":true}""") is { Report: null, Notice: null, Quiet: """{"decision":"stop"}""" }
+            && Antigravity("""{"hookEventName":"PreInvocation","conversationId":"b0fb","rootConversationId":"b0fb","lastUserInput":"hi"}""").Report is { Session: "b0fb", State: "working" });
+
         var approval = Claude("""
             {"hook_event_name":"PermissionRequest","session_id":"s1","cwd":"C:\\x\\app","tool_name":"Bash","tool_input":{"command":"dotnet test","description":"Run the tests"},
             "permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"dotnet test"}],"behavior":"allow","destination":"localSettings"}]}
