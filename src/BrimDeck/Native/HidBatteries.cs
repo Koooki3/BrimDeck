@@ -643,7 +643,7 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
             if (!read.Contains(device.Source) || seen.Contains(key)) continue;
             // The unread listing listed it as "hid:" and a brand's reader now reads it under its own key: the entry it had goes
             // now, not a pass later, so the page never shows one device twice while a device wakes.
-            if (device.Hardware is { } listedAs && _readAs.TryGetValue(listedAs, out var readAgain) && SameDeviceTail(key, readAgain.Key))
+            if (device.Hardware is { } listedAs && _readAs.TryGetValue(listedAs, out var readAgain) && seen.Contains(readAgain.Key) && SameDeviceIdentity(key, readAgain.Key))
             {
                 _lastRead.Remove(key); _silentAt.Remove(key); _readGroup.Remove(key);
                 continue;
@@ -692,11 +692,11 @@ internal sealed class HidBatteries(Dispatcher dispatcher, Action<DeviceSource, I
     }
     // The Logitech devices whose link came up since the last Logitech pass (HidppEvents), read at once; the worker's own.
     private readonly HashSet<(string Group, byte Index)> _linked = [];
-    // The last part of a device key (after its last colon), which names the device itself both in the unread listing's key
-    // ("hid:vendor:product:serial") and in a brand's ("mchose:vendor:product:serial").
-    private static bool SameDeviceTail(string a, string b)
+    // A key without its reader prefix: an unread "hid:" key and a brand's key name the same device this way.
+    // Compare all of it; two receivers of one model share the last part but are separate devices.
+    private static bool SameDeviceIdentity(string a, string b)
     {
-        int ai = a.LastIndexOf(':'), bi = b.LastIndexOf(':');
+        int ai = a.IndexOf(':'), bi = b.IndexOf(':');
         return ai >= 0 && bi >= 0 && a.AsSpan(ai + 1).Equals(b.AsSpan(bi + 1), StringComparison.OrdinalIgnoreCase);
     }
 
