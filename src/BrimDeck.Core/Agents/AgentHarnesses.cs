@@ -319,9 +319,9 @@ public static class AgentHarnesses
             p => Path.Combine(p.Home, ".zcode", "cli", "config.json"),
             p => [Path.Combine(p.Home, ".zcode", "cli", "config.json"), Path.Combine(p.Home, ".zcode", "cli")],
             HookFileShape.Events, HookCommandStyle.Process, ZCodeHooks, Approvals: true, Questions: true, Async: false),
-        // Its plugin is loaded by a row of its home patch layer, which its desktop app, local web app and CLI all read when they
+        // Its plugin is loaded by a row of its home patch layer, which its desktop app, web and headless runs all read when they
         // start. Its own card shows only once the plugin hands an approval or a question over (DshPlugin).
-        new("dsh", "DeepSeek Harness", AgentHookFormats.Claude, () => Loc.T("桌面版、命令行", "Desktop app, CLI"),
+        new("dsh", "DeepSeek Harness", AgentHookFormats.Claude, () => Loc.T("桌面版、Web、Headless", "Desktop app, web, headless"),
             p => Path.Combine(p.Under("DSH_HOME", ".dsh"), DshPlugin.FileName),
             p => [Path.Combine(p.Under("DSH_HOME", ".dsh"), "profiles"), Path.Combine(p.Under("DSH_HOME", ".dsh"), "sessions"), .. p.OnPath("dsh.cmd")],
             HookFileShape.PluginFile, HookCommandStyle.Exec, [], Approvals: true, Questions: true, Plugin: DshPlugin.Plugin, Registration: DshPlugin.Registration,

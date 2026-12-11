@@ -3,8 +3,8 @@ using System.Text.Json;
 namespace BrimDeck.Core.Agents;
 
 // The plugin BrimDeck writes for DeepSeek Harness (%USERPROFILE%\.dsh\brimdeck.mjs, or in DSH_HOME), and the lines of the home
-// patch layer (cordis.patch.yml beside it) that load it. DeepSeek Harness has no command hooks: its desktop app, its local web app
-// and every profile of its CLI compose their plugins from patch layers, the home layer last, and an inserted row may name a plugin
+// patch layer (cordis.patch.yml beside it) that load it. DeepSeek Harness has no command hooks: its desktop app, its web and
+// headless runs and every other profile compose their plugins from patch layers, the home layer last, and an inserted row may name a plugin
 // by its absolute path (dsh-app-boot's README; loaded so by "dsh --profile headless --patch", 0.2.2-rc.5, 2026-12-11). The plugin
 // hands the sessions' events to "brim hook claude" in Claude Code's words:
 //
