@@ -105,6 +105,9 @@ public static class OpenCodePlugin
           const stopped = new Set()
           // Sessions told idle since they last worked: the tool says it up to three times for one turn.
           const idle = new Set()
+          // Approvals not yet handed to the island, by their request's id: the timer that hands each over.
+          const held = new Map()
+          const HOLD_MS = 500
 
           // Posts an answer to the tool's server: with the plugin's own client where it has one, else to the server's address.
           const post = async (url, requestID, body) => {
@@ -143,10 +146,15 @@ public static class OpenCodePlugin
                   break
                 case "permission.asked":
                   idle.delete(p.sessionID)
-                  void ask(p.id, {
-                    ...base, hook_event_name: "PermissionRequest", tool_name: p.permission, tool_input: toolInput(p.permission, p.patterns),
-                    permission_suggestions: (p.always || []).length > 0 ? p.always : undefined
-                  }, (reply) => reply.reply && post("/permission/{requestID}/reply", p.id, { reply: reply.reply }))
+                  // Run with --dangerously-skip-permissions, OpenCode still asks and replies "once" itself about 0.2 s later
+                  // (1.14.51, 2026-12-11): the island is told only of an approval still open after a moment.
+                  held.set(p.id, setTimeout(() => {
+                    held.delete(p.id)
+                    void ask(p.id, {
+                      ...base, hook_event_name: "PermissionRequest", tool_name: p.permission, tool_input: toolInput(p.permission, p.patterns),
+                      permission_suggestions: (p.always || []).length > 0 ? p.always : undefined
+                    }, (reply) => reply.reply && post("/permission/{requestID}/reply", p.id, { reply: reply.reply }))
+                  }, HOLD_MS))
                   break
                 case "question.asked":
                   idle.delete(p.sessionID)
@@ -157,6 +165,7 @@ public static class OpenCodePlugin
                   break
                 case "permission.replied":
                   if (p.reply === "reject") stopped.add(p.sessionID)
+                  if (held.has(p.requestID)) { clearTimeout(held.get(p.requestID)); held.delete(p.requestID) }
                   settle(p.requestID)
                   break
                 case "question.replied":
