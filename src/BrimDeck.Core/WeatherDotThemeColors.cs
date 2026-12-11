@@ -64,13 +64,29 @@ public sealed record WeatherDotThemeColors(
     ThemeColor LiveLed,
     ThemeColor LiveHalo,
     ThemeColor StaleLed,
-    ThemeColor StaleHalo)
+    ThemeColor StaleHalo,
+    ThemeColor WarnBlueBg,
+    ThemeColor WarnBlueBorder,
+    ThemeColor WarnBlueInk,
+    ThemeColor WarnYellowBg,
+    ThemeColor WarnYellowBorder,
+    ThemeColor WarnYellowInk,
+    ThemeColor WarnOrangeBg,
+    ThemeColor WarnOrangeBorder,
+    ThemeColor WarnOrangeInk,
+    ThemeColor WarnRedBg,
+    ThemeColor WarnRedBorder,
+    ThemeColor WarnRedInk)
 {
     public ThemeColor Divider { get; init; }
     public ThemeColor TimeInk { get; init; }
     public ThemeColor SecondaryInk { get; init; }
 
     private static readonly ThemeColor MoonIndigo = ThemeColor.Parse("#9B9DF4");
+    private static readonly ThemeColor WarnBlueAnchor = ThemeColor.Parse("#4DA3FF");
+    private static readonly ThemeColor WarnYellowAnchor = ThemeColor.Parse("#E5B54F");
+    private static readonly ThemeColor WarnOrangeAnchor = ThemeColor.Parse("#ED8B49");
+    private static readonly ThemeColor WarnRedAnchor = ThemeColor.Parse("#EC5E5E");
 
     public static WeatherDotThemeColors From(PanelPalette palette, double surfaceOpacity)
     {
@@ -269,6 +285,21 @@ public sealed record WeatherDotThemeColors(
         ThemeColor liveLed = FitSurface(success, 3.0 + 0.8 * translucent);
         ThemeColor staleLed = FitSurface(caution, 3.0 + 0.8 * translucent);
 
+        (ThemeColor Bg, ThemeColor Border, ThemeColor Ink) FitWarning(ThemeColor anchor)
+        {
+            ThemeColor tinted = ThemeColor.Mix(wellRef, anchor, wellIsLight ? 0.14 : 0.22);
+            ThemeColor bg = tinted.WithAlpha(wellIsLight ? (byte)0xEC : (byte)0xE6);
+            ThemeColor[] bgStops = [.. wellStops.Select(stop => bg.Over(stop)).Distinct()];
+            ThemeColor border = anchor.Over(wellRef).EnsureContrast(wellStops, 2.8);
+            ThemeColor ink = anchor.Over(bgStops[0]).EnsureContrast(bgStops, 4.5);
+            return (bg, border, ink);
+        }
+
+        var wBlue = FitWarning(WarnBlueAnchor);
+        var wYellow = FitWarning(WarnYellowAnchor);
+        var wOrange = FitWarning(WarnOrangeAnchor);
+        var wRed = FitWarning(WarnRedAnchor);
+
         return new WeatherDotThemeColors(
             IsLight: isLight,
             WellBg: wellBg,
@@ -304,7 +335,19 @@ public sealed record WeatherDotThemeColors(
             LiveLed: liveLed,
             LiveHalo: liveLed.WithAlpha(0x38),
             StaleLed: staleLed,
-            StaleHalo: staleLed.WithAlpha(0x38))
+            StaleHalo: staleLed.WithAlpha(0x38),
+            WarnBlueBg: wBlue.Bg,
+            WarnBlueBorder: wBlue.Border,
+            WarnBlueInk: wBlue.Ink,
+            WarnYellowBg: wYellow.Bg,
+            WarnYellowBorder: wYellow.Border,
+            WarnYellowInk: wYellow.Ink,
+            WarnOrangeBg: wOrange.Bg,
+            WarnOrangeBorder: wOrange.Border,
+            WarnOrangeInk: wOrange.Ink,
+            WarnRedBg: wRed.Bg,
+            WarnRedBorder: wRed.Border,
+            WarnRedInk: wRed.Ink)
         {
             Divider = divider,
             TimeInk = timeInk,

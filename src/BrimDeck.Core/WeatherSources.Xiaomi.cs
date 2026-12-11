@@ -382,7 +382,7 @@ public sealed class XiaomiSource : IWeatherSource
                 Title = Json.Text(alert, "title") ?? "",
                 Type = Json.Text(alert, "type") ?? "",
                 Text = Json.Text(alert, "detail") ?? "",
-                Level = level switch { "蓝色" => "blue", "黄色" => "yellow", "橙色" => "orange", "红色" => "red", _ => level },
+                Level = level switch { "蓝色" => "blue", "黄色" => "yellow", "橙色" => "orange", "红色" => "red", "白色" => "white", "黑色" => "black", _ => level },
                 Instruction = advice.Count > 0 ? string.Join("；", advice) + "。" : "",
                 IssuedAt = Time(Json.Text(alert, "pubTime"))
             });

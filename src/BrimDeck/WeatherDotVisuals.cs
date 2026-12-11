@@ -78,6 +78,9 @@ internal sealed class WeatherDotPalette
     private readonly Brush[] _layers;
     private readonly Brush[] _skyLayers;
     private readonly Brush[] _glyphLayers;
+    private readonly Brush[] _warnBg;
+    private readonly Brush[] _warnBorder;
+    private readonly Brush[] _warnInk;
 
     private WeatherDotPalette(PanelLook look, double surfaceOpacity)
     {
@@ -101,6 +104,9 @@ internal sealed class WeatherDotPalette
         TimeInk = HighContrast ? Secondary : Freeze(c.TimeInk);
 
         _layers = new Brush[LayerCount];
+        _warnBg = new Brush[4];
+        _warnBorder = new Brush[4];
+        _warnInk = new Brush[4];
         if (HighContrast)
         {
             _skyLayers = _layers;
@@ -144,6 +150,11 @@ internal sealed class WeatherDotPalette
             LiveHalo = Freeze(WithAlpha(hcHighlight, 56));
             StaleLed = Freeze(hcGray);
             StaleHalo = Freeze(WithAlpha(hcGray, 56));
+
+            var hcBg = Freeze(SystemColors.WindowColor);
+            var hcBorder = Freeze(hcHighlight);
+            var hcInk = Freeze(hcText);
+            for (int i = 0; i < 4; i++) { _warnBg[i] = hcBg; _warnBorder[i] = hcBorder; _warnInk[i] = hcInk; }
         }
         else
         {
@@ -219,11 +230,27 @@ internal sealed class WeatherDotPalette
             LiveHalo = Freeze(c.LiveHalo);
             StaleLed = Freeze(c.StaleLed);
             StaleHalo = Freeze(c.StaleHalo);
+
+            _warnBg[(int)WarningTone.Blue] = Freeze(c.WarnBlueBg);
+            _warnBorder[(int)WarningTone.Blue] = Freeze(c.WarnBlueBorder);
+            _warnInk[(int)WarningTone.Blue] = Freeze(c.WarnBlueInk);
+            _warnBg[(int)WarningTone.Yellow] = Freeze(c.WarnYellowBg);
+            _warnBorder[(int)WarningTone.Yellow] = Freeze(c.WarnYellowBorder);
+            _warnInk[(int)WarningTone.Yellow] = Freeze(c.WarnYellowInk);
+            _warnBg[(int)WarningTone.Orange] = Freeze(c.WarnOrangeBg);
+            _warnBorder[(int)WarningTone.Orange] = Freeze(c.WarnOrangeBorder);
+            _warnInk[(int)WarningTone.Orange] = Freeze(c.WarnOrangeInk);
+            _warnBg[(int)WarningTone.Red] = Freeze(c.WarnRedBg);
+            _warnBorder[(int)WarningTone.Red] = Freeze(c.WarnRedBorder);
+            _warnInk[(int)WarningTone.Red] = Freeze(c.WarnRedInk);
         }
     }
 
     internal Brush SkyLayer(WeatherDotLayer layer) => _skyLayers[(int)layer];
     internal Brush GlyphLayer(WeatherDotLayer layer) => _glyphLayers[(int)layer];
+    internal Brush WarnBg(WarningTone tone) => _warnBg[(int)tone];
+    internal Brush WarnBorder(WarningTone tone) => _warnBorder[(int)tone];
+    internal Brush WarnInk(WarningTone tone) => _warnInk[(int)tone];
 
     internal Brush BarFill(WeatherPhenomenon p)
     {
