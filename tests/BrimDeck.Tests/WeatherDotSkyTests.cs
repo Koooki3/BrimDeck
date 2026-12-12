@@ -362,6 +362,258 @@ internal static class WeatherDotSkyTests
             && solarOk
             && (allocAfter - allocBefore) == 0);
 
+        // 8. Global location-aware dot-matrix terrain inference, DEM fusion, weather synergy, and full-theme contrast
+        var guiyang = WeatherTerrainAnalyzer.InferOffline("观山湖区 · 贵阳市 · 贵州省 · 中国", 26.618, 106.623);
+        var shanghai = WeatherTerrainAnalyzer.InferOffline("浦东新区 · 上海市 · 中国", 31.230, 121.474);
+        var qingdao = WeatherTerrainAnalyzer.InferOffline("青岛市 · 山东省 · 中国", 36.067, 120.383);
+        var sanya = WeatherTerrainAnalyzer.InferOffline("三亚市 · 海南省 · 中国", 18.252, 109.512);
+        var lhasa = WeatherTerrainAnalyzer.InferOffline("拉萨市 · 西藏自治区 · 中国", 29.652, 91.172);
+        var fuji = WeatherTerrainAnalyzer.InferOffline("Shizuoka · Fuji · Japan", 35.18, 138.68);
+        var kyoto = WeatherTerrainAnalyzer.InferOffline("Kyoto · Japan", 35.01, 135.77);
+        var zhangye = WeatherTerrainAnalyzer.InferOffline("张掖市 · 甘肃省 · 中国", 38.93, 100.45);
+        var dunhuang = WeatherTerrainAnalyzer.InferOffline("敦煌市 · 酒泉市 · 甘肃省 · 中国", 40.142, 94.662);
+        var wuhan = WeatherTerrainAnalyzer.InferOffline("洪山区 · 武汉市 · 湖北省 · 中国", 30.593, 114.305);
+        var harbin = WeatherTerrainAnalyzer.InferOffline("哈尔滨市 · 黑龙江省 · 中国", 45.803, 126.535);
+        var nairobi = WeatherTerrainAnalyzer.InferOffline("Nairobi · Kenya", -1.292, 36.822);
+        var svalbard = WeatherTerrainAnalyzer.InferOffline("Svalbard · Norway", 78.22, 15.65);
+        var zhengzhou = WeatherTerrainAnalyzer.InferOffline("郑州市 · 河南省 · 中国", 34.747, 113.625);
+
+        check("Terrain: global offline inference maps 14 worldwide geography & biome archetypes accurately",
+            guiyang.Kind == WeatherTerrainKind.KarstHills && guiyang.HasWater && guiyang.HasUrbanLights
+            && shanghai.Kind == WeatherTerrainKind.Skyline && shanghai.HasWater && shanghai.HasUrbanLights
+            && qingdao.Kind == WeatherTerrainKind.Coastal && qingdao.HasWater
+            && sanya.Kind == WeatherTerrainKind.TropicalIsland && sanya.HasWater
+            && lhasa.Kind == WeatherTerrainKind.Alpine && lhasa.PermanentSnowCap
+            && fuji.Kind == WeatherTerrainKind.Volcanic
+            && kyoto.Kind == WeatherTerrainKind.OldTown && kyoto.HasUrbanLights
+            && zhangye.Kind == WeatherTerrainKind.CanyonMesa
+            && dunhuang.Kind == WeatherTerrainKind.Desert
+            && wuhan.Kind == WeatherTerrainKind.LakeRiver && wuhan.HasWater
+            && harbin.Kind == WeatherTerrainKind.Forest
+            && nairobi.Kind == WeatherTerrainKind.Savanna
+            && svalbard.Kind == WeatherTerrainKind.PolarTundra && svalbard.PermanentSnowCap
+            && zhengzhou.Kind == WeatherTerrainKind.Plain);
+
+        // DEM parsing, CityKey coordinate extraction, and DEM fusion for arbitrary unknown coordinates
+        var demJson = "{\"elevation\":[12,0,0,0,80,140,120,0,0,0,0,220,310,250,0,0,0]}";
+        var demCoast = WeatherTerrainService.ParseElevationJson(demJson);
+        var unknownTropical = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Small Town", 16.5, 108.2, demCoast);
+        var unknownTemperate = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Small Town", 42.5, 140.2, demCoast);
+        var demHighJson = "{\"elevation\":[3650,3700,3900,4500,5020,4600,3800,3720,3680,3800,4100,4800,5100,4900,4000,3900,3750]}";
+        var demAlpine = WeatherTerrainService.ParseElevationJson(demHighJson);
+        var unknownAlpine = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Remote Valley", 30.1, 92.3, demAlpine);
+        bool coordsOk = WeatherTerrainAnalyzer.TryParseCoordsFromCityKey("city/%E8%B4%B5%E9%98%B3/26.618/106.623/101260101|auto", out double pLat, out double pLon)
+            && Math.Abs(pLat - 26.618) < 1e-6 && Math.Abs(pLon - 106.623) < 1e-6
+            && !WeatherTerrainAnalyzer.TryParseCoordsFromCityKey("weathercn:101260101", out _, out _);
+        string elevUrl = WeatherTerrainService.BuildElevationUrl(26.618, 106.623);
+
+        check("Terrain: DEM parsing, Open-Meteo elevation URL, CityKey coords, and DEM fusion work for unknown places",
+            demCoast is { SeaPoints: >= 6 }
+            && unknownTropical.Kind == WeatherTerrainKind.TropicalIsland && unknownTropical.HasWater && unknownTropical.HasDem
+            && unknownTemperate.Kind == WeatherTerrainKind.Coastal && unknownTemperate.HasWater
+            && demAlpine is { ReliefMeters: >= 1000 }
+            && unknownAlpine.Kind == WeatherTerrainKind.Alpine && unknownAlpine.PermanentSnowCap && unknownAlpine.RidgePacked != 0
+            && coordsOk
+            && elevUrl.StartsWith("https://api.open-meteo.com/v1/elevation?latitude=", StringComparison.Ordinal)
+            && elevUrl.Split(',').Length == 33);
+
+        // Render all 15 terrain kinds: height ceiling respected, 0B allocation, weather/night/fog/snow synergy, and edge sizes
+        bool allTerrainsOk = true;
+        var tBuf = new WeatherDotLayer[46 * 22];
+        const int tCols = 36, tRows = 22, tHz = 16;
+        int maxH = Math.Clamp((tHz - 3) / 3, 2, 5);
+        foreach (WeatherDotBackdropMode mode in Enum.GetValues<WeatherDotBackdropMode>())
+        {
+            if (mode == WeatherDotBackdropMode.Auto) continue;
+            var prof = WeatherTerrainProfile.ForPreset(mode, seed: 42);
+            var clearScene = new WeatherSceneParams(WeatherPhenomenon.Unknown, 22.0, 6.0, 18.0, false, 0.5) { Terrain = prof };
+            WeatherDotSky.RenderScene(tCols, tRows, tHz, in clearScene, tick: 0, tBuf.AsSpan(0, tCols * tRows));
+            for (int y = 0; y < tHz - maxH; y++)
+                for (int x = 0; x < tCols; x++)
+                    if (tBuf[y * tCols + x] != WeatherDotLayer.Off) allTerrainsOk = false;
+            bool hasTerrainDot = false;
+            for (int y = tHz - maxH; y <= tHz; y++)
+                for (int x = 0; x < tCols; x++)
+                    if (tBuf[y * tCols + x] != WeatherDotLayer.Off) hasTerrainDot = true;
+            if (!hasTerrainDot) allTerrainsOk = false;
+        }
+
+        // Edge-size safety sweep across all 15 terrains x seeds x snowy
+        int[] edgeCols = [10, 18, 30, 46];
+        int[] edgeRows = [8, 12, 16];
+        byte[] edgeSeeds = [0, 73, 255];
+        foreach (var kind in Enum.GetValues<WeatherTerrainKind>())
+            foreach (int ec in edgeCols)
+                foreach (int er in edgeRows)
+                {
+                    int ehz = Math.Clamp(er - 3, 4, er - 1);
+                    foreach (byte seed in edgeSeeds)
+                        foreach (bool snowy in new[] { false, true })
+                        {
+                            var prof = new WeatherTerrainProfile(kind, seed, 3, (byte)(seed % 3), true, true, snowy, 1200, WeatherTerrainProfile.RidgeValidBit);
+                            var sc = new WeatherSceneParams(snowy ? WeatherPhenomenon.Resolve(73) : WeatherPhenomenon.Resolve(0), 21.0, 6.0, 18.0, false, 0.4) { Terrain = prof };
+                            WeatherDotSky.RenderScene(ec, er, ehz, in sc, tick: 3, tBuf.AsSpan(0, ec * er));
+                        }
+                }
+
+        // Skyline night lights ON at night, OFF at midday; Coastal lighthouse ON in daytime fog; Zero-alloc proof with terrain
+        var skyProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Skyline);
+        var skyDay = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 13.0, 6.0, 18.0, true, 0.5) { Terrain = skyProfile }, 0);
+        var skyNight = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 22.0, 6.0, 18.0, false, 0.5) { Terrain = skyProfile }, 0);
+        var coastProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Coastal);
+        var coastFog = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(45), 11.0, 6.0, 18.0, true, 0.5) { Terrain = coastProfile }, 0);
+        var snowKarst = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(73), 10.0, 6.0, 18.0, true, 0.5) { Terrain = guiyang }, 0);
+
+        var tAllocScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(63), 21.0, 6.0, 18.0, false, 0.5) { Terrain = skyProfile };
+        WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, 0, tBuf.AsSpan(0, 36 * 22));
+        long tAlloc0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 60; i++) WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, i, tBuf.AsSpan(0, 36 * 22));
+        long tAlloc1 = GC.GetAllocatedBytesForCurrentThread();
+
+        // Full built-in theme + 90% high-transparency contrast check for Water & AccentLit
+        bool terrainThemeOk = true;
+        foreach (var builtIn in PanelThemes.BuiltIns)
+        {
+            var pal = PanelThemes.Resolve(builtIn);
+            foreach (double op in new[] { 1.0, 0.10 })
+            {
+                var tc = WeatherDotThemeColors.From(pal, op);
+                double waterC = ThemeColor.Contrast(tc.Water.Over(tc.WellRef), tc.WellRef);
+                double litC = ThemeColor.Contrast(tc.AccentLit.Over(tc.WellRef), tc.WellRef);
+                if (waterC < 2.0 || litC < 3.0) terrainThemeOk = false;
+            }
+        }
+
+        // DEM and coordinate robustness invariants (-0.00 normalization, nodata/sparse rings, flat DEM RidgeValidBit, NaN/out-of-range)
+        string gkZero = WeatherTerrainService.GridKey(-0.01, -0.01);
+        string gkNan = WeatherTerrainService.GridKey(double.NaN, double.PositiveInfinity);
+        double[] nodata = [100, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999];
+        double[] tooFew = [100, 110, 120, 130, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN];
+        double[] flatDem = Enumerable.Repeat(120.0, 17).ToArray();
+        var demFlat = WeatherTerrainAnalyzer.SummarizeDem(flatDem);
+        var flatProfile = WeatherTerrainAnalyzer.FuseWithDem(
+            new WeatherTerrainProfile(WeatherTerrainKind.Alpine, 1, 2, 0, false, false, false, WeatherTerrainProfile.UnknownElevation, 0),
+            "Test", 30.0, 100.0, demFlat!);
+        var badDem = new WeatherTerrainDem(double.NaN, 0, 100, double.PositiveInfinity, 0, 0, 0);
+        var outCoordProfile = WeatherTerrainAnalyzer.InferOffline("OutCoordCity", 999.0, -999.0);
+        string urlNan = WeatherTerrainService.BuildElevationUrl(double.NaN, double.PositiveInfinity);
+
+        check("Terrain: all 15 backdrops obey height ceiling, edge sizes, 0B alloc, weather/night/fog/snow synergy, full-theme contrast, and DEM edge invariants",
+            allTerrainsOk
+            && !skyDay.Contains(WeatherDotLayer.AccentLit) && skyNight.Contains(WeatherDotLayer.AccentLit) && skyNight.Contains(WeatherDotLayer.Water)
+            && coastFog.Contains(WeatherDotLayer.AccentLit) && coastFog.Contains(WeatherDotLayer.Water)
+            && snowKarst.Contains(WeatherDotLayer.Snow) && snowKarst.Contains(WeatherDotLayer.Water)
+            && (tAlloc1 - tAlloc0) == 0
+            && terrainThemeOk
+            && gkZero == "v1|0.00,0.00" && !gkZero.Contains("-0.00", StringComparison.Ordinal)
+            && !gkNan.Contains("NaN", StringComparison.Ordinal) && !gkNan.Contains("Infinity", StringComparison.Ordinal)
+            && WeatherTerrainAnalyzer.SummarizeDem(nodata) is null && WeatherTerrainAnalyzer.SummarizeDem(tooFew) is null
+            && flatProfile.HasDem && flatProfile.SampleRidge(0) == 0 && WeatherTerrainProfile.Default.SampleRidge(0) == -1
+            && WeatherTerrainService.ParseElevationJson(null) is null && WeatherTerrainService.ParseElevationJson("") is null
+            && outCoordProfile.Kind == WeatherTerrainKind.Plain
+            && WeatherTerrainAnalyzer.FuseWithDem(outCoordProfile, "OutCoordCity", 30.0, 100.0, badDem) == outCoordProfile
+            && !urlNan.Contains("NaN", StringComparison.Ordinal) && !urlNan.Contains("Infinity", StringComparison.Ordinal));
+
+        // Terrain review regressions: compact sun preservation, new-moon no reflection, CanyonMesa DEM modulation, monochrome water contrast, and shared InFlight lifecycle.
+        var alpineSeed2 = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Alpine, seed: 2);
+        var compactClassic = Render(24, 12, 7, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 12.0, 6.0, 18.0, true, 0.5), 0);
+        var compactAlpine = Render(24, 12, 7, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 12.0, 6.0, 18.0, true, 0.5) { Terrain = alpineSeed2 }, 0);
+        bool compactSunPreserved = true;
+        for (int i = 0; i < 24 * 7; i++)
+            if (compactClassic[i] == WeatherDotLayer.Sun && compactAlpine[i] != WeatherDotLayer.Sun)
+                compactSunPreserved = false;
+
+        var lakeProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.LakeRiver);
+        var newMoonLake = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 0.0, 6.0, 18.0, false, 0.0) { Terrain = lakeProfile }, 0);
+        var fullMoonLake = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 0.0, 6.0, 18.0, false, 0.5) { Terrain = lakeProfile }, 0);
+        bool newMoonWaterLit = false, fullMoonWaterLit = false;
+        for (int x = 0; x < 36; x++)
+        {
+            if (newMoonLake[16 * 36 + x] == WeatherDotLayer.Moon) newMoonWaterLit = true;
+            if (fullMoonLake[16 * 36 + x] == WeatherDotLayer.Moon) fullMoonWaterLit = true;
+        }
+
+        ulong lowRidge = WeatherTerrainProfile.RidgeValidBit;
+        ulong highRidge = WeatherTerrainProfile.RidgeValidBit;
+        for (int s = 0; s < 16; s++) highRidge |= 7UL << (s * 3);
+        var mesaLow = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.CanyonMesa, 42) with { ElevationMeters = 1200, RidgePacked = lowRidge };
+        var mesaHigh = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.CanyonMesa, 42) with { ElevationMeters = 1200, RidgePacked = highRidge };
+        var gMesaLow = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Unknown, 12.0, 6.0, 18.0, true, 0.5) { Terrain = mesaLow }, 0);
+        var gMesaHigh = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Unknown, 12.0, 6.0, 18.0, true, 0.5) { Terrain = mesaHigh }, 0);
+        bool mesaDiffers = !gMesaLow.AsSpan().SequenceEqual(gMesaHigh.AsSpan());
+        bool mesaUnderCeiling = true;
+        for (int y = 0; y < 16 - 5; y++)
+            for (int x = 0; x < 36; x++)
+                if (gMesaLow[y * 36 + x] != WeatherDotLayer.Off || gMesaHigh[y * 36 + x] != WeatherDotLayer.Off)
+                    mesaUnderCeiling = false;
+
+        var monoTheme = new PanelThemeInfo("custom-mono", PanelThemeKind.Custom, new PanelThemeFile
+        {
+            Colors = new Dictionary<string, string>
+            {
+                ["surface"] = "#080808",
+                ["popup"] = "#080808",
+                ["fill"] = "#080808",
+                ["input"] = "#232323",
+                ["accent"] = "#5D5D5D",
+                ["textPrimary"] = "#EAEAEA",
+                ["textSecondary"] = "#A8A8A8",
+                ["textTertiary"] = "#787878",
+                ["caution"] = "#D0B060"
+            }
+        }, null, null);
+        var monoPal = PanelThemes.Resolve(monoTheme);
+        var monoDot = WeatherDotThemeColors.From(monoPal, 1.0);
+        bool monoWaterOk = ThemeColor.Contrast(monoDot.Water.Over(monoDot.WellRef), monoDot.WellRef) >= 2.2
+            && ThemeColor.Difference(monoDot.Water, monoDot.Hill) >= 0.04;
+
+        // Shared InFlight lifecycle: caller 1 cancel does not kill caller 2; synchronous null failure does not poison InFlight.
+        bool inFlightOk;
+        var sampleDem = new WeatherTerrainDem(500, 300, 900, 600, 0, 0, highRidge);
+        try
+        {
+            WeatherTerrainService.ClearCacheForTest();
+            int syncCalls = 0;
+            WeatherTerrainService.FetchOverride = (_, _, _, _) =>
+            {
+                syncCalls++;
+                return Task.FromResult<WeatherTerrainDem?>(syncCalls == 1 ? null : sampleDem);
+            };
+            var firstFail = WeatherTerrainService.FetchDemAsync(35.10, 105.10, CancellationToken.None).GetAwaiter().GetResult();
+            var secondRetry = WeatherTerrainService.FetchDemAsync(35.10, 105.10, CancellationToken.None).GetAwaiter().GetResult();
+
+            WeatherTerrainService.ClearCacheForTest();
+            var gate = new TaskCompletionSource<WeatherTerrainDem?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool sharedCancelled = false;
+            WeatherTerrainService.FetchOverride = async (_, _, _, ct) =>
+            {
+                started.TrySetResult();
+                using var _ = ct.Register(() => sharedCancelled = true);
+                return await gate.Task.WaitAsync(ct).ConfigureAwait(false);
+            };
+            using var cts1 = new CancellationTokenSource();
+            var tCaller1 = WeatherTerrainService.FetchDemAsync(36.20, 106.20, cts1.Token);
+            started.Task.Wait(2000);
+            var tCaller2 = WeatherTerrainService.FetchDemAsync(36.20, 106.20, CancellationToken.None);
+            cts1.Cancel();
+            var r1 = tCaller1.GetAwaiter().GetResult();
+            bool stillRunningAfterCaller1Cancel = !sharedCancelled;
+            gate.TrySetResult(sampleDem);
+            var r2 = tCaller2.GetAwaiter().GetResult();
+
+            inFlightOk = firstFail is null && secondRetry == sampleDem && syncCalls == 2
+                && r1 is null && stillRunningAfterCaller1Cancel && r2 == sampleDem;
+        }
+        finally
+        {
+            WeatherTerrainService.FetchOverride = null;
+            WeatherTerrainService.ClearCacheForTest();
+        }
+
+        check("Terrain: compact sun preserved, new-moon no reflection, CanyonMesa DEM boost, monochrome water distinction, and shared InFlight lifecycle",
+            compactSunPreserved && !newMoonWaterLit && fullMoonWaterLit && mesaDiffers && mesaUnderCeiling && monoWaterOk && inFlightOk);
+
         // Non-finite celestial and extreme range-bar overflow invariants.
         var nonFiniteScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(0), double.NaN, double.PositiveInfinity, double.NegativeInfinity, false, double.NaN);
         var nfGrid = Render(24, 14, 10, nonFiniteScene, 5);
