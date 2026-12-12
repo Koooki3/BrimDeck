@@ -80,7 +80,7 @@ public partial class MainWindow
     // none still leaves the pointer that much room to be seen coming.
     private Rect HoverApproachOnStage()
     {
-        double reach = Math.Max(MinApproach, IslandShadow.Effect is DropShadowEffect shadow ? shadow.BlurRadius + shadow.ShadowDepth : 0);
+        double reach = Math.Max(MinApproach, IslandShadow.ShadowReach);
         var area = SurfaceOnStage();
         area.Inflate(reach, reach);
         area.Union(HoverZoneOnStage());

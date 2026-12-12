@@ -118,22 +118,24 @@ public partial class App : Application
             Shutdown(); return;
         }
         SetCurrentProcessExplicitAppUserModelID("BrimDeck.Desktop");
+        // While the data is being moved (DataMover) BrimDeck stays closed; the move opens it when it ends.
+        if (DataMover.Running) { Shutdown(); return; }
+        // Where the data is (About › 数据存储). A data folder that cannot be reached is asked about before anything is read, so
+        // that no empty data is started somewhere else.
+        DataHome.Load();
+        if (!DataStartup.Reachable()) { Shutdown(); return; }
         RecordCrashes();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck");
+        var folder = DataHome.Root;
         // 和风密钥存在 DPAPI 的 secrets.dat 里，与设置分开存放，所以先接上密钥存储再读设置。
         Secrets = new ProviderSecrets(folder);
         WeatherSecrets.Use(Secrets);
         if (!LoadSettings(folder)) { Shutdown(); return; }
-        // Before the first window: WPF loads d3d9.dll when it first renders. With the compatibility setting on it never does. Otherwise
-        // a child process asks which GPU will draw while the rest starts (RenderAdapterProbe), and its answer is read when WPF first
-        // loads d3d9.dll: on an integrated GPU, BrimDeck draws in software as well (RenderPath).
-        if (Settings.AvoidDirect3D9) Native.Direct3D9Block.Install();
-        else if (Native.RenderAdapterProbe.Start() is { } renderProbe)
-            Native.Direct3D9Block.Install(() =>
-            {
-                RenderAdapters = Native.RenderAdapterProbe.Result(renderProbe);
-                return Core.RenderPath.Software(false, RenderAdapters);
-            });
+        // Before the first window: WPF's layered overlay windows (AllowsTransparency=True) cannot present via a hardware
+        // swapchain — D3D9 renders offscreen, reads pixels back to CPU RAM, and calls UpdateLayeredWindow, while keeping
+        // 80-150 MB of GPU driver DLLs/heaps resident and burning GPU+CPU on every animation frame. Blocking d3d9.dll keeps
+        // composition in software on a compact layered surface with zero GPU driver overhead and avoids blocking Optimus.
+        Native.Direct3D9Block.Install();
+        RenderAdapters = Core.RenderAdapters.SharedMemory;
         ReturnFromRule(); Profiles.Keep(Settings);
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);
@@ -159,7 +161,7 @@ public partial class App : Application
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         Prices = new Pricing(folder);
-        Updates = new AppUpdates(BrimDeck.Updates.GitHubUpdates.Create(folder), folder);
+        Updates = new AppUpdates(BrimDeck.Updates.GitHubUpdates.Create(DataHome.Folder(DataPart.Updates)), folder);
         MiMo = new MiMoAccount(folder);
         DoubaoQuota = new DoubaoQuotaAccount(folder);
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
@@ -168,7 +170,7 @@ public partial class App : Application
         Notices = new NoticeCenter(this);
         Agents = new AgentCenter(Notices);
         Mail = new MailCenter(this);
-        Agenda = new AgendaCenter(Store.DirectoryPath, Dispatcher);
+        Agenda = new AgendaCenter(DataHome.Folder(DataPart.Agenda), Dispatcher, DataHome.KeptApart(DataPart.Agenda));
         // A source read in the background (Qoder) that ended after its round asks for another round to show it; the first reading
         // of a source always does, a later one only while the panel syncs by itself. That round only shows the result: it does
         // not start the Antigravity CLI again.
@@ -179,10 +181,16 @@ public partial class App : Application
         });
         LastSeen = new UsageLastSeen(Path.Combine(folder, UsageLastSeen.FileName));
         WindowDrags = new WindowDrags();
-        Shelf = new ShelfService(folder, Dispatcher); Shelf.Apply(Settings);
+        Shelf = new ShelfService(DataHome.Folder(DataPart.Shelf), Dispatcher, DataHome.KeptApart(DataPart.Shelf))
+        {
+            CanTrimAfterSave = () => CanTrimBackgroundWork,
+        };
+        Shelf.Apply(Settings);
         _clipboardNotices = new ClipboardNotices(this);
         Shelf.CopyCaptured += _clipboardNotices.Observe;
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();
+        // The row's motion follows the memory mode from the first row built (ApplyMemoryMode applies the rest of the mode later).
+        RowFrames.Use(MemoryPlan);
         Deck = new MainWindow(this); MainWindow = Deck;
         Displays = Native.Displays.Current(); AssignDisplays();
         // From here each step is on its own (Step): the app keeps running after an error at the start, and one step failing
@@ -205,7 +213,7 @@ public partial class App : Application
             DisplayPower.Install(Dispatcher);
             DisplayPower.Changed += UpdateDeviceDemand;
             DisplayPower.Changed += UpdateMonitorSettingsDemand;
-            DisplayPower.Changed += DisplayPowerTrim;
+            DisplayPower.Changed += OnUnseenChanged;
             DisplayPower.Changed += UpdateRuleTimerForDisplay;
             DisplayPower.Changed += UpdateDisplayPowerForDecks;
             InstallMemorySessionWatch();
@@ -226,9 +234,32 @@ public partial class App : Application
             _settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
             _listener = ThreadPool.RegisterWaitForSingleObject(_settingsEvent, (_, _) => Dispatcher.BeginInvoke(ShowFromRelaunch), null, Timeout.Infinite, false);
         });
+        // After a data move (DataMover) the About page says how it went; files an earlier move could not delete are tried again.
+        Dispatcher.BeginInvoke(() => Step(AfterDataMove), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         if (e.Args.Contains("--settings")) OpenSettings();
         // An update that kept this version says why on the About page.
         else if (Updates.RestartFailed) OpenUpdateSettings();
+    }
+    private void AfterDataMove()
+    {
+        if (Exiting) return;
+        if (DataMover.TakeResult() is { Cancelled: false } moved)
+        {
+            ShowSettings(false);
+            _settingsWindow?.ShowDataMoveResult(moved);
+            return;
+        }
+        if (DataHome.Places.Leftover is not { } leftover) return;
+        _ = Task.Run(() =>
+        {
+            var left = DataMove.DeleteAgain(leftover);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (DataHome.Places.Leftover != leftover) return;
+                try { DataHome.Save(DataHome.Places with { Leftover = left.Count > 0 ? leftover with { Files = left } : null }); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            });
+        });
     }
     // A resident app must not vanish without a trace. Unhandled errors are appended to crash.log in the data folder;
     // errors on the UI thread are logged and the app keeps running, and unobserved task errors are only logged.
@@ -242,7 +273,7 @@ public partial class App : Application
     private Action<object>? _recordCrash;
     private void RecordCrashes()
     {
-        var log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "crash.log");
+        var log = Path.Combine(DataHome.Root, "crash.log");
         void Write(object error)
         {
             try
@@ -565,7 +596,7 @@ public partial class App : Application
     private readonly Dictionary<MainWindow, ExpandedDemand> _pageDemands = [];
     private ExpandedDemand _lastPageDemand;
     private bool _monitorSettingsDrives;
-    private bool FindDrivesForLayout => _monitorSettingsDrives && !DisplayPower.Off;
+    private bool FindDrivesForLayout => _monitorSettingsDrives && !DisplayPower.Unseen;
     internal void WatchMonitorGridDrives(bool open)
     {
         if (_monitorSettingsDrives == open) return;
@@ -589,17 +620,16 @@ public partial class App : Application
     // lingered: the page's linger just ran out (LingerPageExtras), so a sampler no longer wanted stops at once instead of lingering again.
     private void ApplyMonitorDemand(bool lingered)
     {
-        // A page that closed a moment ago is still read for, processes included, while its extras linger: opened again, it shows
-        // the current list at once instead of "Reading processes…" until the first list comes.
+        // Process enumeration and per-process GPU PDH only run while a monitor page is actually open.
         var pageDemand = PageDemand();
-        bool listing = (pageDemand & ExpandedDemand.Processes) != 0;
+        bool listing = _presentingMonitor.Count > 0 && (pageDemand & ExpandedDemand.Processes) != 0;
         bool wanted = pageDemand != ExpandedDemand.None || _stripMonitor.Count > 0 || FindDrivesForLayout;
         if (Exiting || Monitor is null && !wanted) return;
         // The sampler reads the choice of graphics adapter on its own thread, where each part is read whole.
         Monitor ??= CreateMonitor();
         // What is read besides the usage is set before the sampler starts, so its first collection already holds it.
         UpdateMonitorExtras();
-        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(Settings.MonitorInterval, _presentingMonitor.Count > 0), listing, immediate: lingered);
+        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(_presentingMonitor.Count > 0), listing, immediate: lingered);
     }
     private SystemSampler CreateMonitor()
     {

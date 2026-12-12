@@ -253,19 +253,19 @@ internal static class MusicTests
         var stale = track with { ReportedPosition = TimeSpan.FromSeconds(61), PositionAt = now.AddSeconds(1) };
         var oldTarget = track with { ReportedPosition = TimeSpan.FromSeconds(90) };
         var confirmed = track with { ReportedPosition = TimeSpan.FromSeconds(90.2), PositionAt = now.AddSeconds(1.2) };
-        bool forwardOk = preview.Position(track, now.AddSeconds(1)).TotalSeconds == 90
-            && preview.Position(stale, now.AddSeconds(1)).TotalSeconds == 90 && preview.Pending is not null
-            && preview.Position(oldTarget, now.AddSeconds(1)).TotalSeconds == 90 && preview.Pending is not null
+        bool forwardOk = preview.Position(track, now.AddSeconds(1)).TotalSeconds == 91
+            && preview.Position(stale, now.AddSeconds(1)).TotalSeconds == 91 && preview.Pending is not null
+            && preview.Position(oldTarget, now.AddSeconds(1)).TotalSeconds == 91 && preview.Pending is not null
             && Math.Abs(preview.Position(confirmed, now.AddSeconds(1.8)).TotalSeconds - 90.8) < .001 && preview.Pending is null;
         preview.Begin(track, .1, now);
-        check("Seek preview holds forward/backward targets against stale samples and confirms on fresh progress",
-            forwardOk && preview.Position(stale, now.AddSeconds(1)).TotalSeconds == 20);
+        check("Seek preview holds forward/backward targets against stale samples, plays on from them, and confirms on fresh progress",
+            forwardOk && preview.Position(stale, now.AddSeconds(1)).TotalSeconds == 21);
 
         var first = preview.Begin(track, .65, now);
         var second = preview.Begin(track, .2, now.AddMilliseconds(100));
         bool earlierBlocked = !preview.Cancel(first) && ReferenceEquals(preview.Pending, second);
         preview.Observe(track with { ReportedPosition = TimeSpan.FromSeconds(130), PositionAt = now.AddMilliseconds(200) }, now.AddMilliseconds(200));
-        bool earlierConfirmBlocked = preview.Pending == second && preview.Position(stale, now.AddSeconds(1)).TotalSeconds == 40;
+        bool earlierConfirmBlocked = preview.Pending == second && Math.Abs(preview.Position(stale, now.AddSeconds(1)).TotalSeconds - 40.9) < .001;
         check("Overlapping seeks isolate earlier failure/confirmation and restore progress when latest cancels",
             earlierBlocked && earlierConfirmBlocked && preview.Cancel(second) && preview.Position(track, now).TotalSeconds == 61);
 
@@ -290,8 +290,8 @@ internal static class MusicTests
 
         var near = track with { ReportedPosition = TimeSpan.FromSeconds(89), PositionAt = now.AddMilliseconds(-100) };
         preview.Begin(near, .45, now);
-        check("Clock extrapolation reaching the target cannot confirm a seek",
-            preview.Position(near, now.AddSeconds(2)).TotalSeconds == 90 && preview.Pending is not null);
+        check("Clock extrapolation reaching the target cannot confirm a seek, though the target plays on meanwhile",
+            preview.Position(near, now.AddSeconds(2)).TotalSeconds == 92 && preview.Pending is not null);
 
         var bounded = track with { Start = TimeSpan.FromSeconds(10), End = TimeSpan.FromSeconds(210), MaxSeek = TimeSpan.FromSeconds(150) };
         preview.Begin(bounded, 1, now);
@@ -301,9 +301,12 @@ internal static class MusicTests
     private static void MarqueeAndTitle(Action<string, bool> check)
     {
         var title = new MarqueeCycle(48, 24, 6, .05);
-        double finished = MarqueeCycle.Laps * title.Period;
+        int laps = MemoryPlan.Balanced.ScrollLaps;
+        double finished = laps * title.Period;
         check("MarqueeCycle stops at its starting position after the final lap",
-            !title.Done(finished - .01) && title.Done(finished) && title.Shift(title.Played(finished)) == 0);
+            !title.Done(finished - .01, laps) && title.Done(finished, laps) && title.Shift(title.Played(finished, laps)) == 0);
+        check("MarqueeCycle counts the laps it is given: one lap ends after one period",
+            !title.Done(title.Period - .01, 1) && title.Done(title.Period, 1) && !title.Done(title.Period, 3) && title.Played(title.Period, 1) == 0);
 
         const double room = 258, scale = 1.5;
         check("MusicTitleFit scrolls only on visible overflow and ignores NaN measurements",

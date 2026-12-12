@@ -419,8 +419,8 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                 help: Loc.T("关闭后，再次打开 BrimDeck 即可显示隐藏的面板并打开设置。",
                     "When off, open BrimDeck again to show hidden panels and open the settings.")),
             Row(Loc.T("资源占用", "Resource use"), SegmentBorder(MemoryModes()), help: () => Loc.T(
-                "省资源：收起后很快回收暂时不用的内存，并在空闲期间持续回收，占用最少；再次使用时需要重新读取，部分操作可能稍有卡顿。\n平衡：几分钟没有使用后回收不用的内存，兼顾占用与流畅。\n流畅：收起后不回收内存，常用的数据保留更久，展开和切换页面更流畅，占用较多。\n在设置中关闭的页面，其占用的资源会在一段时间后释放。",
-                "Saver: frees memory not in use soon after the panel closes and keeps freeing it while idle, using the least. It is read again when needed, so some actions may stutter slightly.\nBalanced: frees unused memory after a few minutes without use, balancing resource use and smoothness.\nSmooth: frees no memory after the panel closes and keeps frequently used data longer, so opening the panel and switching pages feel smoother, using more resources.\nThe resources of a page switched off in the settings are released a while later.")),
+                "省资源：收起 45 秒后清理内存，之后每 2 分钟清理一次，再次使用时需要重新读取，可能稍慢；收起时每 2 秒读取一次系统数据；收起栏的旋转图标、歌词高亮和律动条每秒 15 帧，标题只滚动一遍，轮播直接切换，数值变化不做过渡。\n平衡：收起 3 分钟后清理内存，之后每 5 分钟清理一次；每秒读取一次系统数据；收起栏的旋转图标和歌词高亮每秒 30 帧。\n流畅：保留已使用的内容，并在启动时提前准备页面；动画最高每秒 60 帧；展开和切换页面最快，占用的内存和处理器时间最多。\n三种模式在熄屏或锁屏时都会释放一次内存，并暂停动画、用量同步等后台工作，直到重新使用电脑。\n在设置中关闭的页面，其占用的资源会在一段时间后释放。",
+                "Saver: cleans up memory 45 seconds after the panel collapses and every 2 minutes after that, so what is needed again is read again and may be slightly slower; reads the system every 2 seconds while collapsed; the collapsed spinners, lyric highlight and equalizer bars draw 15 frames a second, titles scroll once, carousels switch without gliding and readings change without easing.\nBalanced: cleans up memory 3 minutes after the panel collapses and every 5 minutes after that; reads the system every second; the collapsed spinners and lyric highlight draw 30 frames a second.\nSmooth: keeps what it uses and prepares the pages at start; animations draw up to 60 frames a second; opening the panel and switching pages are quickest, using the most memory and processor time.\nIn every mode, when the display turns off or the session locks, memory is released once, and animations, usage syncing and other background work pause until you use the computer again.\nThe resources of a page switched off in the settings are released a while later.")),
             Row(Loc.T("退出 BrimDeck", "Exit BrimDeck"), ActionButton(Loc.T("退出", "Exit"), _app.ExitApplication)));
         SectionTitle(Loc.T("外观与语言", "Appearance and language"));
         var themes = new UniformGrid { Columns=3,Width=292 };
@@ -695,7 +695,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                     s.DevicesPage=defaults.DevicesPage;s.DevicesWidth=defaults.DevicesWidth;s.DevicesHeight=defaults.DevicesHeight;
                     s.AgendaPage=defaults.AgendaPage;s.AgendaWidth=defaults.AgendaWidth;s.AgendaHeight=defaults.AgendaHeight;
                     s.NoticesPage=defaults.NoticesPage;s.NoticesWidth=defaults.NoticesWidth;s.NoticesHeight=defaults.NoticesHeight;s.NoticeListShare=defaults.NoticeListShare;break;
-                case MonitorSettingsPage:s.MonitorPalette=defaults.MonitorPalette;s.MonitorCustomColors=defaults.MonitorCustomColors;s.CompactWarningColor=null;s.CompactCriticalColor=null;s.CompactSmoothing=defaults.CompactSmoothing;s.CoreDisplay=defaults.CoreDisplay;s.CoreMatrixColumns=defaults.CoreMatrixColumns;s.ExpandedCustomCards=defaults.ExpandedCustomCards;s.ExpandedCardOrder=[];s.MonitorInterval=defaults.MonitorInterval;s.MonitorProcesses=defaults.MonitorProcesses;s.MonitorSort=defaults.MonitorSort;s.MonitorMain=defaults.MonitorMain;
+                case MonitorSettingsPage:s.MonitorPalette=defaults.MonitorPalette;s.MonitorCustomColors=defaults.MonitorCustomColors;s.CompactWarningColor=null;s.CompactCriticalColor=null;s.CoreDisplay=defaults.CoreDisplay;s.CoreMatrixColumns=defaults.CoreMatrixColumns;s.ExpandedCustomCards=defaults.ExpandedCustomCards;s.ExpandedCardOrder=[];s.MonitorProcesses=defaults.MonitorProcesses;s.MonitorSort=defaults.MonitorSort;s.MonitorMain=defaults.MonitorMain;
                     s.ExpandedGridTiles=null;
                     s.CompactMonitor=defaults.CompactMonitor;s.CompactMonitorItems=defaults.CompactMonitorItems;s.CompactReadings=defaults.CompactReadings;s.NotchAutoWidth=defaults.NotchAutoWidth;s.CapsuleAutoWidth=defaults.CapsuleAutoWidth;s.MonitorTemperatures=defaults.MonitorTemperatures;s.MonitorStorage=defaults.MonitorStorage;s.MonitorPower=defaults.MonitorPower;s.MonitorFrames=defaults.MonitorFrames;s.ExpandedTable=null;s.MonitorGpuUsage=defaults.MonitorGpuUsage;s.MonitorTrafficPeriod=defaults.MonitorTrafficPeriod;s.MonitorShowFree=defaults.MonitorShowFree;break;
                 // The devices' order, names and switches stay; the page and its size are Expanded view's (case 2).
@@ -710,7 +710,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                     s.MusicLyricColor=defaults.MusicLyricColor;s.MusicLyricCustomColor=defaults.MusicLyricCustomColor;break;
                 case MusicGesturesPage:s.MusicDragLeft=defaults.MusicDragLeft;s.MusicDragRight=defaults.MusicDragRight;s.MusicDragUp=defaults.MusicDragUp;s.MusicDragDown=defaults.MusicDragDown;
                     s.MusicSwipeLeft=defaults.MusicSwipeLeft;s.MusicSwipeRight=defaults.MusicSwipeRight;break;
-                case 6:s.NeteaseFullControlEntry=defaults.NeteaseFullControlEntry;s.NeteaseAutoFullControl=defaults.NeteaseAutoFullControl;s.CloudyFullControl=defaults.CloudyFullControl;s.AppleMusicFullControl=defaults.AppleMusicFullControl;break;
+                case 6:s.NeteaseAutoFullControl=defaults.NeteaseAutoFullControl;s.CloudyFullControl=defaults.CloudyFullControl;s.AppleMusicFullControl=defaults.AppleMusicFullControl;break;
                 // The default theme, with its own colors and suggested clock, the clock reset as the collapsed page resets it; the
                 // other themes keep what was saved for them.
                 case ThemePage:{s.GlassTransparency=defaults.GlassTransparency;ChooseTheme(s,defaults.PanelTheme);var palette=PanelThemes.Resolve(PanelTheme.Find(defaults.PanelTheme));
@@ -820,10 +820,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
             ClickThroughRows(),
             Toggle(Loc.T("允许录制软件捕获窗口", "Allow window capture"), S.WindowCapture, value => Change(s => s.WindowCapture = value), help:
                 Loc.T("开启后，OBS 等录制软件可以用“窗口采集”单独捕获面板，同时面板会出现在 Alt + Tab 的窗口列表中。",
-                    "When on, OBS and other recording apps can capture the panel on its own with window capture. The panel also appears in the Alt+Tab list.")),
-            Toggle(Loc.T("兼容 NVIDIA 显示模式切换", "NVIDIA display mode switching"), S.AvoidDirect3D9, value => Change(s => s.AvoidDirect3D9 = value), help:
-                Loc.T("开启后，BrimDeck 不再阻止 NVIDIA Advanced Optimus 切换内屏的显示模式，但可能增加 CPU 和内存占用。由核显绘制时，BrimDeck 已自动改用 CPU 绘制，开启与否没有区别。重新启动 BrimDeck 后生效。",
-                    "When on, BrimDeck no longer blocks NVIDIA Advanced Optimus from switching the built-in display's mode, but CPU and memory usage may increase. When an integrated GPU draws BrimDeck, it already draws with the CPU, so this makes no difference there. Takes effect after BrimDeck restarts.")));
+                    "When on, OBS and other recording apps can capture the panel on its own with window capture. The panel also appears in the Alt+Tab list.")));
     }
 
     // Each row independently chooses its quota source, statistics source and dashboard name.
@@ -1242,6 +1239,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
             Row(Loc.T("交流", "Community"),Link(Loc.T("查看交流方式 ↗", "Join the community ↗"),Loc.T(
                 "https://github.com/MoFeng2223/BrimDeck/blob/main/README.zh-CN.md#%E4%BA%A4%E6%B5%81",
                 "https://github.com/MoFeng2223/BrimDeck/blob/main/README.md#community"))));
+        DataStorage();
     }
 
     // External links are plain text, so their right edge lines up with the values in the rows above.

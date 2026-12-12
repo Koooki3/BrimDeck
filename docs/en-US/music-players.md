@@ -24,7 +24,7 @@ Full control needs NetEase Cloud Music to open a local debugging port, which car
 
 - **Always on**: turn on Always enable full control in Settings › Players › NetEase Cloud Music and confirm; NetEase Cloud Music restarts once. This changes 2 places in the `libcef.dll` in its install folder; after that, NetEase Cloud Music starts with full control every time, whatever starts it, with nothing to enable again. Turning the switch off restores the file; it does not close NetEase Cloud Music, which returns to normal mode at its next start. While the switch is on, if an update replaces the file, BrimDeck changes it again and restarts NetEase Cloud Music once.
 - When NetEase Cloud Music is installed in a folder that needs administrator rights, such as `C:\Program Files`, Windows asks for them to change the file.
-- To enable it just once instead, select Enable full control on the music page, or turn on Always show "Enable full control" in Settings › Players › NetEase Cloud Music.
+- To enable it just once instead, select Enable full control on the music page.
 
 ## Apple Music
 
@@ -45,6 +45,12 @@ Full control makes KuGou open a local debugging port. Read [Data and privacy](pr
 
 No setup is needed. Soda Music uses Windows media controls itself, and BrimDeck reads the track from them and controls playback through them. While it plays, BrimDeck reads Soda Music's play queue file on this PC to find the number of the song that is playing, asks Soda Music for that song's word-by-word lyrics, and uses them before the other lyrics sources; see [Data and privacy](privacy.md) for what is read.
 
+## Opening a player while nothing plays
+
+While nothing is playing, the music page lists the players installed on this PC (NetEase Cloud Music, QQ Music, KuGou Music, Soda Music and Apple Music) under "Nothing is playing"; select one to open it. BrimDeck only opens the program and sends no playback command: whether the player resumes its last song or starts playing is up to the player's own settings.
+
+When no player is found, the page shows the plain message as before.
+
 ## Cloudy
 
 Turn on **Enable full control** under **Settings › Players › Cloudy**, or enable it on the music page while Cloudy is playing. Playback, skipping and seeking use Cloudy's Windows media session (SMTC). The panel enables each control when the session offers it. Full control checks the current song and sign-in state through Cloudy's local interface and syncs the playback mode and heart through Windows accessibility controls. You can use the panel while Cloudy is hidden and click its tray icon to reopen the window.
@@ -62,4 +68,4 @@ With full control and lyrics enabled, BrimDeck prefers lyrics for the exact NetE
 
 On the music page, drag with the mouse to the left, right, up or down, or swipe left or right with two fingers on a touchpad, to go to the previous or next song, switch players, play or pause, or change the volume. The action for each direction is chosen under Settings › Quick actions.
 
-There are two kinds of volume actions. Volume up and Volume down change the system volume. Player volume up and Player volume down change only the current player's volume, which is the app's volume in the Windows volume mixer; the system volume stays the same. A drag changes the volume continuously as the mouse moves; a two-finger swipe changes the player's volume by 10%. All pages in a browser share one volume. A player that has not played any sound since it started may have no volume to change yet.
+There are two kinds of volume actions. Volume up and Volume down change the system volume. Player volume up and Player volume down change only the current player's volume, which is the app's volume in the Windows volume mixer; the system volume stays the same. Windows keeps an app's volume for each output device separately; only the device the player is using changes, and its volume on other devices stays as it was. A drag changes the volume continuously as the mouse moves; a two-finger swipe changes the player's volume by 10%. All pages in a browser share one volume. A player that has not played any sound since it started may have no volume to change yet.

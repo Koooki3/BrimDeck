@@ -38,6 +38,6 @@ public static class RenderPath
         };
     }
 
-    // Drawing in software: asked for in the settings (DeckSettings.AvoidDirect3D9), or every adapter shares memory with the processor.
-    public static bool Software(bool avoidDirect3D9, RenderAdapters adapters) => avoidDirect3D9 || adapters == RenderAdapters.SharedMemory;
+    // Drawing in software: every adapter shares memory with the processor.
+    public static bool Software(RenderAdapters adapters) => adapters == RenderAdapters.SharedMemory;
 }

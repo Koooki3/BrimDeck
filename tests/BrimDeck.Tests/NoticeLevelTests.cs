@@ -130,7 +130,9 @@ internal static class NoticeLevelTests
             && NoticeLevels.Effect(NoticeLevel.Plain, false, IslandForm.Line) == NoticeEffect.Brighten
             && shapeForms.All(f => NoticeLevels.Effect(NoticeLevel.Plain, false, f, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Rebound)
             && NoticeLevels.Effect(NoticeLevel.Plain, false, IslandForm.Line, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Brighten
-            && NoticeLevels.Effect(NoticeLevel.Plain, true, IslandForm.Capsule, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Still
+            && NoticeLevels.Effect(NoticeLevel.Plain, true, IslandForm.Capsule, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Rebound
+            && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Notch, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Rebound
+            && NoticeLevels.Effect(NoticeLevel.Plain, true, IslandForm.Capsule) == NoticeEffect.Still
             && NoticeLevels.Effect(NoticeLevel.Plain, true, IslandForm.Line, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Brighten
             && forms.All(f => NoticeLevels.Effect(NoticeLevel.Glow, false, f) == NoticeEffect.Glow && NoticeLevels.Effect(NoticeLevel.Persistent, false, f) == NoticeEffect.Liquid)
             && forms.All(f => NoticeLevels.Effect(NoticeLevel.Glow, false, f, liquid: true, light: false) == NoticeEffect.LiquidOnly)
@@ -140,12 +142,14 @@ internal static class NoticeLevelTests
             && NoticeLevels.Effect(NoticeLevel.Glow, false, IslandForm.Line, light: false, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Brighten
             && shapeForms.All(f => NoticeLevels.Effect(NoticeLevel.Glow, false, f, light: false, motion: NoticeShapeMotion.None) == NoticeEffect.Still)
             && NoticeLevels.Effect(NoticeLevel.Glow, false, IslandForm.Line, light: false, motion: NoticeShapeMotion.None) == NoticeEffect.Brighten
-            && forms.All(f => NoticeLevels.Effect(NoticeLevel.Persistent, false, f, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Glow)
+            && shapeForms.All(f => NoticeLevels.Effect(NoticeLevel.Persistent, false, f, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.ReboundGlow)
+            && NoticeLevels.Effect(NoticeLevel.Persistent, false, IslandForm.Line, light: true, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Glow
             && NoticeLevels.Effect(NoticeLevel.Lively, true, IslandForm.Capsule) == NoticeEffect.Still
             && NoticeLevels.Effect(NoticeLevel.Glow, true, IslandForm.Line) == NoticeEffect.Brighten
             && unlit.NoticeStyles.Text is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: false }
             && unlit.NoticeStyles.Flash is { EffectiveMotion: NoticeShapeMotion.None, Liquid: false, Light: false }
-            && unlit.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.None, Liquid: false, Light: true }
+            && unlit.NoticeStyles.Stay is { EffectiveMotion: NoticeShapeMotion.Rebound, Liquid: false, Light: false }
+            && NoticeLevels.Effect(NoticeLevel.Persistent, false, IslandForm.Capsule, light: false, motion: NoticeShapeMotion.Rebound) == NoticeEffect.Rebound
             && ReferenceEquals(NoticeLevelStyles.Of(NoticeLevel.Plain, ownRule, unlit.NoticeStyles), unlit.NoticeStyles.Text));
     }
 

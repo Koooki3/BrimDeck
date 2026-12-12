@@ -187,6 +187,34 @@ internal static partial class AgentHookTests
                 && CodexTranscripts.AutoReviewed(rollout) && CodexTranscripts.Reviewer(missing) is null && CodexTranscripts.Reviewer(null) is null
                 && AgentHook.Plan(AgentHookFormats.Claude, "claude", "Claude Code", Input(codexAsk), true).Ask is { Wait: true });
 
+            // The Qoder IDE: a subagent's calls and approvals are its parent's while the parent's Agent call has no result; a
+            // session's own transcript, or a parent whose call ended, leaves the event to its own session.
+            string qoder = Path.Combine(folder, "qoder"); Directory.CreateDirectory(qoder);
+            string parentFile = Path.Combine(qoder, "p1.jsonl"), childFile = Path.Combine(qoder, "c1.jsonl"), otherFile = Path.Combine(qoder, "o1.jsonl");
+            const string meta = """{"type":"session_meta","sessionId":"p1","data":{}}""";
+            const string agentCall = """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_a","name":"Agent","input":{"description":"Write","prompt":"echo ok"}}]}}""";
+            const string agentDone = """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_a","content":"done"}]}}""";
+            File.WriteAllText(otherFile, """{"type":"progress","data":{"hookEvent":"SessionStart"}}""" + "\n" + use + "\n");
+            File.WriteAllText(parentFile, meta + "\n" + agentCall + "\n" + """{"type":"progress","data":{"hookEvent":"SubagentStart"}}""" + "\n");
+            File.WriteAllText(childFile, """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_b","name":"Bash","input":{"command":"echo ok"}}]}}""" + "\n");
+            File.SetLastWriteTimeUtc(otherFile, DateTime.UtcNow.AddMinutes(-1));
+            string QoderEvent(string evt, string sid, string file) => "{\"hook_event_name\":\"" + evt + "\",\"session_id\":\"" + sid + "\",\"cwd\":\"d:\\\\x\\\\app\",\"transcript_path\":"
+                + JsonSerializer.Serialize(file) + ",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo ok\"},\"tool_use_id\":\"call_b\",\"extra\":{\"user\":{}}}";
+            AgentHookPlan Qoder(string evt, string sid, string file, string id = "qoder-cn") => AgentHook.Plan(AgentHookFormats.Claude, id, "Qoder CN", Input(QoderEvent(evt, sid, file)), true);
+            var childPost = Qoder("PostToolUse", "c1", childFile);
+            var childAsk = Qoder("PermissionRequest", "c1", childFile);
+            var childEnd = Qoder("SessionEnd", "c1", childFile);
+            var parentPost = Qoder("PostToolUse", "p1", parentFile);
+            var appPost = AgentHook.Plan(AgentHookFormats.Claude, "qoder-cn", "Qoder CN", Input(QoderEvent("PostToolUse", "c1", childFile).Replace(",\"extra\":{\"user\":{}}", "")), true);
+            var found = QoderTranscripts.Parent(childFile);
+            File.AppendAllText(parentFile, agentDone + "\n");
+            var afterDone = Qoder("PostToolUse", "c1", childFile);
+            check("Qoder IDE transcript: a subagent's calls and approvals are told as the parent's while its Agent call is open, nothing else, and only in the IDE",
+                found is { Session: "p1" } && childPost.Report is { Session: "p1", State: "working" } && childAsk.Report?.Session == "p1" && childAsk.Ask is not null
+                && childEnd is { Report: null, Notice: null } && parentPost.Report?.Session == "p1" && appPost.Report?.Session == "c1"
+                && afterDone.Report?.Session == "c1" && QoderTranscripts.Parent(parentFile) is null && QoderTranscripts.Parent(otherFile) is null
+                && QoderTranscripts.Parent(missing) is null && QoderTranscripts.Parent(null) is null);
+
             (int Code, List<NoticeMessage> Sent, string Printed) Wait(string added)
             {
                 string transcript = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".jsonl");

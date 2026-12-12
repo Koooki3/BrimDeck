@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Threading;
 using BrimDeck.Core;
 using BrimDeck.Native;
-using Microsoft.Win32;
 
 namespace BrimDeck;
 
@@ -14,24 +13,31 @@ namespace BrimDeck;
 // shows. A clean-up compacts the heap, drains finalizers in a second idle pass so native WIC/MIL/D3D9 handles are released,
 // compacts the process NT heap (HeapCompact), and takes the process's pages out of the working set.
 //
-// In Smooth mode:
-// - While the user is actively using the PC, text bitmaps and BrowserLabel retained drawings stay warm across collapse/re-expand,
-//   and Tidy compacts dead heap room above TidyAbove without evicting working-set pages.
-// - When the user is away (display off, session locked, or no keyboard/mouse input for DeepReleaseIdle), an invisible deep release
-//   trims secondary caches, hidden label drawings, and working set while keeping built page trees and the active weather snapshot.
-// - When the user returns (display on, session unlocked, input resumes, or pointer approaches the collapsed surface), incremental
-//   ApplicationIdle prewarm restores the scratch D2D target and hidden label drawings so the next expand does not hitch.
+// The three states (MemoryMode):
+// - In use (a panel open, the settings open, PanelOrSettingsBusy): nothing is released; a release asked or owed meanwhile waits.
+// - Waiting (collapsed, the screen seen): the mode's clean-up (Trim, Saver and Balanced) or heap check (Tidy, Smooth), the heap's
+//   pages taken out every HeapPagesEvery and the heap tidied after a usage refresh (every mode). In Smooth, text bitmaps and
+//   BrowserLabel retained drawings stay warm across collapse and re-expand, and after IdleRelease without input the deep release
+//   runs once.
+// - Unseen (the display off or the session locked, DisplayPower.Unseen): the mode's release runs once (ReleaseUnseen: the clean-up
+//   at once, or the deep release, 10 seconds after the display goes off and at once on a lock), then the repeated clean-up, the
+//   heap check and the heap pages' timer stop until the screen is seen again. Back, they start over as after a use, the repeat
+//   counting from the return, and Smooth prepares the scratch D2D target and hidden label drawings again in small ApplicationIdle
+//   slices (TriggerPrewarm) so the next expand does not hitch; it does the same when input resumes after its idle release, or the
+//   pointer approaches the collapsed surface.
 public partial class App
 {
-    private DispatcherTimer? _trim, _release, _tidy, _finalizerPass, _darkRelease;
+    private DispatcherTimer? _trim, _release, _tidy, _finalizerPass, _unseenRelease;
     // When something was last used, and when memory was last given back (null: a clean-up is owed, MemoryPlan.TrimDue).
     private DateTime _usedAt = DateTime.UtcNow;
     private DateTime? _trimmedAt;
-    // A clean-up ran while the display was off, so no more repeat until it comes back on; and when it last came back on.
-    private bool _trimmedDark;
-    private DateTime _litAt = DateTime.MinValue;
-    // Smooth mode: whether an invisible deep release ran while the user was away, and whether prewarm is queued/running.
-    private bool _smoothDeepReleased, _smoothPrewarming, _sessionLocked;
+    // Whether the screen is unseen as the memory code last saw it (OnUnseenChanged), when it was last seen again, and when the
+    // release for going unseen last ran in a mode that cleans up (MemoryPlan.ReleasesWhenUnseen).
+    private bool _unseen;
+    private DateTime _seenAt = DateTime.MinValue;
+    private DateTime? _unseenReleasedAt;
+    // Smooth mode: whether its deep release ran (unseen, or IdleRelease without input), and whether prewarm is queued or running.
+    private bool _deepReleased, _prewarming;
     private bool _finalizerTrimWs;
     internal MemoryPlan MemoryPlan => MemoryPlan.For(Settings.MemoryMode);
 
@@ -88,7 +94,7 @@ public partial class App
         _askedReleaseAt = DateTime.UtcNow;
         _askedBefore = PrivateWorkingSet();
         if (MemoryPlan.TrimWhenIdle) { TrimNow(); ScheduleTrim(); }
-        else SmoothDeepRelease(synchronous: false);
+        else DeepRelease(synchronous: false);
         if (_askedMeasure is null)
         {
             _askedMeasure = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = MeasureAfter };
@@ -147,17 +153,13 @@ public partial class App
     private bool PanelOrSettingsBusy() =>
         Decks.Any(deck => deck.IsExpanded || deck.IsResizing) || _settingsWindow is { WindowState: not WindowState.Minimized };
 
+    internal bool CanTrimBackgroundWork => !Exiting && !PanelOrSettingsBusy();
+
     private void ScheduleTrim()
     {
         _trim?.Stop();
-        if (Exiting || MemoryPlan.TrimDue(_usedAt, _trimmedAt) is not { } due) return;
-        if (_trimmedAt is not null)
-        {
-            // An owed clean-up still runs with the display off; the repeated one does not, and resumes TrimEvery after it came on.
-            if (_trimmedDark) return;
-            var lit = _litAt + MemoryPlan.TrimEvery;
-            if (lit > due) due = lit;
-        }
+        // Nothing while unseen (the release on going unseen was the last); the repeat resumes TrimEvery after the return.
+        if (Exiting || MemoryPlan.NextTrim(_usedAt, _trimmedAt, _seenAt, _unseen) is not { } due) return;
         if (_trim is null)
         {
             _trim = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher);
@@ -181,7 +183,7 @@ public partial class App
     private void Trim()
     {
         _trim?.Stop();
-        if (Exiting || MemoryPlan.TrimDue(_usedAt, _trimmedAt) is null) return;
+        if (Exiting || _unseen || MemoryPlan.TrimDue(_usedAt, _trimmedAt) is null) return;
         // Someone is using a panel or the settings: try again after the next quiet stretch.
         if (PanelOrSettingsBusy()) { RequestTrim(); return; }
         TrimNow();
@@ -189,11 +191,11 @@ public partial class App
         ScheduleTrim();
     }
 
-    // The clean-up itself, for Trim and for a release the user asks for in a mode that cleans up (ReleaseMemoryNow).
+    // The clean-up itself, for Trim, for the release on going unseen (ReleaseUnseen) and for a release the user asks for in a mode
+    // that cleans up (ReleaseMemoryNow).
     private void TrimNow()
     {
         _trimmedAt = DateTime.UtcNow;
-        _trimmedDark = DisplayPower.Off;
         // Keep the single active city's weather snapshot (~20 KB) so re-opening Weather doesn't synchronously read disk JSON.
         WeatherData.ReleaseCachedSnapshots(KeepWeatherKey());
         WeatherCache.ReleaseMemory();
@@ -235,7 +237,7 @@ public partial class App
         _finalizerTrimWs |= trimWorkingSet;
         if (_finalizerPass is null)
         {
-            _finalizerPass = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromMilliseconds(120) };
+            _finalizerPass = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(140) };
             _finalizerPass.Tick += (_, _) => RunFinalizerCompactionPass();
         }
         _finalizerPass.Stop();
@@ -251,20 +253,21 @@ public partial class App
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         CompactNativeHeap(trimWs);
+        if (!trimWs) ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
     }
 
     private static void CompactNativeHeap(bool trimWorkingSet)
     {
-        var heap = GetProcessHeap();
-        if (heap != IntPtr.Zero) HeapCompact(heap, 0);
+        HeapPages.CompactAllHeaps();
         if (trimWorkingSet) SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
     }
 
     // The check of the heap in Smooth mode (MemoryPlan.TidyEvery): TidyAfterUse after a panel collapses, and every TidyEvery
-    // while collapsed. Also checks extended user input idle (GetLastInputInfo) to trigger invisible Smooth deep release.
+    // while collapsed and the screen is seen; it stops while unseen and starts over on the return (OnUnseenChanged). Each check
+    // also looks at how long there has been no input (GetLastInputInfo), for the deep release after IdleRelease.
     private void ScheduleTidy()
     {
-        if (Exiting || MemoryPlan.TidyEvery is not { } every) { _tidy?.Stop(); return; }
+        if (Exiting || _unseen || MemoryPlan.TidyEvery is not { } every) { _tidy?.Stop(); return; }
         if (_tidy is null)
         {
             _tidy = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher);
@@ -277,29 +280,30 @@ public partial class App
     private static readonly TimeSpan TidyAfterUse = TimeSpan.FromSeconds(15);
     private void TidySoon()
     {
-        if (Exiting || MemoryPlan.TidyEvery is null) return;
+        if (Exiting || _unseen || MemoryPlan.TidyEvery is null) return;
         ScheduleTidy();
         _tidy!.Stop(); _tidy.Interval = TidyAfterUse; _tidy.Start();
     }
 
     private void Tidy()
     {
-        if (Exiting || MemoryPlan.TidyEvery is not { } every) { _tidy?.Stop(); return; }
+        if (Exiting || _unseen || MemoryPlan.TidyEvery is not { } every) { _tidy?.Stop(); return; }
         if (_tidy!.Interval != every) _tidy.Interval = every;
         if (PanelOrSettingsBusy()) return;
 
-        // Smooth mode: if the user has been away (no keyboard/mouse input for DeepReleaseIdle), run invisible deep release.
-        if (MemoryPlan.DeepReleaseIdle is { } idleThreshold)
+        // Smooth mode, the screen seen: no keyboard or mouse input for IdleRelease runs the deep release once; input again
+        // prepares what it let go.
+        if (MemoryPlan.IdleRelease is { } idleThreshold)
         {
             var idle = UserInputIdle();
-            if (!_smoothDeepReleased && (DisplayPower.Off || _sessionLocked || idle >= idleThreshold))
+            if (!_deepReleased && idle >= idleThreshold)
             {
-                SmoothDeepRelease(synchronous: false);
+                DeepRelease(synchronous: false);
                 return;
             }
-            if (_smoothDeepReleased && !DisplayPower.Off && !_sessionLocked && idle < TimeSpan.FromSeconds(30))
+            if (_deepReleased && idle < TimeSpan.FromSeconds(30))
             {
-                TriggerSmoothPrewarm();
+                TriggerPrewarm();
                 return;
             }
         }
@@ -309,16 +313,18 @@ public partial class App
         CollectAndCompact(trimWorkingSet: false, synchronous: false);
     }
 
-    // Smooth mode invisible release while the user is away (display off, session locked, or long input idle):
-    // frees hidden label drawings, raster pixel caches, secondary caches, and trims working set while keeping
-    // built page trees and the active city's weather snapshot so returning needs no visual tree rebuild or disk read.
-    private void SmoothDeepRelease(bool synchronous)
+    // Smooth mode's release while the user is away (unseen, or IdleRelease without input) or asks for it: frees hidden label
+    // drawings, raster pixel caches, secondary caches, and trims working set while keeping built page trees and the active city's
+    // weather snapshot so returning needs no visual tree rebuild or disk read. It also stands for the clean-up owed after the
+    // start (TrimDue), which would otherwise run on the return and take back what the prewarm prepares.
+    private void DeepRelease(bool synchronous)
     {
-        _darkRelease?.Stop();
+        _unseenRelease?.Stop();
         StopKeptReadings();
         if (Exiting || MemoryPlan.TrimWhenIdle || PanelOrSettingsBusy()) return;
-        _smoothDeepReleased = true;
-        _smoothPrewarming = false;
+        _deepReleased = true;
+        _prewarming = false;
+        _trimmedAt = DateTime.UtcNow;
         WeatherData.ReleaseCachedSnapshots(KeepWeatherKey());
         WeatherCache.ReleaseMemory();
         WeatherNotices.PruneExpired();
@@ -334,22 +340,22 @@ public partial class App
         CollectAndCompact(trimWorkingSet: true, synchronous: synchronous);
     }
 
-    // Called when the user returns after a Smooth deep release (display on, session unlock, input resumes, or pointer approaches):
+    // Called when the user returns after a Smooth deep release (the screen seen again, input resumes, or pointer approaches):
     // warms the scratch D2D target, active weather snapshot, and hidden label drawings in small ApplicationIdle slices.
-    internal void TriggerSmoothPrewarm()
+    internal void TriggerPrewarm()
     {
         ResumeKeptReadings();
-        if (Exiting || !_smoothDeepReleased || _smoothPrewarming || MemoryPlan.TrimWhenIdle) return;
-        _smoothDeepReleased = false;
-        _smoothPrewarming = true;
+        if (Exiting || !_deepReleased || _prewarming || MemoryPlan.TrimWhenIdle) return;
+        _deepReleased = false;
+        _prewarming = true;
         if (KeepWeatherKey() is { Length: > 0 } key) WeatherData.PrewarmSnapshotAsync(key);
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
         {
-            if (Exiting || MemoryPlan.TrimWhenIdle) { _smoothPrewarming = false; return; }
+            if (Exiting || MemoryPlan.TrimWhenIdle) { _prewarming = false; return; }
             BrowserRaster.WarmScratchTarget();
             var deck = Deck;
-            if (deck is null || deck.IsExpanded) { _smoothPrewarming = false; return; }
-            BrowserLabel.PrewarmLabels(Dispatcher, deck.ExpandedHost, () => _smoothPrewarming = false);
+            if (deck is null || deck.IsExpanded) { _prewarming = false; return; }
+            BrowserLabel.PrewarmLabels(Dispatcher, deck.ExpandedHost, () => _prewarming = false);
         });
     }
 
@@ -358,14 +364,14 @@ public partial class App
     {
         if (HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
         ResumeKeptReadings();
-        if (_smoothDeepReleased && !MemoryPlan.TrimWhenIdle) TriggerSmoothPrewarm();
+        if (_deepReleased && !MemoryPlan.TrimWhenIdle) TriggerPrewarm();
     }
 
-    // The smooth mode's monitor readings kept for a closed page (MemoryPlan.KeepReading). Away: the display off, the session locked,
-    // or the deep release after DeepReleaseIdle without input; the kept readings stop then, and start again when the user is back.
+    // The smooth mode's monitor readings kept for a closed page (MemoryPlan.KeepReading). Away: the screen unseen (the display off,
+    // the session locked), or the deep release after IdleRelease without input; the kept readings stop then, and start again when
+    // the user is back.
     private bool _keptReadingsAway;
-    private bool UserAway => DisplayPower.Off || _sessionLocked;
-    private bool KeepsPageReadings => MemoryPlan.KeepReading && !UserAway && !_keptReadingsAway && ShownSettings.Any(s => DeckPages.Shown(s, DeckPage.Monitor));
+    private bool KeepsPageReadings => MemoryPlan.KeepReading && !DisplayPower.Unseen && !_keptReadingsAway && ShownSettings.Any(s => DeckPages.Shown(s, DeckPage.Monitor));
     private void StopKeptReadings()
     {
         if (!MemoryPlan.KeepReading || Exiting) return;
@@ -377,7 +383,7 @@ public partial class App
     }
     private void ResumeKeptReadings()
     {
-        if (!_keptReadingsAway || Exiting || UserAway) return;
+        if (!_keptReadingsAway || Exiting || DisplayPower.Unseen) return;
         _keptReadingsAway = false;
         // Still lingering since the user left: the linger stops and the readings go on.
         if (_pageExtras) { LingerPageExtras(); return; }
@@ -402,99 +408,155 @@ public partial class App
         ApplyMonitorDemand(lingered: false);
     }
 
-    // Called from MainWindow.SetExpanded(true): cancels any pending dark release and marks the session active.
+    // Called from MainWindow.SetExpanded(true): cancels any pending unseen release and marks the session active.
     internal void OnPanelExpanded()
     {
         if (HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
-        _darkRelease?.Stop();
-        _smoothDeepReleased = false;
+        _unseenRelease?.Stop();
+        _deepReleased = false;
     }
 
-    private void OnSessionSwitchMemory(object? sender, SessionSwitchEventArgs e)
-    {
-        if (e.Reason == SessionSwitchReason.SessionLock)
-        {
-            _sessionLocked = true;
-            if (!MemoryPlan.TrimWhenIdle) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => SmoothDeepRelease(synchronous: false));
-        }
-        else if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.SessionLogon or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
-        {
-            _sessionLocked = false;
-            if (!MemoryPlan.TrimWhenIdle) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, TriggerSmoothPrewarm);
-        }
-    }
-
+    // The heap pages' timer (every mode, HeapPagesEvery) and the one-off clean-up after the start. The heap pages' timer stops while
+    // the screen is unseen (OnUnseenChanged); a start in a locked session stops it as soon as DisplayPower reports the lock.
     internal void InstallMemorySessionWatch()
     {
-        SystemEvents.SessionSwitch += OnSessionSwitchMemory;
         _heapPages = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = HeapPagesEvery };
         _heapPages.Tick += (_, _) =>
         {
             // Not while a panel or the settings are open: what they show uses its pages on every frame.
-            if (Exiting || PanelOrSettingsBusy()) return;
+            if (Exiting || _unseen || PanelOrSettingsBusy()) return;
             ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
         };
-        _heapPages.Start();
+        if (!_unseen) _heapPages.Start();
+        // Return cold startup burst pages once the first-round boot settles while collapsed.
+        _bootTrim = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(14) };
+        _bootTrim.Tick += (_, _) =>
+        {
+            _bootTrim.Stop();
+            if (Exiting || PanelOrSettingsBusy()) return;
+            CollectAndCompact(trimWorkingSet: true, synchronous: false);
+        };
+        _bootTrim.Start();
     }
 
-    private DispatcherTimer? _heapPages;
-    private static readonly TimeSpan HeapPagesEvery = TimeSpan.FromSeconds(30);
+    private DispatcherTimer? _heapPages, _bootTrim, _refreshTidy;
+    private static readonly TimeSpan HeapPagesEvery = TimeSpan.FromSeconds(20);
+
+    // Periodic usage refreshes allocate transient JSON/HTTP buffers that leave 20-45 MB of committed dead GC segments
+    // sitting in the working set while collapsed. Schedule a quiet Background compaction once the refresh settles;
+    // HeapPages.Trim() runs after the second compaction pass finishes so dead segments stay out of PrivWS. Every mode; not while
+    // unseen, when the usage is not synced on its own and the release on going unseen was the last.
+    internal void TidyAfterUsageRefresh()
+    {
+        if (Exiting || _unseen || PanelOrSettingsBusy()) return;
+        if (_refreshTidy is null)
+        {
+            _refreshTidy = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(1500) };
+            _refreshTidy.Tick += (_, _) =>
+            {
+                _refreshTidy.Stop();
+                if (Exiting || _unseen || PanelOrSettingsBusy()) return;
+                if (GC.GetGCMemoryInfo().TotalCommittedBytes > (12L << 20))
+                    CollectAndCompact(trimWorkingSet: false, synchronous: false);
+                else
+                    ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
+            };
+        }
+        _refreshTidy.Stop();
+        _refreshTidy.Start();
+    }
+
     internal void UninstallMemorySessionWatch()
     {
-        SystemEvents.SessionSwitch -= OnSessionSwitchMemory;
         _heapPages?.Stop();
+        _bootTrim?.Stop();
+        _refreshTidy?.Stop();
         _finalizerPass?.Stop();
-        _darkRelease?.Stop();
+        _unseenRelease?.Stop();
         _askedRelease?.Stop();
         _askedMeasure?.Stop();
     }
 
-    // The display went off or came back on.
-    private void DisplayPowerTrim()
+    // The display went off or came back on, or the session locked or unlocked (DisplayPower.Changed). Only a change of Unseen
+    // matters here: the display going off in a locked session (or the reverse) changes nothing, except that a lock brings a
+    // release still waiting for the display forward.
+    private void OnUnseenChanged()
     {
-        if (DisplayPower.Off)
+        if (Exiting) return;
+        bool unseen = DisplayPower.Unseen;
+        if (unseen == _unseen)
+        {
+            if (unseen && DisplayPower.Locked && _unseenRelease?.IsEnabled == true) { _unseenRelease.Stop(); QueueUnseenRelease(); }
+            return;
+        }
+        _unseen = unseen;
+        if (unseen)
         {
             StopKeptReadings();
-            if (!MemoryPlan.TrimWhenIdle && !_smoothDeepReleased && !Exiting)
+            // Nothing periodic until the user is back: the release below is the last.
+            _trim?.Stop(); _tidy?.Stop(); _heapPages?.Stop(); _refreshTidy?.Stop();
+            // A lock is a deliberate leave, so the release runs at once; a display that went off may come straight back (a
+            // brief sleep of the monitor), so it waits UnseenReleaseAfter.
+            if (DisplayPower.Locked) QueueUnseenRelease();
+            else
             {
-                _darkRelease ??= new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(10) };
-                _darkRelease.Tick -= DarkReleaseTick;
-                _darkRelease.Tick += DarkReleaseTick;
-                _darkRelease.Stop();
-                _darkRelease.Start();
+                if (_unseenRelease is null)
+                {
+                    _unseenRelease = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = UnseenReleaseAfter };
+                    _unseenRelease.Tick += (_, _) => ReleaseUnseen();
+                }
+                _unseenRelease.Stop(); _unseenRelease.Start();
             }
             return;
         }
-        _darkRelease?.Stop();
-        _litAt = DateTime.UtcNow;
-        _trimmedDark = false;
+        // Back: the timers start over as after a use, the repeated clean-up TrimEvery from now (MemoryPlan.NextTrim).
+        _unseenRelease?.Stop();
+        _seenAt = DateTime.UtcNow;
         ResumeKeptReadings();
-        if (!MemoryPlan.TrimWhenIdle && _smoothDeepReleased) TriggerSmoothPrewarm();
+        if (!MemoryPlan.TrimWhenIdle && _deepReleased) TriggerPrewarm();
         ScheduleTrim();
+        ScheduleTidy();
+        _heapPages?.Start();
     }
 
-    private void DarkReleaseTick(object? sender, EventArgs e)
+    private static readonly TimeSpan UnseenReleaseAfter = TimeSpan.FromSeconds(10);
+    private void QueueUnseenRelease() => Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, ReleaseUnseen);
+
+    // The one release as the screen becomes unseen, in every mode: the clean-up in the modes that clean up (unless nothing was
+    // used since the last unseen release, MemoryPlan.ReleasesWhenUnseen), the deep release in the smooth mode (unless it already
+    // ran, after IdleRelease without input). Not while a panel or the settings are open: the clean-ups resume once the user is
+    // back, and the owed or repeated clean-up runs then.
+    private void ReleaseUnseen()
     {
-        _darkRelease?.Stop();
-        if (DisplayPower.Off && !MemoryPlan.TrimWhenIdle && !_smoothDeepReleased)
-            SmoothDeepRelease(synchronous: false);
+        _unseenRelease?.Stop();
+        if (Exiting || !_unseen) return;
+        if (MemoryPlan.TrimWhenIdle)
+        {
+            if (PanelOrSettingsBusy() || !MemoryPlan.ReleasesWhenUnseen(_usedAt, _trimmedAt, _unseenReleasedAt)) return;
+            TrimNow();
+            _unseenReleasedAt = _trimmedAt;
+        }
+        else if (!_deepReleased) DeepRelease(synchronous: false);
     }
 
-    // The mode changed in the settings: the samplers take its linger, and the clean-up and the collector its rules.
+    // The mode changed in the settings: the samplers take its linger and its interval, the clean-up and the collector its rules,
+    // and what moves on the row clock its frame rates, the running steps included (RowFrames.Use).
     internal void ApplyMemoryMode()
     {
         var plan = MemoryPlan;
+        RowFrames.Use(plan);
         _keptReadingsAway = false;
         BrowserLabel.KeepDrawingsWhenHidden = plan.KeepCaches;
         if (!plan.KeepCaches)
         {
-            _smoothDeepReleased = false;
-            _smoothPrewarming = false;
-            _darkRelease?.Stop();
+            _deepReleased = false;
+            _prewarming = false;
             BrowserLabel.ReleaseHiddenDrawings(Dispatcher);
         }
         foreach (var deck in Decks) { deck?.ScheduleWeatherRelease(); deck?.ScheduleAgendaRelease(); }
         Monitor?.UsePlan(plan);
+        // A sampler already running reads at the mode's interval from its next reading on.
+        if (Monitor is not null) ApplyMonitorDemand(lingered: false);
         Devices?.UsePlan(plan);
         if (Media is not null) UseMediaPlan(Media, plan);
         if (plan.WarmAtStart) { WarmMonitor(); WarmPowerIfNeeded(); PageWarm.Start(Dispatcher, Settings); }
@@ -600,15 +662,15 @@ public partial class App
         }
         else
         {
-            // Smooth mode: arg == 0 triggers the new invisible Smooth deep release; arg == 1 triggers normal active Tidy.
+            // Smooth mode: arg == 0 triggers the deep release; arg == 1 triggers normal active Tidy.
             if (arg == 1) CollectAndCompact(trimWorkingSet: false, synchronous: true);
-            else SmoothDeepRelease(synchronous: true);
+            else DeepRelease(synchronous: true);
         }
     }
 
     internal void BenchTriggerPrewarm()
     {
-        TriggerSmoothPrewarm();
+        TriggerPrewarm();
     }
 #endif
 }

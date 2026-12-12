@@ -522,32 +522,4 @@ public readonly record struct WeatherSceneParams(
     double Sunrise,
     double Sunset,
     bool IsDay,
-    double MoonPhase)
-{
-    public static WeatherSceneParams FromSnapshot(WeatherSnapshot s, DateTimeOffset cityNow)
-    {
-        double localHour = cityNow.Hour + cityNow.Minute / 60.0;
-        double sunrise = 6.0, sunset = 18.0;
-        bool hasSunWindow = false;
-        var today = Array.Find(s.Days, d => d.Date == s.Today);
-        if (today is not null)
-        {
-            var rise = WeatherText.Local(today.Sunrise);
-            var set = WeatherText.Local(today.Sunset);
-            if (rise is not null) sunrise = rise.Value.Hour + rise.Value.Minute / 60.0;
-            if (set is not null) sunset = set.Value.Hour + set.Value.Minute / 60.0;
-            hasSunWindow = rise is not null && set is not null && sunrise < sunset;
-        }
-        bool isDay = hasSunWindow
-            ? (localHour >= sunrise && localHour < sunset)
-            : s.IsDay;
-        double moon = WeatherDotSky.MoonAge(cityNow);
-        return new WeatherSceneParams(
-            Sky: WeatherPhenomenon.Resolve(s),
-            LocalHour: localHour,
-            Sunrise: sunrise,
-            Sunset: sunset,
-            IsDay: isDay,
-            MoonPhase: moon);
-    }
-}
+    double MoonPhase);

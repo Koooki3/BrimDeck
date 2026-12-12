@@ -190,6 +190,7 @@ public partial class MainWindow
         int boot = ++_boot; _bootWaiting = false; _bootEnds = 0; _bootDot = false;
         _noticeWindow?.Vanish();
         if (_expanded) SetExpanded(false, instant: true);
+        CancelCompactFade(restoreContent: true);
         _hover.Stop(); _leave.Stop(); _pointerInside = false; _cursorInCompact = false;
         _poweringOff = true; _whenGone = gone; Island.SettledClip = false;
         UpdateGrips();
