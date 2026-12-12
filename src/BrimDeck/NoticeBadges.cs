@@ -90,8 +90,7 @@ internal static class NoticeBadges
     public static FrameworkElement? AppGlyph(Notice notice, double plateSize, Color appColor, PanelPalette? palette = null)
     {
         if (NoticeGlyphs.App(notice.AppKey, notice.AppName, notice.Origin) is not { } glyph) return null;
-        var colors = palette is not null ? NoticeGlyphColors.FromPalette(palette) : Colors;
-        var color = PanelTheme.ToColor(colors.OnPlate(Theme(appColor)));
+        var color = Colors.HighContrast ? PanelTheme.ToColor(Colors.Primary) : PanelTheme.ToColor(NoticeLetter.Ink(palette ?? PanelTheme.Current, appColor, PanelThemes.GraphicContrast));
         var element = Glyph(glyph, Math.Round(plateSize * .66), color);
         element.HorizontalAlignment = HorizontalAlignment.Center; element.VerticalAlignment = VerticalAlignment.Center;
         return element;

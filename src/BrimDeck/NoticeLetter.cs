@@ -50,7 +50,16 @@ internal static class NoticeLetter
         var bg = new SolidColorBrush(Color.FromArgb(PlateTint, accent.R, accent.G, accent.B)); bg.Freeze();
         var border = new SolidColorBrush(Color.FromArgb(46, accent.R, accent.G, accent.B)); border.Freeze();
 
-        var palette = PanelTheme.Current;
+        var inkColor = Ink(PanelTheme.Current, accent, large ? PanelThemes.GraphicContrast : PanelThemes.TextContrast);
+        var ink = new SolidColorBrush(PanelTheme.ToColor(inkColor)); ink.Freeze();
+
+        var entry = (bg, border, ink);
+        s_plateBrushes[key] = entry;
+        return entry;
+    }
+
+    internal static ThemeColor Ink(PanelPalette palette, Color accent, double contrast)
+    {
         var glow = new ThemeColor(NoticeGlow.Bright, accent.R, accent.G, accent.B);
         var tintColor = new ThemeColor(PlateTint, accent.R, accent.G, accent.B);
         var stops = palette.SurfaceStops;
@@ -58,12 +67,7 @@ internal static class NoticeLetter
         for (int i = 0; i < stops.Count; i++) plateOver.Add(tintColor.Over(stops[i]));
         for (int i = 0; i < PlateGroundKeys.Length; i++) plateOver.Add(tintColor.Over(palette[PlateGroundKeys[i]].Over(palette.Surface)));
         for (int i = 0; i < stops.Count; i++) plateOver.Add(tintColor.Over(glow.Over(stops[i])));
-        var inkColor = new ThemeColor(255, accent.R, accent.G, accent.B).EnsureContrast(plateOver, large ? PanelThemes.GraphicContrast : PanelThemes.TextContrast);
-        var ink = new SolidColorBrush(PanelTheme.ToColor(inkColor)); ink.Freeze();
-
-        var entry = (bg, border, ink);
-        s_plateBrushes[key] = entry;
-        return entry;
+        return new ThemeColor(255, accent.R, accent.G, accent.B).EnsureContrast(plateOver, contrast);
     }
 
     // bell: a summary of notices, which has no application. iconRef: the notice's icon, when it names a glyph (GlyphOf). The bell
