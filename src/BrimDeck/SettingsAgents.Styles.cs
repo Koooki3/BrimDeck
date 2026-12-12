@@ -352,7 +352,7 @@ public sealed partial class SettingsWindow
             foreach (var user in users)
             {
                 var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 16, 6) };
-                var icon = NoticeAppIcon(user.Name, AgentIcons.Ref(user.Id), 16, _app.Notices);
+                var icon = NoticeAppIcon(user.Name, _app.Agents?.ToolIcon(user.Id) ?? AgentIcons.Ref(user.Id), 16, _app.Notices);
                 icon.Margin = IconBesideWords(6); icon.VerticalAlignment = VerticalAlignment.Center;
                 item.Children.Add(icon);
                 var name = TextLine(user.Name, 12, TextPrimary); name.VerticalAlignment = VerticalAlignment.Center;
@@ -415,7 +415,7 @@ public sealed partial class SettingsWindow
         {
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var icon = NoticeAppIcon(tool.Name, AgentIcons.Ref(tool.Id), 16, _app.Notices); icon.Margin = IconBesideWords(8); icon.VerticalAlignment = VerticalAlignment.Center;
+            var icon = NoticeAppIcon(tool.Name, _app.Agents?.ToolIcon(tool.Id) ?? AgentIcons.Ref(tool.Id), 16, _app.Notices); icon.Margin = IconBesideWords(8); icon.VerticalAlignment = VerticalAlignment.Center;
             grid.Children.Add(icon);
             var name = TextLine(tool.Name, 12.5, TextPrimary); name.VerticalAlignment = VerticalAlignment.Center; name.TextTrimming = TextTrimming.CharacterEllipsis;
             Grid.SetColumn(name, 1); grid.Children.Add(name);
@@ -589,7 +589,7 @@ public sealed partial class SettingsWindow
         string colorTitle = Loc.T("辉光颜色", "Glow color");
         var colors = LookCell(colorTitle, LightSwatches(look, edit, group, name + " " + colorTitle, appColor));
         string effect = Loc.T("形态", "Motion"), glowTitle = Loc.T("辉光", "Glow");
-        double motionWidth = level == NoticeLevel.Persistent ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 260 : 230);
+        double motionWidth = Loc.IsEnglish ? 260 : 230;
         var (motion, glow) = MotionAndGlow(level, look, edit, name + " " + effect, group + "Motion", name + " " + glowTitle, colors, motionWidth);
 
         form.Children.Add(LookCell(effect, motion));
@@ -597,9 +597,9 @@ public sealed partial class SettingsWindow
         form.Children.Add(colors);
         string sound = Loc.T("提示音", "Sound");
         form.Children.Add(LookCell(sound, SoundCombo(level, look, edit, name + " " + sound, 160)));
-        // Two to a line while each cell holds its widest control (the effect, or the slider with its value), else one: a narrow
-        // window would cut them off.
-        double need = Math.Max(motionWidth, LookSliderWidth + 12 + 56);
+        // Two to a line while each cell holds its widest control (the effect, the slider with its value, or the eight color
+        // swatches of 32 DIP, 6 apart), else one: a narrow window would cut them off.
+        double need = Math.Max(Math.Max(motionWidth, LookSliderWidth + 12 + 56), 8 * 32 + 7 * 6);
         form.SizeChanged += (_, e) =>
         {
             int columns = e.NewSize.Width / 2 - 40 >= need ? 2 : 1;

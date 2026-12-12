@@ -108,6 +108,9 @@ internal static class MusicLauncher
                 var image = new BitmapImage();
                 image.BeginInit();
                 image.CacheOption = BitmapCacheOption.OnLoad;
+                // Kept decoded at the most pixels it is drawn with: the empty page's 34 DIP up to 260% scaling. The 128-pixel file
+                // decoded whole holds 64 KB for each player, this 30 KB.
+                image.DecodePixelWidth = ArtPixels;
                 image.StreamSource = stream;
                 image.EndInit();
                 image.Freeze();
@@ -122,6 +125,7 @@ internal static class MusicLauncher
 
     private static readonly object ArtGate = new();
     private static readonly ImageSource?[] ArtCache = new ImageSource?[5];
+    private const int ArtPixels = 88;
     private static readonly bool[] ArtLoaded = new bool[5];
 
     public static Task<MusicLaunchResult> LaunchAsync(MusicPlayerTarget player) => Task.Run(() =>

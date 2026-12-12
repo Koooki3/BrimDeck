@@ -20,8 +20,9 @@ public sealed partial class SettingsWindow
     private readonly Dictionary<string, (bool On, string Reason)> _agentProblems = new(StringComparer.Ordinal);
     // Set once the user looked for the tools while this window is open: the page then says what was found.
     private bool _agentsLooked;
-    // Set while a background lookup runs (so WSL distros never block the UI thread).
+    // Set while a background lookup runs (so WSL distros never block the UI thread); the one distribution looked in alone, if so.
     private bool _agentsLooking;
+    private string? _agentsLookingDistro;
     // Process-level cache of last-known WSL hook states and brim-runtime presence (keyed by WslAgentEntry.Key),
     // so reopening Settings shows the last result without waking stopped WSL distributions.
     private static readonly Dictionary<string, HookState> s_agentWslStates = new(StringComparer.Ordinal);
@@ -94,7 +95,7 @@ public sealed partial class SettingsWindow
         Button? again = null;
         if (targets.Count > 0 || _agentsLooked)
         {
-            again = ActionButton(_agentsLooking ? Loc.T("正在查找…", "Looking…") : Loc.T("重新查找", "Look again"), FindAgents);
+            again = ActionButton(_agentsLooking ? Loc.T("正在查找…", "Looking…") : Loc.T("重新查找", "Look again"), () => FindAgents());
             again.Style = (Style)FindResource("SettingsOutlineButton");
             again.IsEnabled = !_agentsLooking;
         }
@@ -106,17 +107,6 @@ public sealed partial class SettingsWindow
         var toolsAnchor = Anchor("notices.agents.tools", toolsBlock);
         Panel.SetZIndex(toolsAnchor, 1);
         Target.Children.Add(toolsAnchor);
-
-        if (AgentWslDistros().Count > 0 || wslTargets.Count > 0)
-        {
-            string title = Loc.T("仅扫描已启用通知的 WSL 发行版", "Only scan WSL distributions with notices enabled");
-            var sub = TextLine(Loc.T("默认开启，避免查找时启动未使用的 WSL 发行版；关闭后会扫描全部已安装的 WSL 发行版（扫描已停止的发行版会将其启动）。",
-                "On by default so unused WSL distributions stay stopped. Turn off to scan all installed WSL distributions (scanning a stopped distribution starts it)."), 11.5, TextSecondary);
-            sub.TextWrapping = TextWrapping.Wrap;
-            var toggle = NoticeToggle(title, S.AgentWslEnabledOnly, v => Change(s => s.AgentWslEnabledOnly = v));
-            var wslScanBlock = Collect(() => Group(Row(title, toggle, sub)));
-            Target.Children.Add(Anchor("notices.agents.wslEnabledOnly", wslScanBlock));
-        }
 
         var stylesBlock = Collect(() => AgentStylesSection([.. targets.Where(t => IsOn(states[t.Key])).Select(t => t.Harness).DistinctBy(h => h.Id)]));
         Target.Children.Add(Anchor("notices.agents.styles", stylesBlock));
@@ -181,13 +171,15 @@ public sealed partial class SettingsWindow
 
     private static string AgentNames(IEnumerable<string> names) => string.Join(Loc.T("、", ", "), names.Select(name => name.Replace(' ', ' ')));
 
-    // Looks for the tools by their settings folders and program locations (Windows + WSL), and lists those found.
-    private void FindAgents()
+    // Looks for the tools by their settings folders and program locations, and lists those found: in Windows and in each WSL
+    // distribution whose notices are on (reading one starts it, and only those can pass a session on), or in the one distribution
+    // only, whose list alone is then replaced.
+    private void FindAgents(string? only = null)
     {
         if (_agentsLooking) return;
         _agentsLooking = true;
-        bool enabledOnly = S.AgentWslEnabledOnly;
-        IReadOnlyList<string> enabledDistros = [.. S.NoticeWslDistros];
+        _agentsLookingDistro = only;
+        IReadOnlyList<string> enabledDistros = only is null ? [.. S.NoticeWslDistros] : [only];
         var listDistros = AgentWslDistros;
         var discoverWsl = AgentWslDiscover;
         var checkWslState = AgentWslHookState;
@@ -198,8 +190,9 @@ public sealed partial class SettingsWindow
         Task.Run(() =>
         {
             var paths = AgentPaths.Current();
-            var winFound = AgentHarnesses.All.Where(h => AgentHarnesses.Detected(h, paths, p => File.Exists(p) || Directory.Exists(p))).Select(h => h.Id).ToList();
-            var targetDistros = WslAgentHarnesses.TargetDistributions(listDistros(), enabledDistros, enabledOnly);
+            var winFound = only is not null ? null
+                : AgentHarnesses.All.Where(h => AgentHarnesses.Detected(h, paths, p => File.Exists(p) || Directory.Exists(p))).Select(h => h.Id).ToList();
+            var targetDistros = WslAgentHarnesses.TargetDistributions(listDistros(), enabledDistros);
             var wslFound = targetDistros.Count > 0 ? discoverWsl(targetDistros) : [];
             var wslStates = new Dictionary<string, HookState>(StringComparer.Ordinal);
             var wslBrims = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -213,6 +206,7 @@ public sealed partial class SettingsWindow
         }).ContinueWith(task => Dispatcher.BeginInvoke(() =>
         {
             _agentsLooking = false;
+            _agentsLookingDistro = null;
             if (!task.IsCompletedSuccessfully)
             {
                 if (_page == AgentsSettingsPage && _shownPopups.Count == 0) ShowPage(AgentsSettingsPage);
@@ -220,11 +214,15 @@ public sealed partial class SettingsWindow
             }
             var (winFound, wslFound, wslStates, wslBrims) = task.Result;
             _agentsLooked = true;
+            // Looking in one distribution keeps what the others had.
+            bool Kept(string distro) => only is not null && !string.Equals(distro, only, StringComparison.OrdinalIgnoreCase);
+            wslFound = [.. S.AgentWslFound.Where(e => Kept(e.Distro)), .. wslFound];
             var keptKeys = wslFound.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
             foreach (var oldKey in s_agentWslStates.Keys.Where(k => !keptKeys.Contains(k)).ToList())
             { s_agentWslStates.Remove(oldKey); s_agentWslHasBrim.Remove(oldKey); }
-            _agentWslChecked.Clear();
-            _agentWslStopped.Clear();
+            bool Redone(string key) => S.AgentWslFound.FirstOrDefault(e => e.Key == key) is not { } entry || !Kept(entry.Distro);
+            _agentWslChecked.RemoveWhere(Redone);
+            _agentWslStopped.RemoveWhere(Redone);
             foreach (var (key, state) in wslStates)
             {
                 _agentWslChecked.Add(key);
@@ -233,6 +231,7 @@ public sealed partial class SettingsWindow
                 s_agentWslHasBrim[key] = wslBrims.GetValueOrDefault(key);
                 _agentProblems.Remove(key);
             }
+            winFound ??= [.. S.AgentHarnessesFound];
             foreach (var winId in winFound) _agentProblems.Remove(winId);
             _agentFlyout = null;
             Change(s => { s.AgentHarnessesFound = winFound; s.AgentWslFound = wslFound; });
@@ -306,7 +305,7 @@ public sealed partial class SettingsWindow
                     _agentWslChecked.Add(target.Key);
                     _agentWslStopped.Remove(target.Key);
                     wslChanged.Add(target.SeenKey);
-                    if (one && on && (target.NeedsWslNotices(S) || !hasBrim || target.Harness.Steps.Count > 0)) _agentFlyout = target.Key;
+                    if (one && on && (!hasBrim && !target.NeedsWslNotices(S) || target.Harness.Steps.Count > 0)) _agentFlyout = target.Key;
                 }
             }
             if (wslChanged.Count > 0 && S.AgentHarnessesSeen.Intersect(wslChanged).Any()) Change(s => s.AgentHarnessesSeen.RemoveAll(wslChanged.Contains));

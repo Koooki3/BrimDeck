@@ -448,8 +448,8 @@ public sealed partial class SettingsWindow
     // The heading at the right of the players' section title, over the full control column.
     private FrameworkElement FullControlHeading()
     {
-        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("打开后，可以在面板中拖动播放进度、切换播放模式等。QQ 音乐和汽水音乐由它们自己上报播放信息，没有这一项设置。",
-            "When on, the panel can drag the playback position, switch the playback mode and more. QQ Music and Soda Music report playback themselves, so they have no such setting."), 12);
+        var info = HelpIcon(Loc.T("完整控制", "Full control"), () => Loc.T("开启后，BrimDeck 可获取更完整的播放信息，并提供更多播放控制。具体功能因播放器而异。",
+            "When on, BrimDeck gets fuller playback information and offers more playback controls. The exact features vary by player."), 12);
         info.Margin = new Thickness(0);
         return new HelpHeading(TextLine(Loc.T("完整控制", "Full control"), 11, TextTertiary), info) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 20, 0) };
     }
@@ -524,18 +524,13 @@ public sealed partial class SettingsWindow
         stack.Children.Add(detailView);
         return stack;
     }
-    // The word for a player that needs nothing set, on a chip drawn as a chosen segment that takes no press.
+    // The words for a player that needs nothing set, plain text in the switches' column, its right edge on theirs.
     private FrameworkElement SettledNote()
     {
-        var chip = new Border
-        {
-            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(8, 4, 8, 4),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 20, 0), IsHitTestVisible = false, Child = TextLine(Loc.T("无需设置", "No setup required"), 12, TextSecondary)
-        };
-        chip.SetResourceReference(Border.BackgroundProperty, "SettingsFillSelected");
-        chip.SetResourceReference(Border.BorderBrushProperty, "SettingsInputBorder");
-        return chip;
+        var note = TextLine(Loc.T("无需设置", "No setup required"), 12, TextSecondary);
+        note.HorizontalAlignment = HorizontalAlignment.Right; note.VerticalAlignment = VerticalAlignment.Center;
+        note.Margin = new Thickness(0, 0, 20, 0);
+        return note;
     }
     // Apple Music's full control: the switch against the same setting as before.
     private (CheckBox Toggle, TextBlock? Status) AppleMusicSwitch(string name)

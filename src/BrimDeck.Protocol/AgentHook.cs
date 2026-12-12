@@ -70,10 +70,11 @@ public static class AgentHook
     // ----- What each tool does while a hook waits (measured in the tools' own sessions; where not, the source is named) -----
 
     // Whether the tool holds its own approval prompt back until the PermissionRequest hook returned: Codex (its app shows its
-    // card once the hook returned), CodeBuddy Code (WorkBuddy) by its code, Command Code, which asks its mod first, and the Qoder
-    // IDE (Qoder and Qoder CN share their settings with the IDE, so the harness may hold). Claude Code, CodeAgent, the Qoder app
-    // and CLI, ZCode and OpenCode show their prompt beside the hook, and the first answer counts.
-    public static bool ApprovalHolds(string format, string id) => format is AgentHookFormats.Codex or AgentHookFormats.CodeBuddy || id is "commandcode" or "qoder" or "qoder-cn";
+    // card once the hook returned), CodeBuddy Code (WorkBuddy) by its code, Command Code, which asks its mod first, DeepSeek
+    // Harness, whose card is the last answerer its plugin hands the approval to (DshPlugin), and the Qoder IDE (Qoder and Qoder CN
+    // share their settings with the IDE, so the harness may hold). Claude Code, CodeAgent, the Qoder app and CLI, ZCode and
+    // OpenCode show their prompt beside the hook, and the first answer counts.
+    public static bool ApprovalHolds(string format, string id) => format is AgentHookFormats.Codex or AgentHookFormats.CodeBuddy || id is "commandcode" or "dsh" or "qoder" or "qoder-cn";
 
     // Whether one request holds the tool's prompt back: the Qoder app and CLI do not, the Qoder IDE does.
     private static bool ApprovalHolds(string format, string id, bool ide) => ApprovalHolds(format, id) && (ide || id is not ("qoder" or "qoder-cn"));
@@ -143,7 +144,17 @@ public static class AgentHook
         // The Qoder IDE (international and CN) gives each event an "extra" object of the signed-in user, which neither the Qoder
         // app nor its CLI gives (seen in all three, 2026-11-28).
         bool ide = format == AgentHookFormats.Claude && id is "qoder" or "qoder-cn" && input.TryGetProperty("extra", out var extra) && extra.ValueKind == JsonValueKind.Object;
-        var scope = new Scope(format, id, name, session, Project(input), format == AgentHookFormats.Claude ? Text(input, "transcript_path") : null, T, ide);
+        string? transcript = format == AgentHookFormats.Claude ? Text(input, "transcript_path") : null;
+        // A subagent of the Qoder IDE is a session of its own there (QoderTranscripts): its calls and approvals are told as its
+        // parent's, and anything else it says is none of the parent's turn.
+        if (ide && QoderTranscripts.Parent(transcript) is { } parent)
+        {
+            if (evt is not ("pretooluse" or "posttooluse" or "posttoolusefailure" or "permissionrequest")) return new();
+            (session, transcript) = parent;
+        }
+        var scope = new Scope(format, id, name, session, Project(input), transcript, T, ide);
+        // Antigravity runs a subagent (invoke_subagent) as a conversation of its own (rootConversationId names the parent) that
+        // starts, runs and stops like one: it shows as a session of its own, its task as its prompt (2.39.0, 2026-12-11).
         if (format == AgentHookFormats.Antigravity) return Antigravity(scope, evt, input);
         // Cursor runs the hooks of Claude Code's settings too (its "third-party hooks"), in Claude Code's words: with Cursor's own
         // hooks installed the session would show twice, so only those report it.
@@ -157,6 +168,15 @@ public static class AgentHook
             || evt == "userpromptsubmit" && Text(input, "transcript_path") is null && Text(input, "prompt") is { } asked && asked.StartsWith("This is an app-generated request", StringComparison.Ordinal)))
             return new();
         if (format is AgentHookFormats.Kimi or AgentHookFormats.Trae) return Watched(scope, evt, input);
+        // CodeAgent names a subagent's own tool calls by the subagent (session_id is its agent_id; its approvals still name the
+        // parent, 2026-12-11): they are no session of their own, and the parent's events tell how it goes.
+        if (format == AgentHookFormats.Claude && Text(input, "agent_id") is { Length: > 0 } agent && agent == session) return new();
+        // Cursor names a subagent's tool calls by the subagent's own conversation, with the parent's as generation_id; the
+        // parent's calls carry its own id there, or its prompt's generation (Cursor 3.34.8, 2026-12-11). A call whose
+        // generation is not its session is no session of its own: the parent's prompt and stop tell how it goes.
+        if (format == AgentHookFormats.Cursor && evt is "pretooluse" or "posttooluse" or "posttoolusefailure" or "afterfileedit" or "aftershellexecution" or "aftermcpexecution"
+            && Text(input, "generation_id") is { Length: > 0 } generation && generation != session)
+            return new();
         string? tool = Tool(input);
         var args = Arguments(input);
         switch (evt)

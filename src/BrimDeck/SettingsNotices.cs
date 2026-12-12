@@ -36,8 +36,7 @@ public sealed partial class SettingsWindow
     // A level's group title on the General page: its name and which notices use it.
     private static string LevelHeading(NoticeLevel level) => level switch
     {
-        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等提示，以及 Agent、插件和命令行的仅文字提示，简短显示后恢复原样",
-            "Subtle · track changes, clipboard, quota and device batteries, and text-only notices from agents, plug-ins and the command line, shown briefly"),
+        NoticeLevel.Plain => Loc.T("轻提示 · 切歌、剪贴板、配额与设备电量等提示，简短显示后恢复原样", "Subtle · track changes, clipboard, quota and device battery notices, shown briefly"),
         NoticeLevel.Persistent => Loc.T("常驻 · 来电、提醒等需要处理的通知，处理前持续提示", "Stay · calls, reminders and other notices that need handling, shown until handled"),
         _ => Loc.T("闪动 · 新消息等普通通知，提示一次后恢复原样", "Flash · everyday notices such as new messages, shown once")
     };
@@ -121,9 +120,7 @@ public sealed partial class SettingsWindow
             [
                 NoticeChoice<NoticeShapeMotion>(Loc.T("形态", "Motion"), "NoticeMotion" + name, chosenMotion,
                     [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))],
-                    value => edit(s => { s.Motion = value; s.Liquid = false; s.Light = false; }), Loc.IsEnglish ? 180 : 150,
-                    () => Loc.T("设为“回弹”时，刘海或胶囊会先轻缩再随内容弹性展开（指示条或仅占单个部件位置的提示保持原样）。",
-                        "With Rebound on, the notch or capsule pinches slightly and springs to the notice's width (not used for the indicator bar or single-slot notices).")),
+                    value => edit(s => { s.Motion = value; s.Liquid = false; s.Light = false; }), Loc.IsEnglish ? 180 : 150),
                 StepsRow(Loc.T("停留时间", "Shown for"), style.Seconds, NoticeStyle.SecondsSteps, Loc.T(" 秒", " s"), value => edit(s => s.Seconds = value))
             ];
         }
@@ -131,7 +128,7 @@ public sealed partial class SettingsWindow
         bool stay = level == NoticeLevel.Persistent;
         var colors = LightRow(style, edit, name);
         var (motion, glow) = MotionAndGlow(level, style, edit, Loc.T("形态", "Motion"), "NoticeMotion" + name, LevelTitle(level) + " · " + Loc.T("辉光", "Glow"),
-            colors, stay ? (Loc.IsEnglish ? 190 : 160) : (Loc.IsEnglish ? 270 : 240));
+            colors, Loc.IsEnglish ? 270 : 240);
 
         var rows = new List<FrameworkElement>
         {
@@ -149,18 +146,18 @@ public sealed partial class SettingsWindow
     }
 
 
-    // A look's motion (none, the liquid, or the rebound; a look that stays has no rebound) and its backlight's switch, shared by
-    // the General page (LevelRows) and the looks of their own (LookForm). A look that stays needs one of the two: turning the
-    // last one off turns the other on. colors (the backlight's color) shows while the backlight is on. title names the motion's
+    // A look's motion (none, the liquid, or the rebound) and its backlight's switch, shared by the General page (LevelRows) and the
+    // looks of their own (LookForm). A look that stays needs something that plays again (the backlight, the liquid, or the
+    // rebound, which shakes): turning the backlight off with no motion turns the liquid on, and choosing no motion with the
+    // backlight off turns the backlight on. colors (the backlight's color) shows while the backlight is on. title names the motion's
     // segments and group their radio group; glowName names the switch for screen readers.
     private (Border Motion, CheckBox Glow) MotionAndGlow(NoticeLevel level, NoticeStyle style, Action<Action<NoticeStyle>> edit, string title, string group,
         string glowName, FrameworkElement colors, double width)
     {
         bool stay = level == NoticeLevel.Persistent;
-        var current = stay && style.EffectiveMotion == NoticeShapeMotion.Rebound ? NoticeShapeMotion.None : style.EffectiveMotion;
-        (NoticeShapeMotion Value, string Label)[] options = stay
-            ? [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid"))]
-            : [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
+        var current = style.EffectiveMotion;
+        (NoticeShapeMotion Value, string Label)[] options =
+            [(NoticeShapeMotion.None, Loc.T("无", "None")), (NoticeShapeMotion.Liquid, Loc.T("液态", "Liquid")), (NoticeShapeMotion.Rebound, Loc.T("回弹", "Rebound"))];
         bool light = stay && current == NoticeShapeMotion.None || style.Light;
         colors.Visibility = light ? Visibility.Visible : Visibility.Collapsed;
         CheckBox? glow = null;
@@ -330,8 +327,8 @@ public sealed partial class SettingsWindow
         return SegmentBorder(strip);
     }
 
-    // The backlight: white (the island's own), five colors, or the application's color, for either level, on the General page
-    // and in an application's own looks alike.
+    // The backlight: white (the island's own), five colors, a custom color, or the application's color, for either level, on the
+    // General page and in an application's own looks alike.
     private FrameworkElement LightRow(NoticeStyle style, Action<Action<NoticeStyle>> edit, string name)
     {
         string title = Loc.T("颜色", "Color");
@@ -339,26 +336,47 @@ public sealed partial class SettingsWindow
     }
 
     // The swatches of LightRow alone, for a row laid out elsewhere (the coding agents' moments). title names them for screen
-    // readers; appColor is the last one's name (the app's color, or the tool's).
+    // readers; appColor is the last one's name (the app's color, or the tool's). The custom swatch carries a pencil and opens the
+    // color picker, as the clock's and the equalizer's do; the rows are not built again after a change, so it repaints itself.
     private StackPanel LightSwatches(NoticeStyle style, Action<Action<NoticeStyle>> edit, string name, string title, string appColor)
     {
+        const string Custom = "custom";
         var swatches = new StackPanel { Orientation = Orientation.Horizontal };
         var choices = new List<(string Value, string Label)> { ("", Loc.T("白色", "White")) };
         choices.AddRange(NoticeStyle.Swatches.Select(color => (color, ColorWord(color))));
+        choices.Add((Custom, Loc.T("自定义颜色", "Custom color")));
         choices.Add((NoticeStyle.AppColor, appColor));
+        string custom = style.Custom;
         foreach (var (value, label) in choices)
         {
-            var swatch = new RadioButton { Style = (Style)FindResource("SettingsClockSwatch"), GroupName = "NoticeLight" + name, IsChecked = style.Color == value, ToolTip = label,
-                Margin = new Thickness(swatches.Children.Count == 0 ? 0 : 6, 0, 0, 0) };
+            bool isCustom = value == Custom;
+            var swatch = new RadioButton { Style = (Style)FindResource("SettingsClockSwatch"), GroupName = "NoticeLight" + name,
+                IsChecked = isCustom ? style.IsCustom : style.Color == value, ToolTip = label, Margin = new Thickness(swatches.Children.Count == 0 ? 0 : 6, 0, 0, 0) };
             swatch.Background = value switch
             {
                 "" => new SolidColorBrush(IslandNotice.DefaultLight),
                 NoticeStyle.AppColor => AppColorBrush(),
+                Custom => UI.Brush(custom),
                 _ => UI.Brush(value)
             };
             AutomationProperties.SetName(swatch, title + " " + label);
-            string chosen = value;
-            swatch.Checked += (_, _) => edit(s => s.Color = chosen);
+            if (isCustom)
+            {
+                // Choosing this swatch also opens the picker; each later click opens it again.
+                swatch.Content = Pencil(ClockFace.Parse(custom));
+                swatch.Checked += (_, _) => { string kept = custom; edit(s => { s.Color = kept; s.CustomColor = kept; }); };
+                AttachClockPicker(swatch, () => custom, NoticeStyle.DefaultCustom, value =>
+                {
+                    custom = value;
+                    edit(s => { s.Color = value; s.CustomColor = value; });
+                    swatch.Background = UI.Brush(value); swatch.Content = Pencil(ClockFace.Parse(value));
+                });
+            }
+            else
+            {
+                string chosen = value;
+                swatch.Checked += (_, _) => edit(s => s.Color = chosen);
+            }
             swatches.Children.Add(swatch);
         }
         return swatches;
@@ -420,7 +438,7 @@ public sealed partial class SettingsWindow
     // wrong reading the saved file, with what can be done about it.
     private void NoticeHistorySection(NoticeCenter center)
     {
-        var clear = ActionButton(Loc.T($"清空（{center.Hub.Notices.Count} 条）", $"Clear ({center.Hub.Notices.Count})"), () => { center.Clear(); ShowPage(NoticesSettingsPage); });
+        var clear = ActionButton(Loc.T($"清空（{center.Hub.Notices.Count} 条）", $"Clear ({center.Hub.Notices.Count})"), () => { center.Clear(); _app.Agents?.ClearRecords(); ShowPage(NoticesSettingsPage); });
         AutomationProperties.SetName(clear, Loc.T("清空通知历史", "Clear notice history"));
         SectionTitle(Loc.T("通知历史", "Notice history"), clear, () => Loc.T("最多保留 500 条。", "At most 500 are kept."));
         int[] hours = [1, 24, 72, 168, 720];

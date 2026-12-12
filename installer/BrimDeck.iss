@@ -870,6 +870,20 @@ begin
     Log('Some Windows banners could not be given back; notice-banners.json is kept (code ' + IntToStr(ResultCode) + ').');
 end;
 
+// The data can be moved out of the default folder (About › 数据存储, data-location.json there says where). With user data
+// deleted, BrimDeck removes what it moved elsewhere, while its program files are still here; DeleteDataFolder then removes the
+// default folder as before.
+procedure DeleteMovedData;
+var
+  ResultCode: Integer;
+begin
+  if not FileExists(ExpandConstant('{#DataDir}\data-location.json')) then
+    Exit;
+  if not (FileExists(ExpandConstant('{app}\{#MainExe}')) and Exec(ExpandConstant('{app}\{#MainExe}'), '--delete-data "' + ExpandConstant('{#DataDir}') + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0)) then
+    Log('Some data moved out of the default folder could not be deleted (code ' + IntToStr(ResultCode) + ').');
+end;
+
 // Deletes the data folder but, while banners are pending, its ledger. The ledger is never moved: everything else in the folder
 // is deleted around it, so no failed move can lose it.
 procedure DeleteDataFolder;
@@ -927,6 +941,8 @@ begin
     RemoveStartupEntry;
     RestoreNoticeBanners;
     RemoveSensorService;
+    if DeleteUserData then
+      DeleteMovedData;
   end
   else if (CurUninstallStep = usPostUninstall) and DeleteUserData and not HasParam('/UPGRADE') then
   begin

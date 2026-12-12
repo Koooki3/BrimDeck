@@ -89,7 +89,7 @@ public partial class MainWindow
             bool player = MusicGestures.IsPlayerVolume(action);
             if (sign != 0 && (!player || !_playerVolumeMissing) && CanRunGesture(action))
             {
-                IVolumeLevel? device = player ? _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null : SystemVolume.Open();
+                IVolumeLevel? device = player ? PlayerVolumeNow() : SystemVolume.Open();
                 if (device is not null)
                 {
                     bool horizontal = direction is GestureDirection.Left or GestureDirection.Right;
@@ -188,7 +188,7 @@ public partial class MainWindow
         if (MusicGestures.IsSystemVolume(action)) { VolumeKeys.Press(action == MusicGestureAction.VolumeUp, MusicGestures.VolumeSteps); return; }
         if (MusicGestures.IsPlayerVolume(action))
         {
-            using var volume = _media?.CurrentOwner is { } owner ? PlayerVolume.Open(owner) : null;
+            using var volume = PlayerVolumeNow();
             if (volume is null) { FlashGestureLabel(PlayerVolumeMissing, false); return; }
             double start = volume.Level;
             // The player's own volume comes out audible, as a turn of the speaker does; the label names the level the player took,

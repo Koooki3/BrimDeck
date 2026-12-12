@@ -88,8 +88,6 @@ public sealed record WeatherDotThemeColors(
     private static readonly ThemeColor WarnOrangeAnchor = ThemeColor.Parse("#ED8B49");
     private static readonly ThemeColor WarnRedAnchor = ThemeColor.Parse("#EC5E5E");
 
-    public static WeatherDotThemeColors From(PanelPalette palette) => From(palette, 1.0);
-
     public static WeatherDotThemeColors From(PanelPalette palette, double surfaceOpacity)
     {
         var effects = palette.Effects;

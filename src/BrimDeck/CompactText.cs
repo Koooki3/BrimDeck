@@ -39,6 +39,14 @@ internal static class CompactText
         return Rise(face, size, kind, 1).Height;
     }
 
+    // How far the middle of the ink of a piece of this kind lies above its baseline as the screen draws it at this scale (dpi:
+    // device pixels per DIP), in DIPs. Also for a mark set beside a line of text outside the collapsed row (MarkedLine).
+    public static double InkRise(Typeface face, double size, InkKind kind, double dpi)
+    {
+        KeepFresh();
+        return Rise(face, size, kind, Scale(dpi)).Drawn;
+    }
+
     // The text the row's words of a kind are centred by (InkKind).
     public static string Sample(InkKind kind) => kind switch { InkKind.Wide => "国中永", InkKind.Digits => "0123456789", _ => "HEXZ" };
 
@@ -107,6 +115,122 @@ internal static class CompactText
         double width = 0;
         foreach (var (piece, _) in Split(text)) width += DirectTextRenderer.Current.Layout(CompactRaster.Request(piece, face, size)).Metrics.WidthIncludingTrailingWhitespace;
         return width;
+    }
+
+    // Per-character left edges (plus total end at index text.Length) using DirectWrite HitTestTextPosition directly,
+    // avoiding WPF FormattedText + BuildHighlightGeometry PathGeometry allocations per character on every lyric line.
+    public static double[] CharEdges(string text, Typeface face, double size, double dpi)
+    {
+        KeepFresh();
+        int total = text.Length;
+        var edges = new double[total + 1];
+        if (total == 0) return edges;
+        if (TrySinglePiece(text, out _))
+        {
+            var layout = DirectTextRenderer.Current.Layout(CompactRaster.Request(text, face, size));
+            FillPieceEdges(layout, text, 0, 0, edges);
+            edges[total] = layout.Metrics.WidthIncludingTrailingWhitespace;
+            return edges;
+        }
+        double x = 0;
+        int offset = 0;
+        foreach (var (piece, _) in Split(text))
+        {
+            var layout = DirectTextRenderer.Current.Layout(CompactRaster.Request(piece, face, size));
+            FillPieceEdges(layout, piece, offset, x, edges);
+            x += layout.Metrics.WidthIncludingTrailingWhitespace;
+            offset += piece.Length;
+        }
+        edges[total] = x;
+        return edges;
+
+        static void FillPieceEdges(DirectLayout layout, string piece, int offset, double baseX, double[] dest)
+        {
+            for (int i = 0; i < piece.Length;)
+            {
+                int len = i + 1 < piece.Length && char.IsHighSurrogate(piece[i]) && char.IsLowSurrogate(piece[i + 1]) ? 2 : 1;
+                layout.Native.HitTestTextPosition((uint)i, false, out var pos);
+                double left = baseX + pos.X;
+                dest[offset + i] = left;
+                if (len == 2)
+                {
+                    layout.Native.HitTestTextPosition((uint)i, true, out var end);
+                    dest[offset + i + 1] = baseX + (pos.X + end.X) * 0.5;
+                }
+                i += len;
+            }
+        }
+    }
+
+    // Rasterizes a compact single-line text into one unified grayscale coverage buffer (0..255 per pixel) positioned at the exact
+    // CompactText vertical midline, so karaoke sweeps can paint incrementally into a single WriteableBitmap with zero OpacityMask.
+    internal readonly record struct KaraokeMask(byte[] Coverage, int Width, int Height, Rect Destination, double ScaleX, double ScaleY, double OriginLeftPx, double TextWidth);
+
+    internal static KaraokeMask? BuildKaraokeMask(Visual owner, string text, Typeface face, double size, double x, double middle, double dpi, byte lum)
+    {
+        KeepFresh();
+        if (string.IsNullOrEmpty(text) || string.IsNullOrWhiteSpace(text)) return null;
+        var grid = CompactRaster.Grid(owner, Scale(dpi));
+        bool aliased = TextOptions.GetTextRenderingMode(owner) == TextRenderingMode.Aliased;
+        if (TrySinglePiece(text, out var singleKind))
+        {
+            var request = CompactRaster.Request(text, face, size);
+            double baseline = Place(request, singleKind, grid, x, middle, aliased);
+            var layout = DirectTextRenderer.Current.Layout(request);
+            var img = TextImage.At(layout, request, grid, x, baseline - layout.Baseline, Colors.White, aliased, compact: true);
+            var cov = BrowserRaster.RenderGrayCoverage(img.Key, layout, lum);
+            if (Drawn is { } record) record(new Piece(owner, text, face, size, singleKind, middle, x, layout.Metrics.WidthIncludingTrailingWhitespace, false, InkHeight(face, size, singleKind)));
+            return new KaraokeMask(cov, img.Key.Width, img.Key.Height, img.Destination, grid.X, grid.Y, img.Destination.Left * grid.X, layout.Metrics.WidthIncludingTrailingWhitespace);
+        }
+        var parts = Split(text);
+        var rendered = new List<(TextImage Img, byte[] Cov, double Width)>(parts.Count);
+        double curX = x;
+        int minL = int.MaxValue, minT = int.MaxValue, maxR = int.MinValue, maxB = int.MinValue;
+        foreach (var (piece, kind) in parts)
+        {
+            var request = CompactRaster.Request(piece, face, size);
+            var layout = DirectTextRenderer.Current.Layout(request);
+            double w = layout.Metrics.WidthIncludingTrailingWhitespace;
+            if (!string.IsNullOrWhiteSpace(piece))
+            {
+                double baseline = Place(request, kind, grid, curX, middle, aliased);
+                var img = TextImage.At(layout, request, grid, curX, baseline - layout.Baseline, Colors.White, aliased, compact: true);
+                var cov = BrowserRaster.RenderGrayCoverage(img.Key, layout, lum);
+                int pl = (int)Math.Round(img.Destination.Left * grid.X + grid.PhaseX);
+                int pt = (int)Math.Round(img.Destination.Top * grid.Y + grid.PhaseY);
+                minL = Math.Min(minL, pl); minT = Math.Min(minT, pt);
+                maxR = Math.Max(maxR, pl + img.Key.Width); maxB = Math.Max(maxB, pt + img.Key.Height);
+                rendered.Add((img, cov, w));
+                if (Drawn is { } record) record(new Piece(owner, piece, face, size, kind, middle, curX, w, false, InkHeight(face, size, kind)));
+            }
+            curX += w;
+        }
+        if (rendered.Count == 0 || maxR <= minL || maxB <= minT) return null;
+        int totalW = maxR - minL, totalH = maxB - minT;
+        var merged = new byte[checked(totalW * totalH)];
+        foreach (var (img, cov, _) in rendered)
+        {
+            int ox = (int)Math.Round(img.Destination.Left * grid.X + grid.PhaseX) - minL;
+            int oy = (int)Math.Round(img.Destination.Top * grid.Y + grid.PhaseY) - minT;
+            int pw = img.Key.Width, ph = img.Key.Height;
+            for (int row = 0; row < ph; row++)
+            {
+                int dy = oy + row;
+                if ((uint)dy >= (uint)totalH) continue;
+                int sOff = row * pw, dOff = dy * totalW + ox;
+                for (int col = 0; col < pw; col++)
+                {
+                    int dx = ox + col;
+                    if ((uint)dx >= (uint)totalW) continue;
+                    byte s = cov[sOff + col];
+                    if (s == 0) continue;
+                    byte d = merged[dOff + col];
+                    merged[dOff + col] = d == 0 ? s : (byte)(d + s - (d * s + 127) / 255);
+                }
+            }
+        }
+        var dest = new Rect((minL - grid.PhaseX) / grid.X, (minT - grid.PhaseY) / grid.Y, totalW / grid.X, totalH / grid.Y);
+        return new KaraokeMask(merged, totalW, totalH, dest, grid.X, grid.Y, dest.Left * grid.X, curX - x);
     }
 
     // Draws the words from x, each piece's middle on the line at middle (both in the coordinates of the visual drawn into, whose
@@ -293,6 +417,14 @@ internal sealed class CompactWords : RasterTextElement
     {
         get => string.Concat(_runs.Select(run => run.Text));
         set { if (_runs.Count == 0 || _runs[0].Text == value) return; _runs[0] = _runs[0] with { Text = value }; InvalidateMeasure(); InvalidateVisual(); }
+    }
+
+    // Updates the first run's text inside a pre-reserved box without triggering a full-window layout pass (Measure/LayoutUpdated).
+    public void SetTextInPlace(string value)
+    {
+        if (_runs.Count == 0 || _runs[0].Text == value) return;
+        _runs[0] = _runs[0] with { Text = value };
+        InvalidateVisual();
     }
     public double FontSize => _runs.Count > 0 ? _runs.Max(run => run.Size) : 0;
 

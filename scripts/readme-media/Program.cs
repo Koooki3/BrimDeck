@@ -219,6 +219,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notice-edges")) await NoticeEdgesScene();
             // The music backdrop behind the collapsed notch and the open Music page on every edge; for checking.
             if (scenes.Contains("music-wash-edges")) await MusicWashEdgesScene();
+            // The empty music page's player tiles and the players' settings; for checking, not for the README.
+            if (scenes.Contains("music-launchers")) await MusicLaunchersScene();
             // The row of the notices' "Apps" settings that says brim is not on PATH, in each of its states; for checking.
             if (scenes.Contains("brim-path")) await BrimPathScene();
             // The AI coding tools' settings page with its switches for answering on the island; for checking.
@@ -228,6 +230,8 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("agent-tools")) await AgentToolsScene();
             if (scenes.Contains("agent-styles")) await AgentStylesScene();
             if (scenes.Contains("agent-connect")) await AgentConnectScene();
+            // The same page with WSL distributions: those left out of the search, tools found in them, a stopped one; for checking.
+            if (scenes.Contains("agent-wsl")) await AgentWslScene();
             // The mailboxes' settings page in each state and the window that adds a mailbox; for checking.
             if (scenes.Contains("mail")) await MailScene();
             // The island's light when a notice arrives, in every theme on a light and a dark desktop, and a long island's motion; for checking.
@@ -250,6 +254,11 @@ internal sealed partial class Renderer(App app, string output, string language, 
             if (scenes.Contains("notice-apps")) await NoticeAppsScene();
             // The notices' "通用" page and the group titles' spacing on several pages; for checking.
             if (scenes.Contains("notice-general-check")) await NoticeGeneralCheckScene();
+            // About › 数据存储 with the data moved, parts kept apart (one unreachable) and files left behind, and the windows of a
+            // move: its progress and the question at start when the data folder cannot be reached; for checking.
+            if (scenes.Contains("data-storage")) await DataStorageScene();
+            // The checks of a new data place: each tick's and cross's ink against its first line's letters; for checking.
+            if (scenes.Contains("data-checks")) await DataChecksScene();
             // The apps page with applications' "提示样式" open at three widths; for checking.
             if (scenes.Contains("notice-own-looks")) await NoticeOwnLooksScene();
             // The windows that ask before DingTalk's and WeChat's messages are read, beside NetEase's full control; for checking.

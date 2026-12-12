@@ -17,13 +17,28 @@ internal abstract class GlideCarousel : Grid
     internal const double StartHold = GlideCycle.StartHold, EndHold = GlideCycle.EndHold, Speed = GlideCycle.Speed, Fade = GlideCycle.Fade, FadeEdge = 3;
     private FrameworkElement? _strip;
     // The cycle (GlideCycle), null while there is no travel. The rests are waited out on a timer (_turn), and the strip moves only
-    // while it glides or fades back to the start, on the shared row clock (RowFrames, 30 frames a second). WPF animation clocks for
+    // while it glides or fades back to the start, on the shared row clock (RowFrames, MemoryPlan.GlideFrames). WPF animation clocks for
     // those moves made the layered windows compose at the display's refresh rate: a notch too narrow for its readings glides them
     // most of the time, and with three displays at 144 and 165 Hz that kept about 16% of a core busy with the song paused
     // (2026-12-08). _since is when the cycle last went on (Eased.Now), NaN while it is held; _elapsed is where it stood then.
     private GlideCycle? _cycle;
     private PromptTimer? _turn;
+    private Brush? _edgeMask;
+    private Geometry? _restClip;
+    private bool _alwaysMask;
     private bool _discrete, _enabled, _paused, _gliding;
+
+    // Keeps the edge-fade OpacityMask off while resting (using a cheap frozen rectangular Clip to the window bounds),
+    // avoiding a software offscreen OpacityMask layer on every MonitorStrip / Quota tick.
+    protected void SetEdgeMask(Brush? mask, bool always = false, Geometry? restClip = null)
+    {
+        _edgeMask = mask;
+        _restClip = restClip;
+        _alwaysMask = always;
+        bool masked = always || _gliding;
+        OpacityMask = masked ? mask : null;
+        Clip = masked ? null : restClip;
+    }
     private double _since = double.NaN, _discreteStep;
     private TimeSpan _elapsed;
     public bool Rotates { get; protected set; }
@@ -37,7 +52,9 @@ internal abstract class GlideCarousel : Grid
     // Starts the cycle that moves the strip (with a TranslateTransform) left by travel and back; up when vertical.
     protected void Glide(FrameworkElement strip, double travel, TimeSpan elapsed, bool animate, bool vertical = false, double discreteStep = 0)
     {
-        _strip = strip; _discrete = !animate; _discreteStep = Math.Max(0, discreteStep); _elapsed = elapsed;
+        // The memory mode may leave out the glide (MemoryPlan.CarouselGlides): the strip then jumps as it does without animations.
+        // A change of the mode reaches it as any change of the settings does, by the row being built again.
+        _strip = strip; _discrete = !animate || !RowFrames.Plan.CarouselGlides; _discreteStep = Math.Max(0, discreteStep); _elapsed = elapsed;
         _axis = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
         Loaded += (_, _) => Update();
         Unloaded += (_, _) => Update();
@@ -119,12 +136,22 @@ internal abstract class GlideCarousel : Grid
     {
         if (_gliding) return;
         _gliding = true;
-        RowFrames.Start(this, Frame);
+        if (_edgeMask is not null)
+        {
+            if (Clip is not null) Clip = null;
+            if (!ReferenceEquals(OpacityMask, _edgeMask)) OpacityMask = _edgeMask;
+        }
+        RowFrames.Start(this, Frame, static plan => plan.GlideFrames);
     }
     private void StopFrames()
     {
         if (!_gliding) return;
         _gliding = false;
+        if (!_alwaysMask)
+        {
+            if (OpacityMask is not null) OpacityMask = null;
+            if (!ReferenceEquals(Clip, _restClip)) Clip = _restClip;
+        }
         RowFrames.Stop(this);
     }
     // A frame of a move. The turn at the move's end places its last values and stops the frames; a frame that comes before that
@@ -203,7 +230,11 @@ internal sealed class QuotaCarousel : GlideCarousel
         AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + string.Join("\n", items.Select(i => i.Tip)));
         if (!Rotates && !cutting) return;
         Margin = new Thickness(-edge, 0, -edge, 0);
-        OpacityMask = Rotates ? EdgeFades(Width, edge) : CutFades(Width, edge, window, Math.Min(Snap(cut), Snap(gap)));
+        var mask = Rotates ? EdgeFades(Width, edge) : CutFades(Width, edge, window, Math.Min(Snap(cut), Snap(gap)));
+        if (mask.CanFreeze) mask.Freeze();
+        RectangleGeometry? restClip = null;
+        if (!cutting && window > 0) { restClip = new RectangleGeometry(new Rect(edge, 0, window, Height)); restClip.Freeze(); }
+        SetEdgeMask(mask, always: cutting, restClip: restClip);
         // The masked content is composited from a layer the size of what is drawn. A transparent
         // background extends that layer to the box, so its resampled edge column falls on empty
         // space instead of repeating a ring's outermost pixels.
@@ -258,7 +289,11 @@ internal sealed class ReadingsCarousel : GlideCarousel
         if (Rotates || cut > 0)
         {
             Margin = new Thickness(-edge, 0, -edge, 0);
-            OpacityMask = Rotates ? QuotaCarousel.EdgeFades(Width, edge) : QuotaCarousel.CutFades(Width, edge, window, cut);
+            var mask = Rotates ? QuotaCarousel.EdgeFades(Width, edge) : QuotaCarousel.CutFades(Width, edge, window, cut);
+            if (mask.CanFreeze) mask.Freeze();
+            RectangleGeometry? restClip = null;
+            if (cut <= 0 && window > 0) { restClip = new RectangleGeometry(new Rect(edge, 0, window, Height)); restClip.Freeze(); }
+            SetEdgeMask(mask, always: cut > 0, restClip: restClip);
             Background = Brushes.Transparent;
         }
         Glide(content, travel, elapsed, animate, discreteStep: window);
@@ -285,8 +320,12 @@ internal sealed class ColumnCarousel : GlideCarousel
         if (Rotates && edge > 0)
         {
             Margin = new Thickness(0, -edge, 0, -edge);
-            OpacityMask = new LinearGradientBrush(new GradientStopCollection { new(Colors.Transparent, 0), new(Colors.White, edge / Height),
+            var mask = new LinearGradientBrush(new GradientStopCollection { new(Colors.Transparent, 0), new(Colors.White, edge / Height),
                 new(Colors.White, (Height - edge) / Height), new(Colors.Transparent, 1) }, new Point(0, 0), new Point(0, Height)) { MappingMode = BrushMappingMode.Absolute };
+            if (mask.CanFreeze) mask.Freeze();
+            RectangleGeometry? restClip = null;
+            if (window > 0) { restClip = new RectangleGeometry(new Rect(0, edge, Width, window)); restClip.Freeze(); }
+            SetEdgeMask(mask, always: false, restClip: restClip);
             Background = Brushes.Transparent;
         }
         Glide(column, travel, elapsed, animate, vertical: true);

@@ -74,8 +74,8 @@ public sealed class XiaomiSource : IWeatherSource
         string site = key + "|" + WeatherRoute.Site(city) + "|" + (chinese ? "zh" : "en");
         bool wantAll = need.Any(domain => domain is not WeatherDomain.Hourly);
         // 失败时不用旧的副本：小米连不上时这个地点改用 Open-Meteo，比显示旧数据好。直接缓存解析后的结构化数据，避免二次解析。
-        var all = wantAll ? FetchPart("v3|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token, city) : Task.FromResult<WeatherPart?>(null);
-        var hourly = need.Contains(WeatherDomain.Hourly) ? FetchPart("v3|hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", chinese, token) : Task.FromResult<WeatherPart?>(null);
+        var all = wantAll ? FetchPart("v2|all|" + site, TimeSpan.FromMinutes(10), $"{Base}weather/all?{location}&days=15&{Fixed}", "all", chinese, token, city) : Task.FromResult<WeatherPart?>(null);
+        var hourly = need.Contains(WeatherDomain.Hourly) ? FetchPart("v2|hourly|" + site, TimeSpan.FromMinutes(30), $"{Base}weather/forecast/hourly?{location}&{Fixed}", "hourly", chinese, token) : Task.FromResult<WeatherPart?>(null);
         var grid = need.Contains(WeatherDomain.Current) ? WeatherCnGrid.FetchAsync(city, token) : Task.FromResult<CurrentPart?>(null);
         await Task.WhenAll(all, hourly, grid).ConfigureAwait(false);
         if (wantAll && all.Result is null) return null;
@@ -97,16 +97,8 @@ public sealed class XiaomiSource : IWeatherSource
                     part.Credits[WeatherDomain.Hourly] = openMeteo.Info.Name;
                 }
             }
-            if (part?.Hours is not { Count: > 0 })
-            {
-                var bundled = WeatherHourHistory.Read(CompactForecastKey(city)).Values
-                    .OrderBy(hour => hour.Time, StringComparer.Ordinal).ToList();
-                if (bundled.Count > 0)
-                {
-                    part ??= new WeatherPart { TimeZone = "Asia/Shanghai" };
-                    part.Hours = bundled;
-                }
-            }
+            if (part is not null && part.Hours is not { Count: > 0 } && all.Result?.Hours is { Count: > 0 } bundled)
+                part.Hours = bundled;
         }
         return part;
     }
@@ -168,9 +160,15 @@ public sealed class XiaomiSource : IWeatherSource
                 using var doc = JsonDocument.Parse(all);
                 var root = doc.RootElement;
                 part.Current = Current(root, grid);
-                // The combined response includes the next 23 hours even when the separate hourly endpoint was not requested.
-                if (city is not null && Json.Get(root, "forecastHourly") is { } bundled && Hours(bundled, compact: true) is { Count: > 0 } forecast)
-                    WeatherHourHistory.Record(CompactForecastKey(city), forecast.Where(hour => hour.Temperature is { } t && double.IsFinite(t)), forecast[0].Time);
+                // The combined response includes the next 23 hours even when the separate hourly endpoint was not requested (fewer
+                // fields than that endpoint gives). They are kept with this part: Combine takes the hours from the hourly endpoint, and
+                // FetchAsync falls back to these when that endpoint and Open-Meteo both fail. They are also recorded for CachedHour.
+                if (Json.Get(root, "forecastHourly") is { } bundled && Hours(bundled, compact: true) is { Count: > 0 } forecast)
+                {
+                    var known = forecast.Where(hour => hour.Temperature is { } t && double.IsFinite(t)).ToList();
+                    if (city is not null) WeatherHourHistory.Record(CompactForecastKey(city), known, forecast[0].Time);
+                    if (known.Count > 0) part.Hours = known;
+                }
                 if (grid is not null && part.Current is not null)
                     part.Credits = new() { [WeatherDomain.Current] = WeatherCnGrid.Name + " + " + Name };
                 part.Days = Days(root);
@@ -250,8 +248,8 @@ public sealed class XiaomiSource : IWeatherSource
     {
         if (part is null) return grid?.Copy();
         if (grid is null) return part;
-        // 保留小米的真实观测时间，避免被格点接口的本机拉取时刻覆盖。
-        part.ObservedAt = part.ObservedAt ?? grid.ObservedAt;
+        // 温度、湿度、天气与风都取格点的，观测时间也取格点的（格点接口不给时刻，是取到它的时刻），与显示的数值一致。
+        part.ObservedAt = grid.ObservedAt ?? part.ObservedAt;
         // 体感跟着温度平移：小米的体感是按它自己的区县温度给的（中江取样：温度 7°、体感 12°），格点温度不同时直接并排会对不上。
         // 体感 = 小米的体感 +（格点温度 − 小米的实况温度），保持小米原来给出的差距。小米缺体感或实况温度时不给体感，不估算。
         if (grid.Temperature is { } gridTemperature)
@@ -384,7 +382,7 @@ public sealed class XiaomiSource : IWeatherSource
                 Title = Json.Text(alert, "title") ?? "",
                 Type = Json.Text(alert, "type") ?? "",
                 Text = Json.Text(alert, "detail") ?? "",
-                Level = level switch { "蓝色" => "blue", "黄色" => "yellow", "橙色" => "orange", "红色" => "red", _ => level },
+                Level = level switch { "蓝色" => "blue", "黄色" => "yellow", "橙色" => "orange", "红色" => "red", "白色" => "white", "黑色" => "black", _ => level },
                 Instruction = advice.Count > 0 ? string.Join("；", advice) + "。" : "",
                 IssuedAt = Time(Json.Text(alert, "pubTime"))
             });
@@ -452,7 +450,7 @@ public static class WeatherCnGrid
     {
         string url = FormattableString.Invariant($"https://forecast.weather.com.cn/town/api/v1/sk?lat={city.Latitude:0.####}&lng={city.Longitude:0.####}");
         // 实况很快过时，取不到时不用旧的。
-        return WeatherCache.GetAsync<CurrentPart>(Id, "v3|sk|" + WeatherRoute.Site(city), TimeSpan.FromMinutes(10), async ct =>
+        return WeatherCache.GetAsync<CurrentPart>(Id, "sk|" + WeatherRoute.Site(city), TimeSpan.FromMinutes(10), async ct =>
         {
             var result = await Get(url, ct).ConfigureAwait(false);
             return result.Body is { } body ? Parse(body, Clock()) : null;

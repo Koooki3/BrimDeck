@@ -247,6 +247,18 @@ internal static class WeatherIcons
         96 or 99 => WeatherIconKind.Hail,
         _ => WeatherIconKind.Cloudy
     };
+
+    // 24x24 stroked hazard icons (Lucide-style geometry) for weather warning chips, rows, and reader headers.
+    internal static string WarningGlyph(WarningIconFamily family) => family switch
+    {
+        WarningIconFamily.Wind => "M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2 M9.6 4.6A2 2 0 1 1 11 8H2 M12.6 19.4A2 2 0 1 0 14 16H2",
+        WarningIconFamily.Rain => "M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2 M8 19v2 M12 17v4 M16 19v2",
+        WarningIconFamily.Thunder => "M13 2 3 14h9l-1 8 10-12h-9l1-8z",
+        WarningIconFamily.Cold => "M12 2v20 M2 12h20 M4.9 4.9l14.2 14.2 M19.1 4.9 4.9 19.1",
+        WarningIconFamily.Heat => "M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z",
+        WarningIconFamily.FogDust => "M3 8h14 M5 12h16 M3 16h12 M19 8h2 M17 16h4",
+        _ => "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"
+    };
 }
 
 // One weather icon, its parts in their colors, its shapes' middle at the middle of its box: the 960 unit drawing scaled to the box's

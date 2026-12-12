@@ -204,12 +204,6 @@ public static partial class SettingsCatalog
                 descZh: "开启后 OBS、录屏与截图工具可以拍到 BrimDeck 面板", descEn: "Include BrimDeck in screenshots and screen recordings (OBS)",
                 kwZh: ["截图", "录屏", "OBS", "黑屏", "防截屏", "共享屏幕"], kwEn: ["obs", "screenshot", "recording", "capture", "privacy"]),
 
-            Prop("general.compat.avoidDirect3D9", PageGeneral, "兼容 NVIDIA Advanced Optimus（停用 D3D9）", "Avoid Direct3D 9 (NVIDIA Optimus compatibility)",
-                nameof(DeckSettings.AvoidDirect3D9), s => s.AvoidDirect3D9, (s, v) => s.AvoidDirect3D9 = v,
-                level: SettingLevel.Expert, requiresRestart: true,
-                descZh: "软件渲染避免独显直连切卡阻塞，修改后需重启生效", descEn: "Use software rendering to avoid blocking NVIDIA Optimus MUX switching (restart required)",
-                kwZh: ["独显直连", "显卡切换", "NVIDIA", "Optimus", "D3D9", "重启"], kwEn: ["nvidia", "optimus", "d3d9", "software render", "mux"]),
-
             // =========================================================================
             // 2. HOTKEYS (PageHotkeys = 11)
             // =========================================================================
@@ -692,14 +686,6 @@ public static partial class SettingsCatalog
                 isModified: s => s.MonitorPalette != DefaultSettings.MonitorPalette || s.CompactWarningColor is not null || s.CompactCriticalColor is not null,
                 reset: (s, def) => { s.MonitorPalette = def.MonitorPalette; s.MonitorCustomColors = def.MonitorCustomColors.Copy(); s.CompactWarningColor = null; s.CompactCriticalColor = null; }),
 
-            Prop("monitor.sampling.interval", PageMonitor, "监控采样间隔", "Sampling interval",
-                nameof(DeckSettings.MonitorInterval), s => s.MonitorInterval, (s, v) => s.MonitorInterval = v,
-                kind: SettingControlKind.Choice, kwZh: ["刷新频率", "采样间隔", "CPU占用"], kwEn: ["interval", "polling", "rate"]),
-
-            Prop("monitor.sampling.smoothing", PageMonitor, "收起读数平滑", "Compact reading smoothing",
-                nameof(DeckSettings.CompactSmoothing), s => s.CompactSmoothing, (s, v) => s.CompactSmoothing = v,
-                kind: SettingControlKind.Choice, level: SettingLevel.Advanced, kwZh: ["平滑", "防抖"], kwEn: ["smoothing", "average"]),
-
             Prop("monitor.network.trafficPeriod", PageMonitor, "流量统计周期", "Network traffic period",
                 nameof(DeckSettings.MonitorTrafficPeriod), s => s.MonitorTrafficPeriod, (s, v) => s.MonitorTrafficPeriod = v,
                 kind: SettingControlKind.Choice, kwZh: ["流量统计", "今日流量", "本月流量", "网速"], kwEn: ["traffic", "bandwidth", "network"]),
@@ -874,13 +860,6 @@ public static partial class SettingsCatalog
                 kwZh: ["Agent", "Claude Code", "Codex", "钩子", "Hooks", "审批提醒"], kwEn: ["agent", "hooks", "approval", "claude code", "codex"],
                 isModified: s => s.AgentApprovalsHeld.Count > 0 || s.AgentQuestionsHeld.Count > 0,
                 reset: (s, _) => { s.AgentApprovalsHeld = []; s.AgentQuestionsHeld = []; }),
-            Prop("notices.agents.wslEnabledOnly", PageAgents, "仅扫描已启用通知的 WSL 发行版", "Only scan WSL distributions with notices enabled",
-                nameof(DeckSettings.AgentWslEnabledOnly), s => s.AgentWslEnabledOnly, (s, v) => s.AgentWslEnabledOnly = v,
-                level: SettingLevel.Advanced,
-                descZh: "默认开启，避免查找 WSL Agent 时唤醒未使用的已停止发行版",
-                descEn: "Keep stopped unused WSL distributions asleep when scanning for coding agents",
-                kwZh: ["WSL", "发行版", "扫描", "唤醒", "Agent", "Linux"], kwEn: ["wsl", "distro", "scan", "wake", "agent"],
-                fallbackAnchorId: "notices.agents.tools"),
             GroupEntry("notices.agents.styles", PageAgents, "Agent 各时刻提示样式", "Agent moment notification styles",
                 [nameof(DeckSettings.AgentStyles), nameof(DeckSettings.AgentStyleOf)], kind: SettingControlKind.Editor, level: SettingLevel.Advanced,
                 descZh: "自定义 Agent 开始、完成、等待审批、提问四种时刻的颜色、波纹与铃声",
