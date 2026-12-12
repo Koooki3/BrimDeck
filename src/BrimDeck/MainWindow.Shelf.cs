@@ -105,34 +105,19 @@ public partial class MainWindow
     private bool _shelfStale;
     private void ShelfChanged()
     {
-        if (IsShelfPage && _expanded && !_preview) RenderShelf(); else { _shelfStale = true; QueueShelfPrebuild(); }
+        if (IsShelfPage && _expanded && !_preview) RenderShelf(); else _shelfStale = true;
         int count = Settings.ShowsTransfer(EffectiveStyle) ? ShelfData.Files.Count : 0;
         if (count != _transferShown && !_expanded) RenderCompact();
     }
-    // The smooth memory mode builds the page a while after a copy or a file arrived while the panel is closed on it, as the notices
-    // page is built while closed (PrebuildNotices): built as the panel opened, the page held the opening's first frame for about
-    // 80 ms more than the page kept (ReadmeMedia page-switch-perf, 2026-11-30). After the last of a burst of copies, at idle.
-    private System.Windows.Threading.DispatcherTimer? _shelfPrebuild;
-    private static readonly TimeSpan ShelfPrebuildAfter = TimeSpan.FromSeconds(1.5);
-    private void QueueShelfPrebuild()
-    {
-        if (_expanded || _preview || !IsShelfPage || !_app.MemoryPlan.WarmAtStart) return;
-        if (_shelfPrebuild is null)
-        {
-            _shelfPrebuild = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = ShelfPrebuildAfter };
-            _shelfPrebuild.Tick += (_, _) =>
-            {
-                _shelfPrebuild!.Stop();
-                if (!_expanded && !_preview && IsShelfPage && _shelfStale && !_dropping && DeckPages.Shown(Settings, DeckPage.Clipboard)) RenderShelf();
-            };
-        }
-        _shelfPrebuild.Stop(); _shelfPrebuild.Start();
-    }
+    // While collapsed, clipboard changes only mark the page stale instead of rebuilding across every monitor on a background
+    // timer (which paged tens of MB back into the working set after every copy). When the pointer approaches one island's halo,
+    // only that monitor builds its stale clipboard page at background priority ahead of expanding (QueueApproachPrebuild).
+    private bool NeedsShelfApproachPrebuild =>
+        _shelfStale && !_expanded && !_preview && IsShelfPage && !_dropping && _app.MemoryPlan.WarmAtStart && DeckPages.Shown(Settings, DeckPage.Clipboard);
 
     // Stops Shelf-owned timers and clears selection/transient state when the Clipboard page is released or the window closes.
     internal void ReleaseShelfPageState()
     {
-        _shelfPrebuild?.Stop(); _shelfPrebuild = null;
         _shareSettle?.Stop(); _shareSettle = null;
         _flashTimer?.Stop(); _flashTimer = null; _flash = null;
         _fileClickWait?.Stop(); _fileClickWait = null; _fileClickPending = null;

@@ -50,7 +50,12 @@ internal static class NoticeAppGlyphTests
     private static ThemeColor PlateOn(ThemeColor ground, Color accent)
     {
         var host = new Grid { Width = 56, Height = 56, Background = new SolidColorBrush(PanelTheme.ToColor(ground)) };
-        host.Children.Add(NoticeLetter.Plate("Outlook", 56, accent, icon: new Border()));
+        host.Children.Add(new Border
+        {
+            Width = 56, Height = 56,
+            CornerRadius = new CornerRadius(Math.Round(56 * .28)),
+            Background = new SolidColorBrush(Color.FromArgb(NoticeLetter.PlateTint, accent.R, accent.G, accent.B))
+        });
         host.Measure(new Size(56, 56)); host.Arrange(new Rect(0, 0, 56, 56));
         var bitmap = new RenderTargetBitmap(56, 56, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(host);

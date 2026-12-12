@@ -58,7 +58,7 @@ public partial class MainWindow
             _stripUnavailable = _stripAdmission.Hidden;
             void Line(CompactReading reading)
             {
-                var strip = new MonitorStrip([reading], colors, scale, true, _stripPresence, dpi, _stripUnavailable, _stripAdmission, Settings.DeviceLowPercent, Settings.CoreDisplay, Settings.MonitorShowFree, Settings.CoreMatrixColumns,
+                var strip = new MonitorStrip([reading], colors, scale, true, _stripPresence, dpi, _stripUnavailable, _stripAdmission, Settings.CoreDisplay, Settings.MonitorShowFree, Settings.CoreMatrixColumns,
                     _app.Monitor?.Latest?.Cpu.OrDefault?.Cores.Count ?? 0);
                 if (strip.PreferredWidth > 0) strips.Add(strip);
             }
@@ -221,7 +221,7 @@ public partial class MainWindow
     // Every strip of the collapsed readings takes the new reading: the row's one, or the column's (one per reading).
     private void UpdateCompactStrips(MonitorSnapshot? snapshot, bool motion)
     {
-        _compactStrip?.Update(snapshot, motion, (int)Settings.CompactSmoothing);
-        foreach (var strip in _columnStrips) if (!ReferenceEquals(strip, _compactStrip)) strip.Update(snapshot, motion, (int)Settings.CompactSmoothing);
+        _compactStrip?.Update(snapshot, motion);
+        foreach (var strip in _columnStrips) if (!ReferenceEquals(strip, _compactStrip)) strip.Update(snapshot, motion);
     }
 }

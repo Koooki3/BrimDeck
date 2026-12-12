@@ -10,6 +10,10 @@ public sealed class WslTranscriptWatcher
 
     public readonly record struct InterruptNotice(string Key, long Generation, NoticeMessage Message);
 
+    // What one report changed (ObserveTracked), so that a report BrimDeck refused can be taken back (Rollback): the session as
+    // it was before, and the revision the report left it at.
+    public readonly record struct Observed(string Key, long Generation, long Revision, bool WasPresent, bool PrevBusy, bool PrevInterrupted, TranscriptTail? PrevTail, string? PrevTranscript);
+
     private sealed class SessionEntry
     {
         public string AppId = "";
@@ -18,7 +22,13 @@ public sealed class WslTranscriptWatcher
         public string? Context;
         public string? Transcript;
         public bool Busy;
+        // Generation: the turn, counted up only when one begins (a new prompt, work after a rest, another transcript), so that an
+        // interrupt read in an earlier turn is not sent after it. Revision: every change, so that a refused report is taken back
+        // only while nothing changed the session since.
         public long Generation;
+        public long Revision;
+        // The poll found the turn interrupted and ended it here; the next report tells whether a turn begins again.
+        public bool Interrupted;
         public DateTimeOffset UpdatedAt;
         public TranscriptTail? Tail;
     }
@@ -37,7 +47,7 @@ public sealed class WslTranscriptWatcher
 
     public void Observe(NoticeMessage message, DateTimeOffset now) => _ = ObserveTracked(message, now);
 
-    public (string Key, long Generation)? ObserveTracked(NoticeMessage message, DateTimeOffset now)
+    public Observed? ObserveTracked(NoticeMessage message, DateTimeOffset now)
     {
         if (message.Type != NoticeTypes.Agent || string.IsNullOrWhiteSpace(message.AppId) || string.IsNullOrWhiteSpace(message.Session) || message.State is null)
             return null;
@@ -53,20 +63,27 @@ public sealed class WslTranscriptWatcher
 
             bool wasPresent = _sessions.TryGetValue(key, out var entry);
             bool wasBusy = entry?.Busy ?? false;
+            bool interrupted = entry?.Interrupted ?? false;
             string? prevTranscript = entry?.Transcript;
+            var prevTail = entry?.Tail;
             entry ??= new SessionEntry { AppId = harness, Session = id };
 
             if (!string.IsNullOrWhiteSpace(message.AppName)) entry.AppName = message.AppName;
             if (!string.IsNullOrWhiteSpace(message.Context)) entry.Context = message.Context;
             if (!string.IsNullOrWhiteSpace(message.Transcript)) entry.Transcript = message.Transcript;
             entry.UpdatedAt = now;
-            entry.Generation++;
+            entry.Revision++;
 
             bool busy = message.State is AgentSessionStates.Working or AgentSessionStates.Approval or AgentSessionStates.Question
                 || (message.State == AgentSessionStates.Started && wasBusy);
             bool fresh = message.State == AgentSessionStates.Working && !string.IsNullOrWhiteSpace(message.Title);
             bool transcriptChanged = !string.Equals(prevTranscript, entry.Transcript, StringComparison.Ordinal);
             entry.Busy = busy;
+            entry.Interrupted = false;
+            // A turn begins: an interrupt of the one before, read but not yet sent, no longer applies. A report within the turn
+            // (an approval, a tool's work, a compaction's Started) leaves the turn as it is, and so does one of the interrupted
+            // turn that comes just after the poll ended it (its hook was already on its way): only a new prompt starts another.
+            if (busy && (fresh || transcriptChanged || !wasBusy && !interrupted)) entry.Generation++;
 
             if (!busy)
             {
@@ -85,12 +102,12 @@ public sealed class WslTranscriptWatcher
                 }
             }
 
-            long gen = entry.Generation;
+            var observed = new Observed(key, entry.Generation, entry.Revision, wasPresent, wasBusy, interrupted, prevTail, prevTranscript);
             if (!wasPresent) _sessions[key] = entry;
             if (_sessions.Count > MaxSessions)
                 foreach (var oldKey in _sessions.OrderBy(p => p.Value.UpdatedAt).Take(_sessions.Count - MaxSessions).Select(p => p.Key).ToList())
                     _sessions.Remove(oldKey);
-            return (key, gen);
+            return observed;
         }
     }
 
@@ -99,14 +116,20 @@ public sealed class WslTranscriptWatcher
         lock (_gate) return _sessions.TryGetValue(key, out var entry) && entry.Generation == generation;
     }
 
-    public void RollbackIfCurrent(string key, long generation)
+    // Takes back a report BrimDeck refused: the session is as it was before the report (a new one is forgotten), so a turn that
+    // was being watched still is, from where its transcript was read up to. Nothing is taken back once a later report or a
+    // poll changed the session.
+    public void Rollback(Observed observed)
     {
         lock (_gate)
         {
-            if (!_sessions.TryGetValue(key, out var entry) || entry.Generation != generation) return;
-            entry.Busy = false;
-            entry.Tail = null;
-            entry.Generation++;
+            if (!_sessions.TryGetValue(observed.Key, out var entry) || entry.Revision != observed.Revision) return;
+            if (!observed.WasPresent) { _sessions.Remove(observed.Key); return; }
+            entry.Busy = observed.PrevBusy;
+            entry.Interrupted = observed.PrevInterrupted;
+            entry.Tail = observed.PrevTail;
+            entry.Transcript = observed.PrevTranscript;
+            entry.Revision++;
         }
     }
 
@@ -147,6 +170,7 @@ public sealed class WslTranscriptWatcher
                         if (!_sessions.TryGetValue(key, out var entry) || !entry.Busy || entry.Tail is not null
                             || !string.Equals(entry.Transcript, file, StringComparison.Ordinal)) continue;
                         entry.Tail = tail;
+                        entry.Revision++;
                         active.Add((key, tail));
                     }
                 }
@@ -178,7 +202,9 @@ public sealed class WslTranscriptWatcher
                 if (!_sessions.TryGetValue(key, out var entry) || !ReferenceEquals(entry.Tail, tail)) continue;
                 entry.Tail = null;
                 entry.Busy = false;
+                entry.Interrupted = true;
                 entry.UpdatedAt = now;
+                entry.Revision++;
                 emitted.Add(new InterruptNotice(key, entry.Generation, new NoticeMessage
                 {
                     Type = NoticeTypes.Agent,

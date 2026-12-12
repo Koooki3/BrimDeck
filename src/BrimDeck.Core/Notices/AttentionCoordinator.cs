@@ -21,6 +21,9 @@ public sealed class AttentionItem
     public int Count { get; set; } = 1;
     // An update that should keep the item on screen a little longer, such as a task's progress.
     public bool Refresh { get; init; }
+    // A new event that takes the item's place, such as the next copy: it shows for its whole duration from now, not for what
+    // was left of the one before (a copy near the end of the last one's time showed for a fraction of a second).
+    public bool Restart { get; init; }
     // An alarm, a countdown that ended or an event's reminder (NoticeClock.Alerting): it never shows subdued, and is held
     // back only by UrgentLimit.
     public bool Urgent { get; init; }
@@ -153,8 +156,9 @@ public sealed class AttentionCoordinator
             bool persisted = current.Persistent;
             current.Payload = item.Payload;
             if (item.IsNotice) { current.Level = item.Level; current.Limit = item.Limit; }
-            // The next song's title shows for its whole time, not what was left of the one before (the panel times it from now).
-            if (item.Kind == AttentionKind.Track)
+            // The next song's title shows for its whole time, not what was left of the one before (the panel times it from now);
+            // so does a new event that takes a notice's place (Restart).
+            if (item.Kind == AttentionKind.Track || item.Restart && !current.Persistent)
             {
                 if (lane.Held) current.Remaining = item.Duration; else lane.Ends = now + item.Duration;
             }

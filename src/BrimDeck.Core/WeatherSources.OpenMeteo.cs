@@ -20,11 +20,11 @@ public sealed class OpenMeteoSource : IWeatherSource
         string site = FormattableString.Invariant($"{city.Latitude:0.00},{city.Longitude:0.00}");
         bool onlyCurrent = need.Count == 1 && Want(WeatherDomain.Current);
         var forecast = onlyCurrent
-            ? FetchParsed("v3|current|" + site, TimeSpan.FromMinutes(15),
+            ? FetchParsed("v2|current|" + site, TimeSpan.FromMinutes(15),
                 $"https://api.open-meteo.com/v1/forecast?{location}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,rain,showers,snowfall,is_day&timeformat=unixtime",
                 ParseForecast, "current", token, allowStale: false)
             : wantForecast
-                ? FetchParsed("v3|forecast|" + site, TimeSpan.FromMinutes(15),
+                ? FetchParsed("v2|forecast|" + site, TimeSpan.FromMinutes(15),
                     $"https://api.open-meteo.com/v1/forecast?{location}&current=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,precipitation,rain,showers,snowfall,weather_code,pressure_msl,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,temperature_2m_mean,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,moonrise,moonset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,relative_humidity_2m_mean,pressure_msl_mean,cloud_cover_mean&past_days=10&forecast_days=14",
                     ParseForecast, "forecast", token)
                 : Task.FromResult<WeatherPart?>(null);
@@ -34,7 +34,7 @@ public sealed class OpenMeteoSource : IWeatherSource
                 ParseHourly, "hourly", token)
             : Task.FromResult<WeatherPart?>(null);
         var air = Want(WeatherDomain.Air)
-            ? FetchParsed("v3|air|" + site, TimeSpan.FromMinutes(30),
+            ? FetchParsed("v2|air|" + site, TimeSpan.FromMinutes(30),
                 $"https://air-quality-api.open-meteo.com/v1/air-quality?{location}&current=pm2_5,pm10,us_aqi",
                 ParseAir, "air", token)
             : Task.FromResult<WeatherPart?>(null);

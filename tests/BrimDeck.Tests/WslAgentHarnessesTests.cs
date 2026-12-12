@@ -75,16 +75,12 @@ internal static class WslAgentHarnessesTests
         string[] installed = ["Ubuntu-26.04", "Debian", "Ubuntu-26.04", "Arch"];
         string[] enabled = ["debian", "Kali"];
 
-        var all = WslAgentHarnesses.TargetDistributions(installed, enabled, enabledOnly: false);
-        check("WSL hooks: enabledOnly=false returns all distinct installed distros",
-            all.SequenceEqual(["Ubuntu-26.04", "Debian", "Arch"]));
-
-        var filtered = WslAgentHarnesses.TargetDistributions(installed, enabled, enabledOnly: true);
-        check("WSL hooks: default scope (enabledOnly=true) filters to NoticeWslDistros case-insensitively",
+        var filtered = WslAgentHarnesses.TargetDistributions(installed, enabled);
+        check("WSL hooks: only installed distros in NoticeWslDistros are looked in, case-insensitively",
             filtered.SequenceEqual(["Debian"]));
 
-        var emptyFiltered = WslAgentHarnesses.TargetDistributions(installed, [], enabledOnly: true);
-        check("WSL hooks: enabledOnly=true with no enabled distros returns empty",
+        var emptyFiltered = WslAgentHarnesses.TargetDistributions(installed, []);
+        check("WSL hooks: no enabled distros returns empty",
             emptyFiltered.Count == 0);
 
         var entries = new List<WslAgentEntry>
@@ -198,10 +194,8 @@ internal static class WslAgentHarnessesTests
     private static void SettingsAndBackup(Action<string, bool> check)
     {
         var defaults = new DeckSettings();
-        check("WSL hooks: AgentWslEnabledOnly defaults to true and AgentWslFound defaults to empty",
-            defaults.AgentWslEnabledOnly && defaults.AgentWslFound.Count == 0);
+        check("WSL hooks: AgentWslFound defaults to empty", defaults.AgentWslFound.Count == 0);
 
-        defaults.AgentWslEnabledOnly = false;
         defaults.AgentWslFound =
         [
             new("claude", "Ubuntu-26.04", "/home/alice"),
@@ -212,12 +206,11 @@ internal static class WslAgentHarnessesTests
 
         var copy = defaults.Copy();
         copy.Normalize();
-        check("WSL hooks: Copy & Normalize keep AgentWslEnabledOnly and deduplicate/validate AgentWslFound",
-            !copy.AgentWslEnabledOnly && copy.AgentWslFound.Count == 1 && copy.AgentWslFound[0].Key == "wsl:Ubuntu-26.04:/home/alice:claude");
+        check("WSL hooks: Copy & Normalize deduplicate/validate AgentWslFound",
+            copy.AgentWslFound.Count == 1 && copy.AgentWslFound[0].Key == "wsl:Ubuntu-26.04:/home/alice:claude");
 
-        check("WSL hooks: AgentWslEnabledOnly and AgentWslFound are global (not per-profile) keys",
-            !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslEnabledOnly))
-            && !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslFound)));
+        check("WSL hooks: AgentWslFound is a global (not per-profile) key",
+            !Profiles.IsProfileKey(nameof(DeckSettings.AgentWslFound)));
 
         check("WSL hooks: Ours recognizes POSIX quoted/unquoted brim paths and rejects non-brim commands",
             AgentHarnesses.Ours("'/home/alice/.local/bin/brim' hook claude")
@@ -264,9 +257,8 @@ internal static class WslAgentHarnessesTests
         bool distroSeen = true; // default user already reported a session sharing SeenKey("Ubuntu-26.04", "claude")
         check("WSL hooks: HasBrimRuntime requires brim + brimdeck-agent and MissingRuntime is not masked by another user's SeenKey",
             aliceHasRuntime && !rootHasRuntime
-            && WslAgentHarnesses.InstalledStatus(needsWslNotices: false, aliceHasRuntime, distroSeen) == WslInstalledState.Connected
-            && WslAgentHarnesses.InstalledStatus(needsWslNotices: false, rootHasRuntime, distroSeen) == WslInstalledState.MissingRuntime
-            && WslAgentHarnesses.InstalledStatus(needsWslNotices: true, rootHasRuntime, distroSeen) == WslInstalledState.NeedsNotices
-            && WslAgentHarnesses.InstalledStatus(needsWslNotices: false, aliceHasRuntime, seen: false) == WslInstalledState.Ready);
+            && WslAgentHarnesses.InstalledStatus(aliceHasRuntime, distroSeen) == WslInstalledState.Connected
+            && WslAgentHarnesses.InstalledStatus(rootHasRuntime, distroSeen) == WslInstalledState.MissingRuntime
+            && WslAgentHarnesses.InstalledStatus(aliceHasRuntime, seen: false) == WslInstalledState.Ready);
     }
 }

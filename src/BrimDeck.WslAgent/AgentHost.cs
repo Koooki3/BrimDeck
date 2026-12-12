@@ -97,9 +97,9 @@ internal sealed class AgentHost
 
     // Observes a valid coding-agent report and writes it to BrimDeck under _outputLock so WatchTranscriptsAsync
     // cannot interleave a stale turn's Idle frame after a newer turn's Working frame.
-    private async Task<(string Key, long Generation)?> SendAgentObservedAsync(NoticeMessage message)
+    private async Task<WslTranscriptWatcher.Observed?> SendAgentObservedAsync(NoticeMessage message)
     {
-        (string Key, long Generation)? observed = null;
+        WslTranscriptWatcher.Observed? observed = null;
         await _outputLock.WaitAsync();
         try
         {
@@ -107,8 +107,9 @@ internal sealed class AgentHost
                 observed = _transcripts.ObserveTracked(message, DateTimeOffset.UtcNow);
             await NoticeFrames.WriteAsync(_output, message);
         }
-        catch (IOException) { _stop.Cancel(); }
-        catch (InvalidDataException ex) { Console.Error.WriteLine("send: " + ex.Message); }
+        // A report that never went is taken back at once: BrimDeck knows nothing of it.
+        catch (IOException) { if (observed is { } unsent) _transcripts.Rollback(unsent); observed = null; _stop.Cancel(); }
+        catch (InvalidDataException ex) { if (observed is { } unsent) _transcripts.Rollback(unsent); observed = null; Console.Error.WriteLine("send: " + ex.Message); }
         finally { _outputLock.Release(); }
         if (observed is not null && _transcripts.HasActive) { try { _transcriptsWake.Release(); } catch (SemaphoreFullException) { } }
         return observed;
@@ -539,7 +540,7 @@ internal sealed class AgentHost
         if (!_replies.TryAdd(message.EventId, waiter)) return NoticeProtocol.Reply(NoticeResults.Duplicate, null, message.EventId);
         // Before the message goes: the result of a notice that is answered at once must find its place.
         bool waits = message.Wait == true && _results.TryAdd(message.EventId, new TaskCompletionSource<NoticeMessage>(TaskCreationOptions.RunContinuationsAsynchronously));
-        (string Key, long Generation)? observed = null;
+        WslTranscriptWatcher.Observed? observed = null;
         if (message.Type == NoticeTypes.Agent) observed = await SendAgentObservedAsync(message);
         else await SendAsync(message);
         NoticeMessage reply;
@@ -550,8 +551,10 @@ internal sealed class AgentHost
         if (waits && reply.Waiting != true) _results.TryRemove(message.EventId, out _);
         // Only a result this agent keeps a place for is promised to the sender.
         if (!waits) reply.Waiting = null;
-        if (observed is { } obs && reply.Result is not (NoticeResults.Accepted or NoticeResults.Updated))
-            _transcripts.RollbackIfCurrent(obs.Key, obs.Generation);
+        // Taken back only when BrimDeck refused the report. No reply in time is no refusal: BrimDeck may have taken it (its UI
+        // thread busy), and a turn it shows as working must still be watched for the user's Esc.
+        if (observed is { } obs && reply.Result == NoticeResults.Rejected && reply.Detail != "no-reply")
+            _transcripts.Rollback(obs);
         return reply;
     }
 

@@ -168,6 +168,15 @@ internal static class NoticeAttentionTests
         check("Attention: progress refresh extends briefly near end but caps total island hold",
             coordinator.Current("main") is null && held.Current("main")?.Key == "task");
 
+        var copied = new AttentionCoordinator();
+        copied.Submit(Item("copy"), T0);
+        copied.Submit(new AttentionItem { Lane = "main", Kind = AttentionKind.Notice, Key = "copy", Group = "g", Refresh = true, Restart = true, Duration = TimeSpan.FromSeconds(6) }, T0.AddSeconds(5.8));
+        copied.Tick(T0.AddSeconds(11.5));
+        bool copyStays = copied.Current("main")?.Key == "copy";
+        copied.Tick(T0.AddSeconds(12.5));
+        check("Attention: the next copy, near the end of the last one's time, shows for its whole duration",
+            copyStays && copied.Current("main") is null);
+
         var timer = new AttentionCoordinator();
         timer.Submit(Item("timer", seconds: 6), T0);
         var rang = timer.Submit(Item("timer", urgent: true, seconds: 8), T0.AddSeconds(5));

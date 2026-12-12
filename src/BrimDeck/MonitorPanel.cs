@@ -38,15 +38,15 @@ public partial class MainWindow
     // Asked whenever the panel opens, closes, changes page or is hidden, and whenever the collapsed row is built.
     private void UpdateMonitorDemand()
     {
-        // Nothing is read for a display that is off (ScreenOff), nor for a row whose readings have all gone.
-        // A page left open while the display is off stays as it was (its card, the list held under the pointer); it only stops
-        // being read, and takes the current readings when the display is back.
+        // Nothing is read while the screen is unseen (the display off or the session locked, DisplayPower.Unseen), nor for a row
+        // whose readings got no room (RenderCompactMusic). A page left open meanwhile stays as it was (its card, the list held under
+        // the pointer); it only stops being read, and takes the current readings when the screen is seen again.
         bool shown = _expanded && IsMonitorPage && IsVisible && !IsSuppressed;
-        bool page = shown && !ScreenOff;
+        bool page = shown && !DisplayPower.Unseen;
         // A row whose chosen readings all wait for their first figures has no width, yet must be read for them (StripAwaits). A row
         // only hidden for now (the panel open) keeps its temperatures read while the sampler runs (App.UpdateMonitorExtras). A row
         // whose only chosen reading is the battery reads the devices (UpdateDevicesDemand), not the system.
-        bool heldStrip = StripNeedsSystem && (_compactStrip is not null || StripAwaits()) && IsVisible && !IsSuppressed && !DisplayPower.Off && EffectiveStyle != CompactStyle.Line;
+        bool heldStrip = StripNeedsSystem && (_compactStrip is not null || StripAwaits()) && IsVisible && !IsSuppressed && !DisplayPower.Unseen && EffectiveStyle != CompactStyle.Line;
         // A notice covers the row for a few seconds only: the row keeps being read under it, so it shows current figures again as the
         // notice goes instead of dashes while a paused sampler starts over. It takes no readings while covered (MonitorUpdated), only
         // the newest one as it shows again.
@@ -98,15 +98,14 @@ public partial class MainWindow
     }
     // animate: the page is built for the first time, not for a new size, so its power rows come in (PowerOptions.Animate).
     private PowerOptions PowerBlockFor(bool animate) => Native.BatteryProvider.SystemHasBattery
-        ? new(PowerStyle.For(MonitorThemeColors.For(Settings, Look), Look), Settings.DeviceLowPercent, true, Native.BatteryProvider.Quick(), animate)
-        : new(PowerStyle.For(MonitorThemeColors.For(Settings, Look), Look), Settings.DeviceLowPercent, false, default, animate);
+        ? new(PowerStyle.For(MonitorThemeColors.For(Settings, Look), Look), BatteryModel.LowPercent, true, Native.BatteryProvider.Quick(), animate)
+        : new(PowerStyle.For(MonitorThemeColors.For(Settings, Look), Look), BatteryModel.LowPercent, false, default, animate);
     private static MonitorSnapshot WaitingSnapshot => MonitorSnapshot.Empty(Environment.ProcessorCount, Loc.T("正在读取", "Reading"));
 
     private bool MonitorMotion => Animates;
 
     private void MonitorUpdated(MonitorSnapshot snapshot)
     {
-        // Worked out on every reading, open or not, so a row built when the panel collapses already has what arrived meanwhile.
         bool admitted = AdmitStrip(snapshot);
         if (!_expanded)
         {
@@ -115,11 +114,8 @@ public partial class MainWindow
             // a letter that joins or leaves changes its reading's width, and the row is built again for it.
             if (admitted || _islandCovered) return;
             // A row still waiting for its first figures stops asking for readings once its sensors turn out to be missing.
-            if (!Strips.Any()) { if (EffectiveStyle != CompactStyle.Line) UpdateMonitorDemand(); return; }
-            UpdateCompactStrips(snapshot, MonitorMotion && Settings.CompactSmoothing != CompactSmoothing.Off);
-            // The last reading has faded out of a row that stays as it is: the sampler may rest.
-            if (_stripShowing && !Strips.Any(reading => reading.Showing(Eased.Now))) UpdateMonitorDemand();
-            return;
+            if (_compactStrip is null) { if (EffectiveStyle != CompactStyle.Line) UpdateMonitorDemand(); return; }
+            UpdateCompactStrips(snapshot, MonitorMotion && _app.MemoryPlan.Smoothing != CompactSmoothing.Off); return;
         }
         if (!IsMonitorPage || _monitorView is null) return;
         if (Settings.ExpandedCustomCards)
@@ -151,15 +147,13 @@ public partial class MainWindow
         _monitorView.Update(snapshot, MonitorMotion);
     }
 
-    // Which later readings the collapsed row shows now (StripAdmission); builds the row again, and returns true, when one joins
-    // or leaves. Asked on every system reading and every change of the devices.
+    // Which later parts the collapsed row shows now (StripAdmission); builds the row again, and returns true, when one joins or
+    // leaves or a reading's width changes. Asked on every system reading and every change of the devices.
     private bool AdmitStrip(MonitorSnapshot? snapshot)
     {
         var (hidden, arriving) = UpdateStripAdmission(snapshot);
         // Open, the row is not on screen; it is built with the new readings when the panel collapses.
-        // A row not built yet (its chosen readings all waiting) is built once one of them joins.
-        // A temperature or a letter that joins or leaves changes its reading's width, and the row is built again for it.
-        if (_expanded || _compactStrip is null && !Settings.ShowsMonitor(EffectiveStyle) || hidden == _stripUnavailable && _stripAdmission.Layout == _stripLayout) return false;
+        if (_expanded || !(_compactStrip is not null || Settings.ShowsMonitor(EffectiveStyle)) || hidden == _stripUnavailable && _stripAdmission.Layout == _stripLayout) return false;
         _stripPresence.Arrive(arriving); RenderCompact();
         return true;
     }
@@ -279,9 +273,7 @@ public partial class MainWindow
         // (UpdateMonitorDemand, which asks for the extras as well). And the frame rate's line: the frame rate is read only while a
         // page or a row shows it.
         if (_monitorShowing) UpdateMonitorDemand();
-        // A drag across a layout step (and the spring settling after it) swaps at once: the page follows the pointer, and a
-        // crossfade there laid both layouts over each other for most of its length (live check X-02).
-        if (old is not null) MonitorCrossfade.Swap(MonitorContent, _monitorView, old, MonitorMotion && !Resizing);
+        if (old is not null) MonitorCrossfade.Swap(MonitorContent, _monitorView, old, MonitorMotion);
         else
         {
             MonitorContent.Children.Clear(); MonitorContent.Children.Add(_monitorView);

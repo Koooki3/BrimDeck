@@ -6,6 +6,12 @@ namespace BrimDeck;
 
 internal static class TextSurface
 {
+    // Lets a detached overlay host (such as the rebound notice's content slot over its self-drawn backdrop) declare the plain
+    // opaque surface color drawn directly beneath it without wrapping the slot in a layout-invalidating Border.
+    internal static readonly DependencyProperty DeclaredGroundProperty = DependencyProperty.RegisterAttached(
+        "DeclaredGround", typeof(Color?), typeof(TextSurface), new PropertyMetadata(null));
+    internal static void SetDeclaredGround(DependencyObject target, Color? color) => target.SetValue(DeclaredGroundProperty, color);
+
     private static void AppendPlacement(ref Matrix matrix, Visual child)
     {
         if (VisualTreeHelper.GetTransform(child) is { } transform) matrix.Append(transform.Value);
@@ -29,6 +35,10 @@ internal static class TextSurface
             if (node is IslandBorder island && (island.SurfaceOpacity < 1 || island.MaterialOpacity > 0 &&
                 (island.Gradient != null || island.Decor != null || island.Pattern != null))) return null;
             if (ground.HasValue) continue;
+            if (node is DependencyObject dObj && dObj.GetValue(DeclaredGroundProperty) is Color declared && declared.A == 255)
+            {
+                ground = declared; baseLayer = node; continue;
+            }
             Brush? background = node switch { Border border => border.Background, Panel panel => panel.Background, TextBlock block => block.Background, Window window => window.Background, _ => null };
             if (background == null || background.Opacity == 0 || background is SolidColorBrush { Color.A: 0 }) continue;
             // The island keeps its brush so it can animate between the indicator and

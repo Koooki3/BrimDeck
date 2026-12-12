@@ -12,7 +12,7 @@ internal static class Program
         if (Array.IndexOf(args, "--restore-banners") is var restore && restore >= 0)
         {
             var data = restore + 1 < args.Length && System.IO.Path.IsPathFullyQualified(args[restore + 1]) ? args[restore + 1]
-                : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck");
+                : Core.DataHome.Default;
             Environment.ExitCode = Native.NoticeBannerRegistry.RestoreAll(data) ? 0 : 1;
             return;
         }
@@ -23,6 +23,10 @@ internal static class Program
             Environment.ExitCode = Core.AppInstance.RequestExit(exit + 1 < args.Length && int.TryParse(args[exit + 1], out var seconds) ? seconds : 20);
             return;
         }
+        // The uninstaller, deleting user data, removes the data moved out of the default folder (DataStartup) before that folder.
+        if (args is [DataStartup.DeleteSwitch, var home] && System.IO.Path.IsPathFullyQualified(home)) { Environment.ExitCode = DataStartup.DeleteMoved(home); return; }
+        // A data move started from About › 数据存储 runs while BrimDeck is closed and opens it again when done (DataMover).
+        if (args is [DataMover.Switch]) { Environment.ExitCode = DataMover.Run(); return; }
         // The elevated instance a player's install starts writes its libcef.dll and exits without opening the app.
         if (args is [Native.KugouInstall.ElevatedSwitch, var mode, var library]) { Environment.ExitCode = Native.KugouInstall.RunElevated(mode, library); return; }
         if (args is [Native.NeteaseInstall.ElevatedSwitch, var neteaseMode, var neteaseLibrary]) { Environment.ExitCode = Native.NeteaseInstall.RunElevated(neteaseMode, neteaseLibrary); return; }

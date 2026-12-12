@@ -14,16 +14,12 @@ internal sealed class ProcessLoopbackCapture : IDisposable
 {
     private const string ProcessLoopbackDevice = "VAD\\Process_Loopback";
     private static readonly Guid AudioClientId = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
-    private static readonly WaveFormat Format = new(44100, 16, 2);
+    private static readonly WaveFormat Format = new(44100, 16, 1);
     private readonly AudioClient _client;
     private readonly AudioCaptureClient _capture;
     private float[] _buffer = new float[4096];
-    private short[] _pcm = new short[4096];
     private double _analysed = double.NegativeInfinity;
-    // How often the captured audio is analysed: as often as the bars move (MainWindow.BarsMs), 30 times a second on the music page
-    // and 20 on the collapsed row; analyses in between are never read. Set from the UI thread, read here.
-    private int _analysisMs = 33;
-    public int AnalysisMs { get => Volatile.Read(ref _analysisMs); set => Volatile.Write(ref _analysisMs, Math.Clamp(value, 16, 100)); }
+    public const double AnalysisInterval = 1 / 15d;
     public AutoResetEvent Ready { get; } = new(false);
     public EqualizerSignal Signal { get; } = new(Format.SampleRate);
     public uint ProcessId { get; }
@@ -100,20 +96,24 @@ internal sealed class ProcessLoopbackCapture : IDisposable
                     _capture.ReleaseBuffer(frames);
                     if (_silentFrames >= EqualizerSignal.WindowSize) continue;
                     _silentFrames = Math.Min(EqualizerSignal.WindowSize, _silentFrames + frames);
-                    if (_buffer.Length < count) { _buffer = new float[count]; _pcm = new short[count]; }
+                    if (_buffer.Length < count) _buffer = new float[count];
                     Array.Clear(_buffer, 0, count);
                     Signal.Push(_buffer.AsSpan(0, count), Format.Channels, now);
                     _settledSilent = false;
                     continue;
                 }
-                if (_buffer.Length < count) { _buffer = new float[count]; _pcm = new short[count]; }
-                // One block copy per packet instead of a marshalled read per sample.
-                Marshal.Copy(data, _pcm, 0, count);
-                for (int i = 0; i < count; i++)
+                if (_buffer.Length < count) _buffer = new float[count];
+                // Single-pass direct read from WASAPI native PCM buffer into float samples (zero intermediate short[] copy).
+                unsafe
                 {
-                    float sample = _pcm[i] / 32768f;
-                    _buffer[i] = sample;
-                    if (!audible && MathF.Abs(sample) > 1e-4f) audible = true;
+                    short* src = (short*)data;
+                    const float inv = 1f / 32768f;
+                    for (int i = 0; i < count; i++)
+                    {
+                        float sample = src[i] * inv;
+                        _buffer[i] = sample;
+                        if (!audible && MathF.Abs(sample) > 1e-4f) audible = true;
+                    }
                 }
                 _capture.ReleaseBuffer(frames);
                 if (audible)
@@ -130,11 +130,11 @@ internal sealed class ProcessLoopbackCapture : IDisposable
                     _settledSilent = false;
                 }
             }
-            // The bars move AnalysisMs apart (MainWindow.TickMusic) and read the analyses in between, so as many analyses serve them.
+            // The bars move 30 times a second (MainWindow.TickMusic) and read the analyses in between, so 30 analyses serve them.
             // Packets arrive about every 10 ms and are drained as each arrives (AudioLevelMeter): the stream keeps only a few
             // tens of ms whatever buffer is asked for, and draining once per analysis lost about 2 % of the audio unflagged. An
             // analysis is due a few ms early, so it lands every third packet rather than every fourth.
-            if (now - _analysed >= AnalysisMs / 1000d - .005)
+            if (now - _analysed >= AnalysisInterval - .005)
             {
                 _analysed = now;
                 if (_silentFrames >= EqualizerSignal.WindowSize && now - Math.Max(StartedAt, LastSound) > 2.5)

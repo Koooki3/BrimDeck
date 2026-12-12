@@ -95,6 +95,7 @@ internal sealed class DirectTextRenderer
     private readonly IDWriteTypography _tabular;
     private readonly Dictionary<TextStyle, IDWriteTextFormat1> _formats = [];
     private readonly Dictionary<LayoutRequest, DirectLayout> _layouts = [];
+    private readonly Queue<LayoutRequest> _layoutOrder = [];
     private readonly Dictionary<string, IDWriteFontFallback> _fallbacks = [];
     private int _version = -1;
     private string _locale = "";
@@ -161,6 +162,7 @@ internal sealed class DirectTextRenderer
         if (!Shared.IsValueCreated) return;
         var renderer = Shared.Value;
         Clear(renderer._layouts); renderer._layouts.TrimExcess(0);
+        renderer._layoutOrder.Clear(); renderer._layoutOrder.TrimExcess();
         Clear(renderer._formats); renderer._formats.TrimExcess(0);
         Clear(renderer._fallbacks); renderer._fallbacks.TrimExcess(0);
         renderer._rasters.Clear(); renderer._rasters.TrimExcess(0);
@@ -178,17 +180,22 @@ internal sealed class DirectTextRenderer
         renderer._rasterOrder.Clear(); renderer._rasterOrder.TrimExcess();
         renderer._bytes = 0;
         Clear(renderer._layouts); renderer._layouts.TrimExcess(0);
+        renderer._layoutOrder.Clear(); renderer._layoutOrder.TrimExcess();
     }
 
     public DirectLayout Layout(LayoutRequest request)
     {
         if (_version != Fonts.Version || _locale != CultureInfo.CurrentUICulture.Name || _formats.Count >= 192)
         {
-            Clear(_layouts); Clear(_formats); Clear(_fallbacks);
+            Clear(_layouts); _layoutOrder.Clear(); Clear(_formats); Clear(_fallbacks);
             _version = Fonts.Version; _locale = CultureInfo.CurrentUICulture.Name;
         }
         if (_layouts.TryGetValue(request, out var layout)) return layout;
-        if (_layouts.Count >= 256) Clear(_layouts);
+        while (_layouts.Count >= 256 && _layoutOrder.Count > 0)
+        {
+            var oldest = _layoutOrder.Dequeue();
+            if (_layouts.Remove(oldest, out var evicted)) evicted.Dispose();
+        }
 #if MEM_BENCH
         MemBench.RecordLayout();
 #endif
@@ -209,7 +216,10 @@ internal sealed class DirectTextRenderer
             native.SetFontSize(tail.Style.Size, range);
             native.SetFontWeight((DWeight)tail.Style.Weight, range);
         }
-        return _layouts[request] = new DirectLayout(native);
+        var created = new DirectLayout(native);
+        _layouts[request] = created;
+        _layoutOrder.Enqueue(request);
+        return created;
     }
 
 #if MEM_BENCH

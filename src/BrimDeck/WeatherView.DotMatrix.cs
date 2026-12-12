@@ -51,21 +51,9 @@ internal sealed partial class WeatherView
 
     private WeatherDotPalette CurrentDotPalette() => WeatherDotPalette.For(Look, _deck.ExpandedSurfaceOpacity);
 
-    // Called from WeatherView's existing 60s _minute.Tick so same-city sun arc advances cleanly even in Reduced Motion / High Contrast.
-    private void RefreshDotSky()
-    {
-        if (!IsDotMatrixStyle || _dotSkyCanvas is null || _snapshot is not { } snap) return;
-        SetDotSky(snap, Now(snap), _dotPalette ??= CurrentDotPalette());
-    }
-
     private void SyncDotClockTimer(WeatherSnapshot snap)
     {
-        bool needTimer = IsVisible && !Frozen && WeatherDotSky.ShouldShowCityClock(Now(snap), DateTimeOffset.Now.Offset);
-        if (needTimer)
-        {
-            var env = _deck.MotionState();
-            if (env.DisplayOff || env.Locked) needTimer = false;
-        }
+        bool needTimer = IsVisible && !Frozen && !Native.DisplayPower.Unseen && WeatherDotSky.ShouldShowCityClock(Now(snap), DateTimeOffset.Now.Offset);
         if (needTimer)
         {
             _dotClockTimer ??= new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
@@ -101,7 +89,6 @@ internal sealed partial class WeatherView
         _dotLiveLabel = null;
         _dotPalette = null;
     }
-
     private void RefreshDotClock()
     {
         if (!IsDotMatrixStyle || _dotClockText is null || _snapshot is not { } snap) return;
@@ -302,14 +289,14 @@ internal sealed partial class WeatherView
                     : (topWarn.Text.Length > 0 ? topWarn.Text : chipName)
             };
             System.Windows.Automation.AutomationProperties.SetName(warnPill, chipName + chipCount + " · " + Loc.T("查看预警详情", "View warning details"));
-            void ToggleWarnChip()
+            void ToggleWarnChip(bool fromKeyboard)
             {
-                if (_dotMode == DotRightMode.Warning) { _dotMode = DotRightMode.Forecast; _warning = null; }
-                else { _dotMode = DotRightMode.Warning; _warning = 0; }
+                if (_dotMode == DotRightMode.Warning) { _dotMode = DotRightMode.Forecast; _warning = null; _pendingWarningFocus = null; }
+                else { _dotMode = DotRightMode.Warning; _warning = 0; _pendingWarningFocus = fromKeyboard ? "back" : null; }
                 Show(force: true);
             }
-            warnPill.MouseLeftButtonUp += (_, e) => { ToggleWarnChip(); e.Handled = true; };
-            warnPill.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { ToggleWarnChip(); e.Handled = true; } };
+            warnPill.MouseLeftButtonUp += (_, e) => { ToggleWarnChip(fromKeyboard: false); e.Handled = true; };
+            warnPill.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { ToggleWarnChip(fromKeyboard: true); e.Handled = true; } };
             skyLayer.Children.Add(warnPill);
         }
 
@@ -440,7 +427,7 @@ internal sealed partial class WeatherView
                         Margin = new Thickness(0, 0, 0, hourLabelBottom)
                     });
                     bool slotDay = DotSlotDay(s, now, slot);
-                    var slotPhen = slot.Phenomenon ?? WeatherPhenomenon.Resolve(slot.Code, windKmh: slot.WindKmh, tempC: slot.Temp);
+                    var slotPhen = slot.Phenomenon;
                     col.Children.Add(new WeatherDotGlyph(slotPhen, slotDay, palette)
                     {
                         Width = hourGlyphSize,
@@ -511,7 +498,7 @@ internal sealed partial class WeatherView
                     Grid.SetColumn(nameText, 0);
                     row.Children.Add(nameText);
 
-                    var dayPhen = day.Phenomenon ?? WeatherPhenomenon.Resolve(day.Code, windKmh: day.WindMaxKmh, tempC: day.High);
+                    var dayPhen = day.Phenomenon;
                     var glyph = new WeatherDotGlyph(dayPhen, day: true, palette)
                     {
                         Width = 14,

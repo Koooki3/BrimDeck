@@ -29,9 +29,9 @@ internal sealed partial class Renderer
             await CheckPage("general" + tail + (theme == SettingsTheme.Dark ? "-dark" : ""), 19, 2100, theme);
         // The states: the profile shows no notices, the sessions are off (so "合并为一组" is too).
         _settings.NoticesPage = false; _settings.NoticeStripAgents = false;
-        _settings.NoticeStyles.Flash.Color = NoticeStyle.AppColor;
+        _settings.NoticeStyles.Flash.Color = NoticeStyle.AppColor; _settings.NoticeStyles.Stay.Color = "#E68AC8";
         await CheckPage("general-off" + tail, 19, 2100, SettingsTheme.Light);
-        _settings.NoticeStripAgents = true; _settings.NoticeStyles.Flash.Color = "";
+        _settings.NoticeStripAgents = true; _settings.NoticeStyles.Flash.Color = ""; _settings.NoticeStyles.Stay.Color = "";
 
         _settings.NoticeRule("windows:QQ")!.Styles = new() { Flash = new() { Color = "#6FA0F2", Seconds = 8 }, Call = new() { Color = "#6CC892", Liquid = true } };
         _settings.NoticeRule("windows:Outlook")!.Styles = new() { Flash = new() { Color = NoticeStyle.AppColor } };

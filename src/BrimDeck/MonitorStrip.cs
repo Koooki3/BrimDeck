@@ -23,16 +23,15 @@ internal sealed class MonitorStrip : RasterTextElement
     // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
     private PanelLook Look => PanelLook.Of(this);
     private readonly StripPresence _presence;
-    private readonly CompactMonitorItems _shown, _values, _chosen;
+    private readonly CompactMonitorItems _shown, _values;
     private readonly IReadOnlyList<CompactMonitorItems> _order;
     private readonly bool _centered;
     private readonly StripColors _colors;
     private readonly double _scale, _font, _small, _dial, _gap, _row, _dpi;
     private readonly Func<CompactMonitorItems, double> _width;
     private MonitorSnapshot? _snapshot;
-    // The look of the power and charge readings on the theme in use, and the threshold under which the charge is low.
+    // The look of the power and charge readings on the theme in use.
     private readonly PowerStyle _powerStyle;
-    private readonly int _low;
     // Made once, as the strip measures and draws on every reading: the readings in order, each once, the delegates it hands to
     // CompactMonitor (a method group or a lambda passed each time would be allocated each time), and the list they are
     // arranged into.
@@ -60,18 +59,25 @@ internal sealed class MonitorStrip : RasterTextElement
     // figures (StripAdmission.Shows) and the drive each letter lies on; without it every chosen one shows, each letter on its own.
     // free: memory and the drives show what is free (DeckSettings.MonitorShowFree).
     public MonitorStrip(IReadOnlyList<CompactReading> readings, StripColors colors, double scale, bool centered, StripPresence presence, double dpi,
-        CompactMonitorItems unavailable = CompactMonitorItems.None, StripAdmission? admission = null, int low = Devices.DefaultLowPercent,
+        CompactMonitorItems unavailable = CompactMonitorItems.None, StripAdmission? admission = null,
         CoreDisplay coreDisplay = CoreDisplay.Auto, bool free = false, int matrixColumns = 0, int coreCount = 0)
     {
         _coreDisplay = coreDisplay; _free = free; _matrixColumns = matrixColumns;
         _reservedCores = coreCount > 0 ? coreCount : Environment.ProcessorCount;
-        AddVisualChild(_moving);
-        _easing = new PromptTimer(Dispatcher, EaseStep);
-        Unloaded += (_, _) => _easing.Stop();
-        IsVisibleChanged += (_, _) => { if (!IsVisible) _easing.Stop(); };
-        _presence = presence; _dpi = dpi; _colors = colors; _centered = centered; _low = low; _powerStyle = PowerStyle.For(colors.Palette);
+        Unloaded += (_, _) =>
+        {
+            StopEasing();
+            if (_steadyVisuals is not null)
+                for (int i = 0; i < _steadyVisuals.Length; i++) { _steadyVisuals[i].RenderOpen().Close(); CompactRaster.Release(_steadyVisuals[i]); }
+        };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) StopEasing(); };
+        _presence = presence; _dpi = dpi; _colors = colors; _centered = centered; _powerStyle = PowerStyle.For(colors.Palette);
         _order = [.. readings.Select(reading => reading.Item)];
         _orderOnce = [.. _order.Distinct()];
+        _steadyVisuals = new DrawingVisual[_orderOnce.Length];
+        _steadySig = new string?[_orderOnce.Length];
+        for (int i = 0; i < _steadyVisuals.Length; i++) { _steadyVisuals[i] = new DrawingVisual(); AddVisualChild(_steadyVisuals[i]); }
+        AddVisualChild(_moveCores); AddVisualChild(_moveCpu); AddVisualChild(_moveMem); AddVisualChild(_moveGpu);
         _presenceNow = item => _presence.At(item, _now); _ringFigure = RingFigure;
         bool shows(CompactMonitorItems item, string part) => admission?.Shows(item, part) ?? true;
         _usage = CompactMonitorItems.Memory;
@@ -85,7 +91,6 @@ internal sealed class MonitorStrip : RasterTextElement
             // settings menu locks the arrangement as soon as it is chosen), so the row does not change its layout when the first figure arrives.
             if (reading.FiguresInLine || reading.Item == CompactMonitorItems.Gpu && CompactFigures.Shows(reading, CompactFigures.Vram)) _inline |= reading.Item;
         }
-
         _scale = CompactMusicLayout.SafeScale(scale);
         _font = Math.Max(1, CompactMusicLayout.Half(11.5 * _scale));
         // Two figures stack in smaller type, so both fit the row's height.
@@ -114,8 +119,7 @@ internal sealed class MonitorStrip : RasterTextElement
         if (_driveGroups.Length == 0) unavailable |= CompactMonitorItems.Storage;
         var frames = readings.FirstOrDefault(reading => reading.Item == CompactMonitorItems.Frames) ?? new CompactReading { Item = CompactMonitorItems.Frames };
         _framesIcon = CompactFrames.Shows(frames, CompactFrames.Icon);
-        _chosen = CompactMonitor.Shown(readings);
-        _shown = _chosen & ~unavailable;
+        _shown = CompactMonitor.Shown(readings) & ~unavailable;
         // A ring set to show only its temperature, on a machine that has none, shows its dial alone.
         _values = CompactMonitor.Values(readings) & (_usage | _heat | _vram);
         // Readings with figures sit closer than the dials alone: a figure narrower than the widest it can show already leaves room after it.
@@ -227,32 +231,60 @@ internal sealed class MonitorStrip : RasterTextElement
         public readonly bool Moving(double now) => _has && _value.Moving(now);
     }
     private Smooth[] _cores = [];
-    // The values ease on a timer of their own at the frames a second chosen (CompactSmoothing), not on Motion: Motion hooks the
-    // render loop, which then draws the whole window on every display frame, and the readings move after every reading, once a
-    // second. The timer stops once they rest, after drawing their final values.
-    private readonly PromptTimer _easing;
-    private void EaseStep()
+    // The values ease on the shared row clock (RowFrames) at the memory mode's frame rate (MemoryPlan.Smoothing) so every compact
+    // animation composes in the same frame instead of waking wpfgfx between RowFrames ticks. A mode without smoothing eases
+    // nothing (the panel passes no motion); an ease already under way when the mode changes to it ends at 10 frames a second.
+    private bool _easingOn;
+    private static readonly Func<MemoryPlan, int> EaseRate = static plan => Math.Max((int)CompactSmoothing.Ten, (int)plan.Smoothing);
+    private void StartEasing()
     {
-        double now = Eased.Now;
-        if (_layered) DrawMoving(now); else InvalidateVisual();
-        if (!ValuesMoving(now)) _easing.Stop();
+        if (_easingOn || !IsVisible) return;
+        _easingOn = true;
+        RowFrames.Start(this, EaseFrame, EaseRate);
     }
-    private Smooth _cpu, _memory, _gpu, _charge;
+    private void StopEasing()
+    {
+        if (!_easingOn) return;
+        _easingOn = false;
+        RowFrames.Stop(this);
+    }
+    private bool EaseFrame(double now)
+    {
+        if (!_easingOn || !IsVisible) { _easingOn = false; return false; }
+        if (_layered) DrawMoving(now); else InvalidateVisual();
+        if (!ValuesMoving(now)) { _easingOn = false; return false; }
+        return true;
+    }
+    private Smooth _cpu, _memory, _gpu;
 
-    // What a drawing holds of the row. While the values ease, a frame changes the core columns and the dials' arcs and nothing
-    // else, so those are drawn into a visual of their own (Moving) that lies over this element's drawing of the rest (Steady):
-    // an easing frame draws that visual again (EaseStep), a reading draws both (OnRender). Drawn whole, an easing frame took
-    // 1.9 ms of the UI thread, 1.2 ms of it for a battery on mains (PowerGlyphs.CornerPlug); the arcs and the columns alone
-    // take 0.5 ms (measured 2026-11-10). The two layers overlap only where an arc lies over its own track, so the row comes
-    // out the same, pixel for pixel, as drawn in one piece (All).
+    // What a drawing holds of the row. While settled (_layered), each reading's steady face (icon, track, figures) lives
+    // in its own DrawingVisual and each animated part (core columns, CPU/Mem/GPU dial arcs) lives in its own DrawingVisual:
+    // - A 1-second reading update only re-opens the 1-2 items whose formatted text/color actually changed (unchanged items
+    //   like Battery/PowerGlyphs.CornerPlug, Totals, or idle Drives cost zero UI work and zero wpfgfx dirty area).
+    // - An easing tick only re-opens whichever individual dial arc or core bar changed its quantized step, keeping
+    //   the wpfgfx dirty rect to ~16x16 DIP instead of the entire MonitorStrip width.
     private enum Layer { All, Steady, Moving }
-    private readonly DrawingVisual _moving = new();
-    // Whether the row was last drawn in its two layers, and whether the upper one holds anything.
-    private bool _layered, _movingDrawn;
+    private readonly DrawingVisual[] _steadyVisuals;
+    private readonly string?[] _steadySig;
+    private readonly DrawingVisual _moveCores = new(), _moveCpu = new(), _moveMem = new(), _moveGpu = new();
+    // Whether the row was last drawn in its split visual layers, and whether any child visual currently holds content.
+    private bool _layered, _anyChildDrawn;
     // Where the readings start in the row, as they were last arranged (OnRender).
     private double _start;
-    protected override int VisualChildrenCount => 1;
-    protected override Visual GetVisualChild(int index) => index == 0 ? _moving : throw new ArgumentOutOfRangeException(nameof(index));
+    protected override int VisualChildrenCount => _steadyVisuals.Length + 4;
+    protected override Visual GetVisualChild(int index)
+    {
+        int n = _steadyVisuals.Length;
+        if ((uint)index < (uint)n) return _steadyVisuals[index];
+        return (index - n) switch
+        {
+            0 => _moveCores,
+            1 => _moveCpu,
+            2 => _moveMem,
+            3 => _moveGpu,
+            _ => throw new ArgumentOutOfRangeException(nameof(index)),
+        };
+    }
 
     // The gap between two readings.
     public double Gap => _gap;
@@ -275,11 +307,10 @@ internal sealed class MonitorStrip : RasterTextElement
         return widths;
     }
 
-    // frames: the frames a second the dials and the core columns are drawn at while they ease (CompactSmoothing).
-    public void Update(MonitorSnapshot? snapshot, bool motion, int frames)
+    // motion: the dials and the core columns ease to the reading, at the frames a second the memory mode sets (MemoryPlan.Smoothing).
+    public void Update(MonitorSnapshot? snapshot, bool motion)
     {
         _snapshot = snapshot;
-        _easing.Interval = TimeSpan.FromMilliseconds(1000.0 / Math.Max(1, frames));
         var s = snapshot;
         double now = Eased.Now;
         bool moving = false;
@@ -293,29 +324,26 @@ internal sealed class MonitorStrip : RasterTextElement
         if ((Shown & CompactMonitorItems.Cpu) != 0) moving |= _cpu.Set(cpu?.Usage, motion, now);
         if ((Shown & CompactMonitorItems.Memory) != 0) moving |= _memory.Set(s?.Memory.OrDefault?.Shown(_free), motion, now);
         if ((Shown & CompactMonitorItems.Gpu) != 0) moving |= _gpu.Set(s?.Gpu.OrDefault is { NoReadings: false } gpu ? gpu.Usage : null, motion, now);
-        if ((Shown & CompactMonitorItems.Charge) != 0) moving |= _charge.Set(s?.Battery.OrDefault is { } own ? own.Percent / 100 : null, motion, now);
-        if (moving && !_easing.IsEnabled) _easing.Start();
-        InvalidateVisual();
+        if (moving) StartEasing(); else StopEasing();
+        if (_layered && ActualWidth > 0 && _arranged.Count > 0 && _lastLayeredLookGen == Look.Generation && _lastLayeredFontVer == Fonts.Version)
+        {
+            UpdateLayeredSteady(now);
+            DrawMoving(now);
+        }
+        else InvalidateVisual();
     }
-    // Whether any reading is chosen and available: the row then shows the strip, and it needs readings
-    // (MainWindow.UpdateMonitorDemand).
-    public bool Showing(double now) => Shown != CompactMonitorItems.None;
-    public bool Moving(double now) => _presence.Moving(now);
-
-    // For screen readers (the row's readings are drawn, not controls): every reading shown, named for what it is. The two batteries are
-    // told apart in words: the devices' lowest (with the device), and this PC's own.
-    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new DrawnPeer(this, System.Windows.Automation.Peers.AutomationControlType.Text, Spoken);
-    // Whether any reading is chosen, which the system sampler reads.
-    public bool NeedsSystem => _chosen != 0;
     private bool ValuesMoving(double now)
     {
         for (int i = 0; i < _cores.Length; i++) if (_cores[i].Moving(now)) return true;
-        return _cpu.Moving(now) || _memory.Moving(now) || _gpu.Moving(now) || _charge.Moving(now);
+        return _cpu.Moving(now) || _memory.Moving(now) || _gpu.Moving(now);
     }
 
     // The row's words (CompactText): each piece's ink centred on the line at middle, the midline or a line of two stacked ones.
+    // When drawing into an individual steady DrawingVisual, pass that visual as the owner so CompactRaster keeps an independent
+    // slot list per visual (otherwise opening another steady visual's DrawingContext releases the previous visual's bitmaps).
+    private Visual? _activeVisual;
     private double Words(DrawingContext drawing, string text, double size, string color, double x, double middle)
-        => CompactText.Draw(drawing, this, text, Fonts.Face(UiFontRole.Panel), size, UI.Brush(color), x, middle, _dpi);
+        => CompactText.Draw(drawing, _activeVisual ?? this, text, Fonts.Face(UiFontRole.Panel), size, UI.Brush(color), x, middle, _dpi);
     // The middles of two lines stacked about the midline in the smaller type: the upper line's baseline half the gap above it, the
     // lower line's digits starting half the gap below it.
     private double Upper(double center) => center - 2.25 * _scale - CompactLine.DigitHeight * _small / 2;
@@ -356,6 +384,9 @@ internal sealed class MonitorStrip : RasterTextElement
     }
     private bool Step(double now) { InvalidateVisual(); return _presence.Moving(now); }
 
+    private double _lastLayeredWidth = -1, _lastLayeredStart = double.NaN;
+    private int _lastLayeredLookGen = -1, _lastLayeredFontVer = -1, _lastLayeredCount = -1;
+
     protected override void OnRender(DrawingContext drawing)
     {
         double w = ActualWidth, now = Eased.Now;
@@ -366,11 +397,28 @@ internal sealed class MonitorStrip : RasterTextElement
         // A reading on its way in or out is faded and made smaller as a whole, its arc and its columns with it: the row is then
         // drawn in one piece.
         _layered = total > 0 && Settled();
-        // A full render (a new reading, a resize, a change of scale or monitor) always redraws the moving layer; only the easing
-        // frames in between (EaseStep) skip it while no dial or core step changed.
-        _movingValid = false;
-        if (_layered) { Draw(drawing, Layer.Steady, now); DrawMoving(now); return; }
-        if (_movingDrawn) { _moving.RenderOpen().Close(); _movingDrawn = false; }
+        if (_layered)
+        {
+            int lookGen = Look.Generation, fontVer = Fonts.Version;
+            if (_lastLayeredWidth != w || _lastLayeredStart != _start || _lastLayeredLookGen != lookGen || _lastLayeredFontVer != fontVer || _lastLayeredCount != _arranged.Count)
+            {
+                if (_anyChildDrawn && _lastLayeredCount != _arranged.Count)
+                    for (int i = 0; i < _steadyVisuals.Length; i++) _steadyVisuals[i].RenderOpen().Close();
+                _lastLayeredWidth = w; _lastLayeredStart = _start; _lastLayeredLookGen = lookGen; _lastLayeredFontVer = fontVer; _lastLayeredCount = _arranged.Count;
+                Array.Fill(_steadySig, null);
+                _movingValid = false;
+            }
+            UpdateLayeredSteady(now);
+            DrawMoving(now);
+            return;
+        }
+        if (_anyChildDrawn)
+        {
+            for (int i = 0; i < _steadyVisuals.Length; i++) { _steadyVisuals[i].RenderOpen().Close(); _steadySig[i] = null; }
+            _moveCores.RenderOpen().Close(); _moveCpu.RenderOpen().Close(); _moveMem.RenderOpen().Close(); _moveGpu.RenderOpen().Close();
+            _anyChildDrawn = false;
+            _movingValid = false;
+        }
         if (total > 0) Draw(drawing, Layer.All, now);
     }
     private bool Settled()
@@ -379,79 +427,249 @@ internal sealed class MonitorStrip : RasterTextElement
         return true;
     }
 
-    // Last quantized state drawn into _moving: easing frames where no dial step or core step changed skip RenderOpen completely.
+    // Last quantized state drawn into each moving visual so easing ticks only re-open visuals that actually moved.
     private bool _movingValid;
-    private double _lastMovingStart;
-    private int _lastMovingLookGen, _lastMovingCount;
     private int _lastCpuStep = -1, _lastMemStep = -1, _lastGpuStep = -1;
     private string? _lastCpuColor, _lastMemColor, _lastGpuColor;
     private int[] _lastCoreSteps = [];
     private static int DialStep(double? share) => share is { } value && value > .002
         ? (value >= 1 ? 360 : Math.Clamp((int)Math.Round(Math.Clamp(value, 0, 1) * 360), 1, 360)) : 0;
 
-    private bool MovingChanged(double now)
+    private int SteadySlot(CompactMonitorItems item)
     {
-        int lookGen = Look.Generation;
-        bool changed = !_movingValid || _lastMovingStart != _start || _lastMovingLookGen != lookGen || _lastMovingCount != _arranged.Count;
-        _lastMovingStart = _start; _lastMovingLookGen = lookGen; _lastMovingCount = _arranged.Count;
-        var s = _snapshot;
-        foreach (var (item, _, _, _) in _arranged)
+        for (int i = 0; i < _orderOnce.Length; i++) if (_orderOnce[i] == item) return i;
+        return -1;
+    }
+
+    private string SteadySignature(CompactMonitorItems item, MonitorSnapshot? s, string color, MemoryLevel level)
+    {
+        switch (item)
         {
+            case CompactMonitorItems.Columns:
+                return (s?.Cpu.OrDefault?.Cores.Count ?? 0).ToString();
+            case CompactMonitorItems.Cpu:
+            case CompactMonitorItems.Memory:
+            case CompactMonitorItems.Gpu:
+            {
+                if ((_values & item) == 0) return color;
+                double? share = item switch
+                {
+                    CompactMonitorItems.Cpu => s?.Cpu.OrDefault?.Usage,
+                    CompactMonitorItems.Memory => s?.Memory.OrDefault?.Shown(_free),
+                    _ => s?.Gpu.OrDefault is { NoReadings: false } gpu ? gpu.Usage : null,
+                };
+                string shareT = (_usage & item) != 0 ? GaugeFigure(share) : "";
+                var heat = (_heat & item) != 0 ? CompactFigures.Heat(item, s) : null;
+                string heatT = (_heat & item) != 0 ? TemperatureFigure(heat?.Celsius) : "";
+                int heatL = (int)(heat?.Level ?? MemoryLevel.Normal);
+                var mem = (_vram & item) != 0 ? CompactFigures.Memory(item, s) : null;
+                string memT = (_vram & item) != 0 ? GaugeFigure(mem?.Share) : "";
+                int memL = (int)(mem?.Level ?? MemoryLevel.Normal);
+                return $"{color}|{(int)level}|{shareT}|{heatT}|{heatL}|{memT}|{memL}";
+            }
+            case CompactMonitorItems.Download:
+                return $"{color}|{(int)level}|{RateFigure(s?.Network.OrDefault?.DownBytesPerSecond)}";
+            case CompactMonitorItems.Upload:
+                return $"{color}|{(int)level}|{RateFigure(s?.Network.OrDefault?.UpBytesPerSecond)}";
+            case CompactMonitorItems.DownloadTotal:
+            case CompactMonitorItems.UploadTotal:
+                return $"{color}|{TotalFigure(CompactTraffic.Of(item, s))}";
+            case CompactMonitorItems.Power:
+                return s?.Power.OrDefault is { } p ? PowerFormat.Compact(p.Watts) : "—";
+            case CompactMonitorItems.Charge:
+            {
+                if (s?.Battery.OrDefault is not { } bat) return "—";
+                var bv = BatteryVisual.Of(bat, BatteryModel.LowPercent);
+                return $"{Math.Round(bat.Percent)}|{(int)bat.State}|{bv.Saver}|{(int)level}";
+            }
+            case CompactMonitorItems.Frames:
+            {
+                var f = FrameOf(s);
+                return $"{color}|{FramesFigure(f?.PerSecond)}|{(_framesIcon ? f?.Path ?? "" : "")}";
+            }
+            case CompactMonitorItems.Storage:
+            {
+                var sb = new System.Text.StringBuilder(64);
+                for (int i = 0; i < _driveGroups.Length; i++)
+                {
+                    var group = _driveGroups[i];
+                    string[] letters = group.Highest ? [Highest(group, s)] : group.Letters;
+                    for (int k = 0; k < letters.Length; k++)
+                    {
+                        var g = CompactSources.Gauge(letters[k], s, _gauge, _free);
+                        sb.Append(letters[k]).Append(':').Append(g is { } gv ? (int)Math.Round(gv.Share * 360) : -1).Append(':').Append(g is { } gl ? (int)gl.Level : -1).Append(';');
+                    }
+                    if (group.Rates)
+                    {
+                        var act = CompactSources.Activity(letters[0], s);
+                        sb.Append(RateFigure(act?.ReadBytesPerSecond)).Append('/').Append(RateFigure(act?.WriteBytesPerSecond)).Append(';');
+                    }
+                    for (int k = 0; k < group.Spaces; k++)
+                    {
+                        var sh = CompactSources.Share(letters[k], s, _free);
+                        sb.Append(GaugeFigure(sh?.Share)).Append(':').Append(sh is { } shv ? (int)shv.Level : -1).Append(';');
+                    }
+                    if (group.Busy)
+                    {
+                        var busy = CompactSources.Gauge(letters[0], s, DriveGauge.Activity);
+                        sb.Append(GaugeFigure(busy?.Share)).Append(':').Append(busy is { } bv ? (int)bv.Level : -1).Append(';');
+                    }
+                    if (group.Heat)
+                    {
+                        var ht = CompactSources.Heat(letters[0], s);
+                        sb.Append(ht is { } htv ? $"{TemperatureFigure(htv.Celsius)}:{(int)htv.Level}" : "—").Append(';');
+                    }
+                }
+                return sb.ToString();
+            }
+            default:
+                return color;
+        }
+    }
+
+    private void UpdateLayeredSteady(double now)
+    {
+        double ppd = _dpi > 0 ? _dpi : MonitorDraw.PixelsPerDip(this), center = CompactLine.Middle(_row, _dpi);
+        var s = _snapshot;
+        foreach (var (item, at, width, _) in _arranged)
+        {
+            int slot = SteadySlot(item);
+            if (slot < 0) continue;
+            var level = item == CompactMonitorItems.Charge ? BatteryModel.Level(s?.Battery.OrDefault, BatteryModel.LowPercent) : ReadingLevels.Of(item, s);
+            string color = _colors.At(item, level);
+            string sig = SteadySignature(item, s, color, level);
+            if (_steadySig[slot] == sig) continue;
+            _steadySig[slot] = sig;
+            _activeVisual = _steadyVisuals[slot];
+            try
+            {
+                using var dc = _steadyVisuals[slot].RenderOpen();
+                DrawItem(dc, Layer.Steady, DialParts.Face, item, Math.Round(_start + at), width, center, s, color, level, ppd, now);
+            }
+            finally { _activeVisual = null; }
+            _anyChildDrawn = true;
+        }
+    }
+
+    private void DrawMoving(double now)
+    {
+        double ppd = _dpi > 0 ? _dpi : MonitorDraw.PixelsPerDip(this), center = CompactLine.Middle(_row, _dpi);
+        var s = _snapshot;
+        bool force = !_movingValid;
+        bool hasCores = false, hasCpu = false, hasMem = false, hasGpu = false;
+        foreach (var (item, at, width, _) in _arranged)
+        {
+            double left = Math.Round(_start + at);
             switch (item)
             {
+                case CompactMonitorItems.Columns:
+                {
+                    hasCores = true;
+                    var cpu = s?.Cpu.OrDefault;
+                    int count = cpu?.Cores.Count ?? 0;
+                    bool changed = force;
+                    if (_lastCoreSteps.Length != count) { _lastCoreSteps = new int[count]; Array.Fill(_lastCoreSteps, -1); changed = true; }
+                    if (count > 0)
+                    {
+                        bool matrix = CompactMonitor.UsesMatrix(_coreDisplay, count, _scale);
+                        double height = Even(14 * _scale), dpi = _dpi > 0 ? _dpi : 1;
+                        for (int i = 0; i < count; i++)
+                        {
+                            var core = cpu!.Cores[i];
+                            double usage = i < _cores.Length ? _cores[i].At(now) ?? core.Usage : core.Usage;
+                            int level = (int)ReadingLevels.OfShare(core.Usage);
+                            // Quantize column bars to whole device pixels (subpixel changes on 2px bars are invisible).
+                            int val = matrix ? CoreMatrix.Step(usage) : (int)Math.Round(Math.Max(1.5, usage * height) * dpi);
+                            int packed = (val << 4) | (core.Group << 2) | level;
+                            if (_lastCoreSteps[i] != packed) { _lastCoreSteps[i] = packed; changed = true; }
+                        }
+                    }
+                    if (changed)
+                    {
+                        using var dc = _moveCores.RenderOpen();
+                        Columns(dc, Layer.Moving, left, width, center, cpu, now);
+                        _anyChildDrawn = true;
+                    }
+                    break;
+                }
                 case CompactMonitorItems.Cpu:
                 {
+                    hasCpu = true;
                     int step = DialStep(_cpu.At(now));
-                    string color = _colors.At(item, ReadingLevels.Of(item, s));
-                    if (step != _lastCpuStep || color != _lastCpuColor) { _lastCpuStep = step; _lastCpuColor = color; changed = true; }
+                    var level = ReadingLevels.Of(item, s);
+                    string color = _colors.At(item, level);
+                    if (force || step != _lastCpuStep || color != _lastCpuColor)
+                    {
+                        _lastCpuStep = step; _lastCpuColor = color;
+                        using var dc = _moveCpu.RenderOpen();
+                        Gauge(dc, DialParts.Share, left, center, item, _cpu.At(now), s?.Cpu.OrDefault?.Usage, color, level, "C", s, ppd);
+                        _anyChildDrawn = true;
+                    }
                     break;
                 }
                 case CompactMonitorItems.Memory:
                 {
+                    hasMem = true;
                     int step = DialStep(_memory.At(now));
+                    var level = ReadingLevels.Of(item, s);
                     var memory = s?.Memory.OrDefault;
-                    string color = memory is null ? Look.Tertiary : _colors.At(item, ReadingLevels.Of(item, s));
-                    if (step != _lastMemStep || color != _lastMemColor) { _lastMemStep = step; _lastMemColor = color; changed = true; }
+                    string color = memory is null ? Look.Tertiary : _colors.At(item, level);
+                    if (force || step != _lastMemStep || color != _lastMemColor)
+                    {
+                        _lastMemStep = step; _lastMemColor = color;
+                        using var dc = _moveMem.RenderOpen();
+                        Gauge(dc, DialParts.Share, left, center, item, _memory.At(now), memory?.Shown(_free), color, level, "M", s, ppd);
+                        _anyChildDrawn = true;
+                    }
                     break;
                 }
                 case CompactMonitorItems.Gpu:
                 {
+                    hasGpu = true;
                     int step = DialStep(_gpu.At(now));
-                    string color = _colors.At(item, ReadingLevels.Of(item, s));
-                    if (step != _lastGpuStep || color != _lastGpuColor) { _lastGpuStep = step; _lastGpuColor = color; changed = true; }
-                    break;
-                }
-                case CompactMonitorItems.Columns:
-                {
-                    var cpu = s?.Cpu.OrDefault;
-                    int count = cpu?.Cores.Count ?? 0;
-                    if (_lastCoreSteps.Length != count) { _lastCoreSteps = new int[count]; Array.Fill(_lastCoreSteps, -1); changed = true; }
-                    if (count == 0) break;
-                    bool matrix = CompactMonitor.UsesMatrix(_coreDisplay, count, _scale);
-                    double height = Even(14 * _scale);
-                    for (int i = 0; i < count; i++)
+                    var level = ReadingLevels.Of(item, s);
+                    string color = _colors.At(item, level);
+                    if (force || step != _lastGpuStep || color != _lastGpuColor)
                     {
-                        var core = cpu!.Cores[i];
-                        double usage = i < _cores.Length ? _cores[i].At(now) ?? core.Usage : core.Usage;
-                        int level = (int)ReadingLevels.OfShare(core.Usage);
-                        int val = matrix ? CoreMatrix.Step(usage) : (int)Math.Round(Math.Max(1.5, usage * height) * 4);
-                        int packed = (val << 4) | (core.Group << 2) | level;
-                        if (_lastCoreSteps[i] != packed) { _lastCoreSteps[i] = packed; changed = true; }
+                        _lastGpuStep = step; _lastGpuColor = color;
+                        using var dc = _moveGpu.RenderOpen();
+                        Gauge(dc, DialParts.Share, left, center, item, _gpu.At(now), s?.Gpu.OrDefault is { NoReadings: false } gpu ? gpu.Usage : null, color, level, "G", s, ppd);
+                        _anyChildDrawn = true;
                     }
                     break;
                 }
             }
         }
+        if (force)
+        {
+            if (!hasCores) { _moveCores.RenderOpen().Close(); _lastCoreSteps = []; }
+            if (!hasCpu) { _moveCpu.RenderOpen().Close(); _lastCpuStep = -1; }
+            if (!hasMem) { _moveMem.RenderOpen().Close(); _lastMemStep = -1; }
+            if (!hasGpu) { _moveGpu.RenderOpen().Close(); _lastGpuStep = -1; }
+        }
         _movingValid = true;
-        return changed;
     }
 
-    private void DrawMoving(double now)
+    private void DrawItem(DrawingContext drawing, Layer layer, DialParts dial, CompactMonitorItems item, double left, double width, double center, MonitorSnapshot? s, string color, MemoryLevel level, double ppd, double now)
     {
-        if (!MovingChanged(now)) return;
-        using var drawing = _moving.RenderOpen();
-        Draw(drawing, Layer.Moving, now);
-        _movingDrawn = true;
+        switch (item)
+        {
+            case CompactMonitorItems.Columns: Columns(drawing, layer, left, width, center, s?.Cpu.OrDefault, now); break;
+            case CompactMonitorItems.Cpu: Gauge(drawing, dial, left, center, item, _cpu.At(now), s?.Cpu.OrDefault?.Usage, color, level, "C", s, ppd); break;
+            case CompactMonitorItems.Memory:
+                var memory = s?.Memory.OrDefault;
+                Gauge(drawing, dial, left, center, item, _memory.At(now), memory?.Shown(_free), memory is null ? Look.Tertiary : color, level, "M", s, ppd); break;
+            case CompactMonitorItems.Gpu: Gauge(drawing, dial, left, center, item, _gpu.At(now), s?.Gpu.OrDefault is { NoReadings: false } gpu ? gpu.Usage : null, color, level, "G", s, ppd); break;
+            case CompactMonitorItems.Download: Rate(drawing, left, center, MonitorGlyph.Down, RateFigure(s?.Network.OrDefault?.DownBytesPerSecond), color, level, ppd); break;
+            case CompactMonitorItems.Upload: Rate(drawing, left, center, MonitorGlyph.Up, RateFigure(s?.Network.OrDefault?.UpBytesPerSecond), color, level, ppd); break;
+            // The traffic has no level: it keeps the text color.
+            case CompactMonitorItems.DownloadTotal: Rate(drawing, left, center, MonitorGlyph.DownTotal, TotalFigure(CompactTraffic.Of(item, s)), color, MemoryLevel.Normal, ppd); break;
+            case CompactMonitorItems.UploadTotal: Rate(drawing, left, center, MonitorGlyph.UpTotal, TotalFigure(CompactTraffic.Of(item, s)), color, MemoryLevel.Normal, ppd); break;
+            case CompactMonitorItems.Storage: Drives(drawing, left, center, s, ppd); break;
+            case CompactMonitorItems.Power: Power(drawing, left, center, s?.Power.OrDefault, ppd); break;
+            case CompactMonitorItems.Charge: Charge(drawing, left, center, s?.Battery.OrDefault, level, ppd); break;
+            case CompactMonitorItems.Frames: Frames(drawing, left, center, FrameOf(s), color, ppd); break;
+        }
     }
 
     // The readings as last arranged, or the part of them a layer holds: the core columns and the dials' arcs (Moving), or the
@@ -467,40 +685,21 @@ internal sealed class MonitorStrip : RasterTextElement
             bool moves = item is CompactMonitorItems.Columns or CompactMonitorItems.Cpu or CompactMonitorItems.Memory or CompactMonitorItems.Gpu;
             if (layer == Layer.Moving && !moves) continue;
             double x = _start + at;
-            // A reading on its way in or out is drawn smaller and fainter, within the room it has (CompactSpacing.Zoom), so it never
-            // lies over the reading or the part beside it.
+            // A reading on its way in or out is drawn smaller and fainter, centred in the room it has.
             bool partial = presence < .999;
             double offset = (width * presence - width) / 2;
             if (partial)
             {
-                double zoom = CompactSpacing.Zoom(presence);
+                double zoom = .82 + .18 * presence;
                 drawing.PushOpacity(presence * presence);
                 drawing.PushTransform(new ScaleTransform(zoom, zoom, x + width * presence / 2, center));
                 drawing.PushTransform(new TranslateTransform(offset, 0));
             }
             double left = Math.Round(x);
             // Each reading in the color of its level (ReadingLevels); the core columns take theirs core by core.
-
-            var level = item == CompactMonitorItems.Charge ? BatteryModel.Level(s?.Battery.OrDefault, _low) : ReadingLevels.Of(item, s);
+            var level = item == CompactMonitorItems.Charge ? BatteryModel.Level(s?.Battery.OrDefault, BatteryModel.LowPercent) : ReadingLevels.Of(item, s);
             string color = _colors.At(item, level);
-            switch (item)
-            {
-                case CompactMonitorItems.Columns: Columns(drawing, layer, left, width, center, s?.Cpu.OrDefault, now); break;
-                case CompactMonitorItems.Cpu: Gauge(drawing, dial, left, center, item, _cpu.At(now), s?.Cpu.OrDefault?.Usage, color, level, "C", s, ppd); break;
-                case CompactMonitorItems.Memory:
-                    var memory = s?.Memory.OrDefault;
-                    Gauge(drawing, dial, left, center, item, _memory.At(now), memory?.Shown(_free), memory is null ? Look.Tertiary : color, level, "M", s, ppd); break;
-                case CompactMonitorItems.Gpu: Gauge(drawing, dial, left, center, item, _gpu.At(now), s?.Gpu.OrDefault is { NoReadings: false } gpu ? gpu.Usage : null, color, level, "G", s, ppd); break;
-                case CompactMonitorItems.Download: Rate(drawing, left, center, MonitorGlyph.Down, RateFigure(s?.Network.OrDefault?.DownBytesPerSecond), color, level, ppd); break;
-                case CompactMonitorItems.Upload: Rate(drawing, left, center, MonitorGlyph.Up, RateFigure(s?.Network.OrDefault?.UpBytesPerSecond), color, level, ppd); break;
-                // The traffic has no level: it keeps the text color.
-                case CompactMonitorItems.DownloadTotal: Rate(drawing, left, center, MonitorGlyph.DownTotal, TotalFigure(CompactTraffic.Of(item, s)), color, MemoryLevel.Normal, ppd); break;
-                case CompactMonitorItems.UploadTotal: Rate(drawing, left, center, MonitorGlyph.UpTotal, TotalFigure(CompactTraffic.Of(item, s)), color, MemoryLevel.Normal, ppd); break;
-                case CompactMonitorItems.Storage: Drives(drawing, left, center, s, ppd); break;
-                case CompactMonitorItems.Power: Power(drawing, left, center, s?.Power.OrDefault, ppd); break;
-                case CompactMonitorItems.Charge: Charge(drawing, left, center, s?.Battery.OrDefault, _charge.At(now), level, ppd); break;
-                case CompactMonitorItems.Frames: Frames(drawing, left, center, FrameOf(s), color, ppd); break;
-            }
+            DrawItem(drawing, layer, dial, item, left, width, center, s, color, level, ppd, now);
             if (partial) { drawing.Pop(); drawing.Pop(); drawing.Pop(); }
         }
     }
@@ -526,14 +725,12 @@ internal sealed class MonitorStrip : RasterTextElement
             if (layer != Layer.Steady)
             {
                 var core = cpu.Cores[i];
-                double usage = EasedUsage(i, core, now);
+                double usage = i < _cores.Length ? _cores[i].At(now) ?? core.Usage : core.Usage;
                 double fill = Math.Max(1.5, usage * height);
                 drawing.DrawRectangle(UI.Brush(CoreColor(core.Group, groups, ReadingLevels.OfShare(core.Usage))), null, new Rect(cx, top + height - fill, column, fill));
             }
         }
     }
-    // The load a core's column shows as it eases; the reading itself while the core has none yet.
-    private double EasedUsage(int index, CoreSample core, double now) => index < _cores.Length ? _cores[index].At(now) ?? core.Usage : core.Usage;
     // The cores as a dot matrix, one square each in the color the column would be (the level of its own load), at the brightness step
     // of its eased load over an empty cell. The placement and the brushes are kept: a frame allocates nothing.
     private MatrixGrid _matrix;
@@ -558,7 +755,6 @@ internal sealed class MonitorStrip : RasterTextElement
         double dpi = _dpi > 0 ? _dpi : 1, left = Math.Round(x * dpi) / dpi, upper = Pixel(top + height / 2 - grid.Y - grid.Height / 2);
         for (int i = 0; i < count; i++)
         {
-
             var (cx, cy) = grid.Origin(i);
             var cell = new Rect(left + cx, upper + cy, grid.Cell, grid.Cell);
             if (layer != Layer.Moving)
@@ -810,16 +1006,18 @@ internal sealed class MonitorStrip : RasterTextElement
     private double BatteryWidth => Math.Round(17 * _scale);
     // The machine's own battery in the shape of the theme's look (PowerGlyphs.Battery), filled to the charge, with the plug in its tip
     // while it is on mains, the leaf while Battery saver is on and an exclamation mark when low; then the figure: "96%".
-    private void Charge(DrawingContext drawing, double x, double center, BatterySample? battery, double? fill, MemoryLevel level, double ppd)
+    private void Charge(DrawingContext drawing, double x, double center, BatterySample? battery, MemoryLevel level, double ppd)
     {
         double height = Math.Round(9 * _scale * ppd) / ppd;
-        var visual = battery is null ? new BatteryVisual(0, BatteryState.Discharging, false, MemoryLevel.Normal) : BatteryVisual.Of(battery, _low);
+        var visual = battery is null ? new BatteryVisual(0, BatteryState.Discharging, false, MemoryLevel.Normal) : BatteryVisual.Of(battery, BatteryModel.LowPercent);
         PowerGlyphs.Battery(drawing, new Rect(x, Math.Round((center - height / 2) * ppd, MidpointRounding.AwayFromZero) / ppd, BatteryWidth, height), visual, _powerStyle, ppd,
-            battery is null ? 0 : fill ?? battery.Percent / 100, compact: true, unknown: battery is null);
+            battery is null ? 0 : battery.Percent / 100, compact: true, unknown: battery is null);
         string color = battery is null ? Look.Tertiary : _powerStyle.Fill(level, battery.State);
         Figure(drawing, x + BatteryWidth + Math.Round(3 * _scale), center, battery is null ? null : battery.Percent / 100, FigureColor(level, color), ppd);
     }
 
+    // For screen readers (the row's readings are drawn, not controls): the readings the row shows, named for what they are.
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new SpokenPeer(this, Spoken);
     private string Spoken()
     {
         var parts = new List<string>();
@@ -846,7 +1044,7 @@ internal sealed class MonitorStrip : RasterTextElement
                     foreach (var group in _driveGroups) parts.Add(SpokenDrive(group, s));
                     break;
                 case CompactMonitorItems.Charge when s?.Battery.OrDefault is { } own:
-                    parts.Add(Loc.T("本机电池 ", "This PC's battery ") + PowerText.Percent(own.Percent) + Loc.T("，", ", ") + PowerText.State(own) + LevelWords(BatteryModel.Level(own, _low))); break;
+                    parts.Add(Loc.T("本机电池 ", "This PC's battery ") + PowerText.Percent(own.Percent) + Loc.T("，", ", ") + PowerText.State(own) + LevelWords(BatteryModel.Level(own, BatteryModel.LowPercent))); break;
             }
         }
         return string.Join(Loc.T("；", "; "), parts);

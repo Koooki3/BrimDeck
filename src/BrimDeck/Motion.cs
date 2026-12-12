@@ -17,7 +17,8 @@ internal static class Motion
     private static readonly List<UIElement> Moving = [];
     private static bool _hooked;
     // Whether what moves on this clock eases (Soft.Enabled); otherwise it takes its new value at once.
-    public static bool Enabled => Soft.Enabled;
+    private static bool? _enabledOverride;
+    public static bool Enabled { get => _enabledOverride ?? Soft.Enabled; set => _enabledOverride = value; }
     private static TimeSpan _last;
     // The display frame being drawn, in seconds (RenderingTime), for a step that moves at a steady speed (MusicMarquee):
     // each frame's own time spaces the steps evenly, where the time the step runs at would vary with the dispatcher.

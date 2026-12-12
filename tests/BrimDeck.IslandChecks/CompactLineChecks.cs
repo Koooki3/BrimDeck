@@ -38,6 +38,7 @@ internal static class CompactLineChecks
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var main = new Window();
         app.MainWindow = main;
+        Motion.Enabled = false;
         if (folder is not null) Directory.CreateDirectory(folder);
         var failures = new List<string>();
         int pieces = 0, parts = 0;
@@ -247,7 +248,7 @@ internal static class CompactLineChecks
         MonitorStrip Strip(CompactReading reading)
         {
             var strip = new MonitorStrip([reading], colors, scale, false, new StripPresence(), dpi);
-            strip.Update(snapshot, false, 30);
+            strip.Update(snapshot, false);
             strip.Width = strip.PreferredWidth;
             return strip;
         }
@@ -317,7 +318,7 @@ internal static class CompactLineChecks
                     agenda.Width = Math.Ceiling(agenda.DesiredSize.Width);
                     yield return ($"agenda {eventForm} {todoForm} level {level}", agenda);
                 }
-        // The weather: the temperature; with the place and the condition; and with active warning dots (standard & dot-matrix).
+        // The weather: the temperature; with the place and the condition; with an active warning dot (must not widen the row).
         FrameworkElement Weather(WeatherSettings weather, WeatherLive.WarningDigest? warning = null)
         {
             var badge = CompactWeatherBadge.Build("Southampton", 13, 12, 61, true, weather, scale, look.Primary, look.Secondary, new WeatherInks(look), dpi, look, warning);
@@ -325,10 +326,13 @@ internal static class CompactLineChecks
             badge.Width = Math.Ceiling(badge.DesiredSize.Width); badge.Height = badge.DesiredSize.Height;
             return badge;
         }
-        yield return ("weather", Weather(new WeatherSettings()));
+        var plainWeather = Weather(new WeatherSettings());
+        var warnedWeather = Weather(new WeatherSettings(), new WeatherLive.WarningDigest(WarningTone.Red, 2, "暴雨红色预警 +1", null));
+        if (Math.Abs(warnedWeather.Width - plainWeather.Width) > 0.01)
+            throw new InvalidOperationException($"Compact weather warning dot widened badge from {plainWeather.Width:0.###} to {warnedWeather.Width:0.###}");
+        yield return ("weather", plainWeather);
+        yield return ("weather with warning dot", warnedWeather);
         yield return ("weather with place and condition", Weather(new WeatherSettings { CompactCity = true, CompactCondition = true }));
-        yield return ("weather standard with warning dot", Weather(new WeatherSettings(), new WeatherLive.WarningDigest(WarningTone.Red, 2, "暴雨红色预警 等 2 条", null)));
-        yield return ("weather dot-matrix with warning dot", Weather(new WeatherSettings { Style = WeatherViewStyle.DotMatrix }, new WeatherLive.WarningDigest(WarningTone.Orange, 1, "大风橙色预警", null)));
         // Every clock style, 24 and 12 hours, with and without seconds; then each place of the date, in digits and in words.
         var time = new DateTime(2026, 12, 2, 21, 44, 38);
         ClockFace Clock(ClockStyle style, bool h24, bool seconds, ClockDate? date)

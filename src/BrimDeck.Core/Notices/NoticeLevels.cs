@@ -43,12 +43,22 @@ public static class NoticeLevels
         if (effective == NoticeLevel.Plain)
         {
             if (form == IslandForm.Line) return NoticeEffect.Brighten;
-            return !subdued && motion == NoticeShapeMotion.Rebound ? NoticeEffect.Rebound : NoticeEffect.Still;
+            // A notice beyond the rate limit (subdued) with the rebound springs still, without its backlight: shown still, it took
+            // the island's whole width at once, over an island just at another width, and the island seemed to flash.
+            return motion == NoticeShapeMotion.Rebound ? NoticeEffect.Rebound : NoticeEffect.Still;
         }
+        // A notice that stays plays something that repeats: the backlight, or the liquid. With the rebound it springs in once and
+        // keeps its width, then shakes now and then, the backlight (when on) flashing between the shakes (the indicator has no
+        // rebound: the backlight alone).
         if (effective == NoticeLevel.Persistent)
         {
-            bool useLiquid = motion is { } persistentMotion ? persistentMotion == NoticeShapeMotion.Liquid : liquid is not false;
-            return useLiquid ? (light ? NoticeEffect.Liquid : NoticeEffect.LiquidOnly) : NoticeEffect.Glow;
+            var stay = motion ?? (liquid is false ? NoticeShapeMotion.None : NoticeShapeMotion.Liquid);
+            return stay switch
+            {
+                NoticeShapeMotion.Liquid => light ? NoticeEffect.Liquid : NoticeEffect.LiquidOnly,
+                NoticeShapeMotion.Rebound when form != IslandForm.Line => light ? NoticeEffect.ReboundGlow : NoticeEffect.Rebound,
+                _ => NoticeEffect.Glow
+            };
         }
         if (motion is { } chosenMotion)
         {
@@ -71,8 +81,8 @@ public static class NoticeLevels
     {
         NoticeEffect.Brighten => IslandLiquid.Breath,
         NoticeEffect.Glow => form == IslandForm.Line ? 2 * IslandLiquid.Breath : IslandLiquid.GlowLength,
-        NoticeEffect.Rebound => NoticeRebound.EnterTotal,
-        NoticeEffect.ReboundGlow => form == IslandForm.Line ? 2 * IslandLiquid.Breath : Math.Max(NoticeRebound.EnterTotal, NoticeRebound.GlowDelay + IslandLiquid.GlowLength),
+        NoticeEffect.Rebound => NoticeRebound.EnterSeconds,
+        NoticeEffect.ReboundGlow => form == IslandForm.Line ? 2 * IslandLiquid.Breath : Math.Max(NoticeRebound.EnterSeconds, NoticeRebound.GlowDelay + IslandLiquid.GlowLength),
         _ => 0
     };
 }

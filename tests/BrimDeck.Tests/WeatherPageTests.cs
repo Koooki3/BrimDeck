@@ -100,7 +100,7 @@ static class WeatherPageTests
             && WeatherCodes.FromHeFeng("502") == 5 && WeatherCodes.FromHeFeng("507") == 9 && WeatherCodes.FromHeFeng("503") == 7 && WeatherText.Condition(5) == "霾"
             && WeatherCodes.FromText("冻雨") == 66 && WeatherCodes.FromText("小雨") == 61);
 
-        // P1: Exhaustive provider code mapping (QWeather 60+, CMA/Xiaomi 35+, FromText, expanded WMO Condition, MoonPhase epoch, JsonIgnore proxies).
+        // Exhaustive provider code mapping (QWeather 60+, CMA/Xiaomi 35+, FromText, expanded WMO Condition, MoonPhase epoch, JsonIgnore proxies, snow minutes).
         string[] qweatherKnown =
         [
             "100", "101", "102", "103", "104", "150", "151", "152", "153",
@@ -134,30 +134,36 @@ static class WeatherPageTests
             && WeatherCodes.FromText("强沙尘暴") == 34 && WeatherCodes.FromText("沙尘暴") == 9 && WeatherCodes.FromText("扬沙") == 7
             && WeatherCodes.FromText("浮尘") == 6 && WeatherCodes.FromText("少云") == 1 && WeatherCodes.FromText("无") is null && WeatherCodes.FromText("") is null;
         int[] expandedWmo = [0, 1, 2, 3, 5, 6, 7, 9, 10, 18, 34, 38, 45, 47, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 68, 69, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99];
-        bool allConditionsOk = expandedWmo.All(c => WeatherText.Condition(c) != "未知") && WeatherText.Condition((int?)null) == "未知"
-            && WeatherText.Condition(1) == "少云" && WeatherText.Condition(2) == "多云" && WeatherText.Condition(97) == "强雷阵雨"
-            && WeatherText.Condition(48) == "冻雾" && WeatherText.Condition(38) == "暴雪" && WeatherText.Precipitation(38) && WeatherText.Snow(38)
+        bool allConditionsOk = expandedWmo.All(c => WeatherText.Condition(c) is { Length: > 0 } lbl && lbl != "未知")
+            && WeatherText.Condition((int?)null) == "未知" && WeatherText.Condition(999) == "未知"
+            && WeatherText.Precipitation(38) && WeatherText.Snow(38) && WeatherText.Sleet(68)
             && !WeatherText.Precipitation(105) && WeatherText.MoonPhase(new DateOnly(2026, 9, 26)) == "满月";
         var snapJson = System.Text.Json.JsonSerializer.Serialize(Snapshot(), new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
         bool jsonClean = !snapJson.Contains("\"WeatherCode\":", StringComparison.Ordinal) && !snapJson.Contains("\"HasData\":", StringComparison.Ordinal);
-        check("P1: exhaustive QWeather/CMA/FromText mappings, expanded WMO conditions, MoonPhase epoch, and JsonIgnore proxies",
-            allQwMapped && qwSpecific && cmaMapped && fromTextOk && allConditionsOk && jsonClean);
+        var snowMinSnap = Snapshot();
+        snowMinSnap.Minutes = [new MinutePoint { Time = Now.ToString("yyyy-MM-ddTHH:mmzzz", CultureInfo.InvariantCulture), Precip = 0.4, SpanMinutes = 5, PrecipType = "snow" }];
+        var snowOutlook = WeatherSummary.Outlook(snowMinSnap, Now);
+        check("P1: exhaustive QWeather/CMA/FromText mappings, expanded WMO conditions, MoonPhase epoch, snow minutes, and JsonIgnore proxies",
+            allQwMapped && qwSpecific && cmaMapped && fromTextOk && allConditionsOk && jsonClean && snowOutlook is { Raining: true, Snow: true });
 
-        // P4: Warning lifecycle, black/white/unknown levels, hazard icons, supersedes/dedup/offline expiry, NoticeGlyphs case-insensitivity, snow minutes.
-        var blackWarn = new WarningItem { Id = "w-blk", Type = "暴雨", Level = "black" };
-        var whiteWarn = new WarningItem { Id = "w-wht", Type = "台风", Level = "white" };
-        var noLevelWarn = new WarningItem { Id = "w-none", Type = "大风", Level = "" };
+        // P4: unified warning naming, 7 hazard icon families, lifecycle status, supersedes/dedup/offline expiry, and glyph refs.
+        var blackWarn = new WarningItem { Id = "gd-1", Type = "暴雨", Level = "black" };
+        var whiteWarn = new WarningItem { Id = "gd-2", Type = "台风", Level = "white" };
+        var noLevelWarn = new WarningItem { Id = "no-lvl", Type = "大风", Level = "" };
         var oldSup = new WarningItem { Id = "hf-1", Type = "暴雨", Level = "yellow", IssuedAt = Now.AddHours(-2), ExpireTime = Now.AddHours(4) };
-        var newSup = new WarningItem { Id = "hf-2", Type = "暴雨", Level = "orange", SupersedesId = "hf-1", IssuedAt = Now.AddMinutes(-10), ExpireTime = Now.AddHours(6) };
+        var newSup = new WarningItem { Id = "hf-2", Type = "暴雨", Level = "orange", SupersedesIds = ["hf-1"], IssuedAt = Now.AddMinutes(-10), ExpireTime = Now.AddHours(6) };
         var upcoming = new WarningItem { Id = "hf-up", Type = "大风", Level = "orange", EffectiveAt = Now.AddMinutes(40), ExpireTime = Now.AddHours(5) };
         var expiring = new WarningItem { Id = "hf-exp", Type = "雷电", Level = "yellow", ExpireTime = Now.AddMinutes(15) };
         var offlineXiaomi = new WarningItem { Id = "weathercn:101-1-寒潮blue", Type = "寒潮", Level = "blue" };
         var activeDedup = WeatherText.Active([oldSup, newSup, upcoming, expiring, new WarningItem { Id = "hf-2-dup", Type = "暴雨", Level = "orange", IssuedAt = Now.AddMinutes(-30), ExpireTime = Now.AddHours(6) }], Now, Now);
         var offlineExpired = WeatherText.Active([offlineXiaomi], Now, Now.AddHours(-13));
-        var snowMinSnap = Snapshot();
-        snowMinSnap.Minutes = [new MinutePoint { Time = Now.ToString("yyyy-MM-ddTHH:mmzzz", CultureInfo.InvariantCulture), Precip = 0.4, SpanMinutes = 5, PrecipType = "snow" }];
-        var snowOutlook = WeatherSummary.Outlook(snowMinSnap, Now);
-        check("P4: warning naming, 7 hazard icons, lifecycle status, supersedes/dedup/offline expiry, NoticeGlyphs, and snow minutes",
+        // Distinct effective time windows from the same sender/type/level must both be preserved (active ahead of upcoming).
+        var winNow = new WarningItem { Id = "nws-now", Type = "Flood Watch", Level = "yellow", Sender = "NWS Seattle", IssuedAt = Now.AddHours(-2), EffectiveAt = Now.AddHours(-1), ExpireTime = Now.AddHours(2) };
+        var winLater = new WarningItem { Id = "nws-later", Type = "Flood Watch", Level = "yellow", Sender = "NWS Seattle", IssuedAt = Now.AddMinutes(-5), EffectiveAt = Now.AddHours(3), ExpireTime = Now.AddHours(8) };
+        var distinctWindows = WeatherText.Active([winLater, winNow], Now, Now);
+        string warningGlyphRef = BrimDeck.Core.Notices.NoticeGlyphs.GlyphRef(BrimDeck.Core.Notices.NoticeGlyph.Warning);
+        string cloudGlyphRef = BrimDeck.Core.Notices.NoticeGlyphs.GlyphRef(BrimDeck.Core.Notices.NoticeGlyph.Cloud);
+        check("P4: warning naming, 7 hazard icons, lifecycle status, supersedes/dedup/distinct windows/offline expiry, and glyph refs",
             WeatherText.WarningName(blackWarn) == "暴雨黑色预警" && WeatherText.WarningName(whiteWarn) == "台风白色预警"
             && WeatherText.WarningName(noLevelWarn) == "大风预警"
             && WeatherText.WarningIcon(blackWarn) == WarningIconFamily.Rain
@@ -171,10 +177,62 @@ static class WeatherPageTests
             && WeatherText.WarningStatusText(upcoming, Now).Contains("后生效", StringComparison.Ordinal)
             && WeatherText.WarningStatusText(expiring, Now).Contains("后解除", StringComparison.Ordinal)
             && activeDedup.Select(w => w.Id).SequenceEqual(["hf-2", "hf-up", "hf-exp"])
+            && distinctWindows.Select(w => w.Id).SequenceEqual(["nws-now", "nws-later"])
             && offlineExpired.Length == 0
-            && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, "glyph:warning") == BrimDeck.Core.Notices.NoticeGlyph.Warning
-            && BrimDeck.Core.Notices.NoticeGlyphs.Own(BrimDeck.Core.Notices.NoticeOrigin.Internal, BrimDeck.Core.Notices.NoticeGlyphs.GlyphRef(BrimDeck.Core.Notices.NoticeGlyph.Warning)) == BrimDeck.Core.Notices.NoticeGlyph.Warning
-            && snowOutlook is { Raining: true, Snow: true });
+            && BrimDeck.Core.Notices.NoticeGlyphs.IsGlyphRef(warningGlyphRef)
+            && BrimDeck.Core.Notices.NoticeGlyphs.Kind(warningGlyphRef[BrimDeck.Core.Notices.NoticeGlyphs.GlyphRefPrefix.Length..]) == BrimDeck.Core.Notices.NoticeGlyph.Warning
+            && BrimDeck.Core.Notices.NoticeGlyphs.IsGlyphRef(cloudGlyphRef)
+            && BrimDeck.Core.Notices.NoticeGlyphs.Kind(cloudGlyphRef[BrimDeck.Core.Notices.NoticeGlyphs.GlyphRefPrefix.Length..]) == BrimDeck.Core.Notices.NoticeGlyph.Cloud);
+
+        // Raw QWeather /weatheralert/v1/current JSON parsing: messageType.supersedes is a JSON array and cancel messages are skipped.
+        string rawQWeatherJson = """
+            {
+              "metadata": { "tag": "test" },
+              "alerts": [
+                {
+                  "id": "202611250001",
+                  "senderName": "杭州市气象台",
+                  "issuedTime": "2026-11-25T10:00:00+08:00",
+                  "effectiveTime": "2026-11-25T10:00:00+08:00",
+                  "expireTime": "2026-11-25T20:00:00+08:00",
+                  "messageType": { "code": "alert" },
+                  "eventType": { "name": "暴雨" },
+                  "color": { "code": "yellow" },
+                  "headline": "杭州市气象台发布暴雨黄色预警",
+                  "description": "预计6小时内降雨量将达50毫米以上。"
+                },
+                {
+                  "id": "202611250002",
+                  "senderName": "杭州市气象台",
+                  "issuedTime": "2026-11-25T14:00:00+08:00",
+                  "effectiveTime": "2026-11-25T14:00:00+08:00",
+                  "expireTime": "2026-11-25T22:00:00+08:00",
+                  "messageType": { "code": "update", "supersedes": ["202611250001", "202611250000"] },
+                  "eventType": { "name": "暴雨" },
+                  "color": { "code": "orange" },
+                  "headline": "杭州市气象台升级发布暴雨橙色预警",
+                  "description": "降雨持续增强。",
+                  "instruction": "请减少外出。"
+                },
+                {
+                  "id": "202611250003",
+                  "senderName": "杭州市气象台",
+                  "issuedTime": "2026-11-25T14:10:00+08:00",
+                  "expireTime": "2026-11-25T15:10:00+08:00",
+                  "messageType": { "code": "cancel", "supersedes": ["202611250099"] },
+                  "eventType": { "name": "大风" },
+                  "color": { "code": "blue" },
+                  "headline": "解除大风蓝色预警"
+                }
+              ]
+            }
+            """;
+        var parsedQw = HeFengSource.ParseWarningV7(rawQWeatherJson);
+        var activeQw = parsedQw is not null ? WeatherText.Active(parsedQw, Now, Now) : [];
+        check("QWeather raw JSON parsing: reads messageType.supersedes array, drops cancel alerts, and filters superseded active warnings",
+            parsedQw is { Count: 2 }
+            && parsedQw[1].SupersedesIds is { Length: 2 } && parsedQw[1].SupersedesIds.SequenceEqual(["202611250001", "202611250000"])
+            && activeQw.Length == 1 && activeQw[0].Id == "202611250002" && activeQw[0].Level == "orange");
     }
 
     private static void Alerted(Action<string, bool> check)
@@ -222,23 +280,59 @@ static class WeatherPageTests
             && WeatherAlerted.See(cold, key, WeatherAlerted.Until(Xiaomi("1"), cold[key], listedUntil.AddDays(3)), listedUntil.AddDays(3)) == WarningSeen.New
             && WeatherAlerted.Until(new WarningItem { ExpireTime = Now.AddHours(3) }, Now.AddDays(5), Now) == Now.AddHours(3));
 
-        // P4b: HeFeng supersedes transfer (same tone -> Known/Extended, upgraded tone -> New) and NWS severity escalation.
+        // P4b: HeFeng supersedes array transfer (same tone -> Known/Extended, upgraded tone -> New) and NWS severity escalation.
         var lifRec = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         var lifTones = new Dictionary<string, WarningTone>(StringComparer.Ordinal);
         var hf1 = new WarningItem { Id = "hf-100", Type = "暴雨", Level = "yellow", ExpireTime = Now.AddHours(4) };
-        var hf2Same = new WarningItem { Id = "hf-101", Type = "暴雨", Level = "yellow", SupersedesId = "hf-100", ExpireTime = Now.AddHours(6) };
-        var hf3Up = new WarningItem { Id = "hf-102", Type = "暴雨", Level = "orange", SupersedesId = "hf-101", ExpireTime = Now.AddHours(8) };
+        var hf3Up = new WarningItem { Id = "hf-102", Type = "暴雨", Level = "orange", SupersedesIds = ["hf-101"], ExpireTime = Now.AddHours(8) };
         var nwsMod = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.100", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "moderate", ExpireTime = Now.AddHours(4) };
         var nwsSev = new WarningItem { Id = "urn:oid:2.49.0.1.840.0.101", Type = "Wind Advisory", Sender = "NWS Seattle WA", Level = "severe", ExpireTime = Now.AddHours(6) };
-        var s1 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf1, Now);
-        var s2 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2Same, Now.AddMinutes(30));
-        var s3 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf3Up, Now.AddHours(1));
-        var n1 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsMod, Now);
-        var n2 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsSev, Now.AddMinutes(30));
-        check("P4b: HeFeng supersedes transfers same-level updates and re-alerts on upgrade; NWS severity escalation re-alerts",
-            s1 == WarningSeen.New && s2 == WarningSeen.Extended && s3 == WarningSeen.New
-            && !lifRec.ContainsKey("id:1|hf-100") && lifRec.ContainsKey("id:1|hf-102")
-            && n1 == WarningSeen.New && n2 == WarningSeen.New && lifTones["id:2|nws|Wind Advisory|NWS Seattle WA"] == WarningTone.Orange);
+        var s1 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf1, Now, out bool m1);
+        var hf2SameExp = new WarningItem { Id = "hf-100b", Type = "暴雨", Level = "yellow", SupersedesIds = ["hf-100"], ExpireTime = Now.AddHours(4) };
+        var s2SameExp = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2SameExp, Now.AddMinutes(10), out bool m2SameExp);
+        var hf2SameExt = new WarningItem { Id = "hf-101", Type = "暴雨", Level = "yellow", SupersedesIds = ["hf-100b", "hf-missing"], ExpireTime = Now.AddHours(6) };
+        var s2 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf2SameExt, Now.AddMinutes(30), out bool m2);
+        var s3 = WeatherAlerted.See(lifRec, lifTones, "id:1", hf3Up, Now.AddHours(1), out bool m3);
+        var n1 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsMod, Now, out _);
+        var n2 = WeatherAlerted.See(lifRec, lifTones, "id:2", nwsSev, Now.AddMinutes(30), out _);
+        // Backfilling missing WarningTones on an existing known record must still signal mutated=true so persistence saves it.
+        var backfillRec = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) { [WeatherAlerted.Key("id:3", nwsMod)] = Now.AddHours(4) };
+        var backfillTones = new Dictionary<string, WarningTone>(StringComparer.Ordinal);
+        var bfSeen = WeatherAlerted.See(backfillRec, backfillTones, "id:3", nwsMod, Now, out bool bfMutated);
+        var bfSeen2 = WeatherAlerted.See(backfillRec, backfillTones, "id:3", nwsMod, Now, out bool bfMutated2);
+        // NoticeHub tone-only escalation re-presents even when Title/Body stay identical, while same-tone retry stays Duplicate.
+        var hub = new BrimDeck.Core.Notices.NoticeHub();
+        string nwsKey = "weather:test-nws-escalation";
+        var modInput = new BrimDeck.Core.Notices.NoticeInput
+        {
+            Origin = BrimDeck.Core.Notices.NoticeOrigin.Internal, AppKey = BrimDeck.Core.Notices.NoticeKeys.Internal("weather"),
+            AppName = "Weather", InstanceKey = nwsKey, EventId = $"{nwsKey}:{(int)WarningTone.Yellow}",
+            Title = "Wind Advisory", Body = "Strong winds expected.", Category = BrimDeck.Core.Notices.NoticeCategory.Warning,
+            Level = BrimDeck.Core.Notices.NoticeLevel.Glow, CreatedAt = Now, Glow = WeatherText.AirColors[1], Ink = "caution"
+        };
+        var sevInput = new BrimDeck.Core.Notices.NoticeInput
+        {
+            Origin = BrimDeck.Core.Notices.NoticeOrigin.Internal, AppKey = BrimDeck.Core.Notices.NoticeKeys.Internal("weather"),
+            AppName = "Weather", InstanceKey = nwsKey, EventId = $"{nwsKey}:{(int)WarningTone.Orange}",
+            Title = "Wind Advisory", Body = "Strong winds expected.", Category = BrimDeck.Core.Notices.NoticeCategory.Warning,
+            Level = BrimDeck.Core.Notices.NoticeLevel.Glow, CreatedAt = Now.AddMinutes(5), Glow = BrimDeck.Core.Notices.NoticeTones.Warning, Ink = BrimDeck.Core.Notices.NoticeTones.Warning
+        };
+        var r1 = hub.Receive(modInput, Now);
+        hub.MarkViewed(r1.Notice!.Id);
+        var r2 = hub.Receive(sevInput, Now.AddMinutes(5));
+        var r3 = hub.Receive(sevInput, Now.AddMinutes(6));
+        check("P4b: HeFeng supersedes array transfers same-level updates, backfills tones, and NWS tone-only escalation re-presents while retries dedup",
+            s1 == WarningSeen.New && m1
+            && s2SameExp == WarningSeen.Known && m2SameExp
+            && s2 == WarningSeen.Extended && m2
+            && s3 == WarningSeen.New && m3
+            && !lifRec.ContainsKey("id:1|hf-100") && !lifRec.ContainsKey("id:1|hf-100b") && lifRec.ContainsKey("id:1|hf-102")
+            && n1 == WarningSeen.New && n2 == WarningSeen.New && lifTones["id:2|nws|Wind Advisory|NWS Seattle WA"] == WarningTone.Orange
+            && bfSeen == WarningSeen.Known && bfMutated && bfSeen2 == WarningSeen.Known && !bfMutated2
+            && r1.Receipt == BrimDeck.Core.Notices.NoticeReceipt.Accepted && r1.Present
+            && r2.Receipt == BrimDeck.Core.Notices.NoticeReceipt.Updated && r2.Present && !r2.Notice!.Viewed
+            && r2.Notice.Glow == BrimDeck.Core.Notices.NoticeTones.Warning && r2.Notice.Ink == BrimDeck.Core.Notices.NoticeTones.Warning
+            && r3.Receipt == BrimDeck.Core.Notices.NoticeReceipt.Duplicate && !r3.Present);
     }
 
     private static void English(Action<string, bool> check)

@@ -36,9 +36,30 @@ internal static class HeapPages
 
     private static bool _out;
 
+    private static HashSet<nint> AllHeaps()
+    {
+        var set = new HashSet<nint>();
+        nint def = GetProcessHeap();
+        if (def != 0) set.Add(def);
+        uint count = GetProcessHeaps(0, null);
+        if (count > 0 && count <= 256)
+        {
+            var heaps = new nint[count];
+            uint read = GetProcessHeaps(count, heaps);
+            for (uint i = 0; i < read && i < heaps.Length; i++)
+                if (heaps[i] != 0) set.Add(heaps[i]);
+        }
+        return set;
+    }
+
+    internal static void CompactAllHeaps()
+    {
+        foreach (var heap in AllHeaps()) HeapCompact(heap, 0);
+    }
+
     private static long Visit(bool trim)
     {
-        nint heap = GetProcessHeap();
+        var heaps = AllHeaps();
         var ranges = trim ? null : new List<MemoryRange>();
         long taken = 0;
         nint address = 0;
@@ -70,8 +91,9 @@ internal static class HeapPages
                 if (info.AllocationBase != segment)
                 {
                     segment = info.AllocationBase;
-                    ours = segment == heap || managed.Contains(segment) || info.BaseAddress == segment && Readable(info.Protect) && info.RegionSize >= 0x30
-                        && unchecked((uint)Marshal.ReadInt32(segment, 0x10)) == 0xFFEEFFEE && Marshal.ReadIntPtr(segment, 0x28) == heap;
+                    ours = heaps.Contains(segment) || managed.Contains(segment)
+                        || info.BaseAddress == segment && Readable(info.Protect) && info.RegionSize >= 0x30
+                        && unchecked((uint)Marshal.ReadInt32(segment, 0x10)) == 0xFFEEFFEE && heaps.Contains(Marshal.ReadIntPtr(segment, 0x28));
                 }
                 if (ours && Readable(info.Protect))
                 {
@@ -105,6 +127,8 @@ internal static class HeapPages
     [DllImport("kernel32.dll")] private static extern nint VirtualQuery(nint address, out MemoryInfo info, nint length);
     [DllImport("kernel32.dll")] private static extern bool VirtualUnlock(nint address, nint size);
     [DllImport("kernel32.dll")] private static extern nint GetProcessHeap();
+    [DllImport("kernel32.dll")] private static extern uint GetProcessHeaps(uint count, [Out] nint[]? heaps);
+    [DllImport("kernel32.dll")] private static extern nuint HeapCompact(nint heap, uint flags);
     [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
     [StructLayout(LayoutKind.Sequential)] private struct MemoryRange { public nint Address, Size; }
     [DllImport("kernel32.dll")] private static extern bool PrefetchVirtualMemory(nint process, nuint count, MemoryRange[] ranges, uint flags);

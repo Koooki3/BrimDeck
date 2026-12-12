@@ -21,7 +21,7 @@ internal static class PanelTheme
     internal static bool GlassAvailable => !SystemParameters.HighContrast && GetSystemMetrics(0x1000) == 0 && TransparencyEnabled;
     [DllImport("user32")] private static extern int GetSystemMetrics(int index);
 
-    public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "themes");
+    public static string Folder => Path.Combine(Core.DataHome.Folder(Core.DataPart.Themes), "themes");
     // Every look's Generation is drawn from this one count, so a cache keyed on a generation never mistakes one look for another.
     // Declared before Main, which takes the first.
     private static int _generations;

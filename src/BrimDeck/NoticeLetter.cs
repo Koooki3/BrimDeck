@@ -21,28 +21,13 @@ internal static class NoticeLetter
     // Whether a notice may show its picture: not when the user keeps it to the application's name.
     public static bool ShowsPicture(Notice notice, DeckSettings settings) => notice.Picture is not null;
 
-    // The opacity (0 to 255) of the application's color on the plate.
-    private const byte Tint = 40;
-
-    // The application's color for what is drawn on its plate (the initial, or the application's glyph), held to a minimum against
-    // the plate on each ground it lies on, which the application's color alone does not reach on a light theme: the surface, a list
-    // row in any of its states and, as the focus's cover, the glow behind the focus.
-    public static ThemeColor Ink(PanelPalette palette, Color accent, double minimum)
-    {
-        var glow = new ThemeColor(NoticeGlow.Bright, accent.R, accent.G, accent.B);
-        var grounds = new List<ThemeColor>(palette.SurfaceStops);
-        grounds.AddRange(new[] { "fill", "fillSelected", "hover", "pressed" }.Select(key => palette[key].Over(palette.Surface)));
-        grounds.AddRange(palette.SurfaceStops.Select(stop => glow.Over(stop)));
-        var plateOver = grounds.Select(ground => new ThemeColor(Tint, accent.R, accent.G, accent.B).Over(ground)).ToList();
-        return new ThemeColor(255, accent.R, accent.G, accent.B).EnsureContrast(plateOver, minimum);
-    }
-
     // A glyph that stands for an application's icon ("glyph:<kind>", NoticeGlyphs.Kinds): drawn on the plate in place of the letter.
     // BrimDeck's own sources without an icon to show use it (a mailbox with its own server: MailProviders.EnvelopeIcon).
+    // A tone after the kind ("glyph:warning:orange", NoticeMarks) does not change the glyph.
     public static NoticeGlyph? GlyphOf(string? iconRef)
-        => iconRef is { Length: > 6 } && iconRef.StartsWith("glyph:", StringComparison.Ordinal) && NoticeGlyphs.Kinds.TryGetValue(iconRef[6..], out var glyph) ? glyph : null;
+        => iconRef is { Length: > 6 } && iconRef.StartsWith("glyph:", StringComparison.Ordinal) && NoticeGlyphs.Kinds.TryGetValue(iconRef[6..].Split(':')[0], out var glyph) ? glyph : null;
 
-    private const byte PlateTint = 40;
+    internal const byte PlateTint = 40;
     private static readonly string[] PlateGroundKeys = ["fill", "fillSelected", "hover", "pressed"];
     private static int s_brushGeneration = -1;
     private static readonly Dictionary<(uint Accent, bool Large), (SolidColorBrush Bg, SolidColorBrush Border, SolidColorBrush Ink)> s_plateBrushes = [];
@@ -81,31 +66,32 @@ internal static class NoticeLetter
         return entry;
     }
 
-    // bell: a summary of notices, which has no application. iconRef: the notice's icon, when it names a glyph (GlyphOf). icon:
-    // BrimDeck's own glyph (a device's) or one for the kind of application (NoticeBadges.AppGlyph), shown instead of the initial.
-    public static FrameworkElement Plate(string? appName, double size, Color accent, bool bell = false, string? iconRef = null, FrameworkElement? icon = null)
+    // bell: a summary of notices, which has no application. iconRef: the notice's icon, when it names a glyph (GlyphOf). The bell
+    // and the glyphs BrimDeck has a mark for are drawn as that mark, a ring with the glyph inside (NoticeMarks), in look.
+    public static FrameworkElement Plate(string? appName, double size, Color accent, bool bell = false, string? iconRef = null, PanelLook? look = null)
     {
+        look ??= PanelTheme.Main;
+        if (bell) return NoticeMarks.Mark(NoticeMarkKind.Bell, size, NoticeMarks.Bell(look), look);
+        if (NoticeMarks.Of(iconRef, look) is var (marked, ring)) return NoticeMarks.Mark(marked, size, ring, look);
         var plate = new Grid { Width = size, Height = size };
         double fontSize = Math.Round(size * .45);
         var (bg, border, ink) = PlateBrushes(accent, fontSize >= 24);
         plate.Children.Add(new Border
         {
-            CornerRadius = new CornerRadius(PanelTheme.Corner(Math.Round(size * .28))),
+            CornerRadius = new CornerRadius(Math.Round(size * .28)),
             Background = bg,
             BorderBrush = border,
             BorderThickness = new Thickness(size >= 40 ? 1 : 0)
         });
-        if ((bell ? NoticeGlyph.Bell : GlyphOf(iconRef)) is { } kind)
+        if (GlyphOf(iconRef) is { } kind)
         {
             var glyph = NoticeBadges.Glyph(kind, Math.Round(size * .6), accent);
             glyph.HorizontalAlignment = HorizontalAlignment.Center; glyph.VerticalAlignment = VerticalAlignment.Center;
             plate.Children.Add(glyph);
             return plate;
         }
-        if (icon is not null) { plate.Children.Add(icon); return plate; }
         var name = appName?.Trim() ?? "";
         string letter = name.Length == 0 ? "?" : char.IsSurrogate(name[0]) && name.Length > 1 ? name[..2] : name[..1].ToUpper(Loc.Culture);
-
         // Drawn as the letter's outline, centred on the outline's own bounds: a TextBlock centres its line box, whose room above
         // and below the letter differs, so the letter sat off the plate's middle.
         plate.Children.Add(new System.Windows.Shapes.Path { Data = Outline(letter, fontSize, size), Fill = ink, Width = size, Height = size, Stretch = Stretch.None });

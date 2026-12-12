@@ -31,9 +31,6 @@ internal sealed class AudioLevelMeter : IDisposable
     // The target that stands for the whole system; no application has this id or process name.
     private static readonly MediaAppOwner Everything = new(null, "\0", "\0");
     public float Peak => Volatile.Read(ref _peak);
-    // How often the captured audio is analysed (ProcessLoopbackCapture.AnalysisMs), for a capture running now and those to come.
-    private int _analysisMs = 33;
-    public int AnalysisMs { get => Volatile.Read(ref _analysisMs); set { Volatile.Write(ref _analysisMs, value); if (_capture is { } capture) capture.AnalysisMs = value; } }
     // True while no audio is arriving (so always-on collapsed equalizers can pause 30 Hz UI ticks until sound resumes).
     public bool IsIdle => _idle;
     // Raised on the meter's thread when sound resumes after an idle stretch.
@@ -287,8 +284,7 @@ internal sealed class AudioLevelMeter : IDisposable
         if (decision is { Action: MediaRouting.AudioCaptureAction.Switch, ProcessId: { } next })
         {
             _capture = ProcessLoopbackCapture.TryStart(next);
-            if (_capture is not null) _capture.AnalysisMs = AnalysisMs;
-            else unreadable.Add(next);
+            if (_capture is null) unreadable.Add(next);
         }
         return _capture;
     }
@@ -302,7 +298,7 @@ internal sealed class AudioLevelMeter : IDisposable
             for (int d = 0; d < devices.Count; d++) _devices.Add(devices[d]);
         }
         catch { Clear(); return; }
-        if (ProcessLoopbackCapture.TryStart((uint)Environment.ProcessId, exclude: true) is { } capture) { capture.AnalysisMs = AnalysisMs; _capture = capture; }
+        _capture = ProcessLoopbackCapture.TryStart((uint)Environment.ProcessId, exclude: true);
     }
     // Whether the player has an audio session on one of the devices held (those of the system's sound standing in for it).
     private bool Sounds(MediaAppOwner target)

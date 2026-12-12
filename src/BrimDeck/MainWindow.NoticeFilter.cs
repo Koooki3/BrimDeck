@@ -10,8 +10,8 @@ using Path = System.Windows.Shapes.Path;
 namespace BrimDeck;
 
 // The notices page's part of the header, between the clock and the gear: the source filter ("全部 / 应用 / Agent / 邮箱") and the
-// magnifier, which opens the search box leftward over the filter (NoticeToolbarFit). The chosen family lasts as "未读" does, in
-// memory; the search closes as the panel closes or the page is left. Choosing a family or typing builds the list again, never the
+// magnifier, which opens the search box leftward over the filter (NoticeToolbarFit). The chosen family lasts as "未读" does (each
+// family's own: MainWindow.Notices.cs), in memory; the search closes as the panel closes or the page is left. Choosing a family or typing builds the list again, never the
 // focus column, and the box keeps the keyboard while the list follows it.
 public partial class MainWindow
 {
@@ -37,7 +37,7 @@ public partial class MainWindow
     private string NoticeQuery => _noticeSearching ? _noticeQuery : "";
 
     // What the list shows: the day (or all), unread or not, the family, and the query.
-    private NoticeListFilter NoticeFilter => new(_noticeUnread, _noticeFamily, NoticeQuery, Settings.CodesHidden);
+    private NoticeListFilter NoticeFilter => new(NoticeUnread, _noticeFamily, NoticeQuery, Settings.CodesHidden);
 
     private (bool Agents, bool Mail, IReadOnlyList<NoticeFamily> Items)? _shownNoticeFamilies;
     private (int Families, string Language, FontFamily Font, System.Globalization.CultureInfo Culture, double Dpi)? _familyTextKey;

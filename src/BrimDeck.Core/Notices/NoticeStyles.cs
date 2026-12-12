@@ -10,10 +10,13 @@ public enum NoticeShapeMotion { None, Liquid, Rebound }
 // Motion: None, Liquid or Rebound (backed by Liquid for pre-1.4.1 settings migration). Light: whether levels 2 and 3 flash the
 // backlight. Color: the backlight of levels 2 and 3, "" white (the island's own light), AppColor the application's color, else
 // "#RRGGBB". Sound: what levels 2 and 3 play (NoticeSounds): null the level's own default, "" nothing, a built-in sound's id,
-// or "file:" and an imported file's name.
+// or "file:" and an imported file's name. CustomColor: the last color picked for the custom swatch, kept while another color is
+// chosen so that choosing the custom swatch again brings it back; null before one is picked.
 public sealed class NoticeStyle
 {
     public const string AppColor = "app";
+    // The custom swatch's color before one is picked: a cyan none of the swatches has.
+    public const string DefaultCustom = "#5FC4D0";
     public const double DefaultSeconds = 3;
     // The times a level-1 or level-2 notice may stay, in seconds.
     public static readonly double[] SecondsSteps = [.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -33,7 +36,17 @@ public sealed class NoticeStyle
     public bool Liquid { get; set; }
     public bool Light { get; set; } = true;
     public string Color { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CustomColor { get; set; }
     public string? Sound { get; set; }
+
+    // Whether Color is a color picked for the custom swatch: neither white, the application's, nor one of the swatches.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsCustom => Color.Length > 0 && Color != AppColor && Array.IndexOf(Swatches, Color) < 0;
+
+    // The custom swatch's color: the chosen one while it is custom, else the one last picked, else DefaultCustom.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Custom => IsCustom ? Color : CustomColor is { Length: > 0 } kept ? kept : DefaultCustom;
 
     [System.Text.Json.Serialization.JsonIgnore]
     public NoticeShapeMotion EffectiveMotion => Motion ?? (Liquid ? NoticeShapeMotion.Liquid : NoticeShapeMotion.None);
@@ -44,15 +57,15 @@ public sealed class NoticeStyle
     public static double Step(double seconds)
         => double.IsFinite(seconds) ? SecondsSteps.MinBy(step => Math.Abs(step - seconds)) : DefaultSeconds;
 
-    internal void Normalize() => Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
+    internal void Normalize() => Normalize(allowLiquid: true, allowLight: true, requireVisual: false);
 
-    internal void Normalize(bool allowRebound, bool allowLiquid, bool allowLight, bool requireVisual)
+    // requireVisual: a look that stays needs something that plays again: the backlight, the liquid, or the rebound (which shakes).
+    internal void Normalize(bool allowLiquid, bool allowLight, bool requireVisual)
     {
         Seconds = Step(Seconds);
         var motion = EffectiveMotion;
         if (!Enum.IsDefined(motion)) motion = NoticeShapeMotion.None;
         if (!allowLiquid && motion == NoticeShapeMotion.Liquid) motion = NoticeShapeMotion.None;
-        if (!allowRebound && motion == NoticeShapeMotion.Rebound) motion = NoticeShapeMotion.None;
         if (!allowLight) Light = false;
         if (requireVisual && motion == NoticeShapeMotion.None && !Light) Light = true;
         Motion = motion;
@@ -60,6 +73,7 @@ public sealed class NoticeStyle
         var color = (Color ?? "").Trim();
         Color = color == AppColor ? AppColor : AppPresets.NormalizeColor(color);
         if (Replaced.TryGetValue(Color, out var replacement)) Color = replacement;
+        CustomColor = AppPresets.NormalizeColor(CustomColor) is { Length: > 0 } custom ? custom : null;
     }
 }
 
@@ -91,12 +105,12 @@ public sealed class NoticeLevelStyles
     internal void Normalize(bool own = false)
     {
         if (own) Text = null;
-        else (Text ??= DefaultText()).Normalize(allowRebound: true, allowLiquid: false, allowLight: false, requireVisual: false);
+        else (Text ??= DefaultText()).Normalize(allowLiquid: false, allowLight: false, requireVisual: false);
         Flash ??= new();
         Stay ??= new() { Motion = NoticeShapeMotion.Liquid, Liquid = true };
-        Flash.Normalize(allowRebound: true, allowLiquid: true, allowLight: true, requireVisual: false);
-        Stay.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
-        Call?.Normalize(allowRebound: false, allowLiquid: true, allowLight: true, requireVisual: true);
+        Flash.Normalize(allowLiquid: true, allowLight: true, requireVisual: false);
+        Stay.Normalize(allowLiquid: true, allowLight: true, requireVisual: true);
+        Call?.Normalize(allowLiquid: true, allowLight: true, requireVisual: true);
     }
 
     // The look a notice of this level shows with: subtle notices (level 1) follow the settings' own look; others use the

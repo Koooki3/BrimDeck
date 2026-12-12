@@ -138,6 +138,8 @@ internal sealed partial class WeatherView
 
     // ---- Unified warning reader (reused by Classic Wide, Classic Narrow+Short, and DotMatrix right column) ----
 
+    private string? _pendingWarningFocus;
+
     private FrameworkElement BuildWarningPane(WarningItem[] warnings, DateTimeOffset now, Action onBack)
     {
         var grid = new Grid { ClipToBounds = false };
@@ -149,28 +151,51 @@ internal sealed partial class WeatherView
         var text = WarningText(warnings[index], now);
         text.Margin = new Thickness(0, 8, 0, 0);
         Grid.SetRow(text, 1); grid.Children.Add(text);
+        grid.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape) { _pendingWarningFocus = null; onBack(); e.Handled = true; }
+            else if (e.Key == System.Windows.Input.Key.Left && index > 0) { _pendingWarningFocus = "prev"; _warning = index - 1; Show(force: true); e.Handled = true; }
+            else if (e.Key == System.Windows.Input.Key.Right && index < warnings.Length - 1) { _pendingWarningFocus = "next"; _warning = index + 1; Show(force: true); e.Handled = true; }
+        };
         return grid;
     }
 
     // Back, hazard glyph and "气象预警" at the left; severity dots, "1 / 2" and prev/next controls at the right.
-    private FrameworkElement WarningHead(WarningItem[] warnings, int index, Action onBack)
+    internal FrameworkElement WarningHead(WarningItem[] warnings, int index, Action onBack)
     {
         int count = warnings.Length;
         var current = warnings[index];
         string toneHex = ToneColor(WeatherText.Tone(current));
         var head = new Grid { Height = HeadHeight };
-        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var left = new StackPanel { Orientation = Orientation.Horizontal };
-        var back = IconButton(BackIcon, Loc.T("返回", "Back"), onBack);
+
+        var left = new Grid { ClipToBounds = true, Margin = new Thickness(0, 0, count > 1 ? 6 : 0, 0) };
+        left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        left.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var focusTargets = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal);
+        var back = IconButton(BackIcon, Loc.T("返回", "Back"), () => { _pendingWarningFocus = null; onBack(); });
+        back.Focusable = true;
         back.Margin = new Thickness(-6, 0, 2, 0);
         left.Children.Add(back);
+        focusTargets["back"] = back;
+
         var glyph = Line(WeatherIcons.WarningGlyph(WeatherText.WarningIcon(current)), 13, toneHex);
         glyph.Margin = new Thickness(0, 0, 6, 0);
+        Grid.SetColumn(glyph, 1);
         left.Children.Add(glyph);
-        var title = Text(Loc.T("气象预警", "Weather warnings"), 15, Look.Primary, FontWeights.SemiBold);
+
+        var title = Words(Loc.T("气象预警", "Weather warnings"), 15, HeadHeight, Look.Primary, FontWeights.SemiBold);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.ToolTip = title.Text;
+        Grid.SetColumn(title, 2);
         left.Children.Add(title);
         head.Children.Add(left);
+
         if (count > 1)
         {
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -188,25 +213,46 @@ internal sealed partial class WeatherView
                     Opacity = i == index ? 1.0 : 0.45,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                var dotBtn = AgendaDraw.Bare(
+                Button? dotBtn = null;
+                dotBtn = AgendaDraw.Bare(
                     new Border { Padding = new Thickness(2, 4, 2, 4), Background = Brushes.Transparent, Child = dot },
                     WeatherText.WarningName(warnings[i]),
-                    () => { _warning = target; Show(force: true); });
+                    () => { _pendingWarningFocus = dotBtn?.IsKeyboardFocused == true ? $"dot:{target}" : null; _warning = target; Show(force: true); });
+                dotBtn.Focusable = true;
                 dotBtn.ToolTip = WeatherText.WarningName(warnings[i]);
                 right.Children.Add(dotBtn);
+                focusTargets[$"dot:{i}"] = dotBtn;
             }
             var counter = Text($"{index + 1} / {count}", 11.5, Look.Tertiary);
             counter.Margin = new Thickness(6, 0, 4, 0);
             right.Children.Add(counter);
-            var previous = IconButton(BackIcon, Loc.T("上一条", "Previous"), () => { _warning = Math.Max(0, index - 1); Show(force: true); });
+            Button? previous = null;
+            previous = IconButton(BackIcon, Loc.T("上一条", "Previous"), () => { _pendingWarningFocus = previous?.IsKeyboardFocused == true ? "prev" : null; _warning = Math.Max(0, index - 1); Show(force: true); });
+            previous.Focusable = true;
             previous.IsEnabled = index > 0;
             right.Children.Add(previous);
-            var next = IconButton(NextIcon, Loc.T("下一条", "Next"), () => { _warning = Math.Min(count - 1, index + 1); Show(force: true); });
+            focusTargets["prev"] = previous;
+            Button? next = null;
+            next = IconButton(NextIcon, Loc.T("下一条", "Next"), () => { _pendingWarningFocus = next?.IsKeyboardFocused == true ? "next" : null; _warning = Math.Min(count - 1, index + 1); Show(force: true); });
+            next.Focusable = true;
             next.IsEnabled = index < count - 1;
             next.Margin = new Thickness(0, 0, -6, 0);
             right.Children.Add(next);
+            focusTargets["next"] = next;
             Grid.SetColumn(right, 1); head.Children.Add(right);
         }
+
+        if (_pendingWarningFocus is { } wanted)
+        {
+            _pendingWarningFocus = null;
+            FrameworkElement? pick = null;
+            if (focusTargets.TryGetValue(wanted, out var exact) && exact.IsEnabled) pick = exact;
+            else if (wanted == "next" && focusTargets.TryGetValue("prev", out var fbPrev) && fbPrev.IsEnabled) pick = fbPrev;
+            else if (wanted == "prev" && focusTargets.TryGetValue("next", out var fbNext) && fbNext.IsEnabled) pick = fbNext;
+            pick ??= back;
+            head.Loaded += (_, _) => pick.Focus();
+        }
+
         return head;
     }
 

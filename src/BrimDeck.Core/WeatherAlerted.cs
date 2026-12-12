@@ -69,25 +69,53 @@ public static class WeatherAlerted
         string site,
         WarningItem warning,
         DateTimeOffset now)
+        => See(record, tones, site, warning, now, out _);
+
+    public static WarningSeen See(
+        IDictionary<string, DateTimeOffset> record,
+        IDictionary<string, WarningTone>? tones,
+        string site,
+        WarningItem warning,
+        DateTimeOffset now,
+        out bool mutated)
     {
+        mutated = false;
         string key = Key(site, warning);
         var currentTone = WeatherText.Tone(warning);
         DateTimeOffset? known = record.TryGetValue(key, out var existing) && existing >= now ? existing : null;
 
-        // QWeather update chain: transfer active record from superseded ID unless severity escalated.
-        if (known is null && !string.IsNullOrWhiteSpace(warning.SupersedesId))
+        // QWeather update chain: transfer active record from superseded IDs unless severity escalated.
+        if (known is null && warning.SupersedesIds is { Length: > 0 } supIds)
         {
-            string oldKey = site + "|" + warning.SupersedesId!.Trim();
-            if (record.TryGetValue(oldKey, out var oldUntil) && oldUntil >= now)
+            bool matchedAny = false;
+            DateTimeOffset maxOldUntil = DateTimeOffset.MinValue;
+            bool hasOldTone = false;
+            WarningTone maxOldTone = WarningTone.Blue;
+            foreach (var rawId in supIds)
             {
-                bool escalated = tones is not null && tones.TryGetValue(oldKey, out var oldTone) && currentTone > oldTone;
-                record.Remove(oldKey);
-                tones?.Remove(oldKey);
-                DateTimeOffset nextUntil = Until(warning, oldUntil, now);
+                if (string.IsNullOrWhiteSpace(rawId)) continue;
+                string oldKey = site + "|" + rawId.Trim();
+                if (record.TryGetValue(oldKey, out var oldUntil) && oldUntil >= now)
+                {
+                    matchedAny = true;
+                    if (oldUntil > maxOldUntil) maxOldUntil = oldUntil;
+                    if (tones is not null && tones.TryGetValue(oldKey, out var oldTone))
+                    {
+                        if (!hasOldTone || oldTone > maxOldTone) { maxOldTone = oldTone; hasOldTone = true; }
+                    }
+                    record.Remove(oldKey);
+                    tones?.Remove(oldKey);
+                }
+            }
+            if (matchedAny)
+            {
+                bool escalated = hasOldTone && currentTone > maxOldTone;
+                DateTimeOffset nextUntil = Until(warning, maxOldUntil, now);
                 record[key] = nextUntil;
                 if (tones is not null) tones[key] = currentTone;
+                mutated = true;
                 if (escalated) return WarningSeen.New;
-                return nextUntil > oldUntil ? WarningSeen.Extended : WarningSeen.Known;
+                return nextUntil > maxOldUntil ? WarningSeen.Extended : WarningSeen.Known;
             }
         }
 
@@ -98,12 +126,18 @@ public static class WeatherAlerted
             DateTimeOffset nextUntil = Until(warning, known, now);
             record[key] = nextUntil;
             tones[key] = currentTone;
+            mutated = true;
             return WarningSeen.New;
         }
 
         DateTimeOffset until = Until(warning, known, now);
         var seen = See(record, key, until, now);
-        if (tones is not null) tones[key] = currentTone;
+        if (seen != WarningSeen.Known) mutated = true;
+        if (tones is not null && (!tones.TryGetValue(key, out var storedTone) || storedTone != currentTone))
+        {
+            tones[key] = currentTone;
+            mutated = true;
+        }
         return seen;
     }
 }

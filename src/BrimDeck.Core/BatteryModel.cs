@@ -117,6 +117,8 @@ public static class BatteryModel
         => battery.TryGet(out var sample) && sample.State == BatteryState.Discharging && sample.HasRate && inputs.AcOnline != true ? sample.Watts : Reading<double>.Unavailable(
             Loc.T("未使用电池供电", "not on battery"));
 
+    // The charge at or under which the battery is low (critical), and elevated within ten points above it.
+    public const int LowPercent = 15;
     // Low is at or under the threshold, elevated within ten points above it (Devices.Level, with the warning ten above); a battery on
     // mains is never low. Battery saver is a state of its own (Saver) and does not change the level.
     public static MemoryLevel Level(BatterySample? battery, int low)

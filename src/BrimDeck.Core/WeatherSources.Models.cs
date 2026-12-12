@@ -31,8 +31,8 @@ public sealed class WarningItem
     public DateTimeOffset? EffectiveAt { get; set; }
     // 和风 expireTime：到点即失效；来源没给（null）时按仍有效处理。
     public DateTimeOffset? ExpireTime { get; set; }
-    // 更新/升级链上所取代的旧预警编号（和风 messageType.supersedes），没有时为空。
-    public string? SupersedesId { get; set; }
+    // 更新/升级链上所取代的旧预警编号列表（和风 messageType.supersedes 数组），没有时为空。
+    public string[]? SupersedesIds { get; set; }
 }
 
 // 生活指数：和风的 type ID、名称、等级、类别与说明

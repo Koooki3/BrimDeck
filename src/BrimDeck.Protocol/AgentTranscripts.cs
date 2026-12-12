@@ -89,6 +89,103 @@ public static class AgentTranscripts
     }
 }
 
+// The Qoder IDE (international and CN) runs a subagent as a session of its own: its tool calls come with a session_id of their
+// own and no agent_id, and nothing in them, in its transcript or in the parent's names the other (1.43.0 and CN 1.44.1,
+// 2026-12-11). What tells them apart is the transcript, ~/.qoder[-cn]/projects/<folder>/transcript/<session>.jsonl:
+// - A session's begins with {"type":"session_meta",...} or with the record of its SessionStart hook ({"type":"progress",
+//   "data":{"hookEvent":"SessionStart",...}}); a subagent's begins with its first call ({"type":"assistant",...}) or with the
+//   record of a hook on it (PreToolUse, PermissionRequest).
+// - The parent wrote the call that started it, {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent",
+//   "id":"call_1",...}]}}, and writes its result ({"type":"user",...{"type":"tool_result","tool_use_id":"call_1"}}) when it
+//   ended: while a subagent works, its parent is the session in the same folder with an Agent call and no result yet.
+// A subagent's events are then told as its parent's, as Claude Code tells them (one session, its approvals in the parent's turn).
+public static class QoderTranscripts
+{
+    // How far back a parent is looked for: transcripts written in the last day, the latest first, read from the end.
+    private static readonly TimeSpan Recent = TimeSpan.FromDays(1);
+    private const int Candidates = 16, Head = 64 << 10, Tail = 8 << 20;
+
+    // The parent of the subagent whose transcript this is: its session id and transcript; null when the transcript is a
+    // session's own, cannot be read, or no session in its folder has a subagent at work.
+    public static (string Session, string Transcript)? Parent(string? transcript)
+    {
+        if (string.IsNullOrEmpty(transcript)) return null;
+        try
+        {
+            if (!File.Exists(transcript) || Begins(transcript) != Start.Subagent) return null;
+            var folder = new DirectoryInfo(Path.GetDirectoryName(transcript)!);
+            DateTime since = DateTime.UtcNow - Recent;
+            var files = folder.EnumerateFiles("*.jsonl")
+                .Where(f => f.LastWriteTimeUtc >= since && !string.Equals(f.FullName, Path.GetFullPath(transcript), StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => f.LastWriteTimeUtc).Take(Candidates);
+            foreach (var file in files)
+                if (Begins(file.FullName) == Start.Session && Working(file.FullName)) return (Path.GetFileNameWithoutExtension(file.Name), file.FullName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) { }
+        return null;
+    }
+
+    private enum Start { Unknown, Session, Subagent }
+
+    // What the file's first record says it is.
+    private static Start Begins(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var bytes = new byte[(int)Math.Min(Head, stream.Length)];
+        stream.ReadExactly(bytes, 0, bytes.Length);
+        int end = Array.IndexOf(bytes, (byte)'\n');
+        if (end < 0) return Start.Unknown;
+        try
+        {
+            using var record = JsonDocument.Parse(bytes.AsMemory(0, end));
+            var root = record.RootElement;
+            string? type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+            if (type is "session_meta" or "user") return Start.Session;
+            if (type == "assistant") return Start.Subagent;
+            if (type == "progress" && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+                && data.TryGetProperty("hookEvent", out var hook) && hook.ValueKind == JsonValueKind.String)
+                return hook.GetString() is "SessionStart" or "UserPromptSubmit" ? Start.Session
+                    : hook.GetString() is "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "PermissionRequest" ? Start.Subagent : Start.Unknown;
+        }
+        catch (JsonException) { }
+        return Start.Unknown;
+    }
+
+    // True when the file's last Agent call has no result yet.
+    private static bool Working(string file)
+    {
+        byte[] bytes;
+        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            long from = Math.Max(0, stream.Length - Tail);
+            stream.Seek(from, SeekOrigin.Begin);
+            bytes = new byte[(int)(stream.Length - from)];
+            stream.ReadExactly(bytes, 0, bytes.Length);
+        }
+        var open = new HashSet<string>();
+        foreach (var line in Encoding.UTF8.GetString(bytes).Split('\n'))
+        {
+            if (!line.Contains("\"tool_use") && !line.Contains("\"tool_result")) continue;
+            try
+            {
+                using var record = JsonDocument.Parse(line);
+                if (!record.RootElement.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
+                    || !message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) continue;
+                foreach (var part in content.EnumerateArray())
+                {
+                    if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("type", out var kind)) continue;
+                    if (kind.ValueEquals("tool_use") && part.TryGetProperty("name", out var name) && name.ValueEquals("Agent")
+                        && part.TryGetProperty("id", out var id) && id.GetString() is { Length: > 0 } called) open.Add(called);
+                    else if (kind.ValueEquals("tool_result") && part.TryGetProperty("tool_use_id", out var of) && of.GetString() is { } done) open.Remove(done);
+                }
+            }
+            // The first line read may be the end of a longer one.
+            catch (JsonException) { }
+        }
+        return open.Count > 0;
+    }
+}
+
 // What a Codex session's transcript (its rollout file) says that its hooks do not: who answers its approvals. Each turn begins
 // with a record of the turn's settings, {"type":"turn_context","payload":{"approval_policy":"on-request","approvals_reviewer":
 // "user",...}}. approvals_reviewer is "auto_review" (formerly "guardian_subagent") in the Codex app's "Approve for me" (Auto),

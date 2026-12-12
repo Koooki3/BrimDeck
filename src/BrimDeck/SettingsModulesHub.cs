@@ -43,7 +43,7 @@ public sealed partial class SettingsWindow
             s => s.NotchMonitor, (s, v) => s.NotchMonitor = v,
             s => s.CapsuleMonitor, (s, v) => s.CapsuleMonitor = v,
             new("monitor", "readings", SettingsCatalog.PageMonitor),
-            s => Loc.T($"{s.MonitorInterval}s 采样", $"{s.MonitorInterval}s interval")),
+            s => Loc.T($"{MemoryPlan.For(s.MemoryMode).CollapsedSeconds}s 采样", $"{MemoryPlan.For(s.MemoryMode).CollapsedSeconds}s interval")),
 
         new("中转站与剪贴板", "Shelf & clipboard", "剪贴板历史、文件暂存拖放与跨设备同步", "Clipboard history, file drop shelf & sync",
             s => s.ClipboardPage, (s, v) => s.ClipboardPage = v,

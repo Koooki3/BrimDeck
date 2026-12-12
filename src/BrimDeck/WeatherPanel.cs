@@ -163,12 +163,27 @@ public partial class MainWindow
         if (addCity) _app.OpenWeatherAddCity(); else _app.OpenSettingsPage(SettingsWindow.WeatherSettingsPage);
     }
 
-    // Deep-link from a weather warning island notice directly into the weather page's warning reader.
-    // Marks the notice read in NoticeHub; falls back to OpenNoticesPage if the weather page is hidden or has no active warnings.
+    // Pre-checks whether the weather page is enabled and the clicked warning is still active in saved/loaded weather data,
+    // without requiring _weatherView to exist yet (collapsed panel).
+    internal bool HasActiveWeatherWarning(string? title)
+    {
+        if (!DeckPages.Shown(Settings, DeckPage.Weather)) return false;
+        WeatherSnapshot? snapshot = _weatherView?.CurrentSnapshot;
+        if (snapshot is null && WeatherData.TryReadActiveSnapshot(Settings, out var saved))
+            snapshot = saved;
+        return WeatherView.FindActiveWarningIndex(snapshot, title, _weatherView?.Clock?.Invoke()) >= 0;
+    }
+
+    // Deep-link from a weather warning island notice: decides upfront whether to open the weather page (warning still active)
+    // or the notices page (weather page disabled or warning gone), selecting only a single target page.
     internal void OpenWeatherWarningPage(bool byKey, BrimDeck.Core.Notices.Notice notice)
     {
         _app.Notices.Hub.MarkViewed(notice.Id);
-        if (!DeckPages.Shown(Settings, DeckPage.Weather)) { OpenNoticesPage(byKey, notice.Id); return; }
+        if (!HasActiveWeatherWarning(notice.Title))
+        {
+            OpenNoticesPage(byKey, notice.Id);
+            return;
+        }
         if (!_expanded)
         {
             SelectPage(DeckPage.Weather, remember: false);
@@ -179,8 +194,7 @@ public partial class MainWindow
         {
             SelectPage(DeckPage.Weather);
         }
-        if (_weatherView is null || !_weatherView.OpenWarningFor(notice.Title))
-            OpenNoticesPage(byKey, notice.Id);
+        _weatherView?.OpenWarningFor(notice.Title);
     }
 
     internal void ShowWeatherMenu(Button anchor, ContextMenu menu)

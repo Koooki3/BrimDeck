@@ -138,7 +138,8 @@ internal static class WslAgentRelayTests
             start.Code == 0 && prompt.Code == 0 && session is { State: AgentState.Working, Prompt: "中文 prompt 🚀", Project: "demo" });
         var end = await Brim(agent.Sender("{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"cc-w\",\"cwd\":\"/home/u/demo\",\"reason\":\"exit\"}"), "hook", "claude");
         lock (sessions) session = sessions.Find("claude", "cc-w");
-        check("WSL agent: the session's end through the agent removes it", end.Code == 0 && session is null && agent.Relayed.Count >= 3);
+        // An ended session stays one row, idle (AgentSessions.Apply), as one ended through the pipe does.
+        check("WSL agent: the session's end through the agent leaves it idle", end.Code == 0 && session is { State: AgentState.Idle } && agent.Relayed.Count >= 3);
     }
 
     private static async Task CodexApprovalThroughSocket(Action<string, bool> check)
@@ -271,8 +272,8 @@ internal static class WslAgentRelayTests
         {
             delivered = msg;
             seenEntries.Add(string.IsNullOrWhiteSpace(msg.Distro) ? msg.AppId! : $"wsl:{msg.Distro}:{msg.AppId}");
-            return NoticeProtocol.Reply(NoticeResults.Accepted, null, msg.EventId);
-        });
+            return Task.FromResult(NoticeProtocol.Reply(NoticeResults.Accepted, null, msg.EventId));
+        }).GetAwaiter().GetResult();
         check("WSL agent: DispatchAgentReport restores connection distro so Ubuntu reports update only the Ubuntu entry, never Windows",
             dispatchReply is { Result: NoticeResults.Accepted, EventId: "a3" }
             && delivered is { Distro: "Ubuntu", AppId: "claude" }

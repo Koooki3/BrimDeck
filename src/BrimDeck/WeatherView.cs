@@ -68,8 +68,8 @@ internal sealed partial class WeatherView : Grid
         ClipToBounds = false;
         Background = Brushes.Transparent;
         _timer.Tick += async (_, _) => { _timer.Stop(); if (IsVisible && !_fetching) await Refresh(); };
-        // The time moves the "now" of the hours, the summary's minutes, and the dot-matrix sun arc; the page redraws only on visible changes.
-        _minute.Tick += (_, _) => { if (!IsVisible) return; Show(); MoveNow?.Invoke(); RefreshDotSky(); };
+        // The time moves the "now" of the hours and the summary's minutes; the page is drawn again only when what it shows changed.
+        _minute.Tick += (_, _) => { if (!IsVisible) return; Show(); MoveNow?.Invoke(); };
         IsVisibleChanged += async (_, _) =>
         {
             if (!IsVisible) { Pause(); return; }
@@ -133,8 +133,6 @@ internal sealed partial class WeatherView : Grid
         Cancel();
     }
 
-    internal void ApplyWeatherTheme(PanelLook _) => Show(force: true);
-
     internal void Release()
     {
         NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
@@ -164,8 +162,21 @@ internal sealed partial class WeatherView : Grid
     private City? ChosenCity => AutoSelected ? null : state.Cities[state.Selected];
     private string CurrentKey() => ChosenCity is { } city ? state.KeyFor(city) : state.AutoKey;
 
-    // Opens the unified warning reader on the warning matching `title` (or the highest-severity active warning).
-    // Returns false when no active warnings exist so callers can fall back to the notices page.
+    internal WeatherSnapshot? CurrentSnapshot => _snapshot;
+
+    internal static int FindActiveWarningIndex(WeatherSnapshot? snapshot, string? title, DateTimeOffset? nowOverride = null)
+    {
+        if (snapshot is null) return -1;
+        var active = WeatherText.Active(snapshot.Warnings, nowOverride ?? WeatherClock.Now(snapshot), snapshot.FetchedAt);
+        if (active.Length == 0) return -1;
+        if (string.IsNullOrWhiteSpace(title)) return 0;
+        return Array.FindIndex(active, w =>
+            string.Equals(WeatherText.WarningName(w), title, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Opens the warning reader on the warning matching `title` (or the highest-severity active warning).
+    // Returns false when no active warnings exist.
     internal bool OpenWarningFor(string? title = null)
     {
         if (_snapshot is null)
@@ -173,17 +184,8 @@ internal sealed partial class WeatherView : Grid
             var key = CurrentKey();
             if (key.Length > 0 && _shownKey != key) ShowKey(key);
         }
-        if (_snapshot is not { } s) return false;
-        var active = WeatherText.Active(s.Warnings, Now(s), s.FetchedAt);
-        if (active.Length == 0) return false;
-        int idx = 0;
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            int found = Array.FindIndex(active, w =>
-                string.Equals(WeatherText.WarningName(w), title, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
-            if (found >= 0) idx = found;
-        }
+        int idx = FindActiveWarningIndex(_snapshot, title, Clock?.Invoke());
+        if (idx < 0) return false;
         _warning = idx;
         _dotMode = DotRightMode.Warning;
         Show(force: true);
@@ -367,7 +369,7 @@ internal sealed partial class WeatherView : Grid
             bool countdownTick = activeWarnings.Any(w =>
                 (w.EffectiveAt is { } eff && eff > now && eff - now <= TimeSpan.FromMinutes(60))
                 || (w.ExpireTime is { } exp && exp > now && exp - now <= TimeSpan.FromMinutes(30)));
-            string warnSig = string.Join(",", activeWarnings.Select(w => w.Id + ":" + w.Level));
+            string warnSig = string.Join(",", activeWarnings.Select(w => w.Id + ":" + w.Level + ":" + WeatherText.WarningStatusText(w, now)));
             string minuteBucket = countdownTick ? now.ToString("mm", CultureInfo.InvariantCulture) : "";
             timed = string.Join('/', now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture), Outdated(s), Unreachable(s) ? Age(s) : "",
                 warnSig, minuteBucket, string.Concat(sentences),
@@ -496,6 +498,7 @@ internal sealed partial class WeatherView : Grid
         FrameworkElement below;
         var now = Now(s);
         var activeWarnings = WeatherText.Active(s.Warnings, now, s.FetchedAt);
+        if (activeWarnings.Length == 0) _warning = null;
         if (!low) below = Pane(s, _width, left);
         else if (_warning is not null && activeWarnings.Length > 0) below = BuildWarningPane(activeWarnings, now, () => { _warning = null; Show(force: true); });
         else if (activeWarnings.Length > 0 || left < CellsHeight(false)) below = Hints(s, now, _width, 1, compact: true);

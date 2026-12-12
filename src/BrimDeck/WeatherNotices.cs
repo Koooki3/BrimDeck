@@ -121,23 +121,10 @@ internal static class WeatherNotices
             bool changed = first;
             foreach (var warning in WeatherText.Active(warnings, now, fetchedAt))
             {
-                var seen = WeatherAlerted.See(record.Warnings, record.WarningTones, site, warning, now);
-                if (seen == WarningSeen.Known) continue;
-                changed = true;
-                if (seen == WarningSeen.Extended || first) continue;
-                string identity = WeatherAlerted.Key(site, warning);
-                var key = "weather:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
-                var tone = WeatherText.Tone(warning);
-                string body = BuildNoticeBody(warning, now);
-                pending.Add(new NoticeInput
-                {
-                    Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"),
-                    IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Warning),
-                    InstanceKey = key, EventId = key,
-                    Title = WeatherText.WarningName(warning), Body = body, Context = city.Brief,
-                    Category = NoticeCategory.Warning, Level = NoticeLevel.Glow, CreatedAt = now,
-                    Glow = Swatch(tone), Ink = Ink(tone)
-                });
+                var seen = WeatherAlerted.See(record.Warnings, record.WarningTones, site, warning, now, out bool mutated);
+                if (mutated) changed = true;
+                if (seen != WarningSeen.New || first) continue;
+                pending.Add(BuildWarningNotice(site, city, warning, now));
             }
             if (changed) jsonToWrite = SnapshotJsonLocked(record, now);
         }
@@ -148,6 +135,22 @@ internal static class WeatherNotices
         void Emit() { foreach (var item in pending) app.Notices.Post(item); }
         if (app.Dispatcher is { } dispatcher && !dispatcher.CheckAccess()) dispatcher.BeginInvoke(Emit);
         else Emit();
+    }
+
+    internal static NoticeInput BuildWarningNotice(string site, City city, WarningItem warning, DateTimeOffset now)
+    {
+        string identity = WeatherAlerted.Key(site, warning);
+        var key = "weather:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
+        var tone = WeatherText.Tone(warning);
+        return new NoticeInput
+        {
+            Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"),
+            IconRef = NoticeMarks.WarningRef(tone),
+            InstanceKey = key, EventId = $"{key}:{(int)tone}",
+            Title = WeatherText.WarningName(warning), Body = BuildNoticeBody(warning, now), Context = city.Brief,
+            Category = NoticeCategory.Warning, Level = NoticeLevel.Glow, CreatedAt = now,
+            Glow = Swatch(tone), Ink = Ink(tone)
+        };
     }
 
     private static string BuildNoticeBody(WarningItem warning, DateTimeOffset now)
@@ -198,7 +201,7 @@ internal static class WeatherNotices
         var input = new NoticeInput
         {
             Origin = NoticeOrigin.Internal, AppKey = AppKey, AppName = Loc.T("天气", "Weather"),
-            IconRef = NoticeGlyphs.GlyphRef(NoticeGlyph.Cloud),
+            IconRef = "glyph:cloud",
             InstanceKey = "weather:rain:" + place, Title = WeatherSummary.RainAlert(rain), Context = city.Brief,
             Category = NoticeCategory.Info, Level = NoticeLevel.Glow, CreatedAt = DateTimeOffset.Now, Unlisted = true,
             Glow = NoticeStyle.Swatches[0], Ink = "accent"
@@ -208,11 +211,12 @@ internal static class WeatherNotices
     }
 
     // The island's backlight for a warning: four distinct severity colors (Blue, Yellow, Orange, Red).
+    // Yellow reuses WeatherText.AirColors[1] (#E2BD6E, same pastel family as NoticeStyle.Swatches) so Yellow -> Orange escalations visibly shift glow.
     internal static string Swatch(WarningTone tone) => tone switch
     {
         WarningTone.Red => NoticeTones.Error,
         WarningTone.Orange => NoticeTones.Warning,
-        WarningTone.Yellow => "#E2BD6E",
+        WarningTone.Yellow => WeatherText.AirColors[1],
         _ => NoticeStyle.Swatches[0]
     };
 

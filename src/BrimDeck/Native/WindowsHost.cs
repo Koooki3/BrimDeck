@@ -10,7 +10,7 @@ namespace BrimDeck.Native;
 
 public sealed class WindowsHost : IDisposable
 {
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1000) };
     private readonly Func<IntPtr> _monitor;
     // The foreground window's app, as the detection reads it: the empty pair on the desktop.
     private string _appName = "", _appPath = "";
@@ -59,7 +59,7 @@ public sealed class WindowsHost : IDisposable
         _timer.Tick += (_, _) => Poll();
         _timer.Start();
         DisplayPower.Changed += DisplayChanged;
-        if (DisplayPower.Off) _timer.Stop(); // created while the display is already off: it rests until the display comes on
+        if (DisplayPower.Unseen) _timer.Stop(); // created while the screen is already unseen: it rests until it is seen
         _desktopSettle.Tick += (_, _) => { _desktopSettle.Stop(); RaiseOverDesktop(_window()); };
         _lowerAgain.Tick += (_, _) => { _lowerAgain.Stop(); if (!_overDesktop) Lower(_window()); };
         RegisterSharedHooks(this);
@@ -135,10 +135,11 @@ public sealed class WindowsHost : IDisposable
     private readonly Func<Rect?> _island;
     private string _raisedName = "", _raisedPath = "";
     private ScreenContext _raisedKind = ScreenContext.Desktop;
-    // With the display off nothing can be seen or covered, so the poll rests; when it comes on again one check runs at once.
+    // With the display off or the session locked nothing can be seen or covered, so the poll rests; when the screen is seen
+    // again one check runs at once.
     private void DisplayChanged()
     {
-        if (DisplayPower.Off) { _timer.Stop(); return; }
+        if (DisplayPower.Unseen) { _timer.Stop(); return; }
         if (_timer.IsEnabled) return;
         _timer.Start();
         Poll();
@@ -441,7 +442,7 @@ public sealed class WindowsHost : IDisposable
     {
         try
         {
-            var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "zorder.log");
+            var file = Path.Combine(Core.DataHome.Root, "zorder.log");
             var folder = Path.GetDirectoryName(file);
             if (folder is { Length: > 0 }) Directory.CreateDirectory(folder);
             if (File.Exists(file) && new FileInfo(file).Length >= OrderLogLimit)

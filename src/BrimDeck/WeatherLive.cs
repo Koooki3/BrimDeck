@@ -13,7 +13,12 @@ namespace BrimDeck;
 // weather.log (WeatherLog). All leases and timer callbacks run on the application dispatcher.
 internal sealed class WeatherLive
 {
-    internal sealed record WarningDigest(WarningTone Tone, int Count, string Summary, DateTimeOffset? NextExpireAt);
+    internal sealed record WarningEntry(WarningTone Tone, string Name, DateTimeOffset? ExpireAt);
+    internal sealed record WarningDigest(WarningTone Tone, int Count, string Summary, DateTimeOffset? NextExpireAt)
+    {
+        public WarningEntry[] Items { get; init; } = [];
+        public DateTimeOffset? FetchedAt { get; init; }
+    }
     internal sealed record Reading(string Name, double Temperature, double? Feels, int? Code, bool Day, DateTimeOffset At)
     {
         public WarningDigest? Warning { get; init; }
@@ -21,18 +26,70 @@ internal sealed class WeatherLive
     }
     internal sealed record Selection(City? City, string Source, string Host, int Generation);
 
+    private static DateTimeOffset? EffectiveExpiry(DateTimeOffset? expireAt, DateTimeOffset? fetchedAt)
+        => expireAt ?? (fetchedAt is { } fetched ? fetched.AddHours(12) : null);
+
     internal static WarningDigest? DigestOf(IEnumerable<WarningItem> warnings, DateTimeOffset now, DateTimeOffset? fetchedAt = null)
     {
         var active = WeatherText.Active(warnings, now, fetchedAt);
         if (active.Length == 0) return null;
+        var items = new WarningEntry[active.Length];
         DateTimeOffset? nextExpiry = null;
-        foreach (var w in active)
-            if (w.ExpireTime is { } exp && (nextExpiry is null || exp < nextExpiry)) nextExpiry = exp;
+        for (int i = 0; i < active.Length; i++)
+        {
+            var w = active[i];
+            items[i] = new WarningEntry(WeatherText.Tone(w), WeatherText.WarningName(w), w.ExpireTime);
+            if (EffectiveExpiry(w.ExpireTime, fetchedAt) is { } exp && (nextExpiry is null || exp < nextExpiry))
+                nextExpiry = exp;
+        }
         return new WarningDigest(
-            WeatherText.Tone(active[0]),
-            active.Length,
-            WeatherText.WarningName(active[0]) + WeatherText.WarningCount(active.Length),
-            nextExpiry);
+            items[0].Tone,
+            items.Length,
+            items[0].Name + WeatherText.WarningCount(items.Length),
+            nextExpiry)
+        {
+            Items = items,
+            FetchedAt = fetchedAt
+        };
+    }
+
+    internal static WarningDigest? ResolveWarning(WarningDigest? digest, DateTimeOffset now)
+    {
+        if (digest is null) return null;
+        if (digest.Items is { Length: > 0 } items)
+        {
+            var remaining = new List<WarningEntry>(items.Length);
+            DateTimeOffset? nextExpiry = null;
+            foreach (var item in items)
+            {
+                var exp = EffectiveExpiry(item.ExpireAt, digest.FetchedAt);
+                if (exp is { } e && e <= now) continue;
+                remaining.Add(item);
+                if (exp is { } e2 && (nextExpiry is null || e2 < nextExpiry)) nextExpiry = e2;
+            }
+            if (remaining.Count == 0) return null;
+            if (remaining.Count == items.Length && nextExpiry == digest.NextExpireAt) return digest;
+            var arr = remaining.ToArray();
+            return new WarningDigest(arr[0].Tone, arr.Length, arr[0].Name + WeatherText.WarningCount(arr.Length), nextExpiry)
+            {
+                Items = arr,
+                FetchedAt = digest.FetchedAt
+            };
+        }
+        var legacyExp = EffectiveExpiry(digest.NextExpireAt, digest.FetchedAt);
+        return legacyExp is { } lExp && lExp <= now ? null : digest;
+    }
+
+    private static bool WarningEquals(WarningDigest? a, WarningDigest? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a.Tone != b.Tone || a.Count != b.Count || a.Summary != b.Summary
+            || a.NextExpireAt != b.NextExpireAt || a.FetchedAt != b.FetchedAt)
+            return false;
+        var ia = a.Items ?? [];
+        var ib = b.Items ?? [];
+        return ia.SequenceEqual(ib);
     }
     private static readonly Dictionary<Selection, WeatherLive> Active = [];
     private static (City City, string Source, Reading Value)? _recent;
@@ -94,28 +151,71 @@ internal sealed class WeatherLive
             return;
         }
         if (snapshot.Current.ObservedAt is not { } at || snapshot.Temperature is not double temp || !double.IsFinite(temp)) return;
-        var digest = DigestOf(snapshot.Warnings, WeatherClock.Now(snapshot), snapshot.FetchedAt);
+        bool hasWarningDomain = snapshot.Sources.ContainsKey(nameof(WeatherDomain.Warning)) || snapshot.Warnings.Length > 0;
+        var digest = hasWarningDomain ? DigestOf(snapshot.Warnings, WeatherClock.Now(snapshot), snapshot.FetchedAt) : null;
         var reading = new Reading(city.Brief, temp, snapshot.Current.FeelsLike, snapshot.WeatherCode, snapshot.IsDay, at)
         {
             Warning = digest,
             WindKmh = snapshot.WindKmh
         };
-        if (_recent is { } previous && previous.City == city && previous.Source == source && previous.Value.At > at && previous.Value.Warning == digest) return;
-        _recent = (city, source, reading);
+        Reading? savedReading = null;
+        bool CanApplyWarning(WarningDigest? current)
+            => hasWarningDomain
+                && (current?.FetchedAt is not { } prevWarnAt || snapshot.FetchedAt >= prevWarnAt)
+                && !WarningEquals(current, digest);
+        if (_recent is { } previous && previous.City == city && previous.Source == source && previous.Value.At > at)
+        {
+            // Older observation must never replace newer live weather metrics; only merge a non-stale authoritative warning update.
+            if (CanApplyWarning(previous.Value.Warning))
+            {
+                savedReading = previous.Value with { Warning = digest };
+                _recent = (city, source, savedReading);
+            }
+        }
+        else
+        {
+            bool keepPrevWarning = _recent is { } prevSame && prevSame.City == city && prevSame.Source == source
+                && (!hasWarningDomain || prevSame.Value.Warning?.FetchedAt is { } prevWarnAt && snapshot.FetchedAt < prevWarnAt);
+            var effective = keepPrevWarning
+                ? reading with { Warning = _recent!.Value.Value.Warning }
+                : reading;
+            savedReading = effective;
+            _recent = (city, source, effective);
+        }
         bool shown = false;
         foreach (var live in Active.Values.ToArray())
         {
             if (live.Key.Source != source || !live.Serves(city)) continue;
             shown = true;
-            if (!live.Takes(city, at) && live.Latest?.Warning == digest) continue;
-            live.Latest = reading;
-            live._latestCity = city;
+            bool samePlace = live._latestCity is not null && WeatherPlan.SamePlace(live._latestCity, city);
+            if (live.Takes(city, at))
+            {
+                bool keepLiveWarning = samePlace && live.Latest is not null
+                    && (!hasWarningDomain || live.Latest.Warning?.FetchedAt is { } liveWarnAt && snapshot.FetchedAt < liveWarnAt);
+                var nextReading = keepLiveWarning
+                    ? reading with { Warning = live.Latest!.Warning }
+                    : reading;
+                live.Latest = nextReading;
+                live._latestCity = city;
+                savedReading ??= nextReading;
+            }
+            else if (samePlace && live.Latest is not null && CanApplyWarning(live.Latest.Warning))
+            {
+                live.Latest = live.Latest with { Warning = digest };
+                savedReading ??= live.Latest;
+            }
+            else
+            {
+                continue;
+            }
             live.UpdateDisplay();
+            live.RescheduleIfIdle();
             live.Changed?.Invoke();
         }
         // A place the collapsed row shows is kept for the next start as its own readings are (Read): in the smooth mode with the
         // weather page on, it reads only through here. Another place the page shows does not replace it.
-        if (shown) Save(city, source, reading, _lastLocation is { } located && WeatherPlan.SamePlace(located.City, city) ? located.At : null);
+        if (shown && savedReading is not null)
+            Save(city, source, savedReading, _lastLocation is { } located && WeatherPlan.SamePlace(located.City, city) ? located.At : null);
     }
 
     // Whether this reader shows the weather of a place: a chosen city is that city; the current location is where it was last
@@ -165,8 +265,8 @@ internal sealed class WeatherLive
     {
         until = DateTimeOffset.MaxValue;
         if (city is null || observation is null) return observation;
-        WarningDigest? activeWarning = observation.Warning is { } w && (w.NextExpireAt is not { } wExp || wExp > now) ? w : null;
-        Reading BaseReading() => activeWarning == observation.Warning ? observation : observation with { Warning = activeWarning };
+        WarningDigest? activeWarning = ResolveWarning(observation.Warning, now);
+        Reading BaseReading() => WarningEquals(activeWarning, observation.Warning) ? observation : observation with { Warning = activeWarning };
         DateTimeOffset ClampUntil(DateTimeOffset candidate)
             => activeWarning?.NextExpireAt is { } exp && exp < candidate ? exp : candidate;
 
@@ -241,6 +341,16 @@ internal sealed class WeatherLive
         _timer.Start();
     }
 
+    // Re-arms the background timer after an out-of-band display update (e.g. page-pushed warning with an earlier expiry)
+    // without disturbing _next or triggering a duplicate fetch when _next is still in the future.
+    private void RescheduleIfIdle()
+    {
+        if (_running || _lifetime.IsCancellationRequested) return;
+        var target = _next != default && _next < _displayUntil ? _next : _displayUntil;
+        if (target < DateTimeOffset.MaxValue)
+            Schedule(target - DateTimeOffset.UtcNow);
+    }
+
     private async void Tick(object? sender, EventArgs args)
     {
         _timer.Stop();
@@ -297,7 +407,8 @@ internal sealed class WeatherLive
                 bool badge = app?.Decks.Any(deck => deck.ShowsWeatherBadge) == true;
                 var need = new List<WeatherDomain>();
                 if (badge) need.Add(WeatherDomain.Current);
-                if (notices && settings.Warnings) need.Add(WeatherDomain.Warning);
+                // Keep collapsed badge warning dots accurate (including clearing Xiaomi warnings that have no expiry) even when toast alerts are off.
+                if (badge || notices && settings.Warnings) need.Add(WeatherDomain.Warning);
                 if (notices && settings.RainAlerts) need.Add(WeatherDomain.Minutely);
                 bool failed = false;
                 if (app is not null && Mode == MemoryMode.Smooth && app.Settings.WeatherPage)
@@ -309,11 +420,12 @@ internal sealed class WeatherLive
                 }
                 WeatherPart? part = null;
                 Dictionary<string, string> sources = [];
+                WeatherCache.Outcome? outcome = null;
                 if (need.Count > 0)
                 {
                     // Whether anything came from the network: offline, the cache stands in with its outdated copies (the current
                     // conditions of hours ago), which may be shown but are not a reading of now.
-                    using (WeatherCache.Watch(out var outcome))
+                    using (WeatherCache.Watch(out outcome))
                     {
                         (part, sources) = await WeatherAggregator.FetchPartAsync(city, settings, _selection.Source, need, request.Token);
                         failed |= outcome.Failed;
@@ -321,21 +433,29 @@ internal sealed class WeatherLive
                 }
                 // What came back is used even when the reading's time ran out meanwhile.
                 token.ThrowIfCancellationRequested();
+                bool sameAsLatest = _latestCity is not null && WeatherPlan.SamePlace(_latestCity, city);
+                DateTimeOffset warningFetchedAt = failed
+                    ? (outcome?.OutdatedAt ?? (sameAsLatest ? Latest?.Warning?.FetchedAt : null) ?? now)
+                    : now;
                 if (app is not null && part is not null)
                 {
                     var view = new WeatherSnapshot
                     {
-                        Name = city.Name, FetchedAt = now, TimeZoneId = part.TimeZone ?? city.TimeZoneId ?? "", UtcOffsetMinutes = (int)Math.Round(Geo.UtcOffsetHours(city) * 60),
+                        Name = city.Name, FetchedAt = warningFetchedAt, TimeZoneId = part.TimeZone ?? city.TimeZoneId ?? "", UtcOffsetMinutes = (int)Math.Round(Geo.UtcOffsetHours(city) * 60),
                         Current = part.Current ?? new(), Minutes = [.. part.Minutes ?? []], MinuteSummary = part.MinuteSummary ?? "", Warnings = [.. part.Warnings ?? []],
                         Sources = sources
                     };
                     WeatherNotices.Check(app, city, view);
                 }
-                WarningDigest? digest = part?.Warnings is not null ? DigestOf(part.Warnings, now, now) : Latest?.Warning;
+                bool canApplyTickWarning = part?.Warnings is not null
+                    && (!sameAsLatest || Latest?.Warning?.FetchedAt is not { } prevWarnAt || warningFetchedAt >= prevWarnAt);
+                WarningDigest? digest = canApplyTickWarning
+                    ? DigestOf(part!.Warnings!, now, warningFetchedAt)
+                    : (sameAsLatest ? Latest?.Warning : null);
                 if (part?.Current is { Temperature: double temp } current && double.IsFinite(temp))
                 {
                     var at = current.ObservedAt ?? now;
-                    if (Takes(city, at) || Latest?.Warning != digest)
+                    if (Takes(city, at))
                     {
                         Latest = new Reading(city.Brief, temp, current.FeelsLike, current.Code, current.IsDay ?? WeatherPhenomenon.SolarIsDay(city.Latitude, city.Longitude, now), at)
                         {
@@ -347,12 +467,18 @@ internal sealed class WeatherLive
                         // An outdated copy is shown but not kept as the last reading: the file keeps what was last read.
                         if (!failed) Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                     }
+                    else if (sameAsLatest && canApplyTickWarning && Latest is not null && !WarningEquals(Latest.Warning, digest))
+                    {
+                        Latest = Latest with { Warning = digest };
+                        _recent = (_latestCity!, _selection.Source, Latest);
+                        if (!failed) Save(_latestCity!, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
+                    }
                 }
-                else if (Latest is not null && part?.Warnings is not null && Latest.Warning != digest)
+                else if (Latest is not null && sameAsLatest && canApplyTickWarning && !WarningEquals(Latest.Warning, digest))
                 {
                     Latest = Latest with { Warning = digest };
-                    _recent = (city, _selection.Source, Latest);
-                    if (!failed) Save(city, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
+                    _recent = (_latestCity!, _selection.Source, Latest);
+                    if (!failed) Save(_latestCity!, _selection.Source, Latest, _selection.City is null ? _locatedAt : null);
                 }
                 if (failed) missed = Latest is { } shown ? $"nothing new from the network, showing the reading of {WeatherLog.Clock(shown.At)}" : "nothing new from the network, no reading to show";
                 else

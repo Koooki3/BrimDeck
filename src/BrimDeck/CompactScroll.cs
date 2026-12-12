@@ -8,11 +8,11 @@ namespace BrimDeck;
 // A fixed part of the collapsed row shown in less room than it takes (the notices' part, the devices' batteries), on a surface
 // with a width of its own: the part keeps its whole width and glides through the window the row gives it, as the collapsed
 // title does (MarqueeCycle): it rests at its start, glides to its end at MusicMarquee.Speed, rests there and starts again, for
-// MarqueeCycle.Laps laps, and then rests at its start until the row builds it anew with other content. The edge it passes under
+// the memory mode's laps (MemoryPlan.ScrollLaps), and then rests at its start until the row builds it anew with other content. The edge it passes under
 // fades (MusicMarquee.Edge, scaled with the row) while there is more of the part beyond it. Without animations, or once the laps
 // are done, it rests at its start, its end cut at the window's right edge under the fade.
-// The rests are waited out on a timer, and the part moves only while it glides, on the shared row clock (RowFrames, 30 frames a
-// second), so a resting part draws no frames. A WPF animation clock for the glide made the layered windows compose at the display's
+// The rests are waited out on a timer, and the part moves only while it glides, on the shared row clock (RowFrames, at the
+// mode's MemoryPlan.GlideFrames), so a resting part draws no frames. A WPF animation clock for the glide made the layered windows compose at the display's
 // refresh rate (2026-12-08).
 internal sealed class CompactScroll : Canvas
 {
@@ -94,12 +94,12 @@ internal sealed class CompactScroll : Canvas
         if (_atEnd)
         {
             Rest(atEnd: false);
-            if (++_laps >= MarqueeCycle.Laps) { _done = true; Finished?.Invoke(); return; }
+            if (++_laps >= RowFrames.Plan.ScrollLaps) { _done = true; Finished?.Invoke(); return; }
             _rest!.Start();
             return;
         }
         _gliding = true; _glideFrom = Eased.Now;
-        RowFrames.Start(this, Glide);
+        RowFrames.Start(this, Glide, static plan => plan.GlideFrames);
     }
 
     // A frame of the glide, which ends in the rest at the end.

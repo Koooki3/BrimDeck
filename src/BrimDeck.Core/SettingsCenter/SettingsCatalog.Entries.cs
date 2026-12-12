@@ -205,12 +205,6 @@ public static partial class SettingsCatalog
                 descZh: "开启后 OBS、录屏与截图工具可以拍到 BrimDeck 面板", descEn: "Include BrimDeck in screenshots and screen recordings (OBS)",
                 kwZh: ["截图", "录屏", "OBS", "黑屏", "防截屏", "共享屏幕"], kwEn: ["obs", "screenshot", "recording", "capture", "privacy"]),
 
-            Prop("general.compat.avoidDirect3D9", PageGeneral, "兼容 NVIDIA Advanced Optimus（停用 D3D9）", "Avoid Direct3D 9 (NVIDIA Optimus compatibility)",
-                nameof(DeckSettings.AvoidDirect3D9), s => s.AvoidDirect3D9, (s, v) => s.AvoidDirect3D9 = v,
-                level: SettingLevel.Expert, requiresRestart: true,
-                descZh: "软件渲染避免独显直连切卡阻塞，修改后需重启生效", descEn: "Use software rendering to avoid blocking NVIDIA Optimus MUX switching (restart required)",
-                kwZh: ["独显直连", "显卡切换", "NVIDIA", "Optimus", "D3D9", "重启"], kwEn: ["nvidia", "optimus", "d3d9", "software render", "mux"]),
-
             // =========================================================================
             // 2. HOTKEYS (PageHotkeys = 11)
             // =========================================================================
@@ -728,7 +722,7 @@ public static partial class SettingsCatalog
 
             GroupEntry("music.players.fullControl", PageMusicPlayers, "播放器增强控制（网易云 / Cloudy / 酷狗 / Apple Music）", "Enhanced player control (NetEase / Cloudy / KuGou / Apple Music)",
                 [
-                    nameof(DeckSettings.NeteaseFullControlEntry), nameof(DeckSettings.NeteaseAutoFullControl),
+                    nameof(DeckSettings.NeteaseAutoFullControl),
                     nameof(DeckSettings.NeteaseFullControl), nameof(DeckSettings.CloudyFullControl),
                     nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl)
                 ], kind: SettingControlKind.Composite, level: SettingLevel.Expert,
@@ -737,7 +731,7 @@ public static partial class SettingsCatalog
                 kwZh: ["网易云", "Cloudy", "酷狗", "QQ音乐", "汽水音乐", "Apple Music", "完整控制", "喜欢", "红心"],
                 kwEn: ["netease", "cloudy", "kugou", "apple music", "qq music", "full control"],
                 resetPolicy: ResetPolicy.PageConfirmOnly,
-                isModified: s => s.NeteaseFullControlEntry || s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl),
+                isModified: s => s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl),
 
             GroupEntry("music.gestures.controls", PageMusicGestures, "音乐拖动与触控板手势", "Music drag & touchpad gestures",
                 [
@@ -769,14 +763,6 @@ public static partial class SettingsCatalog
                 kwZh: ["监控配色", "温度颜色", "负载颜色"], kwEn: ["monitor palette", "colors"],
                 isModified: s => s.MonitorPalette != DefaultSettings.MonitorPalette || s.CompactWarningColor is not null || s.CompactCriticalColor is not null,
                 reset: (s, def) => { s.MonitorPalette = def.MonitorPalette; s.MonitorCustomColors = def.MonitorCustomColors.Copy(); s.CompactWarningColor = null; s.CompactCriticalColor = null; }),
-
-            Prop("monitor.sampling.interval", PageMonitor, "监控采样间隔", "Sampling interval",
-                nameof(DeckSettings.MonitorInterval), s => s.MonitorInterval, (s, v) => s.MonitorInterval = v,
-                kind: SettingControlKind.Choice, kwZh: ["刷新频率", "采样间隔", "CPU占用"], kwEn: ["interval", "polling", "rate"]),
-
-            Prop("monitor.sampling.smoothing", PageMonitor, "收起读数平滑", "Compact reading smoothing",
-                nameof(DeckSettings.CompactSmoothing), s => s.CompactSmoothing, (s, v) => s.CompactSmoothing = v,
-                kind: SettingControlKind.Choice, level: SettingLevel.Advanced, kwZh: ["平滑", "防抖"], kwEn: ["smoothing", "average"]),
 
             Prop("monitor.network.trafficPeriod", PageMonitor, "流量统计周期", "Network traffic period",
                 nameof(DeckSettings.MonitorTrafficPeriod), s => s.MonitorTrafficPeriod, (s, v) => s.MonitorTrafficPeriod = v,
@@ -946,13 +932,13 @@ public static partial class SettingsCatalog
                 resetPolicy: ResetPolicy.UserDataNeverReset, isModified: s => s.NoticeWslDistros.Count > 0),
 
             GroupEntry("notices.agents.tools", PageAgents, "Coding Agent 工具钩子与审批策略（Windows & WSL）", "Coding agent hooks & approval holds",
-                [nameof(DeckSettings.AgentWslEnabledOnly), nameof(DeckSettings.AgentApprovalsHeld), nameof(DeckSettings.AgentQuestionsHeld)],
+                [nameof(DeckSettings.AgentApprovalsHeld), nameof(DeckSettings.AgentQuestionsHeld)],
                 kind: SettingControlKind.Composite,
                 descZh: "管理 Claude Code、Codex、OpenCode、Cursor 等工具的钩子安装、审批等待与 WSL 扫描范围",
                 descEn: "Manage coding agent hook installs, approval/question holds, and WSL discovery",
                 kwZh: ["Agent", "Claude Code", "Codex", "钩子", "Hooks", "审批提醒", "WSL Agent"], kwEn: ["agent", "hooks", "approval", "claude code", "codex"],
-                isModified: s => s.AgentWslEnabledOnly != DefaultSettings.AgentWslEnabledOnly || s.AgentApprovalsHeld.Count > 0 || s.AgentQuestionsHeld.Count > 0,
-                reset: (s, d) => { s.AgentWslEnabledOnly = d.AgentWslEnabledOnly; s.AgentApprovalsHeld = []; s.AgentQuestionsHeld = []; }),
+                isModified: s => s.AgentApprovalsHeld.Count > 0 || s.AgentQuestionsHeld.Count > 0,
+                reset: (s, _) => { s.AgentApprovalsHeld = []; s.AgentQuestionsHeld = []; }),
             GroupEntry("notices.agents.styles", PageAgents, "Agent 各时刻提示样式", "Agent moment notification styles",
                 [nameof(DeckSettings.AgentStyles), nameof(DeckSettings.AgentStyleOf)], kind: SettingControlKind.Editor, level: SettingLevel.Advanced,
                 descZh: "自定义 Agent 开始、完成、等待审批、提问四种时刻的颜色、波纹与铃声",

@@ -29,7 +29,7 @@ public sealed record WslAgentEntry(string HarnessId, string Distro, string Home)
     }
 }
 
-public enum WslInstalledState { Ready, NeedsNotices, MissingRuntime, Connected }
+public enum WslInstalledState { Ready, MissingRuntime, Connected }
 
 // Discovers and manages BrimDeck hooks for AI coding tools installed inside WSL distributions.
 // Never probes Windows-only paths (%LOCALAPPDATA%, ProgramFiles, Windows PATH) when scanning a WSL home.
@@ -37,11 +37,10 @@ public static class WslAgentHarnesses
 {
     public static string SeenKey(string distro, string harnessId) => $"wsl:{distro}:{harnessId}";
 
-    // Status precedence for an installed WSL hook row: distro notices off > missing per-user runtime > seen session > ready.
+    // Status of an installed WSL hook row whose distribution's notices are on: missing per-user runtime > seen session > ready.
     // MissingRuntime precedes Connected so another user's session in the same distro cannot mask a user lacking brim/brimdeck-agent.
-    public static WslInstalledState InstalledStatus(bool needsWslNotices, bool? hasBrimRuntime, bool seen)
+    public static WslInstalledState InstalledStatus(bool? hasBrimRuntime, bool seen)
     {
-        if (needsWslNotices) return WslInstalledState.NeedsNotices;
         if (hasBrimRuntime == false) return WslInstalledState.MissingRuntime;
         return seen ? WslInstalledState.Connected : WslInstalledState.Ready;
     }
@@ -58,10 +57,11 @@ public static class WslAgentHarnesses
         return true;
     }
 
-    public static IReadOnlyList<string> TargetDistributions(IEnumerable<string> installed, IEnumerable<string> enabled, bool enabledOnly)
+    // The distributions to look in: those installed whose notices are on. Reading a stopped one starts it, and without its notices
+    // no session would reach BrimDeck.
+    public static IReadOnlyList<string> TargetDistributions(IEnumerable<string> installed, IEnumerable<string> enabled)
     {
         var distinct = installed.Where(d => !string.IsNullOrWhiteSpace(d)).Distinct(StringComparer.OrdinalIgnoreCase);
-        if (!enabledOnly) return [.. distinct];
         var allowed = enabled.Where(d => !string.IsNullOrWhiteSpace(d)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return [.. distinct.Where(allowed.Contains)];
     }
