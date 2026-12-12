@@ -14,13 +14,14 @@ namespace BrimDeck;
 // Dot-matrix weather page layout (inspired by jiuyang5354/bilibili-margin and 21st "Weather Widget" by vijayksingh, MIT; see ThirdPartyNotices.txt).
 internal sealed partial class WeatherView
 {
+    private enum DotRightMode { Forecast, Details, Warning }
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
     private WeatherDotSkyCanvas? _dotSkyCanvas;
     private TextBlock? _dotClockText;
     private TextBlock? _dotLiveLabel;
     private DispatcherTimer? _dotClockTimer;
     private WeatherDotPalette? _dotPalette;
-    private bool _dotDetails;
+    private DotRightMode _dotMode = DotRightMode.Forecast;
 
     private bool IsDotMatrixStyle => Prefs.Style == WeatherViewStyle.DotMatrix;
 
@@ -54,13 +55,6 @@ internal sealed partial class WeatherView
     }
 
     private WeatherDotPalette CurrentDotPalette() => WeatherDotPalette.For(Look, _deck.ExpandedSurfaceOpacity);
-
-    // Called from WeatherView's existing 60s _minute.Tick so same-city sun arc advances cleanly even in Reduced Motion / High Contrast.
-    private void RefreshDotSky()
-    {
-        if (!IsDotMatrixStyle || _dotSkyCanvas is null || _snapshot is not { } snap) return;
-        SetDotSky(snap, Now(snap), _dotPalette ??= CurrentDotPalette());
-    }
 
     private void RefreshDotClock()
     {
@@ -122,34 +116,91 @@ internal sealed partial class WeatherView
         _dotSkyCanvas.SetPaused(!IsVisible || Frozen);
         skyLayer.Children.Add(_dotSkyCanvas);
 
-        // Active weather warning pill at top-left of the sky card.
-        var activeWarnings = WeatherText.Active(s.Warnings, now);
+        // Interactive weather warning chip at top-left of the sky card (opens unified WarningPane on click/Enter/Space).
+        var activeWarnings = WeatherText.Active(s.Warnings, now, s.FetchedAt);
+        if (activeWarnings.Length == 0 && _dotMode == DotRightMode.Warning)
+        {
+            _dotMode = DotRightMode.Forecast;
+            _warning = null;
+        }
         if (activeWarnings.Length > 0)
         {
             var topWarn = activeWarnings[0];
+            var topTone = WeatherText.Tone(topWarn);
+            var chipBg = palette.WarnBg(topTone);
+            var chipBorder = palette.WarnBorder(topTone);
+            var chipInk = palette.WarnInk(topTone);
+            var chipRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string inkHex = chipInk is SolidColorBrush scb ? scb.Color.ToString(CultureInfo.InvariantCulture) : ToneColor(topTone);
+            var warnGlyph = Line(WeatherIcons.WarningGlyph(WeatherText.WarningIcon(topWarn)), 11.5, inkHex, stroke: 1.85);
+            warnGlyph.Margin = new Thickness(0, 0, 5, 0);
+            chipRow.Children.Add(warnGlyph);
+
+            string chipName = WeatherText.WarningName(topWarn);
+            string chipCount = WeatherText.WarningCount(activeWarnings.Length);
+            chipRow.Children.Add(new TextBlock
+            {
+                Text = chipName.Length > 0 ? chipName : Loc.T("气象预警", "Weather alert"),
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = chipInk,
+                MaxWidth = activeWarnings.Length > 1 ? 140 : 176,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            if (activeWarnings.Length > 1)
+            {
+                chipRow.Children.Add(new TextBlock
+                {
+                    Text = chipCount,
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = chipInk,
+                    Opacity = 0.88,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(1, 0, 4, 0)
+                });
+                int extraDots = Math.Min(activeWarnings.Length - 1, 3);
+                for (int i = 1; i <= extraDots; i++)
+                {
+                    chipRow.Children.Add(new Ellipse
+                    {
+                        Width = 4.5,
+                        Height = 4.5,
+                        Fill = palette.WarnBorder(WeatherText.Tone(activeWarnings[i])),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(1.5, 0, 0, 0)
+                    });
+                }
+            }
+
+            bool warnOpen = _dotMode == DotRightMode.Warning;
             var warnPill = new Border
             {
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(10, 8, 10, 0),
-                Padding = new Thickness(8, 3, 8, 3),
+                Padding = new Thickness(7, 3, 8, 3),
                 CornerRadius = new CornerRadius(Look.Corner(6)),
-                Background = UI.Brush(Look.FillSelected),
-                BorderBrush = UI.Brush(Look.Hex("caution")),
-                BorderThickness = new Thickness(1),
-                Child = new TextBlock
-                {
-                    Text = topWarn.Title.Length > 0 ? topWarn.Title : Loc.T("气象预警", "Weather alert"),
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = UI.Brush(Look.Primary),
-                    MaxWidth = 180,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                },
+                Background = chipBg,
+                BorderBrush = chipBorder,
+                BorderThickness = new Thickness(warnOpen ? 1.5 : 1),
+                Cursor = Cursors.Hand,
+                Focusable = true,
+                Child = chipRow,
                 ToolTip = activeWarnings.Length > 1
-                    ? string.Join("\n", activeWarnings.Select(w => w.Title))
-                    : (topWarn.Text.Length > 0 ? topWarn.Text : topWarn.Title)
+                    ? string.Join("\n", activeWarnings.Select(WeatherText.WarningName))
+                    : (topWarn.Text.Length > 0 ? topWarn.Text : chipName)
             };
+            System.Windows.Automation.AutomationProperties.SetName(warnPill, chipName + chipCount + " · " + Loc.T("查看预警详情", "View warning details"));
+            void ToggleWarnChip(bool fromKeyboard)
+            {
+                if (_dotMode == DotRightMode.Warning) { _dotMode = DotRightMode.Forecast; _warning = null; _pendingWarningFocus = null; }
+                else { _dotMode = DotRightMode.Warning; _warning = 0; _pendingWarningFocus = fromKeyboard ? "back" : null; }
+                Show(force: true);
+            }
+            warnPill.MouseLeftButtonUp += (_, e) => { ToggleWarnChip(fromKeyboard: false); e.Handled = true; };
+            warnPill.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { ToggleWarnChip(fromKeyboard: true); e.Handled = true; } };
             skyLayer.Children.Add(warnPill);
         }
 
@@ -198,15 +249,25 @@ internal sealed partial class WeatherView
         };
         skyCard.Focusable = true;
         System.Windows.Automation.AutomationProperties.SetName(skyCard, Loc.T("点阵天空天气视图", "Dot-matrix weather sky"));
-        skyCard.MouseLeftButtonUp += (_, e) => { _dotDetails = !_dotDetails; Show(force: true); e.Handled = true; };
-        skyCard.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { _dotDetails = !_dotDetails; Show(force: true); e.Handled = true; } };
+        void ToggleSkyCard()
+        {
+            if (_dotMode == DotRightMode.Warning) { _dotMode = DotRightMode.Forecast; _warning = null; }
+            else _dotMode = _dotMode == DotRightMode.Details ? DotRightMode.Forecast : DotRightMode.Details;
+            Show(force: true);
+        }
+        skyCard.MouseLeftButtonUp += (_, e) => { ToggleSkyCard(); e.Handled = true; };
+        skyCard.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { ToggleSkyCard(); e.Handled = true; } };
         Grid.SetColumn(skyCard, 0);
         dotRoot.Children.Add(skyCard);
 
-        // Right column: forecast (or native WeatherView.Details when toggled).
+        // Right column: unified WarningPane, Details, or parametric Forecast.
         double rightWidth = Math.Max(200, (_width - 16) * 0.54);
         FrameworkElement rightContent;
-        if (_dotDetails)
+        if (_dotMode == DotRightMode.Warning && activeWarnings.Length > 0)
+        {
+            rightContent = BuildWarningPane(activeWarnings, now, () => { _dotMode = DotRightMode.Forecast; _warning = null; Show(force: true); });
+        }
+        else if (_dotMode == DotRightMode.Details)
         {
             var detailsHost = new Grid();
             detailsHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -269,7 +330,7 @@ internal sealed partial class WeatherView
                         Margin = new Thickness(0, 0, 0, hourLabelBottom)
                     });
                     bool slotDay = DotSlotDay(s, now, slot);
-                    var slotPhen = slot.Phenomenon ?? WeatherPhenomenon.Resolve(slot.Code, windKmh: slot.WindKmh, tempC: slot.Temp);
+                    var slotPhen = slot.Phenomenon;
                     col.Children.Add(new WeatherDotGlyph(slotPhen, slotDay, palette)
                     {
                         Width = hourGlyphSize,
@@ -340,7 +401,7 @@ internal sealed partial class WeatherView
                     Grid.SetColumn(nameText, 0);
                     row.Children.Add(nameText);
 
-                    var dayPhen = day.Phenomenon ?? WeatherPhenomenon.Resolve(day.Code, windKmh: day.WindMaxKmh, tempC: day.High);
+                    var dayPhen = day.Phenomenon;
                     var glyph = new WeatherDotGlyph(dayPhen, day: true, palette)
                     {
                         Width = 14,

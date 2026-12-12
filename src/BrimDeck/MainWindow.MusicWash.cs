@@ -12,7 +12,9 @@ namespace BrimDeck;
 public partial class MainWindow
 {
     // Music backdrop for expanded page or collapsed notch (MusicWashMode). Two cover layers crossfade on track change.
-    private Grid? _musicWash;
+    // _musicWashInner holds the clip so that _musicWash.CacheMode caches the ALREADY-clipped bitmap, avoiding per-frame
+    // Bezier StreamGeometry clipping on the compositor thread.
+    private Grid? _musicWash, _musicWashInner;
     private (FrameworkElement Layer, Image Image) _musicWashA, _musicWashB;
     private Image? _musicWashFront;
     private System.Windows.Shapes.Rectangle? _musicWashGlow;
@@ -57,20 +59,27 @@ public partial class MainWindow
         {
             IsHitTestVisible = false,
             Opacity = 0,
-            ClipToBounds = true,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
         };
+        _musicWashInner = new Grid
+        {
+            IsHitTestVisible = false,
+            ClipToBounds = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        _musicWash.Children.Add(_musicWashInner);
         IslandContent.Children.Insert(0, _musicWash);
         Island.SizeChanged += OnMusicWashSizeChanged;
         _musicWashA = CreateMusicWashCoverLayer();
         _musicWashB = CreateMusicWashCoverLayer();
-        _musicWash.Children.Add(_musicWashA.Layer);
-        _musicWash.Children.Add(_musicWashB.Layer);
+        _musicWashInner.Children.Add(_musicWashA.Layer);
+        _musicWashInner.Children.Add(_musicWashB.Layer);
         _musicWashScrim = new System.Windows.Shapes.Rectangle { IsHitTestVisible = false };
-        _musicWash.Children.Add(_musicWashScrim);
+        _musicWashInner.Children.Add(_musicWashScrim);
         _musicWashGlow = new System.Windows.Shapes.Rectangle { IsHitTestVisible = false };
-        _musicWash.Children.Add(_musicWashGlow);
+        _musicWashInner.Children.Add(_musicWashGlow);
     }
     private void OnMusicWashSizeChanged(object sender, SizeChangedEventArgs e) => FitMusicWash();
     private void FitMusicWash()
@@ -96,10 +105,30 @@ public partial class MainWindow
         }
         if (_musicWash.Width != w) _musicWash.Width = w;
         if (_musicWash.Height != h) _musicWash.Height = h;
-        if (!ReferenceEquals(_musicWash.Clip, clip)) _musicWash.Clip = clip.IsEmpty() ? null : clip;
+        var target = _musicWashInner ?? _musicWash;
+        if (!ReferenceEquals(target.Clip, clip)) target.Clip = clip.IsEmpty() ? null : clip;
         // The outline lies within the wash, which is the island's size. Clipped to its bounds as well, WPF intersected the two in a
         // CombinedGeometry that it combined afresh on every frame in which the wash changed.
-        _musicWash.ClipToBounds = _musicWash.Clip is null;
+        target.ClipToBounds = target.Clip is null;
+        UpdateMusicWashCache();
+    }
+
+    private BitmapCache? _musicWashCache;
+    private void UpdateMusicWashCache()
+    {
+        if (_musicWash is null) return;
+        bool cache = !_expanded && Island.SettledClip && _musicWash.Visibility == Visibility.Visible && _musicWash.Width > 0 && _musicWash.Height > 0;
+        if (!cache)
+        {
+            if (_musicWash.CacheMode is not null) _musicWash.CacheMode = null;
+            return;
+        }
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double render = dpi > 0 ? dpi / SystemScale : 1;
+        _musicWashCache ??= new BitmapCache { EnableClearType = false, SnapsToDevicePixels = true };
+        if (_musicWashCache.RenderAtScale != render) _musicWashCache.RenderAtScale = render;
+        RenderOptions.SetBitmapScalingMode(_musicWash, BitmapScalingMode.NearestNeighbor);
+        if (!ReferenceEquals(_musicWash.CacheMode, _musicWashCache)) _musicWash.CacheMode = _musicWashCache;
     }
     // The island's outline in the upright content's coordinates; kept for as long as the outline and the edge stay the same.
     private (Geometry Outline, Matrix Turn, Geometry Clip)? _musicWashClip;
@@ -178,6 +207,7 @@ public partial class MainWindow
         {
             if (_musicWash is { Visibility: Visibility.Visible } wash)
             {
+                wash.CacheMode = null;
                 wash.Visibility = Visibility.Collapsed;
                 Soft.Glide(wash, UIElement.OpacityProperty, 0, false);
             }
@@ -254,7 +284,7 @@ public partial class MainWindow
         int gen = ++_musicWashGeneration;
         if (!PrepareMusicWash()) return;
         var mode = MusicWashMode;
-        double target = !_expanded && (_compactFaded || _islandCovered) ? 0 : MusicWashTargetOpacity(mode);
+        double target = !_expanded && (_compactFaded || _islandCovered || _compactSnapshotFading) ? 0 : MusicWashTargetOpacity(mode);
         bool animate = !instant && Animates;
         bool pendingCover = mode == MusicBackdrop.Cover && _musicWashCover is not null && !_musicWashCoverReady;
         bool pendingGlow = mode == MusicBackdrop.Glow && _coverGlow is { } glow && (_musicWashColor != glow || _musicWashDark != Look.Current.IsDark);

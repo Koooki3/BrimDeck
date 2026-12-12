@@ -102,9 +102,11 @@ internal sealed class AgendaCenter : IDisposable
     // The clock reminders are worked out by; the README renderer may set another.
     public Func<DateTime> Clock { get; set; } = () => DateTime.Now;
 
-    public AgendaCenter(string dataFolder, Dispatcher dispatcher)
+    // apart: the planner is kept in a folder of its own (DataHome); it is read only once that folder is there.
+    public AgendaCenter(string dataFolder, Dispatcher dispatcher) : this(dataFolder, dispatcher, false) { }
+    public AgendaCenter(string dataFolder, Dispatcher dispatcher, bool apart)
     {
-        _folder = new AgendaFolder(dataFolder);
+        _folder = new AgendaFolder(dataFolder, apart);
         _dispatcher = dispatcher;
         _save = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = SaveDelay };
         _save.Tick += (_, _) => { _save.Stop(); _save.Interval = SaveDelay; Save(); };

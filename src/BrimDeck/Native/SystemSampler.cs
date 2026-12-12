@@ -421,8 +421,10 @@ internal sealed class SystemSampler : IDisposable
         bool gpuJoined = _gpu!.Want(_gpuWanted && counters);
         if (gpuJoined) _gpuJoinedAt = now;
         // A collection this soon after the last is skipped, and the processor and the adapters keep the readings they gave then.
+        // While collapsed (no expanded monitor page listing processes), throttle the costly \GPU Engine(*) PDH query to every 2 s.
+        double gpuMinStep = _listProcesses ? ShortestCounterSeconds : 1.85;
         bool cpuSoon = now - _cpuAt < ShortestCounterSeconds;
-        bool gpuSoon = now - _gpuAt < ShortestCounterSeconds || holdGpu && !gpuJoined && _gpuWanted && _gpuAt > _gpuJoinedAt && _lastGpus.HasValue;
+        bool gpuSoon = now - _gpuAt < gpuMinStep || holdGpu && !gpuJoined && _gpuWanted && _gpuAt > _gpuJoinedAt && _lastGpus.HasValue;
         // One look at whether the processor is wanted serves the collection and the restart below.
         bool readCpu = _readCpu;
         bool cpuCollected = readCpu && !cpuSoon && counters && _cpuPdh?.Collect() == true;

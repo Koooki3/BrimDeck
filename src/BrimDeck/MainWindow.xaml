@@ -11,27 +11,13 @@
     <Grid x:Name="HoverZone" HorizontalAlignment="Left" VerticalAlignment="Top" Background="{x:Null}"
           MouseEnter="Island_MouseEnter" MouseLeave="Island_MouseLeave"
           MouseLeftButtonDown="Island_MouseLeftButtonDown" MouseLeftButtonUp="Island_MouseLeftButtonUp">
-      <!-- The shadow is drawn from a cached picture: WPF blurs an effect again whenever anything drawn over it changes (the
-           scrolling title, the equalizer, a carousel), and the cache keeps the blurred result (dropped while the island changes
-           size or its color, MainWindow.Shadow.cs). The effect must stay on the child for the cache to hold it; the shadow fades on
-           ShadowHost, outside the cache, so a fade reuses the picture. ShadowBounds reaches past
-           the blur by whole device pixels, so the picture lies on the pixel grid and looks exactly as the shadow drawn
-           directly (FitShadowCache). Lying on the grid, the picture is copied pixel for pixel (NearestNeighbor) rather than
-           sampled bilinearly, which gives the same pixels: with the window composed in software, the bilinear copy of the shadow
-           under every frame of the scrolling title or the lyric took about a tenth of the render thread (2026-12-08). -->
+      <!-- Pure-CPU 3-slice blurred shadow: zero DropShadowEffect / D3DCompiler_47_cor3 / BitmapCache overhead,
+           and zero Gaussian re-blurring during horizontal lyric width resizes. -->
       <Grid x:Name="ShadowHost" HorizontalAlignment="Left" VerticalAlignment="Top" Opacity="0" IsHitTestVisible="False"
             RenderOptions.BitmapScalingMode="NearestNeighbor">
-        <Grid.CacheMode><BitmapCache EnableClearType="False" SnapsToDevicePixels="True"/></Grid.CacheMode>
-        <Rectangle x:Name="ShadowBounds" Fill="Transparent" Margin="-20"/>
-        <Grid x:Name="IslandShadow" HorizontalAlignment="Left" VerticalAlignment="Top"
+        <local:CompactShadowView x:Name="IslandShadow" HorizontalAlignment="Left" VerticalAlignment="Top"
               Width="{Binding ActualWidth, ElementName=Island}" Height="{Binding ActualHeight, ElementName=Island}"
-              Margin="{Binding Margin, ElementName=Island}" IsHitTestVisible="False">
-          <Grid.Effect>
-            <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.28"/>
-          </Grid.Effect>
-          <local:IslandBorder Background="{Binding Background, ElementName=Island}" CornerRadius="{Binding CornerRadius, ElementName=Island}"
-                              ShoulderRadius="{Binding ShoulderRadius, ElementName=Island}" Inset="1"/>
-        </Grid>
+              Margin="{Binding Margin, ElementName=Island}" IsHitTestVisible="False"/>
       </Grid>
       <!-- In compact form this strip covers the whole bounding box from the screen edge down, including the notch shoulders,
            the rounded corners and the gap above the capsule. It sits below the island so compact content keeps its own hit testing.

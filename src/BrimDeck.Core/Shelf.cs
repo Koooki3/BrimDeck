@@ -98,6 +98,60 @@ public sealed class ShelfData
 
     private static readonly JsonSerializerOptions Options = new() { Converters = { new JsonStringEnumConverter() } };
     public byte[] Serialize() => JsonSerializer.SerializeToUtf8Bytes(this, Options);
+    public void SerializeTo(Stream stream) => JsonSerializer.Serialize(stream, this, Options);
+
+    // Shallow-copies list structure and entry headers on the UI thread (reusing immutable string references) so background
+    // streaming serialization avoids 1+ MB LOH byte[] allocations and Gen 2 GC working-set spikes on every copy.
+    public ShelfData SnapshotForSave() => new()
+    {
+        Clips = Clips.ConvertAll(clip => new ClipEntry
+        {
+            Id = clip.Id,
+            Kind = clip.Kind,
+            Text = clip.Text,
+            SavedHtml = clip.SavedHtml,
+            SavedRtf = clip.SavedRtf,
+            PixelWidth = clip.PixelWidth,
+            PixelHeight = clip.PixelHeight,
+            Copied = clip.Copied,
+            Source = clip.Source,
+            Categories = clip.Categories.Count > 0 ? [.. clip.Categories] : [],
+            Manual = clip.Manual,
+            Note = clip.Note,
+        }),
+        RecentEmoji = [.. RecentEmoji],
+        RecentSymbols = [.. RecentSymbols],
+        Files = Files.ConvertAll(file => new TransferFile
+        {
+            Id = file.Id,
+            Path = file.Path,
+            Added = file.Added,
+            Categories = file.Categories.Count > 0 ? [.. file.Categories] : [],
+        }),
+        ClipCategories = ClipCategories.ConvertAll(CloneCategory),
+        FileCategories = FileCategories.ConvertAll(CloneCategory),
+    };
+
+    private static ShelfCategory CloneCategory(ShelfCategory category) => new()
+    {
+        Id = category.Id,
+        Name = category.Name,
+        Color = category.Color,
+        KeepChosen = category.KeepChosen,
+        Rule = category.Rule is { } rule
+            ? new ShelfRule
+            {
+                Match = rule.Match,
+                Conditions = rule.Conditions.ConvertAll(c => new RuleCondition
+                {
+                    Field = c.Field,
+                    Test = c.Test,
+                    Values = c.Values.Count > 0 ? [.. c.Values] : [],
+                    Value = c.Value,
+                }),
+            }
+            : null,
+    };
     public static ShelfData Deserialize(byte[] bytes)
     {
         var data = JsonSerializer.Deserialize<ShelfData>(bytes, Options) ?? new();
