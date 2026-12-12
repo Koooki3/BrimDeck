@@ -134,7 +134,31 @@ public sealed partial class SettingsWindow
 
         // ---- 显示 ----
         SectionTitle(Loc.T("显示", "Display"));
+        string[] backdropOptions =
+        [
+            Loc.T("自动（按位置地貌推断）", "Auto (infer from location)"),
+            Loc.T("经典双丘", "Classic hills"),
+            Loc.T("高山雪峰", "Alpine peaks"),
+            Loc.T("峰林丘陵", "Karst hills"),
+            Loc.T("海滨港湾", "Coastal bay"),
+            Loc.T("江河湖畔", "Riverside & lake"),
+            Loc.T("都市天际线", "City skyline"),
+            Loc.T("林海松坡", "Pine ridge"),
+            Loc.T("沙丘戈壁", "Desert dunes"),
+            Loc.T("平原旷野", "Open plain"),
+            Loc.T("火山孤峰", "Volcanic cone"),
+            Loc.T("热带椰湾", "Tropical bay"),
+            Loc.T("古城檐脊", "Historic roofs"),
+            Loc.T("丹霞台地", "Canyon mesa"),
+            Loc.T("疏林草原", "Savanna steppe"),
+            Loc.T("极地冰原", "Polar icefield"),
+        ];
         Group(WeatherStyleRow(() => { Notify(); FillPreview(); }),
+            Row(Loc.T("点阵天空背景", "Dot-matrix sky backdrop"),
+                ProfileCombo(Loc.T("点阵天空背景", "Dot-matrix sky backdrop"), backdropOptions,
+                    (int)S.Weather.DotBackdrop,
+                    index => { Change(s => s.Weather.DotBackdrop = (WeatherDotBackdropMode)index); Notify(); }, 188),
+                Note(Loc.T("仅点阵天空样式生效：自动结合位置海拔、周边地形与环境生成定制地平线，也可手动指定风格。", "Dot-matrix sky style: automatically adapts the horizon to local topography and environment, or pick a style manually."))),
             Row(Loc.T("温度单位", "Temperature unit"), ProfileCombo(Loc.T("温度单位", "Temperature unit"), [Loc.T("摄氏度 °C", "Celsius °C"), Loc.T("华氏度 °F", "Fahrenheit °F")],
                 (int)S.Weather.Temperature, index => { Change(s => s.Weather.Temperature = (TemperatureUnit)index); FillPreview(); }, 160)),
             Row(Loc.T("风速单位", "Wind speed unit"), ProfileCombo(Loc.T("风速单位", "Wind speed unit"), [Loc.T("风力等级", "Beaufort scale"), "km/h", "m/s", "mph"],

@@ -522,4 +522,7 @@ public readonly record struct WeatherSceneParams(
     double Sunrise,
     double Sunset,
     bool IsDay,
-    double MoonPhase);
+    double MoonPhase)
+{
+    public WeatherTerrainProfile Terrain { get; init; } = WeatherTerrainProfile.Default;
+}
