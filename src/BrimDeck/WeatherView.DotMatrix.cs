@@ -24,7 +24,11 @@ internal sealed partial class WeatherView
     private WeatherDotPalette? _dotPalette;
     private DotRightMode _dotMode = DotRightMode.Forecast;
     private CancellationTokenSource? _dotTerrainCts;
-    private string _dotTerrainRequestedKey = "";
+    private string _dotTerrainInFlightKey = "";
+    private long _dotTerrainRequestId;
+    private string _dotTerrainBackoffKey = "";
+    private int _dotTerrainFailures;
+    private DateTimeOffset _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
 
     private bool IsDotMatrixStyle => Prefs.Style == WeatherViewStyle.DotMatrix;
 
@@ -53,7 +57,11 @@ internal sealed partial class WeatherView
             _dotTerrainCts.Dispose();
             _dotTerrainCts = null;
         }
-        _dotTerrainRequestedKey = "";
+        _dotTerrainInFlightKey = "";
+        _dotTerrainRequestId++;
+        _dotTerrainBackoffKey = "";
+        _dotTerrainFailures = 0;
+        _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
         if (_dotClockTimer is not null)
         {
             _dotClockTimer.Stop();
@@ -99,32 +107,70 @@ internal sealed partial class WeatherView
             if (dem is null && triggerDemFetch && !Frozen && !WeatherData.Offline && Prefs.DotBackdrop != WeatherDotBackdropMode.Classic)
             {
                 string gridKey = WeatherTerrainService.GridKey(la, lo);
-                if (!string.Equals(_dotTerrainRequestedKey, gridKey, StringComparison.Ordinal))
+                bool inFlight = string.Equals(_dotTerrainInFlightKey, gridKey, StringComparison.Ordinal);
+                bool coolingDown = string.Equals(_dotTerrainBackoffKey, gridKey, StringComparison.Ordinal)
+                    && DateTimeOffset.UtcNow < _dotTerrainRetryAfterUtc;
+                if (!inFlight && !coolingDown)
                 {
-                    _dotTerrainRequestedKey = gridKey;
+                    if (!string.Equals(_dotTerrainBackoffKey, gridKey, StringComparison.Ordinal))
+                    {
+                        _dotTerrainBackoffKey = "";
+                        _dotTerrainFailures = 0;
+                        _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
+                    }
+                    _dotTerrainInFlightKey = gridKey;
+                    long reqId = ++_dotTerrainRequestId;
                     _dotTerrainCts?.Cancel();
                     _dotTerrainCts?.Dispose();
                     _dotTerrainCts = new CancellationTokenSource();
                     var token = _dotTerrainCts.Token;
-                    _ = FetchDotTerrainDemAsync(s, la, lo, token);
+                    _ = FetchDotTerrainDemAsync(s, gridKey, reqId, la, lo, token);
                 }
             }
         }
         return WeatherTerrainAnalyzer.Resolve(Prefs.DotBackdrop, s.Name, lat, lon, dem, s.Temperature, s.HumidityPercent);
     }
 
-    private async Task FetchDotTerrainDemAsync(WeatherSnapshot snapshot, double lat, double lon, CancellationToken token)
+    private async Task FetchDotTerrainDemAsync(WeatherSnapshot snapshot, string gridKey, long reqId, double lat, double lon, CancellationToken token)
     {
-        var dem = await WeatherTerrainService.FetchDemAsync(lat, lon, token).ConfigureAwait(false);
-        if (dem is null || token.IsCancellationRequested) return;
-        _ = Dispatcher.BeginInvoke(() =>
+        WeatherTerrainDem? dem = null;
+        try
         {
-            if (token.IsCancellationRequested || !IsDotMatrixStyle || _dotSkyCanvas is null || !ReferenceEquals(_snapshot, snapshot))
-                return;
-            var terrain = SetDotSky(snapshot, Now(snapshot), _dotPalette ??= CurrentDotPalette(), triggerDemFetch: false);
-            if (_dotSkyCard is not null)
-                _dotSkyCard.ToolTip = DotSkyTooltip(terrain);
-        });
+            dem = await WeatherTerrainService.FetchDemAsync(lat, lon, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (_dotTerrainRequestId == reqId && string.Equals(_dotTerrainInFlightKey, gridKey, StringComparison.Ordinal))
+                {
+                    _dotTerrainInFlightKey = "";
+                    if (dem is not null)
+                    {
+                        _dotTerrainBackoffKey = "";
+                        _dotTerrainFailures = 0;
+                        _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
+                    }
+                    else if (!token.IsCancellationRequested)
+                    {
+                        _dotTerrainBackoffKey = gridKey;
+                        _dotTerrainFailures = Math.Min(_dotTerrainFailures + 1, 4);
+                        int delaySeconds = _dotTerrainFailures switch { 1 => 60, 2 => 180, 3 => 600, _ => 900 };
+                        _dotTerrainRetryAfterUtc = DateTimeOffset.UtcNow.AddSeconds(delaySeconds);
+                    }
+                }
+                if (dem is null || token.IsCancellationRequested || !IsDotMatrixStyle || _dotSkyCanvas is null || _snapshot is not { } current)
+                    return;
+                if (!ReferenceEquals(current, snapshot))
+                {
+                    var (curLat, curLon) = ResolveDotCoords(current);
+                    if (curLat is not { } cla || curLon is not { } clo
+                        || !string.Equals(WeatherTerrainService.GridKey(cla, clo), gridKey, StringComparison.Ordinal))
+                        return;
+                }
+                SetDotSky(current, Now(current), _dotPalette ??= CurrentDotPalette(), triggerDemFetch: false);
+            });
+        }
     }
 
     private static string DotSkyTooltip(in WeatherTerrainProfile terrain)
@@ -141,6 +187,8 @@ internal sealed partial class WeatherView
             Terrain = terrain
         };
         _dotSkyCanvas!.SetState(scene, palette);
+        if (_dotSkyCard is not null)
+            _dotSkyCard.ToolTip = DotSkyTooltip(terrain);
         return terrain;
     }
 

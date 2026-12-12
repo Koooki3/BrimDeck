@@ -202,7 +202,26 @@ public sealed record WeatherDotThemeColors(
         ThemeColor waterBase = ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.34 : 0.40);
         ThemeColor water = FitWell(waterBase, 2.2);
         if (ThemeColor.Difference(water, hill) < 0.04)
-            water = FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.20 : 0.24), 2.5);
+        {
+            ReadOnlySpan<ThemeColor> candidates =
+            [
+                FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.20 : 0.24), 2.5),
+                FitWell(ThemeColor.Mix(accent, primary, wellIsLight ? 0.18 : 0.35), 3.4),
+                FitWell(ThemeColor.Mix(primary, wellRef, wellIsLight ? 0.22 : 0.30), 3.6),
+                FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.48 : 0.54), 2.2),
+                FitWell(primary, 4.0)
+            ];
+            ThemeColor best = water;
+            double bestDiff = ThemeColor.Difference(water, hill);
+            foreach (var cand in candidates)
+            {
+                if (ThemeColor.Contrast(cand, wellRef) < 2.2) continue;
+                double diff = ThemeColor.Difference(cand, hill);
+                if (diff >= 0.04) { best = cand; break; }
+                if (diff > bestDiff) { best = cand; bestDiff = diff; }
+            }
+            water = best;
+        }
         ThemeColor accentLitBase = ThemeColor.Mix(caution, primary, wellIsLight ? 0.16 : 0.32);
         ThemeColor accentLit = FitWell(accentLitBase, 3.4);
 

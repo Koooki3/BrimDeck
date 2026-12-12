@@ -174,6 +174,7 @@ public static class WeatherDotSky
         }
 
         // 3. Celestial bodies: Sun strictly when isDay, curved phased Moon strictly when !isDay.
+        bool moonLit = false;
         if (!heavyCover)
         {
             if (isDay)
@@ -224,7 +225,9 @@ public static class WeatherDotSky
                     for (int dy = -4; dy <= 4; dy++)
                     {
                         if (dx * dx + dy * dy > r * r + 0.4) continue;
-                        PutCell(grid, cols, hz, mx + dx, my + dy, MoonLit(dx, dy, r, age) ? WeatherDotLayer.Moon : WeatherDotLayer.MoonDark);
+                        bool lit = MoonLit(dx, dy, r, age);
+                        if (lit) moonLit = true;
+                        PutCell(grid, cols, hz, mx + dx, my + dy, lit ? WeatherDotLayer.Moon : WeatherDotLayer.MoonDark);
                     }
             }
         }
@@ -413,7 +416,7 @@ public static class WeatherDotSky
 
         // 11. Ground context: location-aware minimalist terrain silhouette resting on the horizon line,
         // adapting cleanly to snow/frost, night/twilight lighting, fog depth, wind, and moon reflection.
-        int moonCol = (!isDay && !heavyCover && sky.ObscurationDensity < 0.70)
+        int moonCol = (!isDay && moonLit && !heavyCover && sky.ObscurationDensity < 0.70)
             ? (int)Math.Round(Arc(tn).X, MidpointRounding.AwayFromZero)
             : (twilight && !heavyCover ? (int)Math.Round(Arc(td).X, MidpointRounding.AwayFromZero) : -1);
         DrawGround(
@@ -462,10 +465,16 @@ public static class WeatherDotSky
         bool heavyFog = fogDensity >= 0.70;
         int shift = (terrain.Seed % 5) - 2;
 
+        static bool PreservesSky(WeatherDotLayer existing) => existing is
+            WeatherDotLayer.Sun or WeatherDotLayer.Ray or WeatherDotLayer.Moon or WeatherDotLayer.MoonDark
+            or WeatherDotLayer.Rain or WeatherDotLayer.Snow or WeatherDotLayer.Bolt;
+
         static void SetCell(Span<WeatherDotLayer> g, int c, int hzRow, int x, int y, WeatherDotLayer layer)
         {
             if ((uint)x >= (uint)c || (uint)y > (uint)hzRow) return;
-            g[y * c + x] = layer;
+            int idx = y * c + x;
+            if (y < hzRow && PreservesSky(g[idx])) return;
+            g[idx] = layer;
         }
 
         static void FillBackRidge(Span<WeatherDotLayer> g, int c, int hzRow, int x, int h)
@@ -473,7 +482,10 @@ public static class WeatherDotSky
             if ((uint)x >= (uint)c || h <= 0) return;
             int top = Math.Max(0, hzRow - h);
             for (int y = top; y < hzRow; y++)
-                g[y * c + x] = WeatherDotLayer.Horizon;
+            {
+                int idx = y * c + x;
+                if (!PreservesSky(g[idx])) g[idx] = WeatherDotLayer.Horizon;
+            }
         }
 
         static void FillForeColumn(Span<WeatherDotLayer> g, int c, int hzRow, int x, int h, bool snowCap, int snowRows = 1)
@@ -482,8 +494,10 @@ public static class WeatherDotSky
             int top = Math.Max(0, hzRow - h);
             for (int y = top; y < hzRow; y++)
             {
+                int idx = y * c + x;
+                if (PreservesSky(g[idx])) continue;
                 bool isSnow = snowCap && (y - top) < snowRows && h >= 1;
-                g[y * c + x] = isSnow ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
+                g[idx] = isSnow ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
             }
         }
 
@@ -913,12 +927,18 @@ public static class WeatherDotSky
                 int m1MaxStart = Math.Max(1, cols - 8);
                 int m1Start = Math.Clamp((int)Math.Round(cols * 0.08) + (shift / 2), 1, m1MaxStart);
                 int m1Len = Math.Clamp((int)Math.Round(cols * 0.22), Math.Min(4, Math.Max(2, cols / 4)), 8);
-                int m1H = Math.Min(maxH, Math.Clamp(maxH - 1, 2, 3));
+                int m1Base = Math.Min(maxH, Math.Clamp(maxH - 1, 2, 3));
+                int m1H = ridgePacked != 0
+                    ? Math.Clamp((int)Math.Round(m1Base + DemBoost(m1Start + m1Len / 2) * 1.4, MidpointRounding.AwayFromZero), 1, maxH)
+                    : m1Base;
                 int m2MaxStart = Math.Max(1, cols - 6);
                 int m2MinStart = Math.Min(m1Start + m1Len + 2, m2MaxStart);
                 int m2Start = Math.Clamp((int)Math.Round(cols * 0.62) - (shift / 2), m2MinStart, m2MaxStart);
                 int m2Len = Math.Clamp((int)Math.Round(cols * 0.26), Math.Min(5, Math.Max(2, cols - m2Start - 1)), 10);
-                int m2H = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
+                int m2Base = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
+                int m2H = ridgePacked != 0
+                    ? Math.Clamp((int)Math.Round(m2Base + DemBoost(m2Start + m2Len / 2) * 1.4, MidpointRounding.AwayFromZero), 1, maxH)
+                    : m2Base;
 
                 if (!heavyFog)
                 {
@@ -926,7 +946,12 @@ public static class WeatherDotSky
                     int b1 = Math.Clamp(m2Start - 1, b0, Math.Max(b0, cols - 2));
                     for (int x = b0; x <= b1; x++)
                         if ((x - b0) >= 1 && (b1 - x) >= 1)
-                            FillBackRidge(grid, cols, hz, x, Math.Max(1, m1H - 1));
+                        {
+                            int bh = ridgePacked != 0
+                                ? Math.Clamp((int)Math.Round(Math.Max(1, m1H - 1) + DemBoost(x), MidpointRounding.AwayFromZero), 1, maxH)
+                                : Math.Max(1, m1H - 1);
+                            FillBackRidge(grid, cols, hz, x, bh);
+                        }
                 }
                 void DrawMesa(Span<WeatherDotLayer> g, int start, int len, int height)
                 {

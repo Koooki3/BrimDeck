@@ -281,51 +281,50 @@ internal static class WeatherPreviewChecks
             }
         }
 
-        if (globalSheet is not null && pngOut is not null)
+        (string Name, string ThemeId, double Opacity, Color Bg)[] themeCases =
+        [
+            ("Dark 100%", PanelThemes.Dark, 1.0, Color.FromRgb(22, 24, 30)),
+            ("Light 100%", PanelThemes.Light, 1.0, Color.FromRgb(230, 234, 240)),
+            ("Dark 90% Trans", PanelThemes.Dark, 0.10, Color.FromRgb(128, 146, 168)),
+            ("Light 90% Trans", PanelThemes.Light, 0.10, Color.FromRgb(64, 78, 96)),
+            ("Pixel Blocks", "pixel-blocks", 1.0, Color.FromRgb(24, 24, 32)),
+            ("Cyberpunk", "cyberpunk-edgerunners", 1.0, Color.FromRgb(18, 18, 24)),
+            ("Island Holiday", "island-holiday", 1.0, Color.FromRgb(200, 214, 224)),
+        ];
+        (string Name, WeatherTerrainProfile Terrain, WeatherPhenomenon Sky, double Hour, bool Day)[] themeScenes =
+        [
+            ("Guiyang Karst+Lake", scenes[0].Terrain, scenes[0].Sky, 18.2, false),
+            ("Shanghai Skyline", scenes[6].Terrain, scenes[6].Sky, 21.5, false),
+            ("Qingdao Coastal", scenes[3].Terrain, scenes[3].Sky, 9.0, true),
+            ("Lhasa Alpine", scenes[1].Terrain, scenes[1].Sky, 11.0, true),
+        ];
+        UniformGrid? themeSheet = pngOut is not null ? new UniformGrid { Columns = 4, Background = new SolidColorBrush(Color.FromRgb(18, 20, 26)) } : null;
+        foreach (var tc in themeCases)
         {
-            string dir = Path.GetDirectoryName(Path.GetFullPath(pngOut))!;
-            SavePng(globalSheet, Path.Combine(dir, "terrain-global-15.png"));
-
-            (string Name, string ThemeId, double Opacity, Color Bg)[] themeCases =
-            [
-                ("Dark 100%", PanelThemes.Dark, 1.0, Color.FromRgb(22, 24, 30)),
-                ("Light 100%", PanelThemes.Light, 1.0, Color.FromRgb(230, 234, 240)),
-                ("Dark 90% Trans", PanelThemes.Dark, 0.10, Color.FromRgb(128, 146, 168)),
-                ("Light 90% Trans", PanelThemes.Light, 0.10, Color.FromRgb(64, 78, 96)),
-                ("Pixel Blocks", "pixel-blocks", 1.0, Color.FromRgb(24, 24, 32)),
-                ("Cyberpunk", "cyberpunk-edgerunners", 1.0, Color.FromRgb(18, 18, 24)),
-                ("Island Holiday", "island-holiday", 1.0, Color.FromRgb(200, 214, 224)),
-            ];
-            (string Name, WeatherTerrainProfile Terrain, WeatherPhenomenon Sky, double Hour, bool Day)[] themeScenes =
-            [
-                ("Guiyang Karst+Lake", scenes[0].Terrain, scenes[0].Sky, 18.2, false),
-                ("Shanghai Skyline", scenes[6].Terrain, scenes[6].Sky, 21.5, false),
-                ("Qingdao Coastal", scenes[3].Terrain, scenes[3].Sky, 9.0, true),
-                ("Lhasa Alpine", scenes[1].Terrain, scenes[1].Sky, 11.0, true),
-            ];
-            var themeSheet = new UniformGrid { Columns = 4, Background = new SolidColorBrush(Color.FromRgb(18, 20, 26)) };
-            foreach (var tc in themeCases)
+            var ts = new DeckSettings { PanelTheme = tc.ThemeId, ExpandedSurfaceTransparency = (int)Math.Round((1.0 - tc.Opacity) * 100) };
+            var look = new PanelLook(null);
+            look.Use(ts, reload: true);
+            var wp = WeatherDotPalette.For(look, tc.Opacity);
+            foreach (var sc in themeScenes)
             {
-                var ts = new DeckSettings { PanelTheme = tc.ThemeId, ExpandedSurfaceTransparency = (int)Math.Round((1.0 - tc.Opacity) * 100) };
-                var look = new PanelLook(null);
-                look.Use(ts, reload: true);
-                var wp = WeatherDotPalette.For(look, tc.Opacity);
-                foreach (var sc in themeScenes)
+                var canvas = new WeatherDotSkyCanvas(wp) { Width = 240, Height = 160 };
+                canvas.SetPaused(true);
+                canvas.SetState(new WeatherSceneParams(sc.Sky, sc.Hour, 6.0, 18.0, sc.Day, 0.5) { Terrain = sc.Terrain }, wp);
+                var card = new Border
                 {
-                    var canvas = new WeatherDotSkyCanvas(wp) { Width = 240, Height = 160 };
-                    canvas.SetPaused(true);
-                    canvas.SetState(new WeatherSceneParams(sc.Sky, sc.Hour, 6.0, 18.0, sc.Day, 0.5) { Terrain = sc.Terrain }, wp);
-                    var card = new Border
-                    {
-                        Width = 242,
-                        Height = 162,
-                        CornerRadius = new CornerRadius(10),
-                        Background = wp.WellBg,
-                        BorderBrush = wp.WellBorder,
-                        BorderThickness = new Thickness(wp.IsPixel ? 2 : 1),
-                        Child = canvas,
-                        ClipToBounds = true
-                    };
+                    Width = 242,
+                    Height = 162,
+                    CornerRadius = new CornerRadius(10),
+                    Background = wp.WellBg,
+                    BorderBrush = wp.WellBorder,
+                    BorderThickness = new Thickness(wp.IsPixel ? 2 : 1),
+                    Child = canvas,
+                    ClipToBounds = true
+                };
+                card.Measure(new Size(242, 162));
+                card.Arrange(new Rect(0, 0, 242, 162));
+                if (themeSheet is not null)
+                {
                     var bgWrap = new Border
                     {
                         Background = new SolidColorBrush(tc.Bg),
@@ -339,7 +338,22 @@ internal static class WeatherPreviewChecks
                     themeSheet.Children.Add(cell);
                 }
             }
-            SavePng(themeSheet, Path.Combine(dir, "terrain-themes-transparency.png"));
+        }
+
+        if (pngOut is not null && globalSheet is not null && themeSheet is not null)
+        {
+            string fullOut = Path.GetFullPath(pngOut);
+            string dir = Path.GetDirectoryName(fullOut)!;
+            string stem = Path.GetFileNameWithoutExtension(fullOut);
+            static string SafeSibling(string folder, string baseName, string suffix, string callerFull)
+            {
+                string candidate = Path.Combine(folder, $"{baseName}-{suffix}.png");
+                if (string.Equals(Path.GetFullPath(candidate), callerFull, StringComparison.OrdinalIgnoreCase))
+                    candidate = Path.Combine(folder, $"{baseName}-{suffix}-sheet.png");
+                return candidate;
+            }
+            SavePng(globalSheet, SafeSibling(dir, stem, "terrain-global-15", fullOut));
+            SavePng(themeSheet, SafeSibling(dir, stem, "terrain-themes-transparency", fullOut));
         }
     }
 

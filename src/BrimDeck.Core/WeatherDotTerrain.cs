@@ -724,10 +724,55 @@ public static class WeatherTerrainAnalyzer
 // Asynchronous non-blocking Copernicus DEM elevation ring service (Open-Meteo /v1/elevation, zero API key, 90-day disk cache).
 public static class WeatherTerrainService
 {
+    private sealed class SharedFetch
+    {
+        private readonly object _gate = new();
+        private readonly CancellationTokenSource _cts = new();
+        private readonly TaskCompletionSource<WeatherTerrainDem?> _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _waiters;
+        private bool _completed;
+
+        public Task<WeatherTerrainDem?> Task => _tcs.Task;
+        public CancellationToken Token => _cts.Token;
+
+        public bool TryAddWaiter()
+        {
+            lock (_gate)
+            {
+                if (_completed) return false;
+                _waiters++;
+                return true;
+            }
+        }
+
+        public void ReleaseWaiter()
+        {
+            bool cancel = false;
+            lock (_gate)
+            {
+                if (_waiters > 0) _waiters--;
+                if (_waiters == 0 && !_completed) cancel = true;
+            }
+            if (cancel)
+            {
+                try { _cts.Cancel(); } catch { }
+            }
+        }
+
+        public void Complete(WeatherTerrainDem? result)
+        {
+            lock (_gate) { _completed = true; }
+            _tcs.TrySetResult(result);
+            _cts.Dispose();
+        }
+    }
+
     public const string SourceId = "terrain";
     private static readonly TimeSpan CacheTtl = TimeSpan.FromDays(90);
     private static readonly ConcurrentDictionary<string, WeatherTerrainDem> MemoryCache = new(StringComparer.Ordinal);
-    private static readonly ConcurrentDictionary<string, Task<WeatherTerrainDem?>> InFlight = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, SharedFetch> InFlight = new(StringComparer.Ordinal);
+    // Test seam only: defaults to the real Open-Meteo /v1/elevation + WeatherCache fetcher.
+    internal static Func<string, double, double, CancellationToken, Task<WeatherTerrainDem?>>? FetchOverride { get; set; }
 
     public static string GridKey(double latitude, double longitude)
     {
@@ -746,32 +791,86 @@ public static class WeatherTerrainService
         return MemoryCache.TryGetValue(GridKey(latitude, longitude), out dem!);
     }
 
-    public static Task<WeatherTerrainDem?> FetchDemAsync(double latitude, double longitude, CancellationToken token)
+    internal static void ClearCacheForTest()
     {
-        if (!ValidCoords(latitude, longitude)) return Task.FromResult<WeatherTerrainDem?>(null);
-        string key = GridKey(latitude, longitude);
-        if (MemoryCache.TryGetValue(key, out var cached)) return Task.FromResult<WeatherTerrainDem?>(cached);
-        return InFlight.GetOrAdd(key, k => FetchCoreAsync(k, latitude, longitude, token));
+        MemoryCache.Clear();
+        InFlight.Clear();
     }
 
-    private static async Task<WeatherTerrainDem?> FetchCoreAsync(string key, double latitude, double longitude, CancellationToken token)
+    public static async Task<WeatherTerrainDem?> FetchDemAsync(double latitude, double longitude, CancellationToken token)
     {
+        if (!ValidCoords(latitude, longitude) || token.IsCancellationRequested) return null;
+        string key = GridKey(latitude, longitude);
+        if (MemoryCache.TryGetValue(key, out var cached)) return cached;
+
+        SharedFetch shared;
+        bool owner;
+        while (true)
+        {
+            if (InFlight.TryGetValue(key, out var existing))
+            {
+                if (existing.TryAddWaiter()) { shared = existing; owner = false; break; }
+                InFlight.TryRemove(new KeyValuePair<string, SharedFetch>(key, existing));
+                if (MemoryCache.TryGetValue(key, out var fresh)) return fresh;
+                continue;
+            }
+            var created = new SharedFetch();
+            created.TryAddWaiter();
+            if (InFlight.TryAdd(key, created))
+            {
+                shared = created;
+                owner = true;
+                break;
+            }
+            created.Complete(null);
+        }
+
+        if (owner)
+            _ = RunSharedFetchAsync(key, latitude, longitude, shared);
+
         try
         {
-            var dem = await WeatherCache.GetAsync<WeatherTerrainDem>(SourceId, key, CacheTtl, async ct =>
+            return await shared.Task.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            shared.ReleaseWaiter();
+        }
+    }
+
+    private static async Task RunSharedFetchAsync(string key, double latitude, double longitude, SharedFetch shared)
+    {
+        WeatherTerrainDem? dem = null;
+        try
+        {
+            if (FetchOverride is { } custom)
             {
-                string url = BuildElevationUrl(latitude, longitude);
-                var resp = await WeatherHttp.GetAsync(SourceId, url, ct, null, 8).ConfigureAwait(false);
-                if (resp.Body is not { Length: > 0 }) return null;
-                return ParseElevationJson(resp.Body);
-            }, token, allowStale: true).ConfigureAwait(false);
+                dem = await custom(key, latitude, longitude, shared.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                dem = await WeatherCache.GetAsync<WeatherTerrainDem>(SourceId, key, CacheTtl, async ct =>
+                {
+                    string url = BuildElevationUrl(latitude, longitude);
+                    var resp = await WeatherHttp.GetAsync(SourceId, url, ct, null, 8).ConfigureAwait(false);
+                    if (resp.Body is not { Length: > 0 }) return null;
+                    return ParseElevationJson(resp.Body);
+                }, shared.Token, allowStale: true).ConfigureAwait(false);
+            }
 
             if (dem is not null) MemoryCache[key] = dem;
-            return dem;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
-        catch { return null; }
-        finally { InFlight.TryRemove(key, out _); }
+        catch (OperationCanceledException) when (shared.Token.IsCancellationRequested) { }
+        catch { }
+        finally
+        {
+            InFlight.TryRemove(new KeyValuePair<string, SharedFetch>(key, shared));
+            shared.Complete(dem);
+        }
     }
 
     public static string BuildElevationUrl(double latitude, double longitude)
