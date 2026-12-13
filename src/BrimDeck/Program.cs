@@ -15,7 +15,7 @@ internal static class Program
             return;
         }
         // The uninstaller, deleting user data, removes the data moved out of the default folder (DataStartup) before that folder.
-        if (args is [DataStartup.DeleteSwitch, var home] && System.IO.Path.IsPathFullyQualified(home)) { Environment.ExitCode = DataStartup.DeleteMoved(home); return; }
+        if (args is [DataStartup.DeleteSwitch, var home] && System.IO.Path.IsPathFullyQualified(home)) { Environment.ExitCode = Core.DataRemoval.DeleteMoved(home) ? 0 : 1; return; }
         // A data move started from About › 数据存储 runs while BrimDeck is closed and opens it again when done (DataMover).
         if (args is [DataMover.Switch]) { Environment.ExitCode = DataMover.Run(); return; }
         // A newer portable version started to replace this folder's files; it does that and exits without opening the app.

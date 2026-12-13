@@ -72,6 +72,11 @@ jobs:
         run: |
           dotnet run --project tests/BrimDeck.IslandChecks -c Release -p:Platform=x64 --no-build -- placement
           if ($LASTEXITCODE -ne 0) { throw 'The text placement check failed.' }
+      - name: Expanded panel text backdrops
+        timeout-minutes: 5
+        run: |
+          dotnet run --project scripts/readme-media -c Release -- artifacts/text-checks zh-CN text-checks
+          if ($LASTEXITCODE -ne 0) { throw 'The panel text backdrop check failed.' }
       # The copies BrimDeck keeps of the icons coding agents' reports name (tests/BrimDeck.IslandChecks/AgentIconChecks.cs).
       - name: Agent icon copies
         timeout-minutes: 5

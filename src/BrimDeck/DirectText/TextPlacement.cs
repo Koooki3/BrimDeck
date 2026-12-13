@@ -19,6 +19,9 @@ internal sealed class TextPlacement
         // Not in any tree: LayoutUpdated is raised on all of the dispatcher's subscribers.
         private readonly UIElement _hook = new();
         private readonly HashSet<TextPlacement> _placements = [];
+        // A layout pass can cover several windows on different monitors. Read each root's
+        // scale once, and keep neither the scale nor the window alive across passes.
+        private readonly Dictionary<Visual, DpiScale> _scales = new(ReferenceEqualityComparer.Instance);
         private TextPlacement[] _pass = [];
         private bool _changed;
         internal Watch() => _hook.LayoutUpdated += (_, _) => Pass();
@@ -27,7 +30,11 @@ internal sealed class TextPlacement
         private void Pass()
         {
             if (_changed) { _pass = [.. _placements]; _changed = false; }
-            foreach (var placement in _pass) placement.LayoutChanged();
+            try
+            {
+                foreach (var placement in _pass) placement.LayoutChanged(_scales);
+            }
+            finally { _scales.Clear(); }
         }
     }
 
@@ -54,8 +61,7 @@ internal sealed class TextPlacement
     private void Attach()
     {
         if (!_watched) { (_watch ??= new Watch()).Add(this); _watched = true; }
-        Track();
-        Check();
+        Track(null);
         _element.InvalidateVisual();
     }
 
@@ -66,28 +72,47 @@ internal sealed class TextPlacement
         return grid;
     }
 
-    private void LayoutChanged()
+    private void LayoutChanged(Dictionary<Visual, DpiScale>? scales = null)
     {
         if (!_element.IsVisible) return;
-        Track();
-        Check();
+        Track(scales);
     }
 
-    private void Track()
+    // Collect the offsets on the walk that already finds the transforms to subscribe to.
+    // During a scale animation keep the existing bitmap, but still update the subscriptions.
+    private void Track(Dictionary<Visual, DpiScale>? scales)
     {
         int index = 0;
-        for (Visual? visual = _element; visual != null; visual = VisualTreeHelper.GetParent(visual) as Visual)
+        Vector location = default;
+        bool translated = true, animated = false;
+        Visual root = _element;
+        while (true)
         {
-            if (VisualTreeHelper.GetTransform(visual) is not { IsFrozen: false } transform) continue;
-            if (index == _transforms.Count || _transforms[index] != transform)
+            var transform = VisualTreeHelper.GetTransform(root);
+            if (transform is { IsFrozen: false })
             {
-                DropAfter(index);
-                _transforms.Add(transform);
-                transform.Changed += TransformChanged;
+                if (index == _transforms.Count || _transforms[index] != transform)
+                {
+                    DropAfter(index);
+                    _transforms.Add(transform);
+                    transform.Changed += TransformChanged;
+                }
+                index++;
+                animated |= transform.HasAnimatedProperties;
             }
-            index++;
+            if (VisualTreeHelper.GetParent(root) is not Visual parent) break;
+            if (translated && !animated && _last.HasValue) translated = PixelGrid.AddOffset(root, transform, ref location);
+            root = parent;
         }
         DropAfter(index);
+        if (animated || _last is not { } last) return;
+        if (scales == null || !scales.TryGetValue(root, out var scale))
+        {
+            scale = VisualTreeHelper.GetDpi(root);
+            if (scales != null) scales[root] = scale;
+        }
+        if (last != PixelGrid.FromRoot(_element, root, scale, last.X, translated, location))
+            _element.InvalidateVisual();
     }
 
     private void DropAfter(int index)

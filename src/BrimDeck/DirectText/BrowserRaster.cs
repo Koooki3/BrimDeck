@@ -292,7 +292,7 @@ internal static partial class BrowserRaster
         return first < 0 ? double.NaN : (first + 1 - upper / 255d + last + lower / 255d) / 2;
     }
 
-    private static BitmapSource RenderMask(DirectTextRenderer.RasterKey key, Color color, Color? opaque, bool solid, Action<Runs> paint, bool preserveAdvances = false)
+    private static BitmapSource RenderMask(DirectTextRenderer.RasterKey key, Color color, Color? opaque, bool solid, Action<Runs> paint, bool preserveAdvances = false, TextGlow.Map? glow = null)
     {
 #if MEM_BENCH
         long benchT0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -301,7 +301,7 @@ internal static partial class BrowserRaster
 #endif
         var pixels = RasterizeToBuffer(key, paint, preserveAdvances, out int length);
 
-        if (opaque is { } back && key.Request.Style.Size * key.ScaleY <= 48) return Lcd(key, pixels, color, back, solid);
+        if (opaque is { } back && key.Request.Style.Size * key.ScaleY <= 48) return Lcd(key, pixels, color, back, solid, glow);
         var table = Table(Gray(color));
         for (int i = 0; i < length; i += 4)
         {
@@ -324,7 +324,7 @@ internal static partial class BrowserRaster
     // solid: every pixel blended over the background, an opaque rectangle. Otherwise only where a channel is covered: alpha is the
     // largest of the three coverages and the color is the one that, over the background, gives exactly the blended color; whatever
     // else is drawn under the text (a selection) stays visible, the text's fringes then being as over the background.
-    private static BitmapSource Lcd(DirectTextRenderer.RasterKey key, byte[] pixels, Color color, Color back, bool solid)
+    private static BitmapSource Lcd(DirectTextRenderer.RasterKey key, byte[] pixels, Color color, Color ground, bool solid, TextGlow.Map? glow)
     {
         int length = checked(key.Width * key.Height * 4);
         byte[] r = Table(color.R), g = Table(color.G), b = Table(color.B);
@@ -334,6 +334,9 @@ internal static partial class BrowserRaster
         {
             // Bgr32 from Direct2D: B, G, R.
             int cr = (Expand5(r[pixels[i + 2]]) * color.A + 127) / 255, cg = (Expand6(g[pixels[i + 1]]) * color.A + 127) / 255, cb = (Expand5(b[pixels[i]]) * color.A + 127) / 255;
+            // Equal channel coverage needs no background correction.
+            var back = glow != null && (cr != cg || cg != cb)
+                ? glow.At(i / 4 % key.Width + .5, i / 4 / key.Width + .5, ground) : ground;
             int or = (back.R * (255 - cr) + color.R * cr + 127) / 255, og = (back.G * (255 - cg) + color.G * cg + 127) / 255, ob = (back.B * (255 - cb) + color.B * cb + 127) / 255;
             if (solid) { pixels[i + 2] = (byte)or; pixels[i + 1] = (byte)og; pixels[i] = (byte)ob; pixels[i + 3] = 255; continue; }
             int a = Math.Max(cr, Math.Max(cg, cb));

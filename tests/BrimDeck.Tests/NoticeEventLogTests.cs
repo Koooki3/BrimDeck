@@ -190,6 +190,28 @@ internal static partial class NoticeEventLogTests
 
     private static void DatabaseProbe(Action<string, bool> check)
     {
+        var (probe, burst, db) = Settled(20, 21);
+        int priorLookups = db.Lookups;
+        db.Candidates = [];
+        for (int i = 0; i < 13; i++)
+        {
+            WindowsNoticeLoop.DatabaseChanged(burst);
+            probe.Step(burst, db, default);
+        }
+        check("Database maintenance without new ids never asks the notification listener", db.Lookups == priorLookups);
+        db.Candidates = [22];
+        db.Listed[22] = Input(22);
+        WindowsNoticeLoop.DatabaseChanged(burst);
+        probe.Step(burst, db, default);
+        check("The next probe sees a newly committed notification immediately and only looks it up once",
+            db.Lookups == priorLookups + 1 && Keys(db.Arrived).SequenceEqual([Key(22)]));
+        db.Candidates = null;
+        db.Listed[23] = Input(23);
+        WindowsNoticeLoop.DatabaseChanged(burst);
+        probe.Step(burst, db, default);
+        check("An unavailable notification database preserves the original listener probe",
+            Keys(db.Arrived).SequenceEqual([Key(22), Key(23)]));
+
         var (loop, run, host) = Settled(10, 11);
         int reads = host.ListReads, lookups = host.Lookups;
         host.Listed[12] = Input(12);
@@ -376,6 +398,8 @@ internal static partial class NoticeEventLogTests
         private int _wakes;
         public WindowsNoticeAccess Access = WindowsNoticeAccess.Allowed;
         public Func<uint, WindowsNoticeNotificationRead>? Lookup;
+        public HashSet<uint>? Candidates;
+        public IReadOnlySet<uint>? DatabaseCandidates(uint newest) => Candidates;
         public Action? OnPublish;
         public bool Listening, LogOpen;
         public int ListenerOpens, LogOpens, Lookups, ListReads, Pumped, PumpedRemoved, Shown;

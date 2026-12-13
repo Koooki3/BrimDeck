@@ -23,7 +23,8 @@ internal sealed class PickerSheet : Panel
         public required PickerItem Item { get; init; }
         public bool Recent { get; init; }
         public Rect Box { get; set; } = Rect.Empty;
-        public BrowserLabel? Label { get; init; }
+        public bool Kaomoji => Item.Kind == PickerKind.Kaomoji;
+        public BrowserLabel? Label { get; set; }
     }
 
     public const string RecentId = "recent";
@@ -33,6 +34,7 @@ internal sealed class PickerSheet : Panel
     private readonly IReadOnlyList<PickerItem>? _results;
     private readonly Func<double> _pixels;
     private readonly List<Cell> _cells = [];
+    private readonly List<Cell> _kaomoji = [];
     private readonly List<(string Id, BrowserLabel? Label)> _headings = [];
     private readonly Dictionary<string, double> _headingAt = [];
     private double _laidWidth = -1, _height, _rule = -1;
@@ -57,7 +59,7 @@ internal sealed class PickerSheet : Panel
             _viewer ??= FindViewer();
             if (hooked || _viewer is null) return;
             hooked = true;
-            _viewer.ScrollChanged += (_, _) => { InvalidateVisual(); Hover(null); };
+            _viewer.ScrollChanged += (_, _) => { ShowKaomoji(); InvalidateVisual(); Hover(null); };
         };
     }
 
@@ -72,7 +74,7 @@ internal sealed class PickerSheet : Panel
 
     private void Build(IReadOnlyList<PickerItem> recent)
     {
-        Children.Clear(); _cells.Clear(); _headings.Clear();
+        Children.Clear(); _cells.Clear(); _kaomoji.Clear(); _headings.Clear();
         _hover = null; _flash = null;
         if (_results is not null) { foreach (var item in _results) _cells.Add(NewCell(item, false)); return; }
         if (recent.Count > 0)
@@ -99,15 +101,36 @@ internal sealed class PickerSheet : Panel
     }
     private Cell NewCell(PickerItem item, bool recent)
     {
-        BrowserLabel? label = null;
-        if (item.Kind == PickerKind.Kaomoji)
+        var cell = new Cell { Item = item, Recent = recent };
+        if (cell.Kaomoji) _kaomoji.Add(cell);
+        return cell;
+    }
+
+    // Flow needs the widths of all the kaomoji, but the visual tree only needs labels near the
+    // viewport. Keep measured widths across switches, never the controls or their parent sheet.
+    private static readonly Dictionary<(FontFamily Font, double Size, double Dpi, string Text), double> KaoWidths = [];
+    internal static double KaomojiWidth(FontFamily font, double size, DpiScale dpi, string text)
+    {
+        var key = (font, size, dpi.PixelsPerDip, text);
+        if (KaoWidths.TryGetValue(key, out double width)) return width;
+        var measure = new TextBlock { Text = text, FontFamily = font, FontSize = size };
+        VisualTreeHelper.SetRootDpi(measure, dpi);
+        measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        if (KaoWidths.Count >= 1024) KaoWidths.Clear();
+        return KaoWidths[key] = Math.Ceiling(measure.DesiredSize.Width) + 16;
+    }
+    private void ShowKaomoji()
+    {
+        double at = _viewer?.VerticalOffset ?? 0;
+        double view = _viewer is { ViewportHeight: > 0 } ? _viewer.ViewportHeight : 400;
+        foreach (var c in _kaomoji)
         {
-            label = new BrowserLabel { Text = item.Text, FontFamily = _palette.Font, FontSize = _sizes.Text, Foreground = new SolidColorBrush(_palette.Primary),
+            if (c.Label is not null || c.Box.IsEmpty || c.Box.Bottom < at - view || c.Box.Top > at + 2 * view) continue;
+            c.Label = new BrowserLabel { Text = c.Item.Text, FontFamily = _palette.Font, FontSize = _sizes.Text, Foreground = new SolidColorBrush(_palette.Primary),
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false,
                 TextTrimming = TextTrimming.CharacterEllipsis, ClipToBounds = true };
-            Children.Add(label);
+            Children.Add(c.Label);
         }
-        return new Cell { Item = item, Recent = recent, Label = label };
     }
 
     // ---- Layout ----
@@ -117,11 +140,12 @@ internal sealed class PickerSheet : Panel
     private void Lay(double width)
     {
         double gw = GridWidth(width), cell = _sizes.Cell;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double KaoWidth(Cell c) => Math.Min(KaomojiWidth(_palette.Font, _sizes.Text, dpi, c.Item.Text), gw);
         int cols = Math.Max(1, (int)Math.Floor(gw / cell));
         double y = 0;
         Anchors.Clear(); _headingAt.Clear(); _rule = -1;
         foreach (var c in _cells) c.Box = Rect.Empty;
-        double KaoWidth(Cell c) { c.Label!.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); return Math.Min(Math.Ceiling(c.Label.DesiredSize.Width) + 16, gw); }
         void Head(string id) { Anchors.Add((id, y)); _headingAt[id] = y; y += _sizes.Head; }
         void Grid(IEnumerable<Cell> cells)
         {
@@ -143,11 +167,10 @@ internal sealed class PickerSheet : Panel
         }
         if (_results is not null)
         {
-            var plain = _cells.Where(c => c.Label is null).ToList();
-            var kaomoji = _cells.Where(c => c.Label is not null).ToList();
+            var plain = _cells.Where(c => !c.Kaomoji).ToList();
             Grid(plain);
-            if (plain.Count > 0 && kaomoji.Count > 0) y += 4;
-            Flow(kaomoji);
+            if (plain.Count > 0 && _kaomoji.Count > 0) y += 4;
+            Flow(_kaomoji);
         }
         else
         {
@@ -160,9 +183,9 @@ internal sealed class PickerSheet : Panel
                 Cell? before = null;
                 foreach (var c in recent)
                 {
-                    bool kaomoji = c.Label is not null;
+                    bool kaomoji = c.Kaomoji;
                     double w = kaomoji ? KaoWidth(c) : cell;
-                    double gap = kaomoji || before?.Label is not null ? 4 : 0;
+                    double gap = kaomoji || before?.Kaomoji == true ? 4 : 0;
                     if (x + gap + w > gw) break;
                     x += gap;
                     c.Box = kaomoji ? new Rect(x, y + 3, w, cell - 6) : new Rect(x, y, cell, cell);
@@ -190,16 +213,16 @@ internal sealed class PickerSheet : Panel
     protected override Size MeasureOverride(Size available)
     {
         double width = double.IsFinite(available.Width) ? available.Width : _sizes.Cell * 10;
-        if (width != _laidWidth) { Lay(Room(width)); _laidWidth = width; Dispatcher.BeginInvoke(() => LaidOut?.Invoke()); }
+        if (width != _laidWidth) { Lay(Room(width)); _laidWidth = width; ShowKaomoji(); Dispatcher.BeginInvoke(() => LaidOut?.Invoke()); }
         foreach (var (_, label) in _headings) label?.Measure(new Size(Math.Max(0, width - 2), _sizes.Head));
-        foreach (var c in _cells) c.Label?.Measure(new Size(Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Width - 8), Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Height)));
+        foreach (var c in _kaomoji) c.Label?.Measure(new Size(Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Width - 8), Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Height)));
         return new Size(width, _height);
     }
     protected override Size ArrangeOverride(Size final)
     {
         foreach (var (id, label) in _headings)
             if (label is not null && _headingAt.TryGetValue(id, out double y)) label.Arrange(new Rect(2, y, Math.Max(0, final.Width - 2), _sizes.Head));
-        foreach (var c in _cells)
+        foreach (var c in _kaomoji)
             if (c.Label is { } label) label.Arrange(c.Box.IsEmpty ? new Rect(0, 0, 0, 0) : new Rect(c.Box.X + 4, c.Box.Y, Math.Max(0, c.Box.Width - 8), c.Box.Height));
         return final;
     }
@@ -222,10 +245,10 @@ internal sealed class PickerSheet : Panel
             var box = c.Box;
             if (box.IsEmpty || box.Bottom < top || box.Top > bottom) continue;
             bool lit = c == _hover || c == _held;
-            if (c.Label is not null) dc.DrawRoundedRectangle(fill, null, box, _palette.Corner, _palette.Corner);
+            if (c.Kaomoji) dc.DrawRoundedRectangle(fill, null, box, _palette.Corner, _palette.Corner);
             if (lit || c == _flash) dc.DrawRoundedRectangle(hover, null, box, _palette.Corner, _palette.Corner);
             if (c == _flash) dc.DrawRoundedRectangle(press, null, box, _palette.Corner, _palette.Corner);
-            if (c.Label is not null) continue;
+            if (c.Kaomoji) continue;
             var key = KeyOf(c, pixels);
             if (!PickerGlyphs.TryGet(key, out var made)) { wanted.Add(key); continue; }
             if (made is not { } glyph) continue;
@@ -236,7 +259,7 @@ internal sealed class PickerSheet : Panel
         }
         // Then, made ahead, the screen above and the screen below, for the wheel to find them made.
         foreach (var c in _cells)
-            if (c.Label is null && !c.Box.IsEmpty && c.Box.Bottom >= at - view && c.Box.Top <= at + 2 * view && (c.Box.Bottom < top || c.Box.Top > bottom))
+            if (!c.Kaomoji && !c.Box.IsEmpty && c.Box.Bottom >= at - view && c.Box.Top <= at + 2 * view && (c.Box.Bottom < top || c.Box.Top > bottom))
                 wanted.Add(KeyOf(c, pixels));
         PickerGlyphs.Want(wanted, _made ??= Made);
     }

@@ -186,8 +186,9 @@ public sealed partial class SettingsWindow
         Task.Run(() =>
         {
             var paths = AgentPaths.Current();
+            var running = new DesktopDataDirectories();
             var winFound = only is not null ? null
-                : AgentHarnesses.All.Where(h => AgentHarnesses.Detected(h, paths, p => File.Exists(p) || Directory.Exists(p))).Select(h => h.Id).ToList();
+                : AgentHarnesses.All.Where(h => AgentHarnesses.Detected(h, paths, p => File.Exists(p) || Directory.Exists(p), running.Find)).Select(h => h.Id).ToList();
             var targetDistros = WslAgentHarnesses.TargetDistributions(listDistros(), enabledDistros);
             var wslFound = targetDistros.Count > 0 ? discoverWsl(targetDistros) : [];
             var wslStates = new Dictionary<string, HookState>(StringComparer.Ordinal);

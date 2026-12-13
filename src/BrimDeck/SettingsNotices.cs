@@ -88,6 +88,9 @@ public sealed partial class SettingsWindow
     private void NoticeStripSection()
     {
         SectionTitle(Loc.T("收起外观", "Collapsed view"));
+        var merge = Toggle(Loc.T("合并为一组", "Stack as one group"), S.NoticeAgentsMerged, value => Change(s => s.NoticeAgentsMerged = value),
+            help: Loc.T("Agent 会话与应用图标放在同一组。关闭后分为两组，Agent 在前。", "Puts the agents' sessions and the app icons in one group. Off, two groups, the agents first."));
+        merge.IsEnabled = S.NoticeStripAgents;
         Group(Toggle(Loc.T("显示应用图标", "Show app icons"), S.NoticeStripIcons, value => Change(s => s.NoticeStripIcons = value),
                 help: Loc.T("在未读数量前显示应用图标，最多 5 个。关闭后显示铃铛。", "Shows up to 5 app icons before the unread count. Off, a bell shows.")),
             Toggle(Loc.T("显示最新一条通知", "Show the newest notice"), S.NoticeStripSummary, value => Change(s => s.NoticeStripSummary = value),
@@ -95,10 +98,9 @@ public sealed partial class SettingsWindow
                     "Shows the sender and words of the newest unread notice. Off, only the unread count shows.")),
             Toggle(Loc.T("指示条显示未读圆点", "Unread dot on the indicator"), S.NoticeLineDot, value => Change(s => s.NoticeLineDot = value),
                 help: Loc.T("有未读通知时，在指示条末端显示一个小圆点。", "Shows a small dot at the end of the indicator while a notice is unread.")),
-            Toggle(Loc.T("显示 Agent 会话", "Show agent sessions"), S.NoticeStripAgents, value => { Change(s => s.NoticeStripAgents = value); ShowPage(NoticesSettingsPage); },
+            Toggle(Loc.T("显示 Agent 会话", "Show agent sessions"), S.NoticeStripAgents, value => { Change(s => s.NoticeStripAgents = value, DeckRefresh.AgentStrip); merge.IsEnabled = value; },
                 help: Loc.T("显示 Agent 正在运行、等待处理和刚完成的会话。", "Shows the agents' sessions that are working, waiting for you or just finished.")),
-            Toggle(Loc.T("合并为一组", "Stack as one group"), S.NoticeAgentsMerged, value => Change(s => s.NoticeAgentsMerged = value), enabled: S.NoticeStripAgents,
-                help: Loc.T("Agent 会话与应用图标放在同一组。关闭后分为两组，Agent 在前。", "Puts the agents' sessions and the app icons in one group. Off, two groups, the agents first.")),
+            merge,
             Toggle(Loc.T("有通知时悬停不展开", "No hover expand during a notice"), S.NoticeHoverStays, value => Change(s => s.NoticeHoverStays = value), enabled: !S.ClickToExpand,
                 help: Loc.T("仅在悬停展开时生效。有通知时，鼠标移到刘海或胶囊上不会展开面板，可以直接点击上面的“打开”按钮打开应用。通知消失后恢复悬停展开。",
                     "Works only when the panel opens on hover. While a notice shows, hovering the notch or capsule does not open the panel, so its \"Open\" button can be clicked to open the app. Hovering opens the panel again once the notice is gone.")));
@@ -304,7 +306,7 @@ public sealed partial class SettingsWindow
             }
             _soundTry.Stop(); _soundTry.Start();
         }
-        Group(SliderRow(Loc.T("音量", "Volume"), S.NoticeSoundVolume, 0, 100, 5, "%", value => { Change(s => s.NoticeSoundVolume = (int)Math.Round(value)); Try(); }));
+        Group(SliderRow(Loc.T("音量", "Volume"), S.NoticeSoundVolume, 0, 100, 5, "%", value => { Change(s => s.NoticeSoundVolume = (int)Math.Round(value), DeckRefresh.None); Try(); }));
     }
 
     // A row of segments, as MusicChoice, whose group is named apart from its title: the same title (Effect) shows in several groups
@@ -508,26 +510,6 @@ public sealed partial class SettingsWindow
         return line;
     }
 
-    // A group whose rows may hide (a status row with nothing to say): the dividers go with the rows they sit above.
-    private void GroupShown(params FrameworkElement[] rows)
-    {
-        var panel = new StackPanel();
-        foreach (var row in rows)
-        {
-            var divider = new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) };
-            if (panel.Children.Count > 0)
-            {
-                panel.Children.Add(divider);
-                void Follow() => divider.Visibility = row.Visibility;
-                Follow();
-                row.IsVisibleChanged += (_, _) => Follow();
-                _noticeStatusLines.Add(Follow);
-            }
-            panel.Children.Add(row);
-        }
-        Target.Children.Add(new Border { Child = panel, Background = Brushes.Transparent, BorderBrush = UI.Brush(Divider), BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 0, 0, 28) });
-    }
-
     // How the settings learn whether brim is found in a terminal and add BrimDeck's folder to PATH; the rendering of this page
     // for checking puts its own in their place, so that it shows every state without reading or writing the registry.
     internal Func<bool> BrimOnPath = BrimCommand.OnPath;
@@ -674,21 +656,21 @@ public sealed partial class SettingsWindow
 
     // Whether an application's notices show on the island as they arrive ("岛上提示"); off, they only go to the notices page
     // (NoticeAppRule.Level Silent). The level they show at is fixed (NoticeLevels.Resolve).
-    private CheckBox IslandSwitch(string key, string name, NoticeAppRule? rule)
+    private CheckBox IslandSwitch(string key, string name, NoticeAppRule? rule, Action? refreshLooks = null)
     {
         var toggle = NoticeToggle(name + " · " + Loc.T("岛上提示", "On the island"), rule?.Level != NoticeLevel.Silent, value =>
         {
             EditRule(key, name, r => r.Level = value ? NoticeLevel.Auto : NoticeLevel.Silent);
             foreach (var line in _noticeStatusLines.ToList()) line();
             // The own looks open under the row say whether the notices show.
-            if (_noticeAppsOpen.Contains(key)) ShowPage(_page);
+            refreshLooks?.Invoke();
         });
         CenterInColumn(toggle);
         return toggle;
     }
 
     // Changes an application's rule as a notice's menu on the notices page does (NoticeSourceRules.Edit).
-    private void EditRule(string key, string name, Action<NoticeAppRule> edit) => Change(s => NoticeSourceRules.Edit(s, key, name, edit));
+    private void EditRule(string key, string name, Action<NoticeAppRule> edit) => Change(s => NoticeSourceRules.Edit(s, key, name, edit), DeckRefresh.Notices);
 
     // One kind of an application's notices that its own looks set apart: its name, what it is, the level it shows at, and its look
     // in NoticeLevelStyles. Shown reads the look; Pick does too, making the calls' own look on their first change.

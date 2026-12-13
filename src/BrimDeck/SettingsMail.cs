@@ -68,11 +68,13 @@ public sealed partial class SettingsWindow
 
         // Recognizing codes applies to every notice, not only mail; it sits here, where codes matter most.
         SectionTitle(Loc.T("验证码", "Verification codes"));
-        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value); ShowPage(MailSettingsPage); },
+        var hide = Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value, DeckRefresh.Notices),
+            help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button."));
+        hide.IsEnabled = S.NoticeCodeCopy;
+        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value, DeckRefresh.Notices); hide.IsEnabled = value; },
                 help: Loc.T("识别邮件和应用通知里的验证码，在岛上和通知页提供“复制验证码”按钮。",
                     "Recognizes a verification code in mail and app notices and offers a \"Copy code\" button on the island and the notices page.")),
-            Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value), enabled: S.NoticeCodeCopy,
-                help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button.")));
+            hide);
 
         // The rows follow their connections, and when mail last came, while the page shows.
         var watcher = new Border();

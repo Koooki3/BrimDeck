@@ -48,6 +48,18 @@ public static class DataHome
     public static string Folder(DataPart part) => Places.Parts.TryGetValue(part, out var folder) ? folder : Root;
     public static bool KeptApart(DataPart part) => Places.Parts.ContainsKey(part);
 
+    // A folder that is offline or cannot be listed must never be treated as an empty source.
+    public static Exception? FolderError(string folder)
+    {
+        try
+        {
+            using var items = Directory.EnumerateFileSystemEntries(folder).GetEnumerator();
+            items.MoveNext();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ex; }
+    }
+
     // The names a part keeps in its folder.
     public static IReadOnlyList<string> Names(DataPart part) => part switch
     {
@@ -61,14 +73,14 @@ public static class DataHome
 
     // What never leaves the default folder.
     public static readonly IReadOnlySet<string> StaysHome = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    { PlaceFile, PlaceFile + ".tmp", MoveRequestFile, MoveResultFile, "notice-banners.json", "notice-banners.json.bak" };
+    { PlaceFile, PlaceFile + ".tmp", MoveRequestFile, MoveResultFile, MoveResultFile + ".tmp", "notice-banners.json", "notice-banners.json.bak" };
 
     // Tests point the default folder elsewhere.
     public static void UseDefault(string folder) { Default = folder; Places = DataPlaces.Defaults; }
 
     public static string PlacePath => Path.Combine(Default, PlaceFile);
 
-    // Reads where the data is. A file that cannot be read leaves everything in the default folder, as before any move.
+    // Only a missing file means defaults. Leave the last good locations intact on any read error.
     public static DataPlaces Load()
     {
         Places = Read(PlacePath);
@@ -77,19 +89,39 @@ public static class DataHome
 
     public static DataPlaces Read(string path)
     {
+        PlaceFileData file;
         try
         {
-            if (!File.Exists(path)) return DataPlaces.Defaults;
-            var file = JsonSerializer.Deserialize<PlaceFileData>(File.ReadAllText(path), Json);
-            if (file is null) return DataPlaces.Defaults;
-            var parts = new Dictionary<DataPart, string>();
-            foreach (var (name, folder) in file.Parts ?? [])
-                if (Enum.TryParse<DataPart>(name, true, out var part) && Usable(folder)) parts[part] = folder;
-            DataLeftover? leftover = file.Leftover is { Folder: { Length: > 0 } from, Files: { Count: > 0 } files }
-                ? new(from, files.Where(f => f.Path is { Length: > 0 }).Select(f => new DataLeftoverFile(f.Path!, f.Reason ?? "")).ToList()) : null;
-            return new DataPlaces { Root = Usable(file.Root) ? file.Root : null, Parts = parts, Leftover = leftover is { Files.Count: > 0 } ? leftover : null };
+            // File.Exists also returns false on access errors.
+            file = JsonSerializer.Deserialize<PlaceFileData>(File.ReadAllText(path), Json) ?? throw new InvalidDataException();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException) { return DataPlaces.Defaults; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return DataPlaces.Defaults; }
+        catch (JsonException ex) { throw new InvalidDataException(PlaceFile, ex); }
+
+        if (file.Root is not null && !Usable(file.Root)) throw new InvalidDataException(PlaceFile);
+        var parts = new Dictionary<DataPart, string>();
+        foreach (var (name, folder) in file.Parts ?? [])
+        {
+            if (!Enum.TryParse<DataPart>(name, true, out var part) || !Enum.IsDefined(part)) continue;
+            if (!Usable(folder)) throw new InvalidDataException(PlaceFile);
+            parts[part] = folder;
+        }
+        DataLeftover? leftover = null;
+        if (file.Leftover is { } left)
+        {
+            if (!Usable(left.Folder) || left.Files is not { Count: > 0 } files || files.Any(f => f?.Path is not { Length: > 0 }))
+                throw new InvalidDataException(PlaceFile);
+            leftover = new(left.Folder!, files.Select(f => new DataLeftoverFile(f.Path!, f.Reason ?? "")).ToList());
+        }
+        if (file.Root is null && file.Parts is not { Count: > 0 } && leftover is null) throw new InvalidDataException(PlaceFile);
+        return new DataPlaces { Root = file.Root, Parts = parts, Leftover = leftover };
+    }
+
+    public static bool TryLoad([System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out Exception? error)
+    {
+        try { Load(); error = null; return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        { error = ex; return false; }
     }
 
     // Writes where the data is, through a temporary file; the default places leave no file behind.
@@ -99,7 +131,7 @@ public static class DataHome
         string path = PlacePath;
         if (places.Root is null && places.Parts.Count == 0 && places.Leftover is null)
         {
-            if (File.Exists(path)) File.Delete(path);
+            File.Delete(path);
             Places = places;
             return;
         }
@@ -115,7 +147,7 @@ public static class DataHome
         Places = places;
     }
 
-    private static bool Usable(string? folder) => folder is { Length: > 0 } && Path.IsPathFullyQualified(folder);
+    private static bool Usable(string? folder) => folder is { Length: > 0 } && FullPath(folder) is not null && Path.IsPathFullyQualified(folder);
 
     // The folder the user chose or typed, as a full path; null when the text is not a full path. Quotes around it are dropped.
     public static string? FullPath(string text)

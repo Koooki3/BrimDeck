@@ -150,7 +150,7 @@ Supports the WorkBuddy China edition (www.workbuddy.cn). The WorkBuddy desktop a
 
 ## Xiaomi MiMo Desktop subscription
 
-MiMo Code CLI and the Xiaomi MiMo desktop app share one database (`%USERPROFILE%\.local\share\mimocode\mimocode.db`), so the conversations of both are counted together.
+MiMo Code CLI and Xiaomi MiMo Desktop share `%USERPROFILE%\.local\share\mimocode\mimocode.db` by default. An absolute `MIMOCODE_HOME` selects its `data` subfolder, followed by `XDG_DATA_HOME\mimocode` if configured. `MIMOCODE_DB` can specify a different database file. Relative paths start in the data directory.
 
 - **Quota**: shows the share used and the reset time of the weekly allowance of the Xiaomi MiMo desktop membership, with the membership tier (Starter, Plus, Pro or Ultra) beside the name. The desktop membership and Token Plan are separate subscriptions; Token Plan is not shown here.
 - **Sign-in**: the desktop membership has no API key, so BrimDeck signs in to a Xiaomi account of its own. Expand the Xiaomi MiMo Desktop subscription row in settings and click "Sign in": BrimDeck opens Xiaomi's own sign-in page in a separate new window of the default browser (Edge when the default browser is not a Chromium browser such as Chrome or Edge), where a password, a text message, WeChat, Alipay and the other ways Xiaomi offers all work, within 10 minutes. BrimDeck then closes that window and keeps only what reading the quota needs, encrypted on this PC; the browser you normally use and its sign-ins are not touched. An expired sign-in is renewed automatically; when renewing fails, the status shows "Sign-in expired" and signing in again fixes it. "Sign out" deletes what is kept on this PC.
@@ -158,7 +158,7 @@ MiMo Code CLI and the Xiaomi MiMo desktop app share one database (`%USERPROFILE%
 
 ## Xiaomi MiMo
 
-Reads the Open Platform API key or Token Plan linked in the Xiaomi MiMo desktop app and MiMo Code CLI (`auth.json` beside the database); nothing needs to be entered in BrimDeck.
+BrimDeck reads the Open Platform API key or Token Plan linked in Xiaomi MiMo Desktop and MiMo Code CLI. The `auth.json` file stays in the MiMo data directory even when the database moves.
 
 - A linked Token Plan shows the plan name and its Credits quota; a linked pay-as-you-go API key shows the account balance, the topped-up and granted balances and this month's charges. With both linked, one column shows them together.
 - The file is read again on every refresh. Linking in the desktop app and signing in to the CLI both rewrite it: after signing in to the CLI again, for example, the Token Plan the desktop app linked is gone from the file and is no longer shown here.

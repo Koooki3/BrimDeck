@@ -169,6 +169,7 @@ public sealed class WeatherSettings
     public WindUnit Wind { get; set; }
     public WeatherPane Pane { get; set; }
     public WeatherViewStyle Style { get; set; } = WeatherViewStyle.Standard;
+    public WeatherDotBackdropMode DotBackdrop { get; set; } = WeatherDotBackdropMode.Auto;
     public bool Warnings { get; set; } = true;
     public bool RainAlerts { get; set; } = true;
     // The collapsed part: the icon and the temperature always; the place (its last level) and the condition when switched on;
@@ -194,6 +195,7 @@ public sealed class WeatherSettings
         if (!Enum.IsDefined(Wind)) Wind = WindUnit.Scale;
         if (!Enum.IsDefined(Pane)) Pane = WeatherPane.Hours;
         if (!Enum.IsDefined(Style)) Style = WeatherViewStyle.Standard;
+        if (!Enum.IsDefined(DotBackdrop)) DotBackdrop = WeatherDotBackdropMode.Auto;
         HeFengHost = (HeFengHost ?? "").Trim();
     }
 }

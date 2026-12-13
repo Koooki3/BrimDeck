@@ -401,6 +401,7 @@ public partial class MainWindow
             Duration = TimeSpan.FromMilliseconds(Math.Max(1, durationMs)),
             EasingFunction = easing,
         };
+        IslandNotice.LimitFrames(anim);
         anim.Completed += (_, _) =>
         {
             if (gen != _compactFadeGen) return;
@@ -452,7 +453,8 @@ public partial class MainWindow
         if (_expanded || _poweringOff || BootHoldsPointer || Collapsed.Style == CompactStyle.Line
             || Compact.Visibility != Visibility.Visible || Island.ActualWidth <= 0 || Island.ActualHeight <= 0 || !(dpi > 0))
             return null;
-        if (SurfaceOnScreen) RefreshCompactCounts();
+        if (_islandCovered || SurfaceOnScreen) RefreshCompactCounts();
+        if (_islandCovered && _compactClock is not null) _compactClock.Time = DateTime.Now;
         var fadeImg = _compactFadeImage;
         bool hideFade = fadeImg is { Visibility: Visibility.Visible };
         double prevCompact = Compact.Opacity;
@@ -494,8 +496,8 @@ public partial class MainWindow
         }
     }
 
-    // A notice that sprang to a width of its own springs back to the island's (IslandNotice.StartExitRebound), over the island it
-    // covers: the island's own content waits unseen and fades in once the notice has gone (SetIslandCovered, reveal).
+    // The rebound fades in a snapshot while the live row stays hidden. If no snapshot is available,
+    // SetIslandCovered fades in the live row when the notice leaves.
     internal void HoldIslandContent()
     {
         if (_expanded || _poweringOff || BootHoldsPointer || !Soft.Enabled || Compact.Visibility != Visibility.Visible || Collapsed.Style == CompactStyle.Line) return;
@@ -945,6 +947,8 @@ public partial class MainWindow
         bool focused = row.IsKeyboardFocused;
         ForgetPageParts(row);
         var (rebuilt, select, retime) = Row(notice, now, RowSelected(notice));
+        // Replacing a fixed-height row does not raise ScrollChanged or SizeChanged.
+        rebuilt.OpacityMask = row.OpacityMask;
         int at = list.Children.IndexOf(row);
         list.Children.RemoveAt(at);
         list.Children.Insert(at, rebuilt);
@@ -2062,7 +2066,7 @@ public partial class MainWindow
         };
         // The list fades out at its foot into the panel, by a mask that is the same on every material (NoticeFade); the free
         // space under the last row is as high as the fade.
-        NoticeFade.Foot(scroll, FadeHeight);
+        NoticeFade.Rows(scroll, list, FadeHeight);
         column.Children.Add(scroll);
         return border;
     }
@@ -2286,6 +2290,7 @@ public partial class MainWindow
             bin.Background = bin.IsMouseOver ? UI.Brush(PanelTheme.Hex("pressed")) : Brushes.Transparent;
             binGlyph.Stroke = UI.Brush(bin.IsMouseOver ? UI.Primary : UI.Secondary);
             texts.EndRoom = shown ? BinRoom : 0;
+            BrowserLabel.RefreshBackground(texts);
         }
         Paint();
         bin.MouseEnter += (_, _) =>

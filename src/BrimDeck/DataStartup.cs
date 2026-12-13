@@ -6,17 +6,32 @@ using BrimDeck.Core;
 namespace BrimDeck;
 
 // The data folder at start (About › 数据存储): one the user moved the data to that cannot be reached now (a drive not plugged
-// in) is asked about before anything is read, so BrimDeck never starts an empty copy in its place. And the uninstaller's removal
-// of data that was moved out of the default folder.
+// in) is asked about before anything is read, so BrimDeck never starts an empty copy in its place.
 internal static class DataStartup
 {
     public const string DeleteSwitch = "--delete-data";
 
-    // True when BrimDeck may start: the data folder is there, or the user went back to the default one.
-    public static bool Reachable()
+    // Read before any settings or services can create data in the default folder.
+    public static bool Load()
     {
-        while (DataHome.Places.Root is { } root && !There(root))
+        while (true)
         {
+            if (!DataHome.TryLoad(out var error))
+            {
+                if (Retry(DataHome.PlacePath, error)) continue;
+                return false;
+            }
+            if (DataHome.Places.Root is not { } root) return true;
+            try
+            {
+                if ((File.GetAttributes(root) & FileAttributes.Directory) != 0) return true;
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or DriveNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (Retry(root, ex)) continue;
+                return false;
+            }
             var dialog = new DataUnavailableDialog(root);
             dialog.ShowModal();
             switch (dialog.Choice)
@@ -24,40 +39,59 @@ internal static class DataStartup
                 case DataUnavailableDialog.Answer.Retry: continue;
                 case DataUnavailableDialog.Answer.Default:
                     try { DataHome.Save(DataHome.Places with { Root = null }); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        if (Retry(DataHome.PlacePath, ex, saving: true)) continue;
+                        return false;
+                    }
                     return true;
                 default: return false;
             }
         }
-        return true;
     }
 
-    private static bool There(string folder)
+    private static bool Retry(string path, Exception error, bool saving = false)
     {
-        try { return Directory.Exists(folder); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        Loc.Use(Loc.SystemLanguage());
+        string reason = error is InvalidDataException
+            ? Loc.T("数据位置配置文件已损坏或格式不正确。请检查文件内容。", "The data location file is damaged or invalid. Check its contents.")
+            : DataMove.Reason(error) switch
+            {
+                DataMove.Denied => saving
+                    ? Loc.T("当前用户没有写入权限。请检查文件和文件夹的权限。", "You do not have write access. Check the file and folder permissions.")
+                    : Loc.T("当前用户没有读取权限。请检查文件和文件夹的权限。", "You do not have read access. Check the file and folder permissions."),
+                DataMove.InUse => Loc.T("文件正被其他程序占用。请关闭占用它的程序。", "Another program is using the file. Close that program."),
+                _ => error.Message,
+            };
+        string title = saving ? Loc.T("无法保存数据位置配置", "Could not save the data location")
+            : Loc.T("无法读取数据位置", "Could not read the data location");
+        string text = Loc.T($"BrimDeck 暂时无法启动。{reason}\n\n{path}\n\n数据位置未更改。解决问题后请重试，或选择“取消”退出。",
+            $"BrimDeck cannot start. {reason}\n\n{path}\n\nThe data location is unchanged. Fix the problem and retry, or cancel to exit.");
+        return MessageBox.Show(text, title, MessageBoxButton.RetryCancel, MessageBoxImage.Warning) == MessageBoxResult.Retry;
     }
 
-    // The uninstaller, deleting user data: the data folder and the parts kept elsewhere go (each a folder BrimDeck made for
-    // itself, or only the part's own names in it); the default folder is the uninstaller's to delete.
-    public static int DeleteMoved(string defaultFolder)
+    internal static string FolderProblem(Exception error) => DataMove.Reason(error) switch
     {
-        DataHome.UseDefault(defaultFolder);
-        var places = DataHome.Load();
-        bool all = true;
-        foreach (var (part, folder) in places.Parts)
-        {
-            if (!There(folder)) continue;
-            all &= DataMove.Delete(folder, DataHome.Names(part)).Count == 0;
-            DataMove.RemoveIfEmpty(folder);
-        }
-        if (places.Root is { } root && There(root) && !DataHome.Same(root, defaultFolder))
-        {
-            all &= DataMove.Delete(root, DataMove.Entries(root, null, DataHome.StaysHome)).Count == 0;
-            DataMove.RemoveIfEmpty(root);
-        }
-        return all ? 0 : 1;
+        DataMove.Denied => Loc.T("当前用户没有读取权限。", "You do not have read access."),
+        DataMove.Missing => Loc.T("找不到文件夹或磁盘。", "The folder or drive could not be found."),
+        _ => error.Message,
+    };
+
+    // A disconnected optional drive must not delay startup or change where that part is stored.
+    internal static async Task CheckParts(CancellationToken stop)
+    {
+        var parts = DataHome.Places.Parts;
+        if (parts.Count == 0) return;
+        var errors = await Task.Run(() => parts.Select(pair =>
+            (pair.Key, pair.Value, Error: DataHome.FolderError(pair.Value))).Where(p => p.Error is not null).ToList());
+        if (stop.IsCancellationRequested || errors.Count == 0) return;
+        var details = string.Join("\n\n", errors.Select(p =>
+            $"{SettingsWindow.PartName(p.Key)}\n{p.Value}\n{FolderProblem(p.Error!)} {SettingsWindow.PartPaused(p.Key)}"));
+        MessageBox.Show(Loc.T($"部分数据位置暂时无法访问，原路径已保留。\n\n{details}\n\n可在“设置 → 关于 → 数据存储”中检查这些位置。",
+            $"Some data folders are unavailable. Their paths have been kept.\n\n{details}\n\nCheck them in Settings → About → Data storage."),
+            "BrimDeck", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
+
 }
 
 // Asked at start when the data folder cannot be reached: try again, go back to the default folder, or leave BrimDeck closed.

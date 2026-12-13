@@ -171,6 +171,7 @@ internal sealed partial class Renderer(App app, string output, string language, 
         // The folder of this run goes whether or not a scene fails: it holds the invented files of the file transfer.
         try
         {
+            if (scenes.Contains("text-checks")) { await TextPages(folder, check: true); return; }
             if (scenes.Contains("text-pages")) await TextPages(folder);
             if (scenes.Contains("text-frames") || scenes.Contains("text-settings-frames") || scenes.Contains("text-grid-frames") || scenes.Contains("text-calendar")) await TextFrames(folder);
             if (scenes.Contains("text-perf")) await TextPerf();

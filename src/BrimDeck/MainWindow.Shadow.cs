@@ -20,13 +20,17 @@ public sealed class CompactShadowView : FrameworkElement
     private CornerRadius _corners = new(0, 0, 12, 12);
     private bool _occludeInterior = true;
 
-    private sealed record SliceKey(int HPx, int TlQ, int TrQ, int BlQ, int BrQ, int ShQ, int BlurQ, int DepthQ, uint Argb);
+    private readonly record struct SliceKey(double Dpi, int HPx, int TlQ, int TrQ, int BlQ, int BrQ, int ShQ, int BlurQ, int DepthQ, uint Argb);
     private sealed record Slices(
         bool NineSlice,
         BitmapSource Left, BitmapSource Mid, BitmapSource? MidTop, BitmapSource? MidBottom, BitmapSource Right,
         BitmapSource? TL, BitmapSource? T, BitmapSource? TR, BitmapSource? L, BitmapSource? C, BitmapSource? R, BitmapSource? BL, BitmapSource? B, BitmapSource? BR,
         double PadDip, double DepthDip, double LeftDip, double RightDip, double TotalHDip, double TopDip, double BotDip,
-        double MidTopHDip, double MidBottomYDip, double MidBottomHDip);
+        double MidTopHDip, double MidBottomYDip, double MidBottomHDip)
+    {
+        // SliceVisualLayer retains its drawing by identity. Width changes only move its caps.
+        public ReboundSlices.Slice3? Rebound;
+    }
     private static readonly Dictionary<SliceKey, Slices> Cache = [];
 
     public double ShadowReach => _shadowOpacity > 0 ? _blur + _depth : 0;
@@ -95,7 +99,7 @@ public sealed class CompactShadowView : FrameworkElement
         var s = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
         if (s is null || s.NineSlice) return null;
         depthDip = s.DepthDip;
-        return new ReboundSlices.Slice3(
+        return s.Rebound ??= new ReboundSlices.Slice3(
             s.Left, s.Mid, s.MidTop, s.MidBottom, s.Right,
             s.PadDip, s.PadDip, s.LeftDip, s.RightDip, s.TotalHDip,
             s.MidTopHDip, s.MidBottomYDip, s.MidBottomHDip);
@@ -198,7 +202,7 @@ public sealed class CompactShadowView : FrameworkElement
         // so height animations never re-blur on the UI thread. Collapsed bars (hPx <= 2*capShape+4) use exact 3-slice.
         bool nineSlice = hPx > capShape * 2 + 4;
         int keyH = nineSlice ? -1 : hPx;
-        var key = new SliceKey(keyH, tlQ, trQ, blQ, brQ, shQ, blurQ, depthQ, argb);
+        var key = new SliceKey(dpi, keyH, tlQ, trQ, blQ, brQ, shQ, blurQ, depthQ, argb);
         if (Cache.TryGetValue(key, out var cached)) return cached;
         if (Cache.Count >= 32) Cache.Clear();
 

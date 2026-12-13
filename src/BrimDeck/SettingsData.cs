@@ -13,7 +13,7 @@ public sealed partial class SettingsWindow
 {
     private bool _dataOpen;
 
-    private static string PartName(DataPart part) => part switch
+    internal static string PartName(DataPart part) => part switch
     {
         DataPart.Agenda => Loc.T("日程、待办和便签", "Events, to-dos and notes"),
         DataPart.Shelf => Loc.T("剪贴板记录与文件中转", "Clipboard history and file transfer"),
@@ -24,7 +24,7 @@ public sealed partial class SettingsWindow
     };
 
     // What stops while a part's folder cannot be reached.
-    private static string PartPaused(DataPart part) => part switch
+    internal static string PartPaused(DataPart part) => part switch
     {
         DataPart.Agenda => Loc.T("日程暂停读取和保存，接入后自动恢复。", "The planner is not read or saved; it resumes once the folder is back."),
         DataPart.Shelf => Loc.T("剪贴板记录暂停保存，接入后自动恢复。", "The clipboard history is not saved; it resumes once the folder is back."),
@@ -93,8 +93,8 @@ public sealed partial class SettingsWindow
             var parts = Enum.GetValues<DataPart>().ToDictionary(part => part, part =>
             {
                 string folder = places.Parts.TryGetValue(part, out var apart) ? apart : root;
-                bool there = Reachable(folder);
-                return (There: there, Size: there ? FolderSize(folder, DataHome.Names(part)) : -1);
+                var error = DataHome.FolderError(folder);
+                return (Error: error, Size: error is null ? FolderSize(folder, DataHome.Names(part)) : -1);
             });
             return (total, parts);
         }).ContinueWith(task =>
@@ -102,15 +102,12 @@ public sealed partial class SettingsWindow
             if (!task.IsCompletedSuccessfully) return;
             var (total, parts) = task.Result;
             where.Text = total >= 0 ? root + " · " + Loc.T("已用 ", "") + DataMoveWindow.Size(total) + Loc.T("", " used") : root;
-            foreach (var (part, (there, size)) in parts)
+            foreach (var (part, (error, size)) in parts)
             {
                 if (sizes.TryGetValue(part, out var text) && size >= 0) text.Text += " · " + DataMoveWindow.Size(size);
-                if (!there && problems.TryGetValue(part, out var problem))
+                if (error is not null && problems.TryGetValue(part, out var problem))
                 {
-                    string folder = places.Parts.GetValueOrDefault(part, root);
-                    string drive = Path.GetPathRoot(folder) ?? "";
-                    problem.Text = (drive.Length > 0 && !Reachable(drive) ? Loc.T($"无法访问：找不到 {drive.TrimEnd('\\').TrimEnd(':')} 盘。", $"Cannot be reached: drive {drive.TrimEnd('\\')} is not there. ")
-                        : Loc.T("无法访问：找不到这个文件夹。", "Cannot be reached: the folder is not there. ")) + PartPaused(part);
+                    problem.Text = DataStartup.FolderProblem(error) + " " + PartPaused(part);
                     problem.Visibility = Visibility.Visible;
                     // Its folder is not there: Open would only say so; Retry looks again.
                     if (opens.TryGetValue(part, out var open)) { open.Content = Loc.T("重试", "Retry"); AutomationProperties.SetName(open, Loc.T("重试", "Retry") + " " + PartName(part)); open.Tag = "retry"; }
@@ -158,9 +155,9 @@ public sealed partial class SettingsWindow
     private FrameworkElement LeftoverLine(DataLeftover leftover)
     {
         var line = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-        line.Children.Add(new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = UI.Brush(_palette.Caution), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
+        var dot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = UI.Brush(_palette.Caution) };
         var text = TextLine(Loc.T($"原位置还有 {leftover.Files.Count} 个文件未删除", $"{leftover.Files.Count} {(leftover.Files.Count == 1 ? "file" : "files")} could not be deleted from the old place"), 12, TextSecondary);
-        text.VerticalAlignment = VerticalAlignment.Center; line.Children.Add(text);
+        line.Children.Add(new MarkedLine(dot, text, 7));
         Button Link(string label, Action action)
         {
             var button = ActionButton(label, action); button.Style = (Style)FindResource("SettingsLink"); button.Margin = new Thickness(10, 0, 0, 0); button.FontSize = 12;
@@ -318,7 +315,7 @@ public sealed partial class SettingsWindow
         string title = part is { } named ? Loc.T($"更改{PartName(named)}的位置", $"Move the {PartName(named).ToLowerInvariant()}") : Loc.T("更改数据位置", "Change the data folder");
         var shell = SyncDialog(title, 480);
         // Laid out on whole device pixels, as the settings window is: each check's letters are drawn from a baseline rounded to a
-        // pixel, and StepLine centers the tick or cross on them as drawn from where the line starts. Started between pixels, the
+        // pixel, and MarkedLine centers the tick or cross on them as drawn from where the line starts. Started between pixels, the
         // letters came out up to a pixel lower than the mark's middle.
         shell.Window.UseLayoutRounding = true;
         var body = shell.Body;
@@ -508,6 +505,7 @@ public sealed partial class SettingsWindow
             DataMove.Mismatch => Loc.T($"核对时发现复制的文件与原文件大小不一致：{file}", $"A copy does not match its original in size: {file}"),
             DataMove.Exists => Loc.T($"新位置已有同名文件：{file}", $"The new place already has a file of the same name: {file}"),
             "busy" => Loc.T("BrimDeck 没有在 60 秒内关闭。", "BrimDeck did not close within 60 seconds."),
+            "source-unavailable" => Loc.T($"无法读取原位置 {file}。请检查磁盘连接和读取权限。", $"Cannot read the original folder {file}. Check the drive and read permissions."),
             _ => result.Detail.Length > 0 ? result.Detail : Loc.T("发生了未知错误。", "Something unexpected went wrong."),
         };
     }

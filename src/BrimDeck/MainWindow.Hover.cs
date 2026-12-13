@@ -30,12 +30,15 @@ public partial class MainWindow
         return (zone.Top, zone.Height, zone.Left, zone.Width);
     }
 
+    // A capsule docked at the bottom bridges to the frame's edge (MainWindow.Edge.cs).
+    internal DipRect CompactHoverZone => CollapsedHover.Zone(Collapsed.Style, Collapsed.Surface,
+        Collapsed.Style == CompactStyle.Capsule && _frame.Edge != ScreenEdge.Top ? 0 : WorkDip.Y);
+
     // The collapsed shape is relative to the monitor's top-left corner. Stage starts at the window's corner, which Place puts
     // at the top of the monitor and _windowOffset DIPs to the right of its left edge; the island is drawn with the same offset.
     private Rect HoverZoneOnStage()
     {
-        // A capsule docked with the bottom bridges to the line it is docked with (MainWindow.Edge.cs), the frame's edge.
-        var zone = CollapsedHover.Zone(Collapsed.Style, Collapsed.Surface, Collapsed.Style == CompactStyle.Capsule && _frame.Edge != ScreenEdge.Top ? 0 : WorkDip.Y);
+        var zone = CompactHoverZone;
         // The indicator's unread dot is part of it for the pointer (MainWindow.LineDot.cs).
         double dot = Math.Max(0, LineDotReach - CollapsedHover.LinePadX);
         return new Rect(zone.X - _windowOffset, zone.Y, Math.Max(0, zone.Width + dot), Math.Max(0, zone.Height));

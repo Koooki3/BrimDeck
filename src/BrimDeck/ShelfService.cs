@@ -509,8 +509,10 @@ internal sealed class ShelfService : IDisposable
         }
         try
         {
-            if (!File.Exists(_file)) return;
-            var bytes = File.ReadAllBytes(_file);
+            byte[] bytes;
+            try { bytes = File.ReadAllBytes(_file); }
+            catch (FileNotFoundException) { return; }
+            catch (DirectoryNotFoundException) when (!_apart) { return; }
             // The JSON starts with "{"; a list saved encrypted by an earlier version does not.
             Data = ShelfData.Deserialize(bytes is [(byte)'{', ..] ? bytes : ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
             // A history saved with the rich forms in it: they move to their own files, and the list is saved without them.

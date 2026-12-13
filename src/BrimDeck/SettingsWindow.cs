@@ -282,7 +282,10 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         return grip;
     }
 
-    private void Change(Action<DeckSettings> edit) { var settings = S.Copy(); edit(settings); _app.UpdateSettings(settings); }
+    private void Change(Action<DeckSettings> edit, DeckRefresh refresh = DeckRefresh.All)
+    {
+        var settings = S.Copy(); edit(settings); _app.UpdateSettings(settings, refresh);
+    }
 
     // Many choices rebuild the page. The control that had keyboard focus is replaced by an identical one, so focus
     // moves to it by name (and position among controls of the same name) instead of being dropped.
@@ -337,6 +340,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         _ignoredOpen = false; _ignoredHost = null;
         _scroll.ScrollChanged -= ExceptionsScrollChanged;
         _refreshSensors = null;
+        _categories = _favorites = null;
         _page = page; _navigation.Children.Clear(); _content.Children.Clear(); _aboutUpdateView = null; _scroll.ScrollToTop();
         foreach (int i in PageOrder)
         {
@@ -347,8 +351,9 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
             }
             int target=i; bool selected=page==i;
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var icon = NavigationIcon(i, selected ? TextPrimary : TextSecondary); icon.Margin = new Thickness(0,0,10,0); row.Children.Add(icon);
-            row.Children.Add(TextLine(i == 7 ? "BrimDeck" : _pages[i],12.5,selected ? TextPrimary : TextSecondary,selected ? FontWeights.Medium : FontWeights.Normal));
+            var icon = NavigationIcon(i, selected ? TextPrimary : TextSecondary);
+            var label = TextLine(i == 7 ? "BrimDeck" : _pages[i], 12.5, selected ? TextPrimary : TextSecondary, selected ? FontWeights.Medium : FontWeights.Normal);
+            row.Children.Add(new MarkedLine(icon, label, 10));
             if (i == 7) { _updateBadge = UpdateBadge(); row.Children.Add(_updateBadge); }
             var button=new Button { Style=(Style)FindResource("SettingsNav"),Content=row,Margin=new Thickness(0,0,0,4),Tag=selected ? "Selected" : null };
             button.Click+=(_,_)=>ShowPage(target); AutomationProperties.SetName(button,_pages[i]); _navigation.Children.Add(button);
@@ -411,11 +416,11 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
     {
         SectionTitle(Loc.T("启动与资源占用", "Startup and resources")); Group(Toggle(Loc.T("开机自启动", "Start with Windows"),S.LaunchAtStartup,value =>
         {
-            try { Native.StartupRegistration.SetEnabled(value); Change(s=>s.LaunchAtStartup=value); }
+            try { Native.StartupRegistration.SetEnabled(value); Change(s=>s.LaunchAtStartup=value, DeckRefresh.None); }
             catch(Exception ex) when(ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
             { SaveStatus(Loc.T("无法设置自启动：", "Could not change the startup setting: ")+ex.Message,true); ShowPage(0); }
         }),
-            Toggle(Loc.T("显示托盘图标", "Show tray icon"), S.ShowTrayIcon, value => Change(s => s.ShowTrayIcon = value),
+            Toggle(Loc.T("显示托盘图标", "Show tray icon"), S.ShowTrayIcon, value => Change(s => s.ShowTrayIcon = value, DeckRefresh.None),
                 help: Loc.T("关闭后，再次打开 BrimDeck 即可显示隐藏的面板并打开设置。",
                     "When off, open BrimDeck again to show hidden panels and open the settings.")),
             Row(Loc.T("资源占用", "Resource use"), SegmentBorder(MemoryModes()), help: () => Loc.T(
@@ -571,7 +576,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         Group(Row(Loc.T("每次打开时显示", "Page shown on opening"), start,
                 help: () => Loc.T("选“鼠标所在的区段”时，鼠标靠近收起的面板会框出所在区段，展开后显示对应页面，例如标题对应音乐、读数对应系统监控；停在时钟上显示上次停留的页面。",
                     "With “Part under pointer”, a frame marks the part of the collapsed panel the pointer is near, and the panel opens on its page, such as music for the title or the system monitor for the readings; the clock opens the last viewed page.")),
-            Toggle(Loc.T("右键点击打开设置", "Right-click opens settings"), S.RightClickSettings, value => Change(s => s.RightClickSettings = value),
+            Toggle(Loc.T("右键点击打开设置", "Right-click opens settings"), S.RightClickSettings, value => Change(s => s.RightClickSettings = value, DeckRefresh.None),
                 help: Loc.T("面板展开时，在面板内任意位置单击右键即可打开设置。", "When the panel is expanded, right-click anywhere inside it to open settings.")),
             Toggle(Loc.T("面板把手", "Panel handles"), S.PanelHandles, value => Change(s => s.PanelHandles = value),
                 help: Loc.T("鼠标靠近展开面板的两侧或底部时会出现把手，拖动可以调整面板大小；拖动顶部中间的把手可以移动面板。关闭后不显示把手，也不能拖动。",
@@ -643,8 +648,8 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
     private void UsageSizes()
     {
         var dimensions=new Grid { Margin=new Thickness(0,8,0,0) }; dimensions.ColumnDefinitions.Add(new()); dimensions.ColumnDefinitions.Add(new());
-        var width=Dimension(Loc.T("宽度", "Width"),S.Width,S.MinimumWidth,1200,value=>Resize(s=>{s.Width=value;s.QuickSize=null;})); width.Margin=new Thickness(0,0,20,0); dimensions.Children.Add(width);
-        var height=Dimension(Loc.T("高度", "Height"),S.Height,140,400,value=>Resize(s=>{s.Height=value;s.QuickSize=null;})); height.Margin=new Thickness(20,0,0,0); Grid.SetColumn(height,1); dimensions.Children.Add(height);
+        var width=Dimension(Loc.T("宽度", "Width"),S.Width,S.MinimumWidth,1200,value=>Resize(s=>{s.Width=value;s.QuickSize=null;}), out var showWidth); width.Margin=new Thickness(0,0,20,0); dimensions.Children.Add(width);
+        var height=Dimension(Loc.T("高度", "Height"),S.Height,140,400,value=>Resize(s=>{s.Height=value;s.QuickSize=null;}), out var showHeight); height.Margin=new Thickness(20,0,0,0); Grid.SetColumn(height,1); dimensions.Children.Add(height);
         Target.Children.Add(dimensions);
         // Quick sizes are computed from the enabled application count so each lands on one of the panel's typography tiers;
         // the segment that matches the current width and height is shown as selected.
@@ -656,7 +661,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
                 IsChecked = (S.QuickSize ?? S.CurrentPreset) == size };
             AutomationProperties.SetName(choice, Loc.T("快捷尺寸 ", "Quick size ") + PanelSizes.Name(size));
             // The chosen size is written once; removing or adding applications later leaves it untouched.
-            choice.Checked += (_, _) => { Resize(s => { s.Width = presetWidth; s.Height = presetHeight; s.QuickSize = size; }); ShowPage(2); };
+            choice.Checked += (_, _) => { Resize(s => { s.Width = presetWidth; s.Height = presetHeight; s.QuickSize = size; }); showWidth(S.Width); showHeight(S.Height); };
             sizes.Children.Add(choice);
         }
         QuickSizeRow(sizes);
@@ -745,10 +750,10 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         SectionTitle(Loc.T("悬停与动画", "Hover and animation"));
         // motion-review F20: the length covers the panel's changes of shape: expanding and collapsing, and the collapsed surface's
         // width, style and edge, the swell on start and the shrink on exit. Page switches, hover and press feedback keep their own pace.
-        var duration = SliderRow(Loc.T("动画时长", "Animation duration"), S.AnimationDuration, 100, 1000, 20, Loc.T("毫秒", "ms"), value => Change(s => s.AnimationDuration = (int)value),
+        var duration = SliderRow(Loc.T("动画时长", "Animation duration"), S.AnimationDuration, 100, 1000, 20, Loc.T("毫秒", "ms"), value => Change(s => s.AnimationDuration = (int)value, DeckRefresh.None),
             Loc.T("展开、收起以及收起时外形变化的时长。",
                 "How long expanding, collapsing and changes of the collapsed shape take."));
-        var openDelay = SliderRow(Loc.T("展开延迟", "Expand delay"), S.OpenDelay, 0, 2000, 50, Loc.T("毫秒", "ms"), value => Change(s => s.OpenDelay = (int)value),
+        var openDelay = SliderRow(Loc.T("展开延迟", "Expand delay"), S.OpenDelay, 0, 2000, 50, Loc.T("毫秒", "ms"), value => Change(s => s.OpenDelay = (int)value, DeckRefresh.None),
             Loc.T("鼠标悬停在 BrimDeck 的收起面板或指示条上多久后，开始展开。0 毫秒表示立即开始展开。",
                 "How long the pointer rests on BrimDeck's collapsed panel or indicator before it starts to expand. 0 ms expands immediately."));
         static void Enable(Grid row, bool enabled)
@@ -760,7 +765,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
         Enable(duration, S.Animations);
         Enable(openDelay, !S.ClickToExpand);
         Group(ExpandWayRow(click => Enable(openDelay, !click)), openDelay,
-            SliderRow(Loc.T("收起延迟", "Collapse delay"), S.CloseDelay, 0, 2000, 50, Loc.T("毫秒", "ms"), value => Change(s => s.CloseDelay = (int)value),
+            SliderRow(Loc.T("收起延迟", "Collapse delay"), S.CloseDelay, 0, 2000, 50, Loc.T("毫秒", "ms"), value => Change(s => s.CloseDelay = (int)value, DeckRefresh.None),
                 Loc.T("鼠标离开 BrimDeck 的展开面板范围多久后，开始收起。0 毫秒表示立即开始收起。",
                     "How long after the pointer leaves BrimDeck's expanded panel it starts to collapse. 0 ms collapses immediately.")),
             Toggle(Loc.T("启用动画", "Animations"), S.Animations, value => { Change(s => s.Animations = value); Enable(duration, value); }, help:
@@ -828,7 +833,7 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
     {
         SectionTitle(Loc.T("提示", "Notifications"));
         // A rise sends a notice (QuotaNotices).
-        Group(Toggle(Loc.T("预警和告警提示", "Warning and critical notices"), S.QuotaAlerts, v => Change(s => s.QuotaAlerts = v), help:
+        Group(Toggle(Loc.T("预警和告警提示", "Warning and critical notices"), S.QuotaAlerts, v => Change(s => s.QuotaAlerts = v, DeckRefresh.None), help:
                 Loc.T($"某个应用的已用比例升到预警（{AppPresets.WarningPercent:0}%）或告警（{AppPresets.CriticalPercent:0}%）时，以通知形式在岛上显示名称、比例和重置时间，并记入通知页。比例按“配额显示”中的设置显示已用或剩余。通知未开启时不提示。",
                     $"When an app's used share rises to the warning ({AppPresets.WarningPercent:0}%) or critical ({AppPresets.CriticalPercent:0}%) level, a notice shows its name, share and reset time on the island and is kept on the notices page. The share is used or left as set under Quota display. Nothing shows while notices are off.")));
         SectionTitle(Loc.T("数据来源", "Data sources"));
@@ -1302,13 +1307,19 @@ public sealed partial class SettingsWindow : Window, IKeepsAppFonts
 
     private void Group(params FrameworkElement[] rows) => GroupInto(Target, rows);
 
-    // 同一套行/分隔线，但落进指定容器：用来做可折叠的高级分组（先建好，再整体显隐）。
-    private void GroupInto(Panel host, params FrameworkElement[] rows)
+    // Optional rows take their divider with them, including when hidden before the page is loaded.
+    private void GroupShown(params FrameworkElement[] rows) => GroupInto(Target, rows, followVisibility: true);
+    private void GroupInto(Panel host, FrameworkElement[] rows, bool followVisibility = false)
     {
         var panel = new StackPanel();
         foreach (var row in rows)
         {
-            if (panel.Children.Count > 0) panel.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
+            if (panel.Children.Count > 0)
+            {
+                var divider = new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) };
+                if (followVisibility) divider.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility)) { Source = row });
+                panel.Children.Add(divider);
+            }
             panel.Children.Add(row);
         }
         host.Children.Add(new Border { Child = panel, Background = Brushes.Transparent, BorderBrush = UI.Brush(Divider), BorderThickness = new Thickness(0,1,0,0), Margin = new Thickness(0, 0, 0, 28) });

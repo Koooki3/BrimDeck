@@ -25,7 +25,9 @@ public enum WeatherDotLayer : byte
     Wind,
     Hill,
     Horizon,
-    Dust
+    Dust,
+    Water,
+    AccentLit
 }
 
 // Time is the hour's start in the city's time; null for the "now" slot.
@@ -134,10 +136,10 @@ public static class WeatherDotSky
             g[y * c + x] = layer;
         }
 
-        // Unknown weather: render honest calm horizon + hills only (no fake clouds, precipitation, or celestial assumptions).
+        // Unknown weather: render honest calm local terrain silhouette only (no fake clouds, precipitation, or celestial assumptions).
         if (sky.IsUnknown)
         {
-            DrawGround(grid, cols, hz, snowy: false);
+            DrawGround(grid, cols, hz, scene.Terrain, snowy: false, cold: false, isDay: isDay, twilight: false, fogDensity: 0, windLevel: 0, reflectionCol: -1, moonReflection: false, tick: tick);
             return;
         }
 
@@ -172,6 +174,7 @@ public static class WeatherDotSky
         }
 
         // 3. Celestial bodies: Sun strictly when isDay, curved phased Moon strictly when !isDay.
+        bool moonLit = false;
         if (!heavyCover)
         {
             if (isDay)
@@ -222,7 +225,9 @@ public static class WeatherDotSky
                     for (int dy = -4; dy <= 4; dy++)
                     {
                         if (dx * dx + dy * dy > r * r + 0.4) continue;
-                        PutCell(grid, cols, hz, mx + dx, my + dy, MoonLit(dx, dy, r, age) ? WeatherDotLayer.Moon : WeatherDotLayer.MoonDark);
+                        bool lit = MoonLit(dx, dy, r, age);
+                        if (lit) moonLit = true;
+                        PutCell(grid, cols, hz, mx + dx, my + dy, lit ? WeatherDotLayer.Moon : WeatherDotLayer.MoonDark);
                     }
             }
         }
@@ -409,20 +414,643 @@ public static class WeatherDotSky
             }
         }
 
-        // 11. Ground context: twin hills resting on the horizon line, frost/snow-capped in snowy or freezing conditions.
-        DrawGround(grid, cols, hz, snowy: sky.IsSnowyGround || sky.Thermal == WeatherThermalState.Cold);
+        // 11. Ground context: location-aware minimalist terrain silhouette resting on the horizon line,
+        // adapting cleanly to snow/frost, night/twilight lighting, fog depth, wind, and moon reflection.
+        bool moonReflection = !isDay && moonLit && !heavyCover && sky.ObscurationDensity < 0.70;
+        int reflectionCol = moonReflection
+            ? (int)Math.Round(Arc(tn).X, MidpointRounding.AwayFromZero)
+            : (twilight && !heavyCover ? (int)Math.Round(Arc(td).X, MidpointRounding.AwayFromZero) : -1);
+        DrawGround(
+            grid, cols, hz, scene.Terrain,
+            snowy: sky.IsSnowyGround || sky.Thermal == WeatherThermalState.Cold,
+            cold: sky.IsSnowyGround || sky.Thermal == WeatherThermalState.Cold,
+            isDay: isDay,
+            twilight: twilight,
+            fogDensity: sky.Obscuration != WeatherObscuration.None ? sky.ObscurationDensity : 0.0,
+            windLevel: sky.WindLevel,
+            reflectionCol: reflectionCol,
+            moonReflection: moonReflection,
+            tick: tick);
     }
 
-    private static void DrawGround(Span<WeatherDotLayer> grid, int cols, int hz, bool snowy)
+    private static void DrawGround(
+        Span<WeatherDotLayer> grid,
+        int cols,
+        int hz,
+        in WeatherTerrainProfile terrain,
+        bool snowy,
+        bool cold,
+        bool isDay,
+        bool twilight,
+        double fogDensity,
+        double windLevel,
+        int reflectionCol,
+        bool moonReflection,
+        int tick)
     {
-        for (int x = 0; x < cols; x++)
+        if (terrain.Kind == WeatherTerrainKind.Classic)
         {
-            int hill = Math.Max(0, (int)Math.Round(3.0 - Math.Abs(x - cols * 0.8) / 2.4, MidpointRounding.AwayFromZero))
-                + Math.Max(0, (int)Math.Round(1.6 - Math.Abs(x - cols * 0.12) / 2.2, MidpointRounding.AwayFromZero));
-            int top = Math.Max(0, hz - hill);
-            for (int y = top; y < hz; y++)
-                grid[y * cols + x] = (snowy && y == top && hill >= 1) ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
-            grid[hz * cols + x] = WeatherDotLayer.Horizon;
+            for (int x = 0; x < cols; x++)
+            {
+                int hill = Math.Max(0, (int)Math.Round(3.0 - Math.Abs(x - cols * 0.8) / 2.4, MidpointRounding.AwayFromZero))
+                    + Math.Max(0, (int)Math.Round(1.6 - Math.Abs(x - cols * 0.12) / 2.2, MidpointRounding.AwayFromZero));
+                int top = Math.Max(0, hz - hill);
+                for (int y = top; y < hz; y++)
+                    grid[y * cols + x] = (snowy && y == top && hill >= 1) ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
+                grid[hz * cols + x] = WeatherDotLayer.Horizon;
+            }
+            return;
+        }
+
+        // Strict height discipline: terrain stays delicate along the bottom ~22-26% of the sky so clouds, precip, and warnings stay airy.
+        int maxH = Math.Clamp((hz - 3) / 3, 2, cols > 30 ? 5 : 4);
+        bool litNight = !isDay || twilight;
+        bool heavyFog = fogDensity >= 0.70;
+        int shift = (terrain.Seed % 5) - 2;
+
+        static bool PreservesSky(WeatherDotLayer existing) => existing is
+            WeatherDotLayer.Sun or WeatherDotLayer.Ray or WeatherDotLayer.Moon or WeatherDotLayer.MoonDark
+            or WeatherDotLayer.Rain or WeatherDotLayer.Snow or WeatherDotLayer.Bolt;
+
+        static void SetCell(Span<WeatherDotLayer> g, int c, int hzRow, int x, int y, WeatherDotLayer layer)
+        {
+            if ((uint)x >= (uint)c || (uint)y > (uint)hzRow) return;
+            int idx = y * c + x;
+            if (y < hzRow && PreservesSky(g[idx])) return;
+            g[idx] = layer;
+        }
+
+        static void FillBackRidge(Span<WeatherDotLayer> g, int c, int hzRow, int x, int h)
+        {
+            if ((uint)x >= (uint)c || h <= 0) return;
+            int top = Math.Max(0, hzRow - h);
+            for (int y = top; y < hzRow; y++)
+            {
+                int idx = y * c + x;
+                if (!PreservesSky(g[idx])) g[idx] = WeatherDotLayer.Horizon;
+            }
+        }
+
+        static void FillForeColumn(Span<WeatherDotLayer> g, int c, int hzRow, int x, int h, bool snowCap, int snowRows = 1)
+        {
+            if ((uint)x >= (uint)c || h <= 0) return;
+            int top = Math.Max(0, hzRow - h);
+            for (int y = top; y < hzRow; y++)
+            {
+                int idx = y * c + x;
+                if (PreservesSky(g[idx])) continue;
+                bool isSnow = snowCap && (y - top) < snowRows && h >= 1;
+                g[idx] = isSnow ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
+            }
+        }
+
+        void DrawWaterSpan(Span<WeatherDotLayer> g, int x0, int x1)
+        {
+            int from = Math.Clamp(x0, 0, cols - 1);
+            int to = Math.Clamp(x1, 0, cols - 1);
+            int cadence = windLevel >= 0.45 ? 2 : 4;
+            int phase = cold ? 0 : tick / cadence;
+            for (int x = from; x <= to; x++)
+            {
+                WeatherDotLayer cell = WeatherDotLayer.Water;
+                if (!cold && WrapInt(x + phase, 7) == 0)
+                    cell = WeatherDotLayer.Horizon;
+                else if (cold && WrapInt(x, 6) == 0)
+                    cell = WeatherDotLayer.Snow;
+                g[hz * cols + x] = cell;
+            }
+            if (!heavyFog && reflectionCol >= from && reflectionCol <= to)
+            {
+                int shimmerX = cold ? reflectionCol : Math.Clamp(reflectionCol + (WrapInt(tick / 3, 2) == 0 ? 0 : 1), from, to);
+                g[hz * cols + shimmerX] = moonReflection ? WeatherDotLayer.Moon : WeatherDotLayer.Glow;
+            }
+        }
+
+        // Optional real DEM contour modulation in [-0.5, +0.6] dots so cities with DEM data inherit their real surrounding relief.
+        ulong ridgePacked = terrain.RidgePacked;
+        double DemBoost(int x)
+        {
+            if (ridgePacked == 0) return 0.0;
+            int sector = (int)Math.Floor((double)x / Math.Max(1, cols) * 16.0);
+            int idx = ((sector % 16) + 16) % 16;
+            int q = (int)((ridgePacked >> (idx * 3)) & 0x7UL);
+            return (q / 7.0 - 0.45) * 1.1;
+        }
+
+        // Baseline horizon row before terrain-specific water overrides.
+        for (int x = 0; x < cols; x++) grid[hz * cols + x] = WeatherDotLayer.Horizon;
+
+        switch (terrain.Kind)
+        {
+            case WeatherTerrainKind.Alpine:
+            {
+                bool cap = snowy || terrain.PermanentSnowCap;
+                double p1 = cols * 0.18 + shift * 0.4;
+                double p2 = cols * 0.56 + shift * 0.5;
+                double p3 = cols * 0.87 - shift * 0.3;
+                double b1 = cols * 0.36;
+                double b2 = cols * 0.72;
+                for (int x = 0; x < cols; x++)
+                {
+                    if (!heavyFog)
+                    {
+                        double bh = Math.Max(0, (maxH - 1.4) - Math.Abs(x - b1) / 2.6)
+                            + Math.Max(0, (maxH - 1.6) - Math.Abs(x - b2) / 2.4);
+                        FillBackRidge(grid, cols, hz, x, Math.Clamp((int)Math.Round(bh, MidpointRounding.AwayFromZero), 0, Math.Max(1, maxH - 1)));
+                    }
+                    double d = DemBoost(x);
+                    double h1 = Math.Max(0, (maxH - 1.0) - Math.Abs(x - p1) / 2.2);
+                    double h2 = Math.Max(0, maxH - Math.Abs(x - p2) / 2.5);
+                    double h3 = Math.Max(0, (maxH - 0.8) - Math.Abs(x - p3) / 2.1);
+                    double best = Math.Max(h1, Math.Max(h2, h3));
+                    int fh = best > 0.35 ? Math.Clamp((int)Math.Round(best + d * 0.6, MidpointRounding.AwayFromZero), 0, maxH) : 0;
+                    int snowRows = (fh >= 4 && terrain.PermanentSnowCap) ? 2 : 1;
+                    FillForeColumn(grid, cols, hz, x, fh, cap && fh >= 2, snowRows);
+                }
+                break;
+            }
+
+            case WeatherTerrainKind.KarstHills:
+            {
+                double k1 = cols * 0.14 + shift * 0.3;
+                double k2 = cols * 0.33 + shift * 0.4;
+                double k3 = cols * 0.74 - shift * 0.3;
+                double k4 = cols * 0.90;
+                double bk = cols * 0.53 + shift * 0.4;
+                double reliefScale = terrain.ReliefLevel >= 2 ? 1.0 : 0.82;
+                double peakMax = Math.Max(2.0, maxH * reliefScale);
+                for (int x = 0; x < cols; x++)
+                {
+                    if (!heavyFog)
+                    {
+                        double bNorm = Math.Abs(x - bk) / Math.Max(3.0, cols * 0.16);
+                        double bh = bNorm < 1.0 ? (peakMax - 1.1) * (1.0 - Math.Pow(bNorm, 1.5)) : 0;
+                        FillBackRidge(grid, cols, hz, x, Math.Clamp((int)Math.Round(bh, MidpointRounding.AwayFromZero), 0, Math.Max(1, maxH - 1)));
+                    }
+                    static double KarstCone(double dist, double halfW, double amp)
+                    {
+                        double u = Math.Abs(dist) / Math.Max(2.0, halfW);
+                        return u >= 1.0 ? 0.0 : amp * (1.0 - Math.Pow(u, 1.6));
+                    }
+                    double h1 = KarstCone(x - k1, cols * 0.12, peakMax * 0.78);
+                    double h2 = KarstCone(x - k2, cols * 0.11, peakMax * 0.62);
+                    double h3 = KarstCone(x - k3, cols * 0.15, peakMax);
+                    double h4 = KarstCone(x - k4, cols * 0.10, peakMax * 0.70);
+                    double best = Math.Max(Math.Max(h1, h2), Math.Max(h3, h4));
+                    int fh = best > 0.35 ? Math.Clamp((int)Math.Round(best + DemBoost(x) * 0.45, MidpointRounding.AwayFromZero), 0, maxH) : 0;
+                    FillForeColumn(grid, cols, hz, x, fh, snowy && fh >= 1);
+                }
+                if (terrain.HasWater)
+                {
+                    int w0 = (int)Math.Round(cols * 0.38);
+                    int w1 = (int)Math.Round(cols * 0.62);
+                    DrawWaterSpan(grid, w0, w1);
+                }
+                if (terrain.HasUrbanLights && litNight)
+                {
+                    int u1 = Math.Clamp((int)Math.Round(cols * 0.24), 2, cols - 3);
+                    int u2 = Math.Clamp((int)Math.Round(cols * 0.68), 2, cols - 3);
+                    int u3 = Math.Clamp((int)Math.Round(cols * 0.82), 2, cols - 3);
+                    SetCell(grid, cols, hz, u1, hz - 1, WeatherDotLayer.AccentLit);
+                    SetCell(grid, cols, hz, u2, hz - 1, WeatherDotLayer.AccentLit);
+                    if (cols >= 28) SetCell(grid, cols, hz, u3, hz - 1, WeatherDotLayer.AccentLit);
+                }
+                break;
+            }
+
+            case WeatherTerrainKind.Coastal:
+            {
+                bool seaRight = terrain.WaterSide != 1;
+                int capeEnd = (int)Math.Round(cols * 0.40);
+                int capeH = Math.Clamp(maxH - 1, 2, 3);
+                for (int i = 0; i <= capeEnd; i++)
+                {
+                    double t = (double)i / Math.Max(1, capeEnd);
+                    double raw = (1.0 - Math.Pow(t, 1.55)) * capeH;
+                    int h = Math.Clamp((int)Math.Round(raw, MidpointRounding.AwayFromZero), 0, capeH);
+                    int x = seaRight ? i : (cols - 1 - i);
+                    FillForeColumn(grid, cols, hz, x, h, snowy && h >= 1);
+                }
+                // Delicate miniature lighthouse standing cleanly above the cape tip against open sky & sea.
+                int lhOffset = Math.Clamp(capeEnd - 2, 2, Math.Max(2, capeEnd - 1));
+                int lhX = seaRight ? lhOffset : (cols - 1 - lhOffset);
+                int lhH = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
+                int lhTopY = Math.Max(0, hz - lhH);
+                for (int y = lhTopY + 1; y < hz; y++)
+                    SetCell(grid, cols, hz, lhX, y, WeatherDotLayer.Hill);
+                bool beaconOn = (litNight || fogDensity >= 0.45) && (WrapInt(tick, 6) < 4);
+                SetCell(grid, cols, hz, lhX, lhTopY, beaconOn ? WeatherDotLayer.AccentLit : (snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill));
+
+                // Open ocean horizon on the sea side.
+                if (seaRight) DrawWaterSpan(grid, capeEnd, cols - 1);
+                else DrawWaterSpan(grid, 0, cols - 1 - capeEnd);
+                break;
+            }
+
+            case WeatherTerrainKind.LakeRiver:
+            {
+                int bankW = Math.Max(4, (int)Math.Round(cols * 0.25));
+                int bankH = Math.Clamp(maxH - 1, 2, 3);
+                if (!heavyFog)
+                {
+                    int mid = cols / 2 + shift;
+                    for (int x = Math.Max(0, mid - 3); x <= Math.Min(cols - 1, mid + 3); x++)
+                        if (Math.Abs(x - mid) <= 2)
+                            FillBackRidge(grid, cols, hz, x, 1);
+                }
+                for (int i = 0; i < bankW; i++)
+                {
+                    double t = (double)i / Math.Max(1, bankW - 1);
+                    int hL = Math.Clamp((int)Math.Round((1.0 - t * t) * bankH, MidpointRounding.AwayFromZero), 0, bankH);
+                    int hR = Math.Clamp((int)Math.Round((1.0 - t * t) * Math.Max(1, bankH - 0.5), MidpointRounding.AwayFromZero), 0, bankH);
+                    FillForeColumn(grid, cols, hz, i, hL, snowy && hL >= 1);
+                    FillForeColumn(grid, cols, hz, cols - 1 - i, hR, snowy && hR >= 1);
+                }
+                DrawWaterSpan(grid, bankW - 1, cols - bankW);
+                if (terrain.HasUrbanLights && litNight)
+                {
+                    SetCell(grid, cols, hz, Math.Clamp(bankW - 3, 1, cols - 2), hz - 1, WeatherDotLayer.AccentLit);
+                    SetCell(grid, cols, hz, Math.Clamp(cols - bankW + 2, 1, cols - 2), hz - 1, WeatherDotLayer.AccentLit);
+                }
+                break;
+            }
+
+            case WeatherTerrainKind.Skyline:
+            {
+                // Minimalist stepped skyline: narrow separated towers with clean negative space, never a dense solid wall.
+                ReadOnlySpan<(double Pos, int Width, double HFrac, bool Spire)> towers =
+                [
+                    (0.11, 2, 0.58, false),
+                    (0.24, 3, 0.80, false),
+                    (0.41, 2, 0.52, false),
+                    (0.60, 3, 1.00, true),
+                    (0.76, 2, 0.72, false),
+                    (0.89, 2, 0.48, false),
+                ];
+                if (!heavyFog)
+                {
+                    ReadOnlySpan<(double Pos, int Width, int Height)> backBlocks =
+                    [
+                        (0.32, 2, Math.Max(1, maxH - 2)),
+                        (0.50, 2, Math.Max(1, maxH - 2)),
+                        (0.69, 2, Math.Max(1, maxH - 2)),
+                    ];
+                    foreach (var (pos, w, bh) in backBlocks)
+                    {
+                        int x0 = (int)Math.Round(pos * cols) + (shift / 2);
+                        for (int dx = 0; dx < w; dx++) FillBackRidge(grid, cols, hz, x0 + dx, bh);
+                    }
+                }
+                int litBudget = cols >= 28 ? 5 : 3;
+                int litPlaced = 0;
+                for (int i = 0; i < towers.Length; i++)
+                {
+                    var (pos, rawW, hFrac, spire) = towers[i];
+                    int w = cols < 24 ? Math.Min(2, rawW) : rawW;
+                    int h = Math.Clamp((int)Math.Round(maxH * hFrac, MidpointRounding.AwayFromZero), 2, maxH);
+                    int cx = (int)Math.Round(pos * cols) + (((terrain.Seed >> (i % 4)) & 1) == 0 ? 0 : (i % 2 == 0 ? 1 : -1));
+                    int x0 = Math.Clamp(cx - w / 2, 1, Math.Max(1, cols - w - 1));
+                    int bodyH = spire && h >= 4 ? h - 1 : h;
+                    for (int dx = 0; dx < w; dx++)
+                        FillForeColumn(grid, cols, hz, x0 + dx, bodyH, snowy);
+                    if (spire && h >= 4)
+                        SetCell(grid, cols, hz, x0 + w / 2, hz - h, snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill);
+
+                    if (litNight && terrain.HasUrbanLights && litPlaced < litBudget && bodyH >= 2)
+                    {
+                        int wx = x0 + ((i + terrain.Seed) % w);
+                        int wy = hz - Math.Max(1, bodyH - 1);
+                        SetCell(grid, cols, hz, wx, wy, WeatherDotLayer.AccentLit);
+                        litPlaced++;
+                        if (bodyH >= 4 && w >= 3 && litPlaced < litBudget)
+                        {
+                            int wx2 = x0 + (w - 1 - ((i + terrain.Seed) % w));
+                            int wy2 = hz - 1;
+                            if (wx2 != wx || wy2 != wy)
+                            {
+                                SetCell(grid, cols, hz, wx2, wy2, WeatherDotLayer.AccentLit);
+                                litPlaced++;
+                            }
+                        }
+                    }
+                }
+                if (terrain.HasWater) DrawWaterSpan(grid, 0, cols - 1);
+                break;
+            }
+
+            case WeatherTerrainKind.Forest:
+            {
+                // Soft low slope punctuated by crisply separated miniature pixel conifers (snow dusts tips, keeping trunks grounded).
+                for (int x = 0; x < cols; x++)
+                {
+                    double u = Math.Sin((x + shift) * Math.PI / Math.Max(10, cols));
+                    if (u > 0.35) SetCell(grid, cols, hz, x, hz - 1, WeatherDotLayer.Hill);
+                }
+                ReadOnlySpan<(double Pos, int ExtraH)> pines =
+                [
+                    (0.11, 0),
+                    (0.25, 1),
+                    (0.43, 0),
+                    (0.64, 1),
+                    (0.79, 0),
+                    (0.91, 1),
+                ];
+                int count = cols < 24 ? 4 : pines.Length;
+                for (int i = 0; i < count; i++)
+                {
+                    int px = Math.Clamp((int)Math.Round(pines[i].Pos * cols), 1, cols - 2);
+                    int th = Math.Min(maxH, Math.Clamp(3 + pines[i].ExtraH, 2, maxH));
+                    SetCell(grid, cols, hz, px - 1, hz - 1, WeatherDotLayer.Hill);
+                    SetCell(grid, cols, hz, px, hz - 1, WeatherDotLayer.Hill);
+                    SetCell(grid, cols, hz, px + 1, hz - 1, WeatherDotLayer.Hill);
+                    for (int y = hz - th + 1; y < hz - 1; y++)
+                        SetCell(grid, cols, hz, px, y, WeatherDotLayer.Hill);
+                    if (th >= 4)
+                    {
+                        WeatherDotLayer shoulder = snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
+                        SetCell(grid, cols, hz, px - 1, hz - 2, shoulder);
+                        SetCell(grid, cols, hz, px + 1, hz - 2, shoulder);
+                    }
+                    SetCell(grid, cols, hz, px, hz - th, snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill);
+                }
+                break;
+            }
+
+            case WeatherTerrainKind.Desert:
+            {
+                // Sweeping asymmetric barchan dunes (long windward rise, crisp leeward drop).
+                double d1 = cols * 0.30 + shift * 0.5;
+                double d2 = cols * 0.76 - shift * 0.4;
+                double backCrest = cols * 0.54 + shift * 0.3;
+                int duneH = Math.Clamp(maxH - 1, 2, 3);
+                static double Dune(double x, double crest, double leftSpan, double rightSpan, double amp)
+                {
+                    double dx = x - crest;
+                    if (dx <= 0)
+                    {
+                        double u = -dx / Math.Max(3.0, leftSpan);
+                        return u >= 1.0 ? 0.0 : amp * Math.Pow(1.0 - u, 1.25);
+                    }
+                    else
+                    {
+                        double u = dx / Math.Max(1.8, rightSpan);
+                        return u >= 1.0 ? 0.0 : amp * (1.0 - u);
+                    }
+                }
+                for (int x = 0; x < cols; x++)
+                {
+                    if (!heavyFog)
+                    {
+                        double bh = Dune(x, backCrest, cols * 0.24, cols * 0.09, Math.Max(1.2, duneH - 0.8));
+                        FillBackRidge(grid, cols, hz, x, Math.Clamp((int)Math.Round(bh, MidpointRounding.AwayFromZero), 0, Math.Max(1, duneH - 1)));
+                    }
+                    double h1 = Dune(x, d1, cols * 0.26, cols * 0.08, duneH * 0.85);
+                    double h2 = Dune(x, d2, cols * 0.32, cols * 0.10, duneH);
+                    int fh = Math.Clamp((int)Math.Round(Math.Max(h1, h2), MidpointRounding.AwayFromZero), 0, duneH);
+                    FillForeColumn(grid, cols, hz, x, fh, snowy && fh >= 1);
+                }
+                break;
+            }
+
+            case WeatherTerrainKind.Volcanic:
+            {
+                // Iconic sweeping stratovolcano cone with a delicate flat caldera crest + optional snow cap & quiet lake/sea base.
+                double cx = cols * 0.60 + shift * 0.4;
+                double halfW = Math.Max(5.5, cols * 0.28);
+                bool cap = snowy || terrain.PermanentSnowCap;
+                for (int x = 0; x < cols; x++)
+                {
+                    if (!heavyFog)
+                    {
+                        double bh = Math.Max(0, 1.5 - Math.Abs(x - cols * 0.16) / 3.0);
+                        FillBackRidge(grid, cols, hz, x, Math.Clamp((int)Math.Round(bh, MidpointRounding.AwayFromZero), 0, 2));
+                    }
+                    double d = Math.Abs(x - cx);
+                    // Flat 2-3 dot caldera rim at apex + concave Fuji-like flanks.
+                    double rim = cols >= 28 ? 1.2 : 0.8;
+                    double h = d <= rim
+                        ? maxH
+                        : (d < halfW ? maxH * Math.Pow(1.0 - (d - rim) / Math.Max(2.0, halfW - rim), 1.45) : 0.0);
+                    int fh = h > 0.35 ? Math.Clamp((int)Math.Round(h, MidpointRounding.AwayFromZero), 0, maxH) : 0;
+                    int snowRows = fh >= 4 && cap ? 2 : 1;
+                    FillForeColumn(grid, cols, hz, x, fh, cap && fh >= Math.Max(2, maxH - 1), snowRows);
+                }
+                if (terrain.HasWater) DrawWaterSpan(grid, 0, Math.Clamp((int)Math.Round(cols * 0.42), 4, cols - 1));
+                break;
+            }
+
+            case WeatherTerrainKind.TropicalIsland:
+            {
+                // Low curving sandbar/atoll on one side + 2 airy separated leaning palms + wide calm tropical water horizon.
+                bool seaRight = terrain.WaterSide != 1;
+                int isleW = Math.Max(8, (int)Math.Round(cols * 0.38));
+                for (int i = 0; i < isleW; i++)
+                {
+                    double t = (double)i / Math.Max(1, isleW - 1);
+                    int h = t < 0.72 ? 1 : 0;
+                    int x = seaRight ? i : (cols - 1 - i);
+                    FillForeColumn(grid, cols, hz, x, h, snowy && h >= 1);
+                }
+                int palmH = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
+                int p1Off = Math.Clamp((int)Math.Round(cols * 0.11), 2, Math.Max(2, isleW - 5));
+                int p2Off = Math.Clamp(p1Off + 6, p1Off + 4, Math.Max(p1Off + 4, isleW - 1));
+                int lean = seaRight ? 1 : -1;
+                void DrawPalm(Span<WeatherDotLayer> g, int baseX, int height, int dirLean)
+                {
+                    SetCell(g, cols, hz, baseX, hz - 1, WeatherDotLayer.Hill);
+                    if (height >= 3) SetCell(g, cols, hz, baseX, hz - 2, WeatherDotLayer.Hill);
+                    int crownX = baseX + dirLean;
+                    int crownY = hz - height;
+                    if (height >= 4) SetCell(g, cols, hz, crownX, hz - 3, WeatherDotLayer.Hill);
+                    WeatherDotLayer frond = snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
+                    SetCell(g, cols, hz, crownX, crownY, frond);
+                    SetCell(g, cols, hz, crownX - 1, crownY, frond);
+                    SetCell(g, cols, hz, crownX + 1, crownY, frond);
+                    SetCell(g, cols, hz, crownX - 2, crownY + 1, frond);
+                    SetCell(g, cols, hz, crownX + 2, crownY + 1, frond);
+                }
+                DrawPalm(grid, seaRight ? p1Off : (cols - 1 - p1Off), palmH, -lean);
+                if (cols >= 26) DrawPalm(grid, seaRight ? p2Off : (cols - 1 - p2Off), Math.Max(2, palmH - 1), lean);
+
+                if (seaRight) DrawWaterSpan(grid, Math.Max(2, isleW - 3), cols - 1);
+                else DrawWaterSpan(grid, 0, Math.Min(cols - 3, cols - isleW + 2));
+                break;
+            }
+
+            case WeatherTerrainKind.OldTown:
+            {
+                // Rhythmic stepped pitched eaves + one slender tiered pagoda/spire silhouette + sparse warm lantern lights at night.
+                int pagodaX = Math.Clamp((int)Math.Round(cols * 0.72) + (shift / 2), 4, cols - 4);
+                if (!heavyFog)
+                {
+                    for (int x = 2; x < cols - 2; x += 6)
+                    {
+                        FillBackRidge(grid, cols, hz, x, 1);
+                        FillBackRidge(grid, cols, hz, x + 1, 1);
+                    }
+                }
+                // Three low rhythmic gabled rooftops with breathing space between them.
+                ReadOnlySpan<(double Pos, int HalfW, int Height)> roofs =
+                [
+                    (0.16, 2, 2),
+                    (0.38, 2, Math.Min(3, maxH - 1)),
+                    (0.88, 1, 2),
+                ];
+                foreach (var (pos, hw, rh) in roofs)
+                {
+                    int rx = Math.Clamp((int)Math.Round(pos * cols) + (shift / 2), hw + 1, cols - hw - 2);
+                    for (int dx = -hw; dx <= hw; dx++)
+                    {
+                        int h = dx == 0 ? rh : Math.Max(1, rh - 1);
+                        FillForeColumn(grid, cols, hz, rx + dx, h, snowy);
+                    }
+                    if (litNight && terrain.HasUrbanLights)
+                        SetCell(grid, cols, hz, rx, hz - 1, WeatherDotLayer.AccentLit);
+                }
+                // Delicate stepped pagoda / historic bell spire.
+                int ph = Math.Min(maxH, Math.Clamp(maxH, 2, 5));
+                for (int dx = -2; dx <= 2; dx++) SetCell(grid, cols, hz, pagodaX + dx, hz - 1, WeatherDotLayer.Hill);
+                for (int dx = -1; dx <= 1; dx++) SetCell(grid, cols, hz, pagodaX + dx, hz - 2, WeatherDotLayer.Hill);
+                if (ph >= 4)
+                {
+                    for (int dx = -1; dx <= 1; dx++) SetCell(grid, cols, hz, pagodaX + dx, hz - 3, snowy && dx != 0 ? WeatherDotLayer.Snow : WeatherDotLayer.Hill);
+                }
+                for (int y = hz - ph; y < hz - 2; y++)
+                    SetCell(grid, cols, hz, pagodaX, y, (snowy && y == hz - ph) ? WeatherDotLayer.Snow : WeatherDotLayer.Hill);
+                if (litNight && terrain.HasUrbanLights)
+                    SetCell(grid, cols, hz, pagodaX, hz - 2, WeatherDotLayer.AccentLit);
+
+                if (terrain.HasWater) DrawWaterSpan(grid, 0, cols - 1);
+                break;
+            }
+
+            case WeatherTerrainKind.CanyonMesa:
+            {
+                // Iconic flat-topped stepped mesa / Danxia tablelands with crisp vertical cliff drops and open canyon floor.
+                int m1MaxStart = Math.Max(1, cols - 8);
+                int m1Start = Math.Clamp((int)Math.Round(cols * 0.08) + (shift / 2), 1, m1MaxStart);
+                int m1Len = Math.Clamp((int)Math.Round(cols * 0.22), Math.Min(4, Math.Max(2, cols / 4)), 8);
+                int m1Base = Math.Min(maxH, Math.Clamp(maxH - 1, 2, 3));
+                int m1H = ridgePacked != 0
+                    ? Math.Clamp((int)Math.Round(m1Base + DemBoost(m1Start + m1Len / 2) * 1.4, MidpointRounding.AwayFromZero), 1, maxH)
+                    : m1Base;
+                int m2MaxStart = Math.Max(1, cols - 6);
+                int m2MinStart = Math.Min(m1Start + m1Len + 2, m2MaxStart);
+                int m2Start = Math.Clamp((int)Math.Round(cols * 0.62) - (shift / 2), m2MinStart, m2MaxStart);
+                int m2Len = Math.Clamp((int)Math.Round(cols * 0.26), Math.Min(5, Math.Max(2, cols - m2Start - 1)), 10);
+                int m2Base = Math.Min(maxH, Math.Clamp(maxH, 2, 4));
+                int m2H = ridgePacked != 0
+                    ? Math.Clamp((int)Math.Round(m2Base + DemBoost(m2Start + m2Len / 2) * 1.4, MidpointRounding.AwayFromZero), 1, maxH)
+                    : m2Base;
+
+                if (!heavyFog)
+                {
+                    int b0 = Math.Clamp(m1Start + m1Len + 1, 1, Math.Max(1, cols - 4));
+                    int b1 = Math.Clamp(m2Start - 1, b0, Math.Max(b0, cols - 2));
+                    for (int x = b0; x <= b1; x++)
+                        if ((x - b0) >= 1 && (b1 - x) >= 1)
+                        {
+                            int bh = ridgePacked != 0
+                                ? Math.Clamp((int)Math.Round(Math.Max(1, m1H - 1) + DemBoost(x), MidpointRounding.AwayFromZero), 1, maxH)
+                                : Math.Max(1, m1H - 1);
+                            FillBackRidge(grid, cols, hz, x, bh);
+                        }
+                }
+                void DrawMesa(Span<WeatherDotLayer> g, int start, int len, int height)
+                {
+                    for (int i = 0; i < len; i++)
+                    {
+                        // Stepped talus foot on the two outer columns, crisp flat plateau across the top.
+                        int h = (i == 0 || i == len - 1) ? Math.Max(1, height - 1) : height;
+                        FillForeColumn(g, cols, hz, start + i, h, snowy && h >= 1);
+                    }
+                }
+                DrawMesa(grid, m1Start, m1Len, m1H);
+                DrawMesa(grid, m2Start, m2Len, m2H);
+                break;
+            }
+
+            case WeatherTerrainKind.Savanna:
+            {
+                // Vast open horizon + 1 gentle distant kopje rise + 2 iconic flat-topped acacia silhouettes.
+                double riseCenter = cols * 0.78 + shift * 0.4;
+                for (int x = 0; x < cols; x++)
+                {
+                    double u = Math.Abs(x - riseCenter) / Math.Max(3.5, cols * 0.18);
+                    int h = u < 1.0 ? Math.Clamp((int)Math.Round(1.4 * (1.0 - u * u), MidpointRounding.AwayFromZero), 0, 1) : 0;
+                    if (!heavyFog && h > 0) FillBackRidge(grid, cols, hz, x, h);
+                }
+                void DrawAcacia(Span<WeatherDotLayer> g, int tx, int trunkH, int canopyHalfW)
+                {
+                    for (int y = hz - trunkH; y < hz; y++)
+                        SetCell(g, cols, hz, tx, y, WeatherDotLayer.Hill);
+                    int cy = hz - trunkH - 1;
+                    WeatherDotLayer topLayer = snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill;
+                    for (int dx = -canopyHalfW; dx <= canopyHalfW; dx++)
+                        SetCell(g, cols, hz, tx + dx, cy, topLayer);
+                }
+                int a1 = Math.Clamp((int)Math.Round(cols * 0.24) + (shift / 2), 3, Math.Max(3, cols - 5));
+                DrawAcacia(grid, a1, Math.Clamp(maxH - 1, 1, Math.Max(1, maxH - 1)), cols >= 26 ? 2 : 1);
+                if (cols >= 24)
+                {
+                    int a2 = Math.Clamp((int)Math.Round(cols * 0.58) - (shift / 2), 4, Math.Max(4, cols - 4));
+                    DrawAcacia(grid, a2, Math.Clamp(maxH - 2, 1, Math.Max(1, maxH - 1)), 1);
+                }
+                break;
+            }
+
+            case WeatherTerrainKind.PolarTundra:
+            {
+                // Tabular icebergs / glacier shelves resting on a frigid polar sea with crisp snow caps.
+                DrawWaterSpan(grid, 0, cols - 1);
+                int g1MaxStart = Math.Max(1, cols - 7);
+                int g1Start = Math.Clamp((int)Math.Round(cols * 0.10), 1, g1MaxStart);
+                int g1Len = Math.Clamp((int)Math.Round(cols * 0.20), Math.Min(4, Math.Max(2, cols / 4)), 7);
+                int g2MaxStart = Math.Max(1, cols - 6);
+                int g2MinStart = Math.Min(g1Start + g1Len + 3, g2MaxStart);
+                int g2Start = Math.Clamp((int)Math.Round(cols * 0.64) + (shift / 2), g2MinStart, g2MaxStart);
+                int g2Len = Math.Clamp((int)Math.Round(cols * 0.24), Math.Min(5, Math.Max(2, cols - g2Start - 1)), 9);
+                int gH = Math.Min(maxH, Math.Clamp(maxH - 1, 2, 3));
+                void DrawIceShelf(Span<WeatherDotLayer> g, int start, int len, int height)
+                {
+                    for (int i = 0; i < len; i++)
+                    {
+                        int h = (i == 0 || i == len - 1) ? 1 : height;
+                        FillForeColumn(g, cols, hz, start + i, h, snowCap: true, snowRows: 1);
+                    }
+                }
+                DrawIceShelf(grid, g1Start, g1Len, Math.Max(2, gH - 1));
+                DrawIceShelf(grid, g2Start, g2Len, gH);
+                // Delicate low floating ice floe dot on the water between shelves.
+                int floeX = (g1Start + g1Len + g2Start) / 2;
+                SetCell(grid, cols, hz, floeX, hz, WeatherDotLayer.Snow);
+                if (cols >= 28) SetCell(grid, cols, hz, floeX + 1, hz, WeatherDotLayer.Snow);
+                break;
+            }
+
+            case WeatherTerrainKind.Plain:
+            default:
+            {
+                // Minimalist open plain: one quiet low swell + a tiny distant grove, airy and calm.
+                double swellCenter = cols * 0.72 + shift * 0.5;
+                for (int x = 0; x < cols; x++)
+                {
+                    double u = Math.Abs(x - swellCenter) / Math.Max(4.0, cols * 0.22);
+                    int h = u < 1.0 ? Math.Clamp((int)Math.Round(1.8 * (1.0 - u * u), MidpointRounding.AwayFromZero), 0, 2) : 0;
+                    FillForeColumn(grid, cols, hz, x, h, snowy && h >= 1);
+                }
+                // Delicate 2-dot micro grove on the opposite side for subtle scale.
+                int gx = Math.Clamp((int)Math.Round(cols * 0.18) + (shift / 2), 2, cols - 4);
+                SetCell(grid, cols, hz, gx, hz - 1, WeatherDotLayer.Hill);
+                SetCell(grid, cols, hz, gx + 1, hz - 1, WeatherDotLayer.Hill);
+                SetCell(grid, cols, hz, gx, hz - 2, snowy ? WeatherDotLayer.Snow : WeatherDotLayer.Hill);
+                if (terrain.HasUrbanLights && litNight)
+                {
+                    SetCell(grid, cols, hz, Math.Clamp(gx + 3, 2, cols - 2), hz - 1, WeatherDotLayer.AccentLit);
+                    if (cols >= 28) SetCell(grid, cols, hz, Math.Clamp((int)Math.Round(cols * 0.66), 2, cols - 2), hz - 1, WeatherDotLayer.AccentLit);
+                }
+                break;
+            }
         }
     }
 

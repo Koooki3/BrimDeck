@@ -12,6 +12,8 @@ namespace BrimDeck.Native;
 
 public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount? doubaoQuota = null) : IDesktopSources
 {
+    private readonly DesktopDataDirectories _directories = new();
+    public string? UserDataDirectory(string application) => _directories.Find(application);
     public string? ReadMiMoSession() => mimo?.Read();
     public void SaveMiMoSession(string session) => mimo?.Save(session);
     public string? ReadDoubaoQuotaSession(ProviderId id) => doubaoQuota?.Read(id);
@@ -190,17 +192,48 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
     }
 
     public IReadOnlyList<string?[]>? QueryDatabase(string database, string sql)
+        => QueryDatabase(database, sql, 1000);
+
+    internal IReadOnlyList<string?[]>? QueryDatabase(string database, string sql, int busyMilliseconds)
     {
         if (!File.Exists(database)) return null;
         IntPtr db = IntPtr.Zero;
         try
         {
             if (sqlite3_open_v2(database, out db, 1, IntPtr.Zero) != 0) return null; // SQLITE_OPEN_READONLY
-            sqlite3_busy_timeout(db, 1000);
+            sqlite3_busy_timeout(db, busyMilliseconds);
             return ExecuteQuery(db, sql);
         }
         finally
         {
+            if (db != IntPtr.Zero) sqlite3_close(db);
+        }
+    }
+
+    public unsafe bool ReadBlobs(string database, string sql, Action<ReadOnlySpan<byte>> visit)
+    {
+        if (!File.Exists(database)) return false;
+        IntPtr db = IntPtr.Zero, statement = IntPtr.Zero;
+        try
+        {
+            if (sqlite3_open_v2(database, out db, 1, IntPtr.Zero) != 0) return false;
+            sqlite3_busy_timeout(db, 1000);
+            if (sqlite3_prepare_v2(db, sql, -1, out statement, IntPtr.Zero) != 0 || sqlite3_column_count(statement) != 1) return false;
+            int step;
+            while ((step = sqlite3_step(statement)) == 100)
+            {
+                // SQLite owns this buffer until the next step. Consume it synchronously:
+                // converting a whole conversation to hex and then UTF-16 took four times its size.
+                var data = sqlite3_column_blob(statement, 0);
+                int bytes = sqlite3_column_bytes(statement, 0);
+                if (bytes > 0 && data == IntPtr.Zero) return false;
+                visit(new ReadOnlySpan<byte>(data.ToPointer(), bytes));
+            }
+            return step == 101;
+        }
+        finally
+        {
+            if (statement != IntPtr.Zero) sqlite3_finalize(statement);
             if (db != IntPtr.Zero) sqlite3_close(db);
         }
     }
@@ -401,6 +434,8 @@ public sealed class DesktopSources(MiMoAccount? mimo = null, DoubaoQuotaAccount?
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_prepare_v2(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql, int length, out IntPtr statement, IntPtr tail);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_step(IntPtr statement);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr sqlite3_column_text(IntPtr statement, int column);
+    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr sqlite3_column_blob(IntPtr statement, int column);
+    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_column_bytes(IntPtr statement, int column);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_finalize(IntPtr statement);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_close(IntPtr db);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_busy_timeout(IntPtr db, int milliseconds);

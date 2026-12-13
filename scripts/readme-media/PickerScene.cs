@@ -1,13 +1,15 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using BrimDeck;
 using BrimDeck.Core;
 
 namespace ReadmeMedia;
 
 // The clipboard page's "表情" and "符号" (MainWindow.ShelfPicker.cs) at the page's three sizes, side by side and alone, with and
-// without a recent row; a search, one that finds nothing, a narrow header that folds the two pages into
-// its last filter, and the light theme. For checking, not for the README.
+// without a recent row; a search, one that finds nothing, a narrow Favorites switch with a scrolling group strip, and the light theme. For checking, not for the README.
 internal sealed partial class Renderer
 {
     private async Task PickerScene()
@@ -57,12 +59,49 @@ internal sealed partial class Renderer
         _settings.ShelfShown = ShelfShown.Both;
         _settings.ClipboardWidth = 620; _settings.ClipboardHeight = 220; Refresh();
 
-        // Scrolled down to the kaomoji, and to the symbols' punctuation and Greek.
+        // Use the real Favorites buttons. The wheel over a narrow strip moves the icons only.
+        async Task Click(string name)
+        {
+            var tab = Descendants<System.Windows.Controls.Border>(_deck).First(b => AutomationProperties.GetName(b) == name && b.IsVisible);
+            tab.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            await Settle();
+        }
+        Tab(null); Build(); await Settle();
+        await Click(Loc.T("常用", "Favorites"));
+        var fileFrame = Program.Field(_deck, "_fileFrame") ?? throw new InvalidOperationException("Missing file column");
+        await Click(Loc.T("表情", "Emoji"));
+        if (Sheet() is not { } emojiSheet || Descendants<BrowserLabel>(emojiSheet).Count() >= PickerCatalog.Kaomoji.Count)
+            throw new InvalidOperationException("Opening Emoji must not build all offscreen kaomoji labels");
+        await Click(Loc.T("符号", "Symbols"));
+        var picker = Sheet() ?? throw new InvalidOperationException("Favorites did not open the picker");
+        var viewer = Viewer(picker)!;
+        await Drawn(); await Save("picker-strip-before", scale);
+        var strip = Descendants<UniformGrid>(_deck).Single(grid => grid.Children.OfType<System.Windows.Controls.Border>()
+            .Any(b => b.Child?.GetType().Name == "PickerMark"));
+        var band = (FrameworkElement)strip.Parent;
+        double before = band.RenderTransform.Value.OffsetX;
+        double offset = viewer.VerticalOffset;
+        strip.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = UIElement.PreviewMouseWheelEvent });
+        await Settle();
+        if (band.RenderTransform.Value.OffsetX >= before || viewer.VerticalOffset != offset) throw new InvalidOperationException("Wheel must move only the group strip");
+        await Save("picker-strip-after", scale);
+        strip.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 120) { RoutedEvent = UIElement.PreviewMouseWheelEvent });
+        await Settle();
+        if (Math.Abs(band.RenderTransform.Value.OffsetX - before) > .01) throw new InvalidOperationException("Reversing the wheel must return to the first group");
+        await Click(Loc.T("收藏", "Saved"));
+        if (Sheet() is not null) throw new InvalidOperationException("Saved still shows the picker");
+        if (!ReferenceEquals(fileFrame, Program.Field(_deck, "_fileFrame")))
+            throw new InvalidOperationException("Switching within Favorites rebuilt the file column");
+
+        // Scrolled down to the kaomoji and to the symbols' Greek letters.
         Tab(ShelfData.EmojiPage); Build(); await Settle();
         foreach (var (name, id) in new[] { ("kaomoji", PickerCatalog.KaomojiGroup), ("people", "people") })
             if (Sheet() is { } sheet && Anchors(sheet).FirstOrDefault(a => a.Id == id) is { Id: not null } anchor)
             {
                 Viewer(sheet)?.ScrollToVerticalOffset(anchor.Y); await Settle();
+                if (id == PickerCatalog.KaomojiGroup && !Descendants<BrowserLabel>(sheet).Any(label => label.Text == PickerCatalog.Kaomoji[0].Text && label.ActualWidth > 0))
+                    throw new InvalidOperationException("The first kaomoji label did not appear on scrolling");
                 await Drawn(); await Save($"picker-emoji-at-{name}", scale);
             }
         Tab(ShelfData.SymbolPage); Build(); await Settle();
@@ -87,11 +126,11 @@ internal sealed partial class Renderer
         await Drawn(); await Save("picker-copied", scale);
         Program.Call(_deck, "EndPickerNote", [typeof(object), typeof(EventArgs)], null, EventArgs.Empty);
 
-        // Narrow headers: the categories folded into "分类 ⌄", then "表情" and "符号" with them.
+        // Narrow headers keep both pickers inside Favorites. Only user categories fold into "分类 ⌄".
         foreach (double width in new[] { 520.0, 440.0 })
         {
             _settings.ClipboardWidth = width; _settings.ClipboardHeight = 220; Refresh();
-            foreach (var (id, name) in new[] { ((Guid?)ShelfData.EmojiPage, "emoji"), ((Guid?)ShelfData.SymbolPage, "symbols"), ((Guid?)null, "all") })
+            foreach (var (id, name) in new[] { ((Guid?)ShelfData.EmojiPage, "emoji"), ((Guid?)ShelfData.SymbolPage, "symbols"), ((Guid?)ShelfData.Favorites, "saved"), ((Guid?)null, "all") })
             {
                 Tab(id); Build();
                 await Drawn(); await Save($"picker-header-{name}-{width}", scale);

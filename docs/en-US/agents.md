@@ -29,6 +29,12 @@ Installing changes the tool's user settings file:
 
 ## Supported tools
 
+The table lists default locations. For TRAE and Cursor, `--user-data-dir` changes the editor profile. Global hooks remain in the user’s home directory. BrimDeck checks running editor profiles for discovery and uses the tool’s global configuration for hook installation, status checks and removal.
+
+- OpenCode uses `OPENCODE_CONFIG_DIR\plugins` first, then `XDG_CONFIG_HOME\opencode\plugins`.
+- MiMo Code uses `MIMOCODE_HOME\config\plugins` first, then `XDG_CONFIG_HOME\mimocode\plugins`.
+- WorkBuddy and WorkBuddy AI support `WORKBUDDY_CONFIG_DIR`, followed by `CODEBUDDY_CONFIG_DIR`. BrimDeck identifies the edition from the app’s product snapshots in that directory. When the edition is unclear, each uses its own default directory. The same rules apply to session statistics and hooks.
+
 | Tool | Settings file | What the island can do |
 |---|---|---|
 | Claude Code (CLI, desktop app, IDE extensions) | `%USERPROFILE%\.claude\settings.json` (or `CLAUDE_CONFIG_DIR`) | State, finished notices, approvals (allow, deny, and what Claude Code offers beyond, such as always allow), answering questions |

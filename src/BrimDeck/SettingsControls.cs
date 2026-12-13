@@ -18,7 +18,7 @@ public sealed partial class SettingsWindow
         var label = TextLine(title, 13, TextPrimary, FontWeights.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
         if (help is null) return label;
-        return new HelpHeading(label, HelpIcon(title, help, 14)) { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
+        return new HelpHeading(label, HelpIcon(title, help, 14)) { InkCentred = true, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
     }
 
     // The info icon that shows a setting's or a section's description on hover or focus.
@@ -173,9 +173,20 @@ public sealed partial class SettingsWindow
         return(slider,chip);
     }
     private FrameworkElement Dimension(string title, double value, double min, double max, Action<double> changed)
+        => Dimension(title, value, min, max, changed, out _);
+
+    // Presets write both dimensions together. Reflect them without saving or starting the preview twice more.
+    private FrameworkElement Dimension(string title, double value, double min, double max, Action<double> changed, out Action<double> display)
     {
         var panel=new StackPanel();
-        var controls=NumericControls(title,value,min,max,10,"DIP",changed);
+        bool updating = false;
+        var controls = NumericControls(title, value, min, max, 10, "DIP", v => { if (!updating) changed(v); });
+        display = v =>
+        {
+            updating = true;
+            try { controls.Slider.Value = v; }
+            finally { updating = false; }
+        };
         KeepPreview(controls.Slider); KeepPreview(controls.Number);
         var head=new DockPanel();DockPanel.SetDock(controls.Number,Dock.Right);head.Children.Add(controls.Number);
         var label=TextLine(title,13,TextPrimary);label.VerticalAlignment=VerticalAlignment.Center;head.Children.Add(label);panel.Children.Add(head);

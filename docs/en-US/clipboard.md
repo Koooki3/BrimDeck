@@ -47,7 +47,7 @@ A phrase is text you write directly, without copying it first: choose "New phras
 
 ### Emoji and symbols
 
-After Favorites come two pages, Emoji and Symbols, used as the Windows emoji panel (Win + .) is:
+Favorites opens on Saved, which lists your saved clips and phrases. Choose Emoji or Symbols to show group icons on the right. If they do not all fit, roll the mouse wheel over the icons to browse them horizontally. Click an icon to jump to that group.
 
 - **Click**: types the emoji or symbol straight into the window you are typing in; the panel stays open, so you can type several in a row. Typing does not go through the clipboard: what you copied stays there, and nothing is added to the history. With no window to type into, it is copied instead, and "Copied" shows at the right of the column's title. A window run as administrator works as pasting does: the first time, you approve the system's permission prompt.
 - **Recently used**: the top row of each page holds what you used last, up to 30, kept apart for the two pages.

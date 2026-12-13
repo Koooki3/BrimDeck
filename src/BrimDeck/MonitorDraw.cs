@@ -476,7 +476,18 @@ internal static class Motion
     }
     [DllImport("dwmapi")] private static extern int DwmGetCompositionTimingInfo(IntPtr window, ref DwmTimingInfo info);
 
+    private static bool _ticking;
     private static void Tick(object? sender, EventArgs e)
+    {
+        // A step can resize a layered window, which raises Rendering synchronously. A nested tick
+        // would remove entries still indexed by the outer loop, including newly started animations.
+        if (_ticking) return;
+        _ticking = true;
+        try { Advance(e); }
+        finally { _ticking = false; }
+    }
+
+    private static void Advance(EventArgs e)
     {
         // Every display frame, or every other one above 180 Hz. Drawing only every other frame at 144 Hz looked lighter, but a WPF
         // frame with nothing to draw lets the render loop fall out of step, and the next frame then came a refresh late: three
