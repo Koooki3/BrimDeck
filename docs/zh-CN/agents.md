@@ -29,6 +29,12 @@
 
 ## 支持的工具
 
+表中列出默认位置。TRAE 和 Cursor 的 `--user-data-dir` 只改变编辑器数据目录，全局 Hook 仍在用户主目录下。BrimDeck 检测运行中的编辑器时会检查数据目录，安装、检查和卸载 Hook 时始终使用工具的全局配置文件。
+
+- OpenCode 优先使用 `OPENCODE_CONFIG_DIR\plugins`，其次是 `XDG_CONFIG_HOME\opencode\plugins`。
+- MiMo Code 优先使用 `MIMOCODE_HOME\config\plugins`，其次是 `XDG_CONFIG_HOME\mimocode\plugins`。
+- WorkBuddy 和 WorkBuddy AI 支持 `WORKBUDDY_CONFIG_DIR`，未设置时检查 `CODEBUDDY_CONFIG_DIR`。BrimDeck 根据目录中客户端生成的产品快照区分国内版和国际版。无法确认归属时，两者各自使用默认目录。会话统计和 Hook 使用相同的目录规则。
+
 | 工具 | 设置文件 | 岛上能做的事 |
 |---|---|---|
 | Claude Code（CLI、桌面版、IDE 扩展） | `%USERPROFILE%\.claude\settings.json`（或 `CLAUDE_CONFIG_DIR`） | 显示状态、完成通知、审批（允许、拒绝，以及 Claude Code 提供的总是允许等选项）、回答提问 |

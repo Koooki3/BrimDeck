@@ -34,18 +34,33 @@ internal readonly record struct PixelGrid(double X, double Y, double PhaseX, dou
                 if (retained is { X: > 0 } previous) return previous;
                 animating = true;
             }
-            if (translated)
-            {
-                if (placement != null && !placement.Value.IsIdentity || VisualTreeHelper.GetEffect(root) != null)
-                    translated = false;
-                else location += VisualTreeHelper.GetOffset(root);
-            }
+            if (translated) translated = AddOffset(root, placement, ref location);
             root = parent;
         }
+        return FromRoot(visual, root, VisualTreeHelper.GetDpi(root), dpi, translated, location, animating);
+    }
+
+    // A translation (including the identity) and a layout offset add directly in the parent's
+    // coordinates. Keep WPF's full transform for scaling, rotation and effects.
+    internal static bool AddOffset(Visual visual, Transform? transform, ref Vector location)
+    {
+        if (VisualTreeHelper.GetEffect(visual) != null) return false;
+        if (transform != null)
+        {
+            var m = transform.Value;
+            if (m.M11 != 1 || m.M22 != 1 || m.M12 != 0 || m.M21 != 0) return false;
+            location += new Vector(m.OffsetX, m.OffsetY);
+        }
+        location += VisualTreeHelper.GetOffset(visual);
+        return true;
+    }
+
+    internal static PixelGrid FromRoot(Visual visual, Visual root, DpiScale rootDpi, double dpi,
+        bool translated, Vector location, bool animating = false)
+    {
         // Newly realized template children of a detached DPI root can still report 96 DPI.
         // The composition target's device scale is the scale of the root, including in
         // RenderTargetBitmap. A standalone measurement visual can supply its own DPI.
-        var rootDpi = VisualTreeHelper.GetDpi(root);
         if (rootDpi.DpiScaleX == 1 && rootDpi.DpiScaleY == 1 && dpi != 1 && PresentationSource.FromVisual(root) == null)
             rootDpi = new DpiScale(dpi, dpi);
         if (animating) return new PixelGrid(rootDpi.DpiScaleX, rootDpi.DpiScaleY, 0, 0);

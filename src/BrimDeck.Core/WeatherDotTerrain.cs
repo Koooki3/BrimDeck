@@ -367,8 +367,9 @@ public static class WeatherTerrainAnalyzer
         int? humidity = null)
     {
         byte seed = ComputeSeed(cityName, latitude, longitude);
-        string text = (cityName ?? "").Trim();
-        string primary = City.FirstOf(text);
+        var levels = City.SplitLevels(cityName ?? "");
+        string primary = levels.FirstOrDefault() ?? "";
+        string text = TerrainNames(levels);
         bool hasCoords = latitude is { } lat && longitude is { } lon
             && double.IsFinite(lat) && double.IsFinite(lon)
             && Math.Abs(lat) <= 90 && Math.Abs(lon) <= 180
@@ -548,8 +549,8 @@ public static class WeatherTerrainAnalyzer
             _ => 3
         };
 
-        string text = (cityName ?? "").Trim();
-        bool isMetro = ContainsAny(text, SkylineMetros);
+        // The offline pass already selected the locality. Do not reclassify it using the state or country.
+        bool isMetro = offline.Kind == WeatherTerrainKind.Skyline;
         bool isCuratedCultural = offline.Kind is WeatherTerrainKind.OldTown or WeatherTerrainKind.Volcanic;
         bool isDesert = offline.Kind == WeatherTerrainKind.Desert;
         bool isCanyon = offline.Kind == WeatherTerrainKind.CanyonMesa;
@@ -694,12 +695,43 @@ public static class WeatherTerrainAnalyzer
             ? WeatherTerrainProfile.UnknownElevation
             : (short)Math.Clamp((int)Math.Round(meters, MidpointRounding.AwayFromZero), -500, 9000);
 
+    // Overseas searches return city · state · country. Only use a parent as a regional hint
+    // when the preset actually describes that region (e.g. Hawaii, not the city of New York).
+    private static string TerrainNames(string[] levels)
+    {
+        if (levels.Length == 0) return "";
+        string names = levels[0];
+        for (int i = 1; i < levels.Length; i++)
+        {
+            string level = levels[i];
+            // Mainland locations can start with a street or district. Xiaomi may omit the 市 suffix.
+            bool parentCity = level.EndsWith('市') || (levels[^1] == "中国" && levels.Length >= 4 && i == levels.Length - 3);
+            if (parentCity || level is "北京" or "上海" or "天津" or "重庆" or "香港特别行政区" or "澳门特别行政区"
+                or "西藏自治区" or "青海省" or "贵州省" or "北海道" or "夏威夷州" or "冰岛" or "格陵兰"
+                or "Hawaii" or "Hokkaido" or "Sicily" or "Iceland" or "Greenland" or "Antarctica" or "Svalbard"
+                or "Tibet" or "Qinghai" or "Guizhou" or "Utah" or "Maldives" or "Fiji" or "Bahamas" or "Seychelles")
+                names += City.Separator + level;
+        }
+        return names;
+    }
+
     private static bool ContainsAny(string text, string[] keywords)
     {
         if (text.Length == 0) return false;
         foreach (var kw in keywords)
-            if (text.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                return true;
+        {
+            int at = text.IndexOf(kw, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) continue;
+            if (PlaceSearch.Chinese(kw)) return true;
+            // Match whole words and phrases, so "Ridge" cannot match Cambridge or "Bay" Bayreuth.
+            for (; at >= 0; at = text.IndexOf(kw, at + 1, StringComparison.OrdinalIgnoreCase))
+            {
+                int end = at + kw.Length;
+                if ((at == 0 || !char.IsLetterOrDigit(text[at - 1]))
+                    && (end == text.Length || !char.IsLetterOrDigit(text[end])))
+                    return true;
+            }
+        }
         return false;
     }
 
@@ -730,7 +762,7 @@ public static class WeatherTerrainService
         private readonly CancellationTokenSource _cts = new();
         private readonly TaskCompletionSource<WeatherTerrainDem?> _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _waiters;
-        private bool _completed;
+        private bool _closed;
 
         public Task<WeatherTerrainDem?> Task => _tcs.Task;
         public CancellationToken Token => _cts.Token;
@@ -739,7 +771,7 @@ public static class WeatherTerrainService
         {
             lock (_gate)
             {
-                if (_completed) return false;
+                if (_closed) return false;
                 _waiters++;
                 return true;
             }
@@ -751,7 +783,12 @@ public static class WeatherTerrainService
             lock (_gate)
             {
                 if (_waiters > 0) _waiters--;
-                if (_waiters == 0 && !_completed) cancel = true;
+                if (_waiters == 0 && !_closed)
+                {
+                    // Stop accepting waiters before cancellation callbacks can re-enter FetchDemAsync.
+                    _closed = true;
+                    cancel = true;
+                }
             }
             if (cancel)
             {
@@ -761,7 +798,7 @@ public static class WeatherTerrainService
 
         public void Complete(WeatherTerrainDem? result)
         {
-            lock (_gate) { _completed = true; }
+            lock (_gate) { _closed = true; }
             _tcs.TrySetResult(result);
             _cts.Dispose();
         }
@@ -769,9 +806,8 @@ public static class WeatherTerrainService
 
     public const string SourceId = "terrain";
     private static readonly TimeSpan CacheTtl = TimeSpan.FromDays(90);
-    private static readonly ConcurrentDictionary<string, WeatherTerrainDem> MemoryCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, SharedFetch> InFlight = new(StringComparer.Ordinal);
-    // Test seam only: defaults to the real Open-Meteo /v1/elevation + WeatherCache fetcher.
+    // Replace only the network call in tests, keeping the real cache and cancellation path.
     internal static Func<string, double, double, CancellationToken, Task<WeatherTerrainDem?>>? FetchOverride { get; set; }
 
     public static string GridKey(double latitude, double longitude)
@@ -785,23 +821,16 @@ public static class WeatherTerrainService
         return FormattableString.Invariant($"v1|{qlat:0.00},{qlon:0.00}");
     }
 
-    public static bool TryGetCached(double latitude, double longitude, out WeatherTerrainDem dem)
+    public static WeatherTerrainDem? CachedDem(double latitude, double longitude, out bool fresh)
     {
-        if (!ValidCoords(latitude, longitude)) { dem = null!; return false; }
-        return MemoryCache.TryGetValue(GridKey(latitude, longitude), out dem!);
-    }
-
-    internal static void ClearCacheForTest()
-    {
-        MemoryCache.Clear();
-        InFlight.Clear();
+        if (!ValidCoords(latitude, longitude)) { fresh = false; return null; }
+        return WeatherCache.PeekMemory<WeatherTerrainDem>(SourceId, GridKey(latitude, longitude), CacheTtl, out fresh);
     }
 
     public static async Task<WeatherTerrainDem?> FetchDemAsync(double latitude, double longitude, CancellationToken token)
     {
         if (!ValidCoords(latitude, longitude) || token.IsCancellationRequested) return null;
         string key = GridKey(latitude, longitude);
-        if (MemoryCache.TryGetValue(key, out var cached)) return cached;
 
         SharedFetch shared;
         bool owner;
@@ -811,7 +840,6 @@ public static class WeatherTerrainService
             {
                 if (existing.TryAddWaiter()) { shared = existing; owner = false; break; }
                 InFlight.TryRemove(new KeyValuePair<string, SharedFetch>(key, existing));
-                if (MemoryCache.TryGetValue(key, out var fresh)) return fresh;
                 continue;
             }
             var created = new SharedFetch();
@@ -847,22 +875,16 @@ public static class WeatherTerrainService
         WeatherTerrainDem? dem = null;
         try
         {
-            if (FetchOverride is { } custom)
+            using var cached = WeatherCache.Cached();
+            dem = await WeatherCache.GetAsync<WeatherTerrainDem>(SourceId, key, CacheTtl, async ct =>
             {
-                dem = await custom(key, latitude, longitude, shared.Token).ConfigureAwait(false);
-            }
-            else
-            {
-                dem = await WeatherCache.GetAsync<WeatherTerrainDem>(SourceId, key, CacheTtl, async ct =>
-                {
-                    string url = BuildElevationUrl(latitude, longitude);
-                    var resp = await WeatherHttp.GetAsync(SourceId, url, ct, null, 8).ConfigureAwait(false);
-                    if (resp.Body is not { Length: > 0 }) return null;
-                    return ParseElevationJson(resp.Body);
-                }, shared.Token, allowStale: true).ConfigureAwait(false);
-            }
-
-            if (dem is not null) MemoryCache[key] = dem;
+                if (FetchOverride is { } custom)
+                    return await custom(key, latitude, longitude, ct).ConfigureAwait(false);
+                string url = BuildElevationUrl(latitude, longitude);
+                var resp = await WeatherHttp.GetAsync(SourceId, url, ct, null, 8).ConfigureAwait(false);
+                if (resp.Body is not { Length: > 0 }) return null;
+                return ParseElevationJson(resp.Body);
+            }, shared.Token, allowStale: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (shared.Token.IsCancellationRequested) { }
         catch { }

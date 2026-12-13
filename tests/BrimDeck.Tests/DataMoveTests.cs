@@ -20,8 +20,51 @@ static class DataMoveTests
             Reasons(check);
             AgendaWaits(Path.Combine(root, "data-agenda"), check);
             Jobs(Path.Combine(root, "data-jobs"), check);
+            Removal(Path.Combine(root, "data-uninstall"), check);
         }
         finally { DataHome.UseDefault(original); }
+    }
+
+    private static void Removal(string folder, Action<string, bool> check)
+    {
+        string home = Path.Combine(folder, "default"), root = Path.Combine(folder, "root"), shared = Path.Combine(folder, "shared");
+        string old = Path.Combine(folder, "old"), offline = Path.Combine(folder, "offline");
+        DataHome.UseDefault(home);
+        void Write(string at, string name)
+        {
+            string path = Path.Combine(at, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "{}");
+        }
+        Write(root, "settings.json");
+        Write(root, "cache/locked.dat");
+        Write(shared, "mine.txt");
+        Write(old, "mine.txt");
+        Write(old, "shelf/left.dat");
+        string[] owned = ["agenda/events/event.ics", "shelf.dat", "shelf.dat.tmp", "shelf/1.png", "notices/history", "updates/pending.json", "themes/my.json", "backups/file"];
+        foreach (string name in owned) Write(shared, name);
+        var places = new DataPlaces { Root = root, Leftover = new(old, [new("shelf/left.dat", DataMove.InUse)]) };
+        foreach (var part in Enum.GetValues<DataPart>()) places = places.WithPart(part, shared);
+        DataHome.Save(places.WithPart(DataPart.Agenda, offline));
+        var move = Move("part", DataPart.Agenda, offline, shared, mode: "replace");
+        check("data move: missing source stops before replace and preserves the original location",
+            move.Reason == "source-unavailable" && DataHome.Folder(DataPart.Agenda) == offline && File.Exists(Path.Combine(shared, owned[0])));
+        DataHome.Save(places);
+        using (File.Open(DataHome.PlacePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            check("uninstall: locked locations do not authorize deletion", !DataRemoval.DeleteMoved(home) && File.Exists(Path.Combine(root, "settings.json")));
+        using (File.Open(Path.Combine(root, "cache/locked.dat"), FileMode.Open, FileAccess.Read, FileShare.None))
+            check("uninstall: locked files report an incomplete cleanup and allow a retry", !DataRemoval.DeleteMoved(home)
+                && File.Exists(DataHome.PlacePath) && File.Exists(Path.Combine(root, "settings.json")));
+        check("uninstall: retry clears the moved root and listed leftovers", DataRemoval.DeleteMoved(home)
+            && !Directory.Exists(root) && !Directory.Exists(Path.Combine(old, "shelf")) && File.Exists(Path.Combine(old, "mine.txt")));
+        check("uninstall: all six parts removed without touching unrelated files", owned.All(name => !File.Exists(Path.Combine(shared, name)))
+            && File.Exists(Path.Combine(shared, "mine.txt")) && File.Exists(DataHome.PlacePath));
+        check("uninstall: repeating cleanup is safe", DataRemoval.DeleteMoved(home));
+        DataHome.Save(new DataPlaces { Root = shared, Leftover = new(old, [new("../shared/mine.txt", DataMove.InUse)]) });
+        check("uninstall: stale root and out-of-folder leftovers cannot remove unrelated files",
+            !DataRemoval.DeleteMoved(home) && File.Exists(Path.Combine(shared, "mine.txt")));
+        File.WriteAllText(DataHome.PlacePath, "{");
+        check("uninstall: malformed location files are reported", !DataRemoval.DeleteMoved(home));
     }
 
     private static void Places(string folder, Action<string, bool> check)
@@ -40,12 +83,30 @@ static class DataMoveTests
         check("data places: a part that follows is in the data folder", DataHome.Folder(DataPart.Notices) == @"D:\Data\BrimDeck" && !DataHome.KeptApart(DataPart.Notices));
         DataHome.Save(DataPlaces.Defaults);
         check("data places: the default places leave no file", !File.Exists(DataHome.PlacePath) && DataHome.Root == folder);
-        File.WriteAllText(DataHome.PlacePath, "{ not json");
-        check("data places: a damaged file keeps the default folder", DataHome.Load() == DataPlaces.Defaults);
-        File.WriteAllText(DataHome.PlacePath, "{\"root\":\"relative\\\\path\",\"parts\":{\"agenda\":\"also relative\",\"nothing\":\"D:\\\\X\"}}");
-        var odd = DataHome.Load();
-        check("data places: relative paths and unknown parts are ignored", odd.Root is null && odd.Parts.Count == 0);
+        DataHome.Save(places);
+        using (File.Open(DataHome.PlacePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            check("data places: a locked file stops startup without switching folders",
+                !DataHome.TryLoad(out var error) && error is IOException && DataHome.Places == places);
+            var move = Move("root", null, folder, Path.Combine(folder, "new"));
+            check("data places: a locked file stops the move before copying", !move.Ok && move.File == DataHome.PlacePath && !Directory.Exists(move.To));
+        }
+        check("data places: retry reads the original location", DataHome.TryLoad(out _) && DataHome.Root == places.Root);
+        var good = DataHome.Places;
+        foreach (string text in new[] { "{ not json", "null", "{}", "{\"root\":\"relative\"}", "{\"parts\":{\"agenda\":\"relative\"}}",
+            "{\"leftover\":{\"folder\":\"D:\\\\Old\",\"files\":[null]}}" })
+        {
+            File.WriteAllText(DataHome.PlacePath, text);
+            check("data places: invalid data cannot silently select defaults " + text, !DataHome.TryLoad(out var error)
+                && error is InvalidDataException && DataHome.Places == good && File.ReadAllText(DataHome.PlacePath) == text);
+        }
+        File.WriteAllText(DataHome.PlacePath, "{\"root\":\"D:\\\\Data\",\"parts\":{\"future\":\"D:\\\\X\"}}");
+        check("data places: unknown parts do not affect a valid location", DataHome.Load().Parts.Count == 0 && DataHome.Root == @"D:\Data");
         File.Delete(DataHome.PlacePath);
+        Directory.CreateDirectory(DataHome.PlacePath);
+        check("data places: an inaccessible path is not a missing file", !DataHome.TryLoad(out var denied) && denied is UnauthorizedAccessException);
+        Directory.Delete(DataHome.PlacePath);
+        check("data places: a default folder needs no location file", DataHome.Load() == DataPlaces.Defaults);
     }
 
     private static void Target(string folder, Action<string, bool> check)
@@ -276,6 +337,9 @@ static class DataMoveTests
         var used = Move("root", null, g, f, mode: "use");
         check("data job: using the data there switches only", used.Ok && DataHome.Load().Root == f && File.Exists(Path.Combine(g, "settings.json")) && Only(f, "settings.json"));
 
+        check("data job: a stale request cannot move files from an inactive folder",
+            Move("root", null, g, home).Reason == "location-changed" && DataHome.Load().Root == f && File.Exists(Path.Combine(g, "settings.json")));
+        check("data job: switch back to the previous folder", Move("root", null, f, g, mode: "use").Ok);
         // Back to the default folder, keeping the old files this time.
         var home2 = Move("root", null, g, home, keep: true);
         check("data job: back to the default folder", home2.Ok && DataHome.Load().Root is null && !File.Exists(DataHome.PlacePath)

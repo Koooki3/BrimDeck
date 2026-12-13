@@ -39,6 +39,12 @@ internal static class AntigravityUsageTests
             && Orch("k1") is { Model: "Orchestrator (Carbon)", PriceModel: "carbon" } && Orch("x1") is { Model: "", PriceModel: null }
             && !missing.UsageAvailable);
 
+        fake.FailSteps = true;
+        var partial = new ProviderSnapshot(ProviderId.Antigravity);
+        new AntigravityUsage().Read(partial, fake, [desktopFolder], now.AddDays(-29), now);
+        check("Antigravity discards incomplete SQLite results even after rows were delivered",
+            !partial.UsageComplete && partial.Entries.Count == 0);
+
         var daemon = Path.Combine(root, "antigravity", "daemon"); Directory.CreateDirectory(daemon);
         File.WriteAllText(Path.Combine(daemon, "hub_64335.json"), """{"pid":29156,"httpsPort":64334,"httpPort":64335,"lsVersion":"2.32.1","csrfToken":"token-a"}""");
         File.WriteAllText(Path.Combine(daemon, "hub_1.json"), """{"pid":1,"httpsPort":0,"httpPort":0,"csrfToken":"no-port"}""");
@@ -202,12 +208,12 @@ internal static class AntigravityUsageTests
             && pricing.TrySetManual("gemini-3.8-flash-control", Price(20), false, out _) && All(20, "gemini-3.8-flash-control") && All(2, "gemini-3.8-flash-high"));
     }
 
-    private static string?[] Step(DateTimeOffset time, string id, long input, long output, long cacheRead, ulong model = 0) =>
-        [Convert.ToHexString([.. Message(1, Varint(1, (ulong)time.ToUnixTimeSeconds())),
-            .. Message(9, [.. model > 0 ? Varint(1, model) : [], .. Varint(2, (ulong)input), .. Varint(3, (ulong)output), .. Varint(5, (ulong)cacheRead), .. Message(7, Utf8(id))])])];
-    private static string?[] Generation(string id, string model, string display = "", ulong number = 0) =>
-        [Convert.ToHexString(Message(1, [.. Message(4, [.. number > 0 ? Varint(1, number) : [], .. Message(7, Utf8(id))]), .. Message(19, Utf8(model)),
-            .. display.Length > 0 ? Message(21, Utf8(display)) : []]))];
+    private static byte[] Step(DateTimeOffset time, string id, long input, long output, long cacheRead, ulong model = 0) =>
+        [.. Message(1, Varint(1, (ulong)time.ToUnixTimeSeconds())),
+            .. Message(9, [.. model > 0 ? Varint(1, model) : [], .. Varint(2, (ulong)input), .. Varint(3, (ulong)output), .. Varint(5, (ulong)cacheRead), .. Message(7, Utf8(id))])];
+    private static byte[] Generation(string id, string model, string display = "", ulong number = 0) =>
+        Message(1, [.. Message(4, [.. number > 0 ? Varint(1, number) : [], .. Message(7, Utf8(id))]), .. Message(19, Utf8(model)),
+            .. display.Length > 0 ? Message(21, Utf8(display)) : []]);
     private static byte[] Utf8(string text) => System.Text.Encoding.UTF8.GetBytes(text);
     private static byte[] Varint(int field, ulong value) => [.. Raw((ulong)(field << 3)), .. Raw(value)];
     private static byte[] Message(int field, byte[] data) => [.. Raw((ulong)(field << 3 | 2)), .. Raw((ulong)data.Length), .. data];
@@ -215,8 +221,9 @@ internal static class AntigravityUsageTests
 
     private sealed class Databases : IDesktopSources
     {
-        public Dictionary<string, List<string?[]>> Steps { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public Dictionary<string, List<string?[]>> Models { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<byte[]>> Steps { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<byte[]>> Models { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool FailSteps { get; set; }
         public List<LocalEndpoint> Endpoints { get; set; } = [];
         public string? Report { get; set; }
         public AntigravityCliResult? CliResult { get; set; }
@@ -231,6 +238,11 @@ internal static class AntigravityUsageTests
         }
         public string? ReadCursorToken(string database) => null;
         public Task<IReadOnlyList<LocalEndpoint>> FindAntigravityAsync(CancellationToken cancellation) => Task.FromResult<IReadOnlyList<LocalEndpoint>>(Endpoints);
-        public IReadOnlyList<string?[]>? QueryDatabase(string database, string sql) => (sql.Contains("FROM steps") ? Steps : Models).GetValueOrDefault(database) ?? [];
+        public bool ReadBlobs(string database, string sql, Action<ReadOnlySpan<byte>> visit)
+        {
+            bool steps = sql.Contains("FROM steps");
+            foreach (var row in (steps ? Steps : Models).GetValueOrDefault(database) ?? []) visit(row);
+            return !steps || !FailSteps;
+        }
     }
 }

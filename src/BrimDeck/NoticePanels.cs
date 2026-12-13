@@ -302,6 +302,14 @@ internal sealed class NoticeRowTexts : Panel
     private FitLine? _title, _preview;
     private double _endRoom;
 
+    // The raster includes transparent padding around the ink. Keep each bitmap
+    // inside its line so the title's padding cannot obscure the preview's backdrop.
+    protected override void OnVisualChildrenChanged(DependencyObject? added, DependencyObject? removed)
+    {
+        base.OnVisualChildrenChanged(added, removed);
+        if (added is BrowserLabel line) line.ClipToBounds = true;
+    }
+
     public double EndRoom
     {
         get => _endRoom;
@@ -449,6 +457,39 @@ internal sealed class NoticeButtons : Panel
 // end, has no mask.
 internal static class NoticeFade
 {
+    // A mask on the whole viewer also puts the fully visible rows on a transparent
+    // layer. Limit the list's fade to the rows crossing its foot. The stack is the
+    // viewer's direct content and scrolls in DIPs, with only a bottom margin.
+    public static void Rows(ScrollViewer viewer, Panel list, double height)
+    {
+        void Fit()
+        {
+            double end = viewer.VerticalOffset + viewer.ViewportHeight;
+            double start = Math.Max(viewer.VerticalOffset, end - height);
+            bool more = viewer.ViewportHeight > 0 && viewer.VerticalOffset < viewer.ScrollableHeight - 1;
+            foreach (UIElement row in list.Children)
+            {
+                double y = VisualTreeHelper.GetOffset(row).Y;
+                bool fade = more && y < end && y + row.RenderSize.Height > start;
+                if (fade)
+                {
+                    var mask = row.OpacityMask as LinearGradientBrush ?? new LinearGradientBrush(Colors.Black, Colors.Transparent, 90)
+                        { MappingMode = BrushMappingMode.Absolute };
+                    mask.StartPoint = new Point(0, start - y);
+                    mask.EndPoint = new Point(0, end - y);
+                    if (row.OpacityMask == mask) continue;
+                    row.OpacityMask = mask;
+                }
+                else if (row.OpacityMask != null) row.OpacityMask = null;
+                else continue;
+                BrowserLabel.RefreshBackground(row);
+            }
+        }
+        viewer.ScrollChanged += (_, _) => Fit();
+        list.SizeChanged += (_, _) => Fit();
+        viewer.Loaded += (_, _) => Fit();
+    }
+
     public static void Foot(ScrollViewer viewer, double height)
     {
         // Only the alpha of the mask's colors counts: opaque down to the fade, transparent at the foot.

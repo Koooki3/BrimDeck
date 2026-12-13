@@ -103,8 +103,8 @@ internal sealed partial class WeatherView
         WeatherTerrainDem? dem = null;
         if (lat is { } la && lon is { } lo)
         {
-            WeatherTerrainService.TryGetCached(la, lo, out dem);
-            if (dem is null && triggerDemFetch && !Frozen && !WeatherData.Offline && Prefs.DotBackdrop != WeatherDotBackdropMode.Classic)
+            dem = WeatherTerrainService.CachedDem(la, lo, out bool fresh);
+            if (!fresh && triggerDemFetch && !Frozen && !WeatherData.Offline && Prefs.DotBackdrop != WeatherDotBackdropMode.Classic)
             {
                 string gridKey = WeatherTerrainService.GridKey(la, lo);
                 bool inFlight = string.Equals(_dotTerrainInFlightKey, gridKey, StringComparison.Ordinal);
@@ -145,7 +145,9 @@ internal sealed partial class WeatherView
                 if (_dotTerrainRequestId == reqId && string.Equals(_dotTerrainInFlightKey, gridKey, StringComparison.Ordinal))
                 {
                     _dotTerrainInFlightKey = "";
-                    if (dem is not null)
+                    // A stale fallback can be displayed, but still needs a retry after the backoff.
+                    WeatherTerrainService.CachedDem(lat, lon, out bool fresh);
+                    if (fresh)
                     {
                         _dotTerrainBackoffKey = "";
                         _dotTerrainFailures = 0;

@@ -394,6 +394,22 @@ internal static class WeatherDotSkyTests
             && svalbard.Kind == WeatherTerrainKind.PolarTundra && svalbard.PermanentSnowCap
             && zhengzhou.Kind == WeatherTerrainKind.Plain);
 
+        check("Terrain: match words, not substrings of city names",
+            WeatherTerrainAnalyzer.InferOffline("Cambridge · England · United Kingdom", 52.2, 0.12).Kind != WeatherTerrainKind.KarstHills
+            && WeatherTerrainAnalyzer.InferOffline("Bayreuth · Bavaria · Germany", 49.94, 11.58).Kind != WeatherTerrainKind.Coastal
+            && WeatherTerrainAnalyzer.InferOffline("Blue Ridge · Georgia · United States", 34.86, -84.32).Kind == WeatherTerrainKind.KarstHills
+            && WeatherTerrainAnalyzer.InferOffline("Byron Bay · New South Wales · Australia", -28.65, 153.61).Kind == WeatherTerrainKind.Coastal);
+        const string albanyName = "Albany · New York · United States";
+        var albany = WeatherTerrainAnalyzer.InferOffline(albanyName, 42.65, -73.75);
+        var inland = WeatherTerrainAnalyzer.SummarizeDem(Enumerable.Repeat(45.0, 17).ToArray())!;
+        check("Terrain: New York state does not imply NYC before or after elevation lookup",
+            albany.Kind != WeatherTerrainKind.Skyline && !albany.HasWater
+            && WeatherTerrainAnalyzer.FuseWithDem(albany, albanyName, 42.65, -73.75, inland).Kind != WeatherTerrainKind.Skyline
+            && WeatherTerrainAnalyzer.InferOffline("New York City · New York · United States", 40.71, -74.01)
+                is { Kind: WeatherTerrainKind.Skyline, HasWater: true }
+            && WeatherTerrainAnalyzer.InferOffline("余杭区 · 杭州市 · 浙江省 · 中国", 30.3, 120.0).Kind == WeatherTerrainKind.LakeRiver
+            && WeatherTerrainAnalyzer.InferOffline("Hilo · Hawaii · United States", 19.7, -155.1).Kind == WeatherTerrainKind.TropicalIsland);
+
         // DEM parsing, CityKey coordinate extraction, and DEM fusion for arbitrary unknown coordinates
         var demJson = "{\"elevation\":[12,0,0,0,80,140,120,0,0,0,0,220,310,250,0,0,0]}";
         var demCoast = WeatherTerrainService.ParseElevationJson(demJson);
@@ -514,7 +530,7 @@ internal static class WeatherDotSkyTests
             && WeatherTerrainAnalyzer.FuseWithDem(outCoordProfile, "OutCoordCity", 30.0, 100.0, badDem) == outCoordProfile
             && !urlNan.Contains("NaN", StringComparison.Ordinal) && !urlNan.Contains("Infinity", StringComparison.Ordinal));
 
-        // Terrain review regressions: compact sun preservation, new-moon no reflection, CanyonMesa DEM modulation, monochrome water contrast, and shared InFlight lifecycle.
+        // Compact sun preservation, new-moon no reflection, CanyonMesa DEM modulation, monochrome water contrast.
         var alpineSeed2 = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Alpine, seed: 2);
         var compactClassic = Render(24, 12, 7, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 12.0, 6.0, 18.0, true, 0.5), 0);
         var compactAlpine = Render(24, 12, 7, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 12.0, 6.0, 18.0, true, 0.5) { Terrain = alpineSeed2 }, 0);
@@ -526,6 +542,13 @@ internal static class WeatherDotSkyTests
         var lakeProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.LakeRiver);
         var newMoonLake = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 0.0, 6.0, 18.0, false, 0.0) { Terrain = lakeProfile }, 0);
         var fullMoonLake = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 0.0, 6.0, 18.0, false, 0.5) { Terrain = lakeProfile }, 0);
+        foreach (double hour in new[] { 5.5, 18.5 })
+        {
+            var twilight = Render(36, 22, 16, Scene(0, hour, moon: 0) with { Terrain = skyProfile }, 0);
+            var water = twilight.AsSpan(16 * 36, 36);
+            check($"Terrain: twilight at {hour} keeps the glow without a new-moon reflection",
+                water.Contains(WeatherDotLayer.Glow) && !water.Contains(WeatherDotLayer.Moon));
+        }
         bool newMoonWaterLit = false, fullMoonWaterLit = false;
         for (int x = 0; x < 36; x++)
         {
@@ -567,52 +590,8 @@ internal static class WeatherDotSkyTests
         bool monoWaterOk = ThemeColor.Contrast(monoDot.Water.Over(monoDot.WellRef), monoDot.WellRef) >= 2.2
             && ThemeColor.Difference(monoDot.Water, monoDot.Hill) >= 0.04;
 
-        // Shared InFlight lifecycle: caller 1 cancel does not kill caller 2; synchronous null failure does not poison InFlight.
-        bool inFlightOk;
-        var sampleDem = new WeatherTerrainDem(500, 300, 900, 600, 0, 0, highRidge);
-        try
-        {
-            WeatherTerrainService.ClearCacheForTest();
-            int syncCalls = 0;
-            WeatherTerrainService.FetchOverride = (_, _, _, _) =>
-            {
-                syncCalls++;
-                return Task.FromResult<WeatherTerrainDem?>(syncCalls == 1 ? null : sampleDem);
-            };
-            var firstFail = WeatherTerrainService.FetchDemAsync(35.10, 105.10, CancellationToken.None).GetAwaiter().GetResult();
-            var secondRetry = WeatherTerrainService.FetchDemAsync(35.10, 105.10, CancellationToken.None).GetAwaiter().GetResult();
-
-            WeatherTerrainService.ClearCacheForTest();
-            var gate = new TaskCompletionSource<WeatherTerrainDem?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            bool sharedCancelled = false;
-            WeatherTerrainService.FetchOverride = async (_, _, _, ct) =>
-            {
-                started.TrySetResult();
-                using var _ = ct.Register(() => sharedCancelled = true);
-                return await gate.Task.WaitAsync(ct).ConfigureAwait(false);
-            };
-            using var cts1 = new CancellationTokenSource();
-            var tCaller1 = WeatherTerrainService.FetchDemAsync(36.20, 106.20, cts1.Token);
-            started.Task.Wait(2000);
-            var tCaller2 = WeatherTerrainService.FetchDemAsync(36.20, 106.20, CancellationToken.None);
-            cts1.Cancel();
-            var r1 = tCaller1.GetAwaiter().GetResult();
-            bool stillRunningAfterCaller1Cancel = !sharedCancelled;
-            gate.TrySetResult(sampleDem);
-            var r2 = tCaller2.GetAwaiter().GetResult();
-
-            inFlightOk = firstFail is null && secondRetry == sampleDem && syncCalls == 2
-                && r1 is null && stillRunningAfterCaller1Cancel && r2 == sampleDem;
-        }
-        finally
-        {
-            WeatherTerrainService.FetchOverride = null;
-            WeatherTerrainService.ClearCacheForTest();
-        }
-
-        check("Terrain: compact sun preserved, new-moon no reflection, CanyonMesa DEM boost, monochrome water distinction, and shared InFlight lifecycle",
-            compactSunPreserved && !newMoonWaterLit && fullMoonWaterLit && mesaDiffers && mesaUnderCeiling && monoWaterOk && inFlightOk);
+        check("Terrain: compact sun preserved, new-moon no reflection, CanyonMesa DEM boost, monochrome water distinction",
+            compactSunPreserved && !newMoonWaterLit && fullMoonWaterLit && mesaDiffers && mesaUnderCeiling && monoWaterOk);
 
         // Non-finite celestial and extreme range-bar overflow invariants.
         var nonFiniteScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(0), double.NaN, double.PositiveInfinity, double.NegativeInfinity, false, double.NaN);

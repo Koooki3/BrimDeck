@@ -371,7 +371,8 @@ public partial class MainWindow
         _lyrics = lyrics; _lyricsTrack = track; _lyricsState = state;
         if (sameForm && sameState) { UpdateMusicPosition(); return; }
         _musicRenderKey = "";
-        if (IsMusicPage) RenderMusic(); RenderCompact();
+        if (IsMusicPage) RenderMusic();
+        if (CompactLyrics) RenderCompact();
     }
     private static Task OfflineRetry(CancellationToken token) => Task.Delay(TimeSpan.FromSeconds(10), token);
     private void SetLyricsState(MusicLyricsState state)
@@ -380,7 +381,7 @@ public partial class MainWindow
         _lyricsState = state;
         _musicRenderKey = "";
         if (IsMusicPage) RenderMusic();
-        RenderCompact();
+        if (CompactLyrics) RenderCompact();
     }
     // Shown in the lyric area while lyrics are enabled and there is nothing to sing along to yet.
     private string LyricsStatusLabel => _lyricsState switch

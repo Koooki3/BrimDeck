@@ -445,7 +445,7 @@ public partial class MainWindow
         }
         var scroll = new ScrollViewer { Content = list, Margin = new Thickness(-8, NoticeListGap, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
         _pageScroll = PassWheel(scroll);
-        NoticeFade.Foot(scroll, FadeHeight);
+        NoticeFade.Rows(scroll, list, FadeHeight);
         column.Children.Add(scroll);
         return border;
     }
@@ -472,6 +472,7 @@ public partial class MainWindow
             string? fill = down ? "pressed" : selected ? "fillSelected" : over ? "hover" : null;
             row.Background = UI.Brush(fill is null ? "Transparent" : PanelTheme.Hex(fill));
             when.Foreground = UI.Brush(fill is null ? UI.Tertiary : UI.Secondary);
+            BrowserLabel.RefreshBackground(texts);
         }
         Paint();
         void Pick() { if (_turnShown == index) return; _turnShown = index; RenderNotices(); }

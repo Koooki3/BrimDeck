@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -196,63 +195,43 @@ public sealed partial class AntigravityUsage
 
     private static CacheItem Parse(IDesktopSources desktop, string database, DateTimeOffset start, DateTime modified, long length)
     {
-        var steps = desktop.QueryDatabase(database, "SELECT hex(metadata) FROM steps WHERE metadata IS NOT NULL");
-        if (steps is null) return new(modified, length, start, [], false);
         var models = new Dictionary<string, ModelName>(StringComparer.Ordinal);
         var byEnum = new Dictionary<ulong, ModelName>();
-        byte[]? rented = null;
-        try
+        if (!desktop.ReadBlobs(database, "SELECT data FROM gen_metadata WHERE data IS NOT NULL", data =>
         {
-            ReadOnlySpan<byte> DecodeRow(string?[] row)
-            {
-                if (row.Length == 0 || string.IsNullOrEmpty(row[0])) return default;
-                var hex = row[0]!.AsSpan();
-                if ((hex.Length & 1) != 0) return default;
-                int needed = hex.Length >> 1;
-                if (rented is null || rented.Length < needed)
-                {
-                    if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
-                    rented = ArrayPool<byte>.Shared.Rent(needed);
-                }
-                return Convert.FromHexString(hex, rented, out _, out int written) == OperationStatus.Done
-                    ? rented.AsSpan(0, written) : default;
-            }
+            var chat = ReadLengthDelimited(data, 1);
+            if (chat.IsEmpty) return;
+            ReadChatMetadata(chat, out var usage, out var responseSpan, out var displaySpan);
+            if (Name(Encoding.UTF8.GetString(responseSpan), Encoding.UTF8.GetString(displaySpan)) is not { } name) return;
+            ReadUsageHeader(usage, out var modelEnum, out var idSpan);
+            if (!idSpan.IsEmpty) models[Encoding.UTF8.GetString(idSpan)] = name;
+            if (modelEnum is { } number) byEnum.TryAdd(number, name);
+        }))
+        {
+            // Missing or unreadable generation metadata does not invalidate the usage counts.
+            models.Clear();
+            byEnum.Clear();
+        }
 
-            foreach (var row in desktop.QueryDatabase(database, "SELECT hex(data) FROM gen_metadata WHERE data IS NOT NULL") ?? [])
-            {
-                var chat = ReadLengthDelimited(DecodeRow(row), 1);
-                if (chat.IsEmpty) continue;
-                ReadChatMetadata(chat, out var usage, out var responseSpan, out var displaySpan);
-                if (Name(Encoding.UTF8.GetString(responseSpan), Encoding.UTF8.GetString(displaySpan)) is not { } name) continue;
-                ReadUsageHeader(usage, out var modelEnum, out var idSpan);
-                if (!idSpan.IsEmpty) models[Encoding.UTF8.GetString(idSpan)] = name;
-                if (modelEnum is { } number) byEnum.TryAdd(number, name);
-            }
-            var entries = new List<TokenEntry>();
-            foreach (var row in steps)
-            {
-                var metadata = DecodeRow(row);
-                if (metadata.IsEmpty) continue;
-                ReadStepMetadata(metadata, out var createdAt, out var usage);
-                if (usage.IsEmpty || ReadVarintField(createdAt, 1) is not { } unix || unix > long.MaxValue) continue;
-                ReadUsageStats(usage, out var modelEnum, out var input, out var output, out var cacheWrite, out var cacheRead, out var idSpan);
-                if (idSpan.IsEmpty) continue;
-                DateTimeOffset time;
-                try { time = DateTimeOffset.FromUnixTimeSeconds((long)unix).ToLocalTime(); }
-                catch (ArgumentOutOfRangeException) { continue; }
-                var id = Encoding.UTF8.GetString(idSpan);
-                // A step without a generation record of its own (a checkpoint that condenses the conversation) is named by the
-                // model number its usage carries, as the generations of that model in the same conversation are.
-                var name = models.GetValueOrDefault(id) ?? (modelEnum is { } number ? byEnum.GetValueOrDefault(number) : null);
-                var entry = new TokenEntry("ag:" + id, time, name?.Model ?? "", input, cacheRead, cacheWrite, 0, output) { PriceModel = name?.Price };
-                if (entry.Total > 0 && time >= start) entries.Add(entry);
-            }
-            return new(modified, length, start, entries, true);
-        }
-        finally
+        var entries = new List<TokenEntry>();
+        bool complete = desktop.ReadBlobs(database, "SELECT metadata FROM steps WHERE metadata IS NOT NULL", metadata =>
         {
-            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
-        }
+            if (metadata.IsEmpty) return;
+            ReadStepMetadata(metadata, out var createdAt, out var usage);
+            if (usage.IsEmpty || ReadVarintField(createdAt, 1) is not { } unix || unix > long.MaxValue) return;
+            ReadUsageStats(usage, out var modelEnum, out var input, out var output, out var cacheWrite, out var cacheRead, out var idSpan);
+            if (idSpan.IsEmpty) return;
+            DateTimeOffset time;
+            try { time = DateTimeOffset.FromUnixTimeSeconds((long)unix).ToLocalTime(); }
+            catch (ArgumentOutOfRangeException) { return; }
+            var id = Encoding.UTF8.GetString(idSpan);
+            // A step without a generation record of its own (a checkpoint that condenses the conversation) is named by the
+            // model number its usage carries, as the generations of that model in the same conversation are.
+            var name = models.GetValueOrDefault(id) ?? (modelEnum is { } number ? byEnum.GetValueOrDefault(number) : null);
+            var entry = new TokenEntry("ag:" + id, time, name?.Model ?? "", input, cacheRead, cacheWrite, 0, output) { PriceModel = name?.Price };
+            if (entry.Total > 0 && time >= start) entries.Add(entry);
+        });
+        return new(modified, length, start, complete ? entries : [], complete);
     }
 
     private sealed record ModelName(string Model, string? Price);

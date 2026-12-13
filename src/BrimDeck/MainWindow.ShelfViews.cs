@@ -430,12 +430,14 @@ public partial class MainWindow
         var (stemText, extension) = Shelf.SplitName(file.Name);
         var stem = Label(stemText, layout.Body, Look.Primary, HorizontalAlignment.Left);
         var ext = Label(extension, layout.Body, Look.Primary, HorizontalAlignment.Left);
+        ext.ClipToBounds = true;
         if (Searching)
         {
             stem.Inlines.Clear(); AddHighlighted(stem.Inlines, stemText, Look.Primary);
             ext.Inlines.Clear(); AddHighlighted(ext.Inlines, extension, Look.Primary);
         }
-        var name = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, Opacity = exists ? 1 : .45 };
+        // Keep the filename bitmap's transparent guard pixels out of the facts line below.
+        var name = new DockPanel { ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Left, Opacity = exists ? 1 : .45 };
         DockPanel.SetDock(ext, System.Windows.Controls.Dock.Right);
         name.Children.Add(ext); name.Children.Add(stem);
         // The row's end keeps room for one button (AuxSlot), as the one-line row's does.

@@ -260,12 +260,9 @@ public sealed partial class SettingsWindow
     // The last step's line: waiting for the first session of the name (an amber ring), or connected (a green dot).
     private FrameworkElement ConnectLive(Func<string> name, Func<bool> arrived, List<Action> parts)
     {
-        var dot = new Ellipse { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var mark = new Grid { Width = 7, Height = 18, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        mark.Children.Add(dot);
-        var words = TextLine("", 12, TextSecondary); words.VerticalAlignment = VerticalAlignment.Center; words.TextWrapping = TextWrapping.Wrap;
-        var line = new DockPanel();
-        DockPanel.SetDock(mark, Dock.Left); line.Children.Add(mark); line.Children.Add(words);
+        var dot = new Ellipse { Width = 7, Height = 7 };
+        var words = TextLine("", 12, TextSecondary); words.TextWrapping = TextWrapping.Wrap;
+        var line = new MarkedLine(dot, words, 8) { MinHeight = 18 };
         AutomationProperties.SetLiveSetting(words, AutomationLiveSetting.Polite);
         parts.Add(() =>
         {

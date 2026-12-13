@@ -76,7 +76,8 @@ internal sealed class MonitorStrip : RasterTextElement
         _orderOnce = [.. _order.Distinct()];
         _steadyVisuals = new DrawingVisual[_orderOnce.Length];
         _steadySig = new string?[_orderOnce.Length];
-        for (int i = 0; i < _steadyVisuals.Length; i++) { _steadyVisuals[i] = new DrawingVisual(); AddVisualChild(_steadyVisuals[i]); }
+        AddVisualChild(_faces);
+        for (int i = 0; i < _steadyVisuals.Length; i++) { _steadyVisuals[i] = new DrawingVisual(); _faces.Children.Add(_steadyVisuals[i]); }
         AddVisualChild(_moveCores); AddVisualChild(_moveCpu); AddVisualChild(_moveMem); AddVisualChild(_moveGpu);
         _presenceNow = item => _presence.At(item, _now); _ringFigure = RingFigure;
         bool shows(CompactMonitorItems item, string part) => admission?.Shows(item, part) ?? true;
@@ -265,23 +266,32 @@ internal sealed class MonitorStrip : RasterTextElement
     //   the wpfgfx dirty rect to ~16x16 DIP instead of the entire MonitorStrip width.
     private enum Layer { All, Steady, Moving }
     private readonly DrawingVisual[] _steadyVisuals;
+    private readonly ContainerVisual _faces = new();
+    // Only the over-wide strip moves. Keep its steady lettering and icons together
+    // so a glide translates one surface instead of replaying every path and glyph.
+    // The dials and core bars remain live siblings, outside the cache.
+    internal void CacheScrollingFaces(bool scrolling)
+    {
+        if (!scrolling) { _faces.CacheMode = null; return; }
+        if (_faces.CacheMode is null)
+            _faces.CacheMode = new BitmapCache { RenderAtScale = _dpi / MainWindow.SystemScale };
+    }
     private readonly string?[] _steadySig;
     private readonly DrawingVisual _moveCores = new(), _moveCpu = new(), _moveMem = new(), _moveGpu = new();
     // Whether the row was last drawn in its split visual layers, and whether any child visual currently holds content.
     private bool _layered, _anyChildDrawn;
     // Where the readings start in the row, as they were last arranged (OnRender).
     private double _start;
-    protected override int VisualChildrenCount => _steadyVisuals.Length + 4;
+    protected override int VisualChildrenCount => 5;
     protected override Visual GetVisualChild(int index)
     {
-        int n = _steadyVisuals.Length;
-        if ((uint)index < (uint)n) return _steadyVisuals[index];
-        return (index - n) switch
+        return index switch
         {
-            0 => _moveCores,
-            1 => _moveCpu,
-            2 => _moveMem,
-            3 => _moveGpu,
+            0 => _faces,
+            1 => _moveCores,
+            2 => _moveCpu,
+            3 => _moveMem,
+            4 => _moveGpu,
             _ => throw new ArgumentOutOfRangeException(nameof(index)),
         };
     }

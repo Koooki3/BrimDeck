@@ -130,7 +130,18 @@ public sealed record AgentPaths(string Home, string Roaming, string Local, Func<
 
     // A folder in the user's home, or the one the variable names.
     public string Under(string? variable, params string[] parts)
-        => variable is not null && Variable(variable) is { Length: > 0 } set ? Path.Combine([set, .. parts.Skip(1)]) : Path.Combine([Home, .. parts]);
+        => variable is not null && DataLocations.AbsolutePath(Variable(variable)) is { } set ? Path.Combine([set, .. parts.Skip(1)]) : Path.Combine([Home, .. parts]);
+
+    internal string EditorData(string name) => Path.Combine(DataLocations.AbsolutePath(Variable("VSCODE_APPDATA")) ?? Roaming, name);
+
+    internal string OpenCodeConfig => DataLocations.AbsolutePath(Variable("OPENCODE_CONFIG_DIR"))
+        ?? Under("XDG_CONFIG_HOME", ".config", "opencode");
+
+    internal string MiMoConfig => DataLocations.AbsolutePath(Variable("MIMOCODE_HOME")) is { } home
+        ? Path.Combine(home, "config") : Under("XDG_CONFIG_HOME", ".config", "mimocode");
+
+    internal string WorkBuddyConfig(string folder) =>
+        WorkBuddyUsage.ConfigOverride(Variable, out var edition) is { } path && edition == folder ? path : Path.Combine(Home, folder);
 
     // A program found in a folder of PATH.
     public IEnumerable<string> OnPath(string file) => (Variable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -243,8 +254,8 @@ public static class AgentHarnesses
     // Bash, one at a time; the app adds hooks of its own, which do not replace them (WorkBuddy AI 5.11.7). WorkBuddy AI tells
     // of a question with a Notification while its prompt shows (AgentHook); WorkBuddy has not been seen to.
     private static AgentHarness WorkBuddy(string id, string name, Func<string> components, string folder, AgentForm[]? forms = null)
-        => new(id, name, AgentHookFormats.CodeBuddy, components, p => Path.Combine(p.Home, folder, "settings.json"),
-            p => [Path.Combine(p.Home, folder, "settings.json"), Path.Combine(p.Home, folder, "projects")],
+        => new(id, name, AgentHookFormats.CodeBuddy, components, p => Path.Combine(p.WorkBuddyConfig(folder), "settings.json"),
+            p => { var root = p.WorkBuddyConfig(folder); return [Path.Combine(root, "settings.json"), Path.Combine(root, "projects")]; },
             HookFileShape.Nested, HookCommandStyle.Shell, CodeBuddyHooks, Approvals: true, Questions: false, Async: false, Forms: forms);
 
     // TRAE and TRAE CN: each reads hooks.json of its own folder, in Claude Code's nesting with a version, and runs a command
@@ -252,7 +263,7 @@ public static class AgentHarnesses
     // commands run locally: in its sandbox, the default, they do not run at all and nothing says so.
     private static AgentHarness Trae(string id, string name, Func<string> components, string folder, string data)
         => new(id, name, AgentHookFormats.Trae, components, p => Path.Combine(p.Home, folder, "hooks.json"),
-            p => [Path.Combine(p.Roaming, data), Path.Combine(p.Home, folder, "argv.json")],
+            p => [p.EditorData(data), Path.Combine(p.Home, folder, "argv.json"), Path.Combine(p.Home, folder, "hooks.json")],
             HookFileShape.Nested, HookCommandStyle.PowerShell, TraeHooks, Approvals: false, Questions: false, Async: false, Versioned: true, Tells: true,
             AfterInstall:
             [
@@ -281,7 +292,7 @@ public static class AgentHarnesses
             HookFileShape.Named, HookCommandStyle.Cmd, AntigravityHooks, Approvals: false, Questions: false, Forms: [new(null, AgentAnswer.None, AgentAnswer.Notice)]),
         new("cursor", "Cursor", AgentHookFormats.Cursor, () => Loc.T("编辑器、命令行", "Editor, CLI"),
             p => Path.Combine(p.Home, ".cursor", "hooks.json"),
-            p => [Path.Combine(p.Local, "Programs", "cursor", "Cursor.exe"), Path.Combine(p.Home, ".cursor", "cli-config.json"), .. p.OnPath("cursor-agent.cmd"), .. p.OnPath("cursor-agent.exe"), .. p.OnPath("cursor.cmd")],
+            p => [Path.Combine(p.Local, "Programs", "cursor", "Cursor.exe"), Path.Combine(p.Home, ".cursor", "cli-config.json"), Path.Combine(p.Home, ".cursor", "hooks.json"), Path.Combine(p.EditorData("Cursor"), "User", "globalStorage", "state.vscdb"), .. p.OnPath("cursor-agent.cmd"), .. p.OnPath("cursor-agent.exe"), .. p.OnPath("cursor.cmd")],
             HookFileShape.Flat, HookCommandStyle.PowerShell, CursorHooks, Approvals: false, Questions: false, Versioned: true),
         ClaudeLike("codeagent", "CodeAgent", () => Loc.T("命令行", "CLI"), ".cac", "CODEAGENT3_CONFIG_DIR",
             p => [Path.Combine(p.Under("CODEAGENT3_CONFIG_DIR", ".cac"), "settings.json"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "CodeAgentCLI"), .. p.OnPath("codeagent.exe")]),
@@ -293,8 +304,9 @@ public static class AgentHarnesses
         WorkBuddy("workbuddy-ai", "WorkBuddy AI", () => Loc.T("桌面版（内置 CodeBuddy Code）", "Desktop app (with CodeBuddy Code)"), ".workbuddy-ai",
             [new(null, AgentAnswer.Choice, AgentAnswer.Notice)]),
         new("opencode", "OpenCode", AgentHookFormats.OpenCode, () => Loc.T("命令行、桌面版", "CLI, desktop app"),
-            p => Path.Combine(p.Under("XDG_CONFIG_HOME", ".config", "opencode", "plugins"), OpenCodePlugin.FileName),
-            p => [p.Under("XDG_CONFIG_HOME", ".config", "opencode"), Path.Combine(p.Home, ".local", "share", "opencode", "opencode.db"), .. p.OnPath("opencode.cmd"), .. p.OnPath("opencode.exe")],
+            p => Path.Combine(p.OpenCodeConfig, "plugins", OpenCodePlugin.FileName),
+            p => [p.OpenCodeConfig, OpenCodeUsage.Database(OpenCodeUsage.DataFolder(p.Home, p.Variable("XDG_DATA_HOME")), p.Variable("OPENCODE_DB")),
+                .. p.OnPath("opencode.cmd"), .. p.OnPath("opencode.exe")],
             // OpenCode 2.x shows its own question at once, which the plugin can only tell of (AgentHook).
             HookFileShape.PluginFile, HookCommandStyle.Exec, [], Approvals: true, Questions: true, Plugin: OpenCodePlugin.Plugin, AfterInstall: Restart("OpenCode"),
             Forms: [new(() => "1.x", AgentAnswer.Both, AgentAnswer.Both), new(() => "2.x", AgentAnswer.Both, AgentAnswer.Notice)]),
@@ -309,8 +321,8 @@ public static class AgentHarnesses
             HookFileShape.PluginFile, HookCommandStyle.Exec, [], Approvals: true, Questions: true, Plugin: CommandCodeMod.Plugin,
             AfterInstall: [() => Loc.T("在 Command Code 中新开一个会话。", "Start a new session in Command Code.")]),
         new("mimo", "MiMo Code", AgentHookFormats.OpenCode, () => Loc.T("命令行", "CLI"),
-            p => Path.Combine(p.Variable("MIMOCODE_HOME") is { Length: > 0 } home ? Path.Combine(home, "config") : p.Under("XDG_CONFIG_HOME", ".config", "mimocode"), "plugins", OpenCodePlugin.FileName),
-            p => [Path.Combine(p.Home, ".mimocode", "bin", "mimo.exe"), .. p.OnPath("mimo.exe")],
+            p => Path.Combine(p.MiMoConfig, "plugins", OpenCodePlugin.FileName),
+            p => [Path.Combine(p.Home, ".mimocode", "bin", "mimo.exe"), Path.Combine(p.MiMoConfig, "plugins", OpenCodePlugin.FileName), .. p.OnPath("mimo.exe")],
             HookFileShape.PluginFile, HookCommandStyle.Exec, [], Approvals: true, Questions: true, Plugin: OpenCodePlugin.MiMo,
             AfterInstall: Restart("MiMo Code")),
         Trae("trae", "TRAE", () => Loc.T("TRAE、TRAE SOLO", "TRAE, TRAE SOLO"), ".trae", "Trae"),
@@ -342,7 +354,20 @@ public static class AgentHarnesses
         return true;
     }
 
-    public static bool Detected(AgentHarness harness, AgentPaths paths, Func<string, bool> exists) => harness.Evidence(paths).Any(exists);
+    public static bool Detected(AgentHarness harness, AgentPaths paths, Func<string, bool> exists, Func<string, string?>? runningData = null)
+    {
+        if (harness.Evidence(paths).Any(exists)) return true;
+        // An editor can have no default profile at all. Its running profile is evidence of
+        // installation only; the global hooks still live under the user's home.
+        if (runningData is null) return false;
+        return harness.Id switch
+        {
+            "trae" => TraeUsage.International.Folders.Any(name => runningData(name) is not null),
+            "trae-cn" => TraeUsage.China.Folders.Any(name => runningData(name) is not null),
+            "cursor" => runningData("Cursor") is not null,
+            _ => false
+        };
+    }
 
     // ----- The command written into the settings -----
 

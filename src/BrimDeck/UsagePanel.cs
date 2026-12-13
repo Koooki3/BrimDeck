@@ -311,7 +311,7 @@ public partial class MainWindow
             var text = centerText ? UI.Centered(item.Text, fontSize, Look.Secondary) : UI.Fixed(item.Text, fontSize, lineHeight, Look.Secondary);
             text.ClearValue(TextBlock.ForegroundProperty); text.ClearValue(TextBlock.FontWeightProperty);
             var button = new Button { Style = (Style)Application.Current.FindResource("SegmentButton"), Content = text, Height = lineHeight, FontSize = fontSize,
-                Padding = new Thickness(padX, 0, padX, 0), Tag = item.Active ? glide is null ? "Selected" : "Chosen" : null, ToolTip = item.Tip };
+                Padding = new Thickness(padX, 0, padX, 0), Tag = item.Active ? "Selected" : null, ToolTip = item.Tip };
             button.Click += (_, _) =>
             {
                 // The strip that replaces this one glides from here (see below).
@@ -333,13 +333,22 @@ public partial class MainWindow
         {
             if (chosen < 0 || chosen >= strip.Children.Count || strip.Children[chosen] is not FrameworkElement button || button.ActualWidth <= 0) return;
             double x = button.TranslatePoint(new Point(), host).X, width = button.ActualWidth;
-            fill.Height = button.ActualHeight; fill.Visibility = Visibility.Visible;
             // Only a strip that replaces one just chosen in glides; one shown afresh (model details opened again) starts in place.
             bool slide = SegmentFills.TryGetValue(glide, out var was) && Environment.TickCount64 - was.At < 1500 && Animates && strip.IsVisible && Math.Abs(was.X - x) > .5;
             SegmentFills[glide] = (x, width, 0);
-            shift.X = x; fill.Width = width;
             if (!slide) return;
-            shift.BeginAnimation(TranslateTransform.XProperty, Soft.Fade(was.X, x, Soft.Choose, Soft.Follow));
+            // Only the moving fill needs to be a sibling. At rest the button owns
+            // its background, so the label can composite against the theme color.
+            button.Tag = "Chosen";
+            shift.X = x; fill.Width = width; fill.Height = button.ActualHeight; fill.Visibility = Visibility.Visible;
+            var move = Soft.Fade(was.X, x, Soft.Choose, Soft.Follow);
+            move.Completed += (_, _) =>
+            {
+                fill.Visibility = Visibility.Hidden;
+                button.Tag = "Selected";
+                BrowserLabel.RefreshBackground(strip);
+            };
+            shift.BeginAnimation(TranslateTransform.XProperty, move);
             if (StretchGlide.From(was.Width, width) is { } stretchFrom)
             {
                 var widen = Soft.Fade(stretchFrom, 1, Soft.Choose, Soft.Follow); widen.FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop;

@@ -16,6 +16,8 @@
     <PackageReference Include="Vortice.Direct2D1" Version="3.6.2" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="System.IO.Ports" Version="10.0.0" />
+    <PackageReference Include="System.Management" Version="10.0.0" />
+    <Compile Include="..\..\src\BrimDeck\Native\DesktopDataDirectories.cs" Link="DesktopDataDirectories.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PdhQuery.cs" Link="PdhQuery.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\CpuProvider.cs" Link="CpuProvider.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\MonitorLog.cs" Link="MonitorLog.cs" />
@@ -30,6 +32,7 @@
     <Compile Include="..\..\src\BrimDeck\Native\PicturePixels.cs" Link="PicturePixels.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\RightFileDrag.cs" Link="RightFileDrag.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\DropRelay.cs" Link="DropRelay.cs" />
+    <Compile Include="..\..\src\BrimDeck\Native\TaskbarMirror.cs" Link="TaskbarMirror.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\HelperRights.cs" Link="HelperRights.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PointerPressObserver.cs" Link="PointerPressObserver.cs" />
     <Compile Include="..\..\src\BrimDeck\Native\PanelKeyboard.cs" Link="PanelKeyboard.cs" />
@@ -67,6 +70,7 @@
     <Compile Include="..\..\src\BrimDeck\Native\ProcessLoopbackCapture.cs" Link="ProcessLoopbackCapture.cs" />
     <Compile Include="..\..\src\BrimDeck\MainWindow.Shadow.cs" Link="MainWindow.Shadow.cs" />
     <Compile Include="..\..\src\BrimDeck\ReboundSlices.cs" Link="ReboundSlices.cs" />
+    <Compile Include="..\..\src\BrimDeck\HeapPages.cs" Link="HeapPages.cs" />
     <Compile Include="..\..\src\BrimDeck\LayoutRetry.cs" Link="LayoutRetry.cs" />
     <Compile Include="..\..\src\BrimDeck\InkCentredLabel.cs" Link="InkCentredLabel.cs" />
     <Compile Include="..\..\src\BrimDeck\InkCentredText.cs" Link="InkCentredText.cs" />

@@ -212,9 +212,9 @@ public sealed partial class SettingsWindow
                 Math.Max(0, Array.IndexOf(sources, S.Weather.Source)), index => { Change(s => s.Weather.Source = sources[index]); Notify(); }, 160),
             Note(Loc.T("自动：根据地点所在的地区，自动选用合适的天气服务获取天气。\n和风天气：使用和风天气获取天气，需要填写 API Host 与 API Key。",
                 "Automatic: picks a suitable weather service for the region of each place.\nQWeather: gets the weather from QWeather; needs your API Host and API Key.")));
-        var dot = new Ellipse { Width = 7, Height = 7, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center };
+        var dot = new Ellipse { Width = 7, Height = 7, StrokeThickness = 1.5 };
         var status = TextLine("", 11.5, TextSecondary);
-        var statusText = new WeatherInkText(status) { Height = 28, Margin = new Thickness(6, 0, 16, 0) };
+        var statusText = new MarkedLine(dot, status, 6) { MinHeight = 28, Margin = new Thickness(0, 0, 16, 0) };
         void ShowStatus()
         {
             var check = HeFengMonitor.Current;
@@ -234,7 +234,7 @@ public sealed partial class SettingsWindow
         var fill = ActionButton(Loc.T("设置", "Set up"), () => { ShowHeFengDialog(); ShowStatus(); });
         fill.Style = (Style)FindResource("SettingsOutlineButton");
         var hefengControls = new StackPanel { Orientation = Orientation.Horizontal };
-        hefengControls.Children.Add(dot); hefengControls.Children.Add(statusText); hefengControls.Children.Add(fill);
+        hefengControls.Children.Add(statusText); hefengControls.Children.Add(fill);
         var hefeng = Row(WeatherSources.Name(HeFengSource.Id), hefengControls,
             Note(Loc.T("可选。填写自己的 API Host 与 API Key 后，可在“来源”中选择和风天气。", "Optional. Once your own API host and key are filled in, QWeather can be chosen as the source.")));
         AnchorGroup("weather.source.provider", source, hefeng);

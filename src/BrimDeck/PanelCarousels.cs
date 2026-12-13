@@ -136,6 +136,7 @@ internal abstract class GlideCarousel : Grid
     {
         if (_gliding) return;
         _gliding = true;
+        if (_strip is MonitorStrip readings) readings.CacheScrollingFaces(true);
         if (_edgeMask is not null)
         {
             if (Clip is not null) Clip = null;
@@ -147,6 +148,7 @@ internal abstract class GlideCarousel : Grid
     {
         if (!_gliding) return;
         _gliding = false;
+        if (_strip is MonitorStrip readings) readings.CacheScrollingFaces(false);
         if (!_alwaysMask)
         {
             if (OpacityMask is not null) OpacityMask = null;

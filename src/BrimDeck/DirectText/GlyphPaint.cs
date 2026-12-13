@@ -72,7 +72,7 @@ internal static partial class BrowserRaster
     internal static object BenchStats() => new { faces = Faces.Count, modes = Modes.Count, sharedRuns = SharedRuns.Count, sharedBytes = _sharedBytes };
 #endif
 
-    private readonly record struct RunKey(PixelGrid Grid, int Width, int Height, Color Ink, Color? Ground);
+    private readonly record struct RunKey(PixelGrid Grid, int Width, int Height, Color Ink, Color? Ground, TextGlow.Map? Glow);
     private static readonly ConditionalWeakTable<WpfRun, Shape> Shapes = new();
 
     // Fresh TextBlocks and FormattedTexts can produce distinct GlyphRuns for exactly the
@@ -115,7 +115,7 @@ internal static partial class BrowserRaster
 
     // Keep WPF's chosen glyphs, advances and baseline. This preserves line breaks, inline objects,
     // fallback, ellipses, bidirectional text and the hit-test positions used by links and selections.
-    internal static void Paint(DrawingContext dc, GlyphRunDrawing drawing, PixelGrid grid, Point origin, Color? ground)
+    internal static void Paint(DrawingContext dc, GlyphRunDrawing drawing, PixelGrid grid, Point origin, Color? ground, TextGlow.Map? glow)
     {
         if (drawing.GlyphRun is not { } run || drawing.ForegroundBrush is not { } brush) return;
         Rect ink = run.ComputeInkBoundingBox();
@@ -128,7 +128,8 @@ internal static partial class BrowserRaster
         var dest = new Rect((left - grid.PhaseX) / grid.X, (top - grid.PhaseY) / grid.Y, w / grid.X, h / grid.Y);
         var solid = brush as SolidColorBrush;
         var color = solid?.Color ?? Colors.White;
-        var key = new RunKey(grid with { PhaseX = PixelGrid.Phase(px), PhaseY = PixelGrid.Phase(py) }, w, h, color, solid is null ? null : ground);
+        var key = new RunKey(grid with { PhaseX = PixelGrid.Phase(px), PhaseY = PixelGrid.Phase(py) }, w, h, color,
+            solid is null ? null : ground, solid is null ? null : glow?.InPixels(dest, grid));
         var shared = (Shapes.GetValue(run, static glyphs => new Shape(glyphs)), key, Math.Round(px - left, 6), Math.Round(py - top, 6));
         if (!SharedRuns.TryGetValue(shared, out var bitmap))
         {
@@ -139,7 +140,7 @@ internal static partial class BrowserRaster
             var request = new LayoutRequest("", new TextStyle("", native.FontEmSize, 400));
             var raster = new DirectTextRenderer.RasterKey(request, w, h, grid.X, grid.Y, px - left, py - top, color, default, false, Fonts.Version, false);
             bitmap = RenderMask(raster, color, key.Ground, false, runs => runs.Paint((float)((px - left) / grid.X),
-                (float)((py - top) / grid.Y), Vortice.DCommon.MeasuringMode.Natural, native), preserveAdvances: true);
+                (float)((py - top) / grid.Y), Vortice.DCommon.MeasuringMode.Natural, native), preserveAdvances: true, glow: key.Glow);
             long bytes = (long)w * h * 4;
             if (bytes <= RunBudget)
             {
@@ -207,9 +208,9 @@ internal static class GlyphPaint
         Copy(dc, source, grid, point, ground, false, brush);
     }
 
-    internal static void Copy(DrawingContext dc, Drawing drawing, PixelGrid grid, Point at, Color? back, bool glyphsOnly, Brush? ink = null)
+    internal static void Copy(DrawingContext dc, Drawing drawing, PixelGrid grid, Point at, Color? back, bool glyphsOnly, Brush? ink = null, TextGlow.Map? glow = null)
     {
-        if (drawing is GlyphRunDrawing glyph) { BrowserRaster.Paint(dc, ink == null ? glyph : new GlyphRunDrawing(ink, glyph.GlyphRun), grid, at, back); return; }
+        if (drawing is GlyphRunDrawing glyph) { BrowserRaster.Paint(dc, ink == null ? glyph : new GlyphRunDrawing(ink, glyph.GlyphRun), grid, at, back, glow); return; }
         if (drawing is DrawingGroup group)
         {
             bool clip = group.ClipGeometry != null;
@@ -220,7 +221,7 @@ internal static class GlyphPaint
             if (clip) dc.PushClip(group.ClipGeometry);
             if (dim) dc.PushOpacity(group.Opacity);
             if (mask) dc.PushOpacityMask(group.OpacityMask);
-            foreach (var child in group.Children) Copy(dc, child, grid, at, back, glyphsOnly, ink);
+            foreach (var child in group.Children) Copy(dc, child, grid, at, back, glyphsOnly, ink, glow);
             if (mask) dc.Pop();
             if (dim) dc.Pop();
             if (clip) dc.Pop();

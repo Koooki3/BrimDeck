@@ -11,7 +11,7 @@ namespace BrimDeck;
 // Starting, reading the usage logs, building a page and loading covers take memory in bursts; afterwards the garbage collector
 // keeps the room it grew into, and Windows keeps every page ever touched in the working set, which is the figure Task Manager
 // shows. A clean-up compacts the heap, drains finalizers in a second idle pass so native WIC/MIL/D3D9 handles are released,
-// compacts the process NT heap (HeapCompact), and takes the process's pages out of the working set.
+// asks Windows to release unused heap memory, and takes the process's pages out of the working set.
 //
 // The three states (MemoryMode):
 // - In use (a panel open, the settings open, PanelOrSettingsBusy): nothing is released; a release asked or owed meanwhile waits.
@@ -221,7 +221,7 @@ public partial class App
 
     // Two-step compaction: first pass collects managed garbage and queues finalizers (such as BitmapSourceSafeMILHandle
     // wrapping native WIC/MIL/D3D9 surfaces); the second pass runs after the finalizer thread has drained, releasing
-    // finalized wrappers, compacting the NT process heap (HeapCompact), and optionally trimming the working set.
+    // finalized wrappers, optimizing native heaps, and optionally trimming the working set.
     private void CollectAndCompact(bool trimWorkingSet, bool synchronous)
     {
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
@@ -231,7 +231,7 @@ public partial class App
             GC.WaitForPendingFinalizers();
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            CompactNativeHeap(trimWorkingSet);
+            OptimizeNativeHeaps(trimWorkingSet);
             return;
         }
         _finalizerTrimWs |= trimWorkingSet;
@@ -252,13 +252,13 @@ public partial class App
         if (Exiting || PanelOrSettingsBusy()) return;
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-        CompactNativeHeap(trimWs);
+        OptimizeNativeHeaps(trimWs);
         if (!trimWs) ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
     }
 
-    private static void CompactNativeHeap(bool trimWorkingSet)
+    private static void OptimizeNativeHeaps(bool trimWorkingSet)
     {
-        HeapPages.CompactAllHeaps();
+        HeapPages.OptimizeHeaps();
         if (trimWorkingSet) SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
     }
 
@@ -360,9 +360,9 @@ public partial class App
     }
 
     // Called from MainWindow.TrackPointer when the cursor approaches the collapsed surface.
-    internal void OnPointerApproaching()
+    internal void OnPointerApproaching(bool entered)
     {
-        if (HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
+        if (entered && HeapPages.Out) ThreadPool.QueueUserWorkItem(_ => HeapPages.Prefetch());
         ResumeKeptReadings();
         if (_deepReleased && !MemoryPlan.TrimWhenIdle) TriggerPrewarm();
     }
@@ -428,11 +428,22 @@ public partial class App
             ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
         };
         if (!_unseen) _heapPages.Start();
-        // Return cold startup burst pages once the first-round boot settles while collapsed.
-        _bootTrim = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(14) };
+        // The window and its fonts are ready well before the first usage refresh. Return
+        // their cold pages first without pausing the dispatcher for a full collection.
+        bool first = true;
+        _bootTrim = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(2) };
         _bootTrim.Tick += (_, _) =>
         {
             _bootTrim.Stop();
+            if (first && !Exiting)
+            {
+                first = false;
+                _bootTrim.Interval = TimeSpan.FromSeconds(12);
+                _bootTrim.Start();
+                if (!_unseen && !PanelOrSettingsBusy() && PrivateWorkingSet() > (80L << 20))
+                    ThreadPool.QueueUserWorkItem(_ => HeapPages.Trim());
+                return;
+            }
             if (Exiting || PanelOrSettingsBusy()) return;
             CollectAndCompact(trimWorkingSet: true, synchronous: false);
         };
@@ -640,8 +651,6 @@ public partial class App
     [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] private static extern bool SetProcessWorkingSetSize(IntPtr process, nint minimum, nint maximum);
-    [DllImport("kernel32.dll")] private static extern IntPtr GetProcessHeap();
-    [DllImport("kernel32.dll")] private static extern nuint HeapCompact(IntPtr heap, uint flags);
 
 #if MEM_BENCH
     internal void BenchTriggerRelease(int arg)
