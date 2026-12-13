@@ -68,6 +68,19 @@ internal static class CompactLineChecks
                         var (host, pixels, width, height) = Render(part, row, dpi);
                         if (folder is not null && scale == 1 && language == Loc.Chinese) pictures.Add((pixels, width, height));
                         void Fail(string what) => failures.Add($"{at} {name}: {what}");
+                        if (part is MonitorStrip strip && scale == 1 && language == Loc.Chinese)
+                        {
+                            strip.CacheScrollingFaces(true);
+                            if (VisualTreeHelper.GetChild(strip, 0) is not ContainerVisual faces ||
+                                faces.CacheMode is not BitmapCache cache || Math.Abs(cache.RenderAtScale * MainWindow.SystemScale - dpi) > 1e-6)
+                                Fail("scrolling readings should cache their steady layer at monitor resolution");
+                            for (int i = 1; i < VisualTreeHelper.GetChildrenCount(strip); i++)
+                                if (VisualTreeHelper.GetChild(strip, i) is ContainerVisual { CacheMode: not null })
+                                    Fail("the animated dials and columns must stay outside the scrolling cache");
+                            strip.CacheScrollingFaces(false);
+                            if (VisualTreeHelper.GetChild(strip, 0) is ContainerVisual { CacheMode: not null })
+                                Fail("a resting strip should release its scrolling cache");
+                        }
                         // Text drawn past CompactText.
                         foreach (var element in Tree(part))
                             if (element is TextBlock or TextBoxBase or AccessText or Glyphs or Label)

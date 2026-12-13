@@ -73,6 +73,7 @@ internal sealed class WindowsNoticeSource : IDisposable
         public void OpenListener() => Listener = UserNotificationListener.Current;
         public void CloseListener() => Listener = null;
         public WindowsNoticeNotificationRead ReadOne(uint id) => source.LookUp(this, id, wait: true);
+        public IReadOnlySet<uint>? DatabaseCandidates(uint newest) => WindowsToastPicture.Candidates(newest);
         public WindowsNoticeNotificationRead Peek(uint id) => source.LookUp(this, id, wait: false);
 
         public bool Probe(IEnumerable<uint> ids)

@@ -71,7 +71,7 @@ public sealed class ShelfData
 {
     // "常用", the clipboard's own category: always first, never renamed or deleted; the phrases the user writes go there.
     public static readonly Guid Favorites = new("5f1c2b7e-0c4a-4f2e-9a61-3d2f8e1b6c01");
-    // "表情" and "符号" after "常用": not categories but pages to type from (PickerCatalog), shown as the clipboard's filters are
+    // "表情" and "符号" under "常用": not categories but pages to type from (PickerCatalog), shown as the clipboard's filters are
     // (ShelfService.ClipTab).
     public static readonly Guid EmojiPage = new("a3d9e0b4-6f21-4c8e-b7a5-1e2f3c4d5e61");
     public static readonly Guid SymbolPage = new("a3d9e0b4-6f21-4c8e-b7a5-1e2f3c4d5e62");

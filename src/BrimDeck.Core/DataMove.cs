@@ -23,7 +23,21 @@ public static class DataMove
     public static List<string> Entries(string from, IReadOnlyList<string>? names, IReadOnlySet<string> skip)
     {
         if (!Directory.Exists(from)) return [];
-        if (names is not null) return [.. names.Where(name => File.Exists(Path.Combine(from, name)) || Directory.Exists(Path.Combine(from, name)))];
+        if (names is not null)
+        {
+            var present = new List<string>();
+            foreach (string name in names)
+            {
+                string path = Path.Combine(from, name);
+                try
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new UnauthorizedAccessException(path);
+                    present.Add(name);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+            }
+            return present;
+        }
         var info = new DirectoryInfo(from);
         return [.. info.EnumerateFileSystemInfos("*", Shallow).Where(entry => !Linked(entry) && !skip.Contains(entry.Name)).Select(entry => entry.Name)];
     }
@@ -175,14 +189,17 @@ public static class DataMove
     public static List<DataLeftoverFile> DeleteAgain(DataLeftover leftover)
     {
         var left = new List<DataLeftoverFile>();
+        var checkedPaths = new List<string>();
         foreach (var file in leftover.Files)
         {
+            if (!DataRemoval.SafeEntry(leftover.Folder, file.Path)) { left.Add(file with { Reason = Denied }); continue; }
+            checkedPaths.Add(file.Path);
             string path = Path.Combine(leftover.Folder, file.Path);
             if (Directory.Exists(path)) { left.AddRange(Delete(leftover.Folder, [file.Path])); continue; }
             try { if (File.Exists(path)) { File.SetAttributes(path, FileAttributes.Normal); File.Delete(path); } }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { left.Add(file with { Reason = Reason(ex) }); }
         }
-        RemoveEmptyFolders(leftover.Folder, leftover.Files.Select(file => file.Path));
+        RemoveEmptyFolders(leftover.Folder, checkedPaths);
         return left;
     }
 

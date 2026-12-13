@@ -54,6 +54,23 @@ public static class TraeUsage
     public static IReadOnlyList<string> DataFolders(string roaming, Edition edition) =>
         edition.Folders.Select(folder => Path.Combine(roaming, folder)).ToList();
 
+    internal static IReadOnlyList<string> DataFolders(DataLocations locations, IDesktopSources desktop, Edition edition)
+    {
+        var root = locations.EditorAppData ?? locations.Roaming;
+        var folders = new List<string>();
+        bool redirected = false;
+        foreach (var name in edition.Folders)
+        {
+            var folder = desktop.UserDataDirectory(name);
+            if (folder is null) continue;
+            folders.Add(folder);
+            redirected |= !string.Equals(folder, Path.Combine(root, name), StringComparison.OrdinalIgnoreCase);
+        }
+        // Keep the usual combined IDE + SOLO history unless an instance actually redirected
+        // its profile. Then exclude stale defaults from both sign-in selection and history.
+        return redirected ? folders.Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : DataFolders(root, edition);
+    }
+
     public static string StorageFile(string folder) => Path.Combine(folder, "User", "globalStorage", "storage.json");
 
     // The app's sign-in; never shown or logged.
@@ -132,21 +149,33 @@ public static class TraeUsage
     }
 
     // Reads the most recently updated valid sign-in across the edition's data folders (Trae and TRAE SOLO, or Trae CN and TRAE SOLO CN).
-    public static SignIn? ReadSignIn(string roaming, Edition edition)
+    public static SignIn? ReadSignIn(string roaming, Edition edition) => ReadSignIn(DataFolders(roaming, edition), edition, out _);
+
+    internal enum SignInIssue { MissingFile, MissingAccount, Unreadable, Invalid }
+
+    internal static SignIn? ReadSignIn(IReadOnlyList<string> folders, Edition edition, out SignInIssue issue)
     {
-        var files = DataFolders(roaming, edition).Select(StorageFile).Where(File.Exists)
-            .OrderByDescending(path => { try { return File.GetLastWriteTimeUtc(path); } catch (IOException) { return DateTime.MinValue; } });
+        issue = SignInIssue.MissingFile;
+        var files = folders.Select(StorageFile)
+            .OrderByDescending(path => { try { return File.GetLastWriteTimeUtc(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return DateTime.MinValue; } });
         foreach (var file in files)
         {
             try
             {
-                using var doc = SharedFile.ReadJson(file);
-                if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                using var doc = SharedFile.Parse(file);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) { issue = SignInIssue.Invalid; continue; }
                 var raw = doc.RootElement.Get(AuthKey).Text();
-                if (raw.Length == 0) continue;
+                if (raw.Length == 0)
+                {
+                    if (issue == SignInIssue.MissingFile) issue = SignInIssue.MissingAccount;
+                    continue;
+                }
                 if (ParseSignIn(DecryptAuth(raw), edition) is { } signIn) return signIn;
+                issue = SignInIssue.Invalid;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException) { }
+            catch (JsonException) { issue = SignInIssue.Invalid; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { issue = SignInIssue.Unreadable; }
         }
         return null;
     }
@@ -409,10 +438,12 @@ public static class TraeUsage
         value.ValueKind == JsonValueKind.String && decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number) ? Math.Round(number, 4) : null;
 
     // Local ModularData databases for the edition (ai-agent preferred, ai-chat fallback per data folder).
-    public static IReadOnlyList<string> Databases(string roaming, Edition edition)
+    public static IReadOnlyList<string> Databases(string roaming, Edition edition) => Databases(DataFolders(roaming, edition));
+
+    private static IReadOnlyList<string> Databases(IReadOnlyList<string> folders)
     {
         var list = new List<string>();
-        foreach (var folder in DataFolders(roaming, edition))
+        foreach (var folder in folders)
         {
             foreach (var module in new[] { "ai-agent", "ai-chat" })
             {
@@ -865,9 +896,12 @@ public static class TraeUsage
     public static void ClearParsedCache() => ParsedCache.Clear();
 
     public static void ReadTokens(ProviderSnapshot snapshot, IDesktopSources desktop, string roaming, Edition edition, DateTimeOffset start, DateTimeOffset now)
+        => ReadTokens(snapshot, desktop, DataFolders(roaming, edition), edition, start, now);
+
+    internal static void ReadTokens(ProviderSnapshot snapshot, IDesktopSources desktop, IReadOnlyList<string> folders, Edition edition, DateTimeOffset start, DateTimeOffset now)
     {
         var name = ProviderCatalog.Name(edition.Id);
-        var databases = Databases(roaming, edition);
+        var databases = Databases(folders);
         snapshot.UsageAvailable = databases.Count > 0;
         if (!snapshot.UsageAvailable)
         {

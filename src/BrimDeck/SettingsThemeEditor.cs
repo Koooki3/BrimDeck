@@ -173,11 +173,8 @@ public sealed partial class SettingsWindow
     // null for "Undo" in the picker, which is offered only for a changed color.
     private Button ColorChip(string title, ThemeColor color, ThemeColor surface, bool canUndo, Action<ThemeColor?> choose)
     {
-        var line = new StackPanel { Orientation = Orientation.Horizontal };
-        line.Children.Add(new Ellipse { Width = 14, Height = 14, Fill = UI.Brush(color.Over(surface).ToString()), Stroke = UI.Brush(_palette.Border), StrokeThickness = 1,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, Space.S8, 0) });
-        var text = TextLine(color.ToString(), TextSize.Body, TextPrimary); text.VerticalAlignment = VerticalAlignment.Center;
-        line.Children.Add(text);
+        var swatch = new Ellipse { Width = 14, Height = 14, Fill = UI.Brush(color.Over(surface).ToString()), Stroke = UI.Brush(_palette.Border), StrokeThickness = 1 };
+        var line = new MarkedLine(swatch, TextLine(color.ToString(), 12, TextPrimary), 8);
         var chip = new Button { Style = (Style)FindResource("SettingsButton"), Content = line, MinWidth = 120, HorizontalContentAlignment = HorizontalAlignment.Left,
             Background = UI.Brush(_palette.Input), BorderBrush = UI.Brush(_palette.InputBorder), Padding = new Thickness(10, Space.S4, Space.S12, Space.S4) };
         AutomationProperties.SetName(chip, title + " " + color); chip.ToolTip = Loc.T("选择颜色", "Choose a color");
@@ -289,8 +286,8 @@ public sealed partial class SettingsWindow
         values.Children.Add(contrast);
         void Color(string hex)
         {
-            values.Children.Add(new Ellipse { Width = 10, Height = 10, Fill = UI.Brush(hex), Stroke = UI.Brush(_palette.Border), StrokeThickness = 1, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, Space.S4, 0) });
-            var text = TextLine(hex, TextSize.Body, TextSecondary); text.VerticalAlignment = VerticalAlignment.Center; values.Children.Add(text);
+            var swatch = new Ellipse { Width = 10, Height = 10, Fill = UI.Brush(hex), Stroke = UI.Brush(_palette.Border), StrokeThickness = 1 };
+            values.Children.Add(new MarkedLine(swatch, TextLine(hex, 11.5, TextSecondary), 5));
         }
         Color(adjustment.Before);
         var arrow = TextLine("→", TextSize.Body, TextTertiary); arrow.VerticalAlignment = VerticalAlignment.Center; arrow.Margin = new Thickness(Space.S8, 0, Space.S8, 0); values.Children.Add(arrow);

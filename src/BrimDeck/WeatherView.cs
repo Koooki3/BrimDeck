@@ -521,16 +521,7 @@ internal sealed partial class WeatherView : Grid
         var c = (Color)ColorConverter.ConvertFromString(color);
         c = Color.FromRgb(c.R, c.G, c.B);
         byte center = NoticeGlow.Center(new ThemeColor(255, c.R, c.G, c.B), Look.Current);
-        var stops = new GradientStopCollection();
-        foreach (var (offset, share) in NoticeGlow.Stops) stops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(center * share), c.R, c.G, c.B), offset));
-        var brush = new RadialGradientBrush(stops); brush.Freeze();
-        var glow = new Border
-        {
-            Width = 400, Height = 300, Background = brush, IsHitTestVisible = false,
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top
-        };
-        var holder = new Canvas { ClipToBounds = false, IsHitTestVisible = false, Children = { glow } };
-        Canvas.SetLeft(glow, -76); Canvas.SetTop(glow, -80);
+        var holder = new TextGlow(new Rect(-76, -80, 400, 300), Color.FromArgb(center, c.R, c.G, c.B), NoticeGlow.Stops);
         SetColumnSpan(holder, 5); SetRowSpan(holder, 2);
         return holder;
     }

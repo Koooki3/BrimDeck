@@ -16,6 +16,30 @@ internal static class WindowsToastPicture
 
     private static string Database => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Notifications", "wpndatabase.db");
 
+    // Each GetNotification miss can be more expensive than the probe interval. One indexed
+    // range read checks all candidate ids, without loading any payload or waiting on a writer.
+    // Recheck on every probe, since Windows can still be committing the new row.
+    internal static IReadOnlySet<uint>? Candidates(uint newest)
+    {
+        try
+        {
+            long end = (long)newest + WindowsNoticePace.WideIds;
+            var rows = Sqlite.QueryDatabase(Database,
+                FormattableString.Invariant($"SELECT Id FROM Notification WHERE Id > {newest} AND Id <= {end} AND Type NOT IN ('tile','badge')"),
+                busyMilliseconds: 0);
+            if (rows is null) return null;
+            var ids = new HashSet<uint>();
+            foreach (var row in rows)
+            {
+                if (!uint.TryParse(row[0], out uint id)) return null;
+                ids.Add(id);
+            }
+            return ids;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
+        { return null; }
+    }
+
     // The application id Windows filed this notification under (its handler's PrimaryId), for a notification whose AppInfo Windows
     // does not give; Windows' notification center names such a sender by this id. Null when the database has no notification
     // with this id, or one that arrived at another time than the one read (created; ArrivalTime is a FILETIME, measured

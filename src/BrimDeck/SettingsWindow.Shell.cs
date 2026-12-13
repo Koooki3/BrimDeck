@@ -852,6 +852,7 @@ public sealed partial class SettingsWindow
         _priceTable = null;
         _aboutUpdateView = null;
         _refreshSensors = null;
+        _categories = _favorites = null;
         _exceptionsReservedHeight = 0;
         _exceptionsOpen = false;
         _exceptionsHost = null;

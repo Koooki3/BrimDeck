@@ -16,7 +16,6 @@ internal sealed partial class WeatherView
 {
     private enum DotRightMode { Forecast, Details, Warning }
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
-
     private WeatherDotSkyCanvas? _dotSkyCanvas;
     private Border? _dotSkyCard;
     private TextBlock? _dotClockText;
@@ -25,7 +24,11 @@ internal sealed partial class WeatherView
     private WeatherDotPalette? _dotPalette;
     private DotRightMode _dotMode = DotRightMode.Forecast;
     private CancellationTokenSource? _dotTerrainCts;
-    private string _dotTerrainRequestedKey = "";
+    private string _dotTerrainInFlightKey = "";
+    private long _dotTerrainRequestId;
+    private string _dotTerrainBackoffKey = "";
+    private int _dotTerrainFailures;
+    private DateTimeOffset _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
 
     private bool IsDotMatrixStyle => Prefs.Style == WeatherViewStyle.DotMatrix;
 
@@ -48,8 +51,6 @@ internal sealed partial class WeatherView
         _dotSkyCanvas?.RefreshMotion();
         if (_snapshot is { } snap && IsDotMatrixStyle) SyncDotClockTimer(snap);
     }
-
-    private WeatherDotPalette CurrentDotPalette() => WeatherDotPalette.For(Look, _deck.ExpandedSurfaceOpacity);
 
     private void SyncDotClockTimer(WeatherSnapshot snap)
     {
@@ -78,7 +79,11 @@ internal sealed partial class WeatherView
             _dotTerrainCts.Dispose();
             _dotTerrainCts = null;
         }
-        _dotTerrainRequestedKey = "";
+        _dotTerrainInFlightKey = "";
+        _dotTerrainRequestId++;
+        _dotTerrainBackoffKey = "";
+        _dotTerrainFailures = 0;
+        _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
         if (_dotClockTimer is not null)
         {
             _dotClockTimer.Stop();
@@ -89,6 +94,9 @@ internal sealed partial class WeatherView
         _dotLiveLabel = null;
         _dotPalette = null;
     }
+
+    private WeatherDotPalette CurrentDotPalette() => WeatherDotPalette.For(Look, _deck.ExpandedSurfaceOpacity);
+
     private void RefreshDotClock()
     {
         if (!IsDotMatrixStyle || _dotClockText is null || _snapshot is not { } snap) return;
@@ -117,57 +125,94 @@ internal sealed partial class WeatherView
         WeatherTerrainDem? dem = null;
         if (lat is { } la && lon is { } lo)
         {
-            WeatherTerrainService.TryGetCached(la, lo, out dem);
-            if (dem is null && triggerDemFetch && !Frozen && !WeatherData.Offline && Prefs.DotBackdrop != WeatherDotBackdropMode.Classic)
+            dem = WeatherTerrainService.CachedDem(la, lo, out bool fresh);
+            if (!fresh && triggerDemFetch && !Frozen && !WeatherData.Offline && Prefs.DotBackdrop != WeatherDotBackdropMode.Classic)
             {
                 string gridKey = WeatherTerrainService.GridKey(la, lo);
-                if (!string.Equals(_dotTerrainRequestedKey, gridKey, StringComparison.Ordinal))
+                bool inFlight = string.Equals(_dotTerrainInFlightKey, gridKey, StringComparison.Ordinal);
+                bool coolingDown = string.Equals(_dotTerrainBackoffKey, gridKey, StringComparison.Ordinal)
+                    && DateTimeOffset.UtcNow < _dotTerrainRetryAfterUtc;
+                if (!inFlight && !coolingDown)
                 {
-                    _dotTerrainRequestedKey = gridKey;
+                    if (!string.Equals(_dotTerrainBackoffKey, gridKey, StringComparison.Ordinal))
+                    {
+                        _dotTerrainBackoffKey = "";
+                        _dotTerrainFailures = 0;
+                        _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
+                    }
+                    _dotTerrainInFlightKey = gridKey;
+                    long reqId = ++_dotTerrainRequestId;
                     _dotTerrainCts?.Cancel();
                     _dotTerrainCts?.Dispose();
                     _dotTerrainCts = new CancellationTokenSource();
                     var token = _dotTerrainCts.Token;
-                    _ = FetchDotTerrainDemAsync(s, la, lo, token);
+                    _ = FetchDotTerrainDemAsync(s, gridKey, reqId, la, lo, token);
                 }
             }
         }
         return WeatherTerrainAnalyzer.Resolve(Prefs.DotBackdrop, s.Name, lat, lon, dem, s.Temperature, s.HumidityPercent);
     }
 
-    private async Task FetchDotTerrainDemAsync(WeatherSnapshot snapshot, double lat, double lon, CancellationToken token)
+    private async Task FetchDotTerrainDemAsync(WeatherSnapshot snapshot, string gridKey, long reqId, double lat, double lon, CancellationToken token)
     {
-        var dem = await WeatherTerrainService.FetchDemAsync(lat, lon, token).ConfigureAwait(false);
-        if (dem is null || token.IsCancellationRequested) return;
-        _ = Dispatcher.BeginInvoke(() =>
+        WeatherTerrainDem? dem = null;
+        try
         {
-            if (token.IsCancellationRequested || !IsDotMatrixStyle || _dotSkyCanvas is null || !ReferenceEquals(_snapshot, snapshot))
-                return;
-            var terrain = SetDotSky(snapshot, Now(snapshot), _dotPalette ??= CurrentDotPalette(), triggerDemFetch: false);
-            if (_dotSkyCard is not null)
-                _dotSkyCard.ToolTip = DotSkyTooltip(terrain);
-        });
+            dem = await WeatherTerrainService.FetchDemAsync(lat, lon, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (_dotTerrainRequestId == reqId && string.Equals(_dotTerrainInFlightKey, gridKey, StringComparison.Ordinal))
+                {
+                    _dotTerrainInFlightKey = "";
+                    // A stale fallback can be displayed, but still needs a retry after the backoff.
+                    WeatherTerrainService.CachedDem(lat, lon, out bool fresh);
+                    if (fresh)
+                    {
+                        _dotTerrainBackoffKey = "";
+                        _dotTerrainFailures = 0;
+                        _dotTerrainRetryAfterUtc = DateTimeOffset.MinValue;
+                    }
+                    else if (!token.IsCancellationRequested)
+                    {
+                        _dotTerrainBackoffKey = gridKey;
+                        _dotTerrainFailures = Math.Min(_dotTerrainFailures + 1, 4);
+                        int delaySeconds = _dotTerrainFailures switch { 1 => 60, 2 => 180, 3 => 600, _ => 900 };
+                        _dotTerrainRetryAfterUtc = DateTimeOffset.UtcNow.AddSeconds(delaySeconds);
+                    }
+                }
+                if (dem is null || token.IsCancellationRequested || !IsDotMatrixStyle || _dotSkyCanvas is null || _snapshot is not { } current)
+                    return;
+                if (!ReferenceEquals(current, snapshot))
+                {
+                    var (curLat, curLon) = ResolveDotCoords(current);
+                    if (curLat is not { } cla || curLon is not { } clo
+                        || !string.Equals(WeatherTerrainService.GridKey(cla, clo), gridKey, StringComparison.Ordinal))
+                        return;
+                }
+                SetDotSky(current, Now(current), _dotPalette ??= CurrentDotPalette(), triggerDemFetch: false);
+            });
+        }
     }
 
     private static string DotSkyTooltip(in WeatherTerrainProfile terrain)
         => Loc.T("点击切换预报与详情", "Click to toggle forecast and details") + " · " + terrain.Label(Loc.IsEnglish);
 
-    // The parametric sky scene for the city's hour now: real meteorological phenomenon, sunrise/sunset arc, moon age, and local terrain.
+    // The sky for the city's hour now: the sun along the arc from today's sunrise to its sunset, the moon after, plus local terrain.
     private WeatherTerrainProfile SetDotSky(WeatherSnapshot s, DateTimeOffset now, WeatherDotPalette palette, bool triggerDemFetch = true)
     {
         var (rise, set, day) = DotSun(s, now);
+        var phenomenon = WeatherPhenomenon.Resolve(s);
         var terrain = ResolveDotTerrain(s, triggerDemFetch);
-        var scene = new WeatherSceneParams(
-            Sky: WeatherPhenomenon.Resolve(s),
-            LocalHour: now.Hour + now.Minute / 60.0,
-            Sunrise: rise,
-            Sunset: set,
-            IsDay: day,
-            MoonPhase: WeatherDotSky.MoonAge(DateTimeOffset.UtcNow))
+        var scene = new WeatherSceneParams(phenomenon, now.Hour + now.Minute / 60.0, rise, set, day, WeatherDotSky.MoonAge(DateTimeOffset.UtcNow))
         {
             Terrain = terrain
         };
         _dotSkyCanvas!.SetState(scene, palette);
+        if (_dotSkyCard is not null)
+            _dotSkyCard.ToolTip = DotSkyTooltip(terrain);
         return terrain;
     }
 

@@ -1,15 +1,16 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using BrimDeck.Core;
 
 namespace BrimDeck;
 
-// The clipboard page's "表情" and "符号", after "常用": emoji (with kaomoji last) and symbols to type into the window being typed
+// The clipboard page's "表情" and "符号", under "常用": emoji (with kaomoji last) and symbols to type into the window being typed
 // in, as Windows' own panel (Win + .) does. A click types the one clicked there (ShelfService.Type) and the panel stays open, so
 // several can be typed in a row; with no window to type into it is copied. Above the list a bar of the page's groups, the one in
 // view lit; the list is a recent row (the last used first), then the groups under their headings (PickerSheet). The toolbar's
@@ -17,11 +18,13 @@ namespace BrimDeck;
 public partial class MainWindow
 {
     private PickerPage? PickerShown => ShelfData.PickerPageOf(_clipTab);
-    private static string PickerName(PickerPage page) => page == PickerPage.Emoji ? Loc.T("表情", "Emoji") : Loc.T("符号", "Symbols");
 
     // The picker's own sizes in the page's three sizes (ShelfLayout.Tier): a cell's side, an emoji's and a symbol's size, a heading's
     // height (none on the compact page), the group bar's height and an item's width in it, the space under it and above it.
-    private sealed record PickerSizes(double Cell, double Emoji, double Symbol, double Head, double Nav, double NavWidth, double NavGap, double Top);
+    private sealed record PickerSizes(double Cell, double Emoji, double Symbol, double Head, double Nav, double NavWidth, double NavGap, double Top)
+    {
+        public double MinNavWidth => NavWidth - 4;
+    }
     private static PickerSizes PickerSizesFor(ShelfLayout layout) => layout.Tier switch
     {
         ShelfTier.Compact => new(28, 19, 15, 0, 24, 24, 2, 2),
@@ -31,6 +34,25 @@ public partial class MainWindow
 
     // The emoji page's groups hold only the emoji this computer's emoji font draws as one picture; worked out once.
     private static readonly Dictionary<PickerPage, List<PickerGroup>> PickerGroupCache = [];
+    private static Task? _emojiWarmup;
+    // Load the catalogue off the UI thread. The font probe belongs to the dispatcher,
+    // so let input and rendering run between small batches while Favorites is open.
+    private static async Task WarmEmoji(FontFamily font, double size, DpiScale dpi)
+    {
+        var groups = await Task.Run(() => PickerCatalog.EmojiGroups);
+        var slice = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var item in groups.SelectMany(group => group.Items).Concat(PickerCatalog.Kaomoji))
+        {
+            if (slice.ElapsedMilliseconds >= 2)
+            {
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                if (PickerGroupCache.ContainsKey(PickerPage.Emoji)) return;
+                slice.Restart();
+            }
+            if (item.Kind == PickerKind.Kaomoji) PickerSheet.KaomojiWidth(font, size, dpi, item.Text);
+            else PickerGlyphs.Drawable(item.Text);
+        }
+    }
     private static List<PickerGroup> PickerGroups(PickerPage page)
     {
         if (!PickerGroupCache.TryGetValue(page, out var groups)) PickerGroupCache[page] = groups = PickerCatalog.Groups(page, PickerGlyphs.Drawable);
@@ -98,12 +120,161 @@ public partial class MainWindow
         sheet.Menu += cell => PickerMenu(page, cell, sheet);
         PickerTip(sheet);
 
-        var body = new Grid { Margin = new Thickness(0, sizes.Top - ListGap, 0, 0) };
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        body.RowDefinitions.Add(new RowDefinition());
-        Grid.SetRow(viewer, 1); body.Children.Add(viewer);
-        // Searching, the results stand without groups and without the bar.
-        if (!searching) body.Children.Add(PickerNav(page, sizes, sheet, viewer, glide));
+        var body = searching ? viewer : FavoritesBody(layout, viewer, PickerNav(page, sizes, sheet, viewer, glide));
+        // A fading popup falls back to grayscale until the next settled-layout pass.
+        // Apply this to both the strip and the cell tips, including search results.
+        body.Resources[SystemParameters.ToolTipPopupAnimationKey] = PopupAnimation.None;
+        return body;
+    }
+
+    // Keep the header and file column in place. Stacked cards also show a count on the
+    // collapsed side, and a selection can span file rows, so refresh those layouts in full.
+    private void SwitchFavorite(DockPanel body, Guid id)
+    {
+        if (body.Parent is not Grid column || _shelfLayout.Stacked || _picked.Count != 0 || _shelfSearching || _shelfStale)
+        {
+            ChooseShelfTab(ShelfSide.Clipboard, id);
+            return;
+        }
+        if (_clipTab == ShelfData.Favorites)
+            foreach (var clip in ShelfData.Clips)
+            {
+                _shelfRows.Remove(clip.Id);
+                _rowRules.Remove(clip.Id);
+                _shelfTimes.Remove(clip.Id);
+            }
+        _clipTab = id;
+        _clipOffset = 0;
+        if (id == ShelfData.Favorites) EndPickerNote(null, EventArgs.Empty);
+        column.Children.Remove(body);
+        AddClipBody(column, _shelfLayout, VisibleClips());
+        _shelfStale = false;
+    }
+
+    // Carry the live position of the fill through a switch, even halfway through an earlier move.
+    private Rect? _favoritesFrom;
+
+    // The three pages share one row. Only the group strip scrolls, leaving the page switch in place.
+    private FrameworkElement FavoritesBody(ShelfLayout layout, FrameworkElement content, FrameworkElement? groups = null)
+    {
+        var sizes = PickerSizesFor(layout);
+        var body = new DockPanel { Margin = new Thickness(0, sizes.Top - ListGap, 0, 0) };
+        if (_emojiWarmup is null && !PickerGroupCache.ContainsKey(PickerPage.Emoji))
+            body.Loaded += (_, _) => _emojiWarmup ??= WarmEmoji(UI.PanelFont, layout.Body, VisualTreeHelper.GetDpi(body));
+        var strip = new DockPanel { Height = sizes.Nav, Margin = new Thickness(0, 0, 0, sizes.NavGap) };
+        DockPanel.SetDock(strip, System.Windows.Controls.Dock.Top);
+        body.Children.Add(strip);
+        body.Children.Add(content);
+
+        var pages = new (Guid Id, string Name)[]
+        {
+            (ShelfData.Favorites, Loc.T("收藏", "Saved")),
+            (ShelfData.EmojiPage, Loc.T("表情", "Emoji")),
+            (ShelfData.SymbolPage, Loc.T("符号", "Symbols"))
+        };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        var track = new Grid();
+        track.Children.Add(buttons);
+        var segment = new Border { Child = track, Background = UI.Brush(Look.Fill), CornerRadius = new CornerRadius(Look.Corner(8)),
+            Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Left };
+        strip.Children.Add(segment);
+        double font = layout.Body;
+        Border? active = null, moving = null;
+        var parts = new List<(Border Button, BrowserLabel Label, double TextWidth)>();
+        foreach (var (id, name) in pages)
+        {
+            bool selected = id == _clipTab;
+            var label = new BrowserLabel { Text = name, FontFamily = UI.PanelFont, FontSize = font, TextAlignment = TextAlignment.Center,
+                Foreground = UI.Brush(selected ? Look.Primary : Look.Secondary) };
+            // Keep the text box clear of neighbouring buttons. If the boxes touch,
+            // TextSurface cannot establish a solid background for subpixel rendering.
+            var words = new InkCentredText(label) { HorizontalAlignment = HorizontalAlignment.Center };
+            var button = new Border { Child = words, Cursor = Cursors.Hand, CornerRadius = new CornerRadius(Look.Corner(6)),
+                Background = selected ? UI.Brush(Look.FillSelected) : Brushes.Transparent };
+            AutomationProperties.SetName(button, name);
+            if (selected)
+            {
+                active = button;
+                AutomationProperties.SetItemStatus(button, Loc.T("已选中", "Selected"));
+            }
+            button.MouseEnter += (_, _) => { if (!selected) button.Background = UI.Brush(Look.Hex("hover")); };
+            button.MouseLeave += (_, _) => { if (!selected) button.Background = Brushes.Transparent; };
+            button.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                if (selected) return;
+                if (Animates && (moving ?? active) is { } face)
+                    _favoritesFrom = face.TransformToAncestor(track).TransformBounds(new Rect(face.RenderSize));
+                try { SwitchFavorite(body, id); }
+                finally { _favoritesFrom = null; }
+            };
+            button.MouseRightButtonUp += (_, e) => e.Handled = true;
+            buttons.Children.Add(button);
+            parts.Add((button, label, Math.Ceiling(TextWidth(name, font, FontWeights.Normal))));
+        }
+        // Reserve space for at least two groups, even with longer translations or while dragging the divider.
+        double textWidth = parts.Sum(part => part.TextWidth);
+        void Fit(double width)
+        {
+            double room = width - 4 - 13 - 2 * sizes.MinNavWidth;
+            double padding = Math.Clamp(Math.Floor((room - textWidth) / parts.Count), 4, 16);
+            double scale = Math.Clamp((room - padding * parts.Count) / textWidth, .8, 1);
+            foreach (var part in parts)
+            {
+                part.Button.Width = Math.Ceiling(part.TextWidth * scale) + padding;
+                part.Label.FontSize = font * scale;
+            }
+        }
+        Fit(layout.ClipColumn);
+        strip.SizeChanged += (_, e) => Fit(e.NewSize.Width);
+        if (_favoritesFrom is { Width: > 0 } from && active is { } destination)
+        {
+            // Move the background alone. After the move the button owns its fill again, so the
+            // label sees the real, theme-composited colour rather than an overlapping sibling.
+            var slide = new TranslateTransform();
+            var stretch = new ScaleTransform();
+            var plate = new Border { IsHitTestVisible = false, CornerRadius = destination.CornerRadius,
+                Background = destination.Background, HorizontalAlignment = HorizontalAlignment.Left,
+                RenderTransform = new TransformGroup { Children = { stretch, slide } } };
+            moving = plate;
+            destination.Background = Brushes.Transparent;
+            track.Children.Insert(0, plate);
+            track.Loaded += Start;
+            void Start(object sender, RoutedEventArgs e)
+            {
+                track.Loaded -= Start;
+                double x = destination.TranslatePoint(new Point(), track).X;
+                double width = destination.ActualWidth;
+                if (width <= 0) { Finish(); return; }
+                plate.Width = width;
+                stretch.ScaleX = from.Width / width;
+                Soft.Glide(stretch, ScaleTransform.ScaleXProperty, 1, true, Soft.Choose);
+                slide.X = x;
+                var motion = new DoubleAnimation(from.X, x, TimeSpan.FromMilliseconds(Soft.Choose))
+                    { EasingFunction = Soft.Follow, FillBehavior = FillBehavior.Stop };
+                motion.Completed += (_, _) => Finish();
+                slide.BeginAnimation(TranslateTransform.XProperty, motion);
+                if (groups is not null)
+                {
+                    var enter = new TranslateTransform(Math.Sign(x - from.X) * sizes.NavWidth, 0);
+                    groups.RenderTransform = enter;
+                    Soft.Glide(enter, TranslateTransform.XProperty, 0, true, Soft.Choose);
+                }
+            }
+            void Finish()
+            {
+                track.Children.Remove(plate);
+                moving = null;
+                destination.Background = plate.Background;
+                foreach (var part in parts) part.Label.InvalidateVisual();
+            }
+        }
+        if (groups is not null)
+        {
+            strip.Children.Add(new Border { Width = 1, Height = 14, Margin = new Thickness(6, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center, Background = UI.Brush(Look.Hairline) });
+            strip.Children.Add(new Border { Child = groups, ClipToBounds = true });
+        }
         return body;
     }
 
@@ -112,10 +283,22 @@ public partial class MainWindow
     // Where they do not all fit, the one lit stands in the middle, the side with more fades out, and the wheel over the bar moves it.
     private FrameworkElement PickerNav(PickerPage page, PickerSizes sizes, PickerSheet sheet, ScrollViewer viewer, WheelGlide glide)
     {
-        var host = new Grid { Height = sizes.Nav, Margin = new Thickness(0, 0, 0, sizes.NavGap), ClipToBounds = true, UseLayoutRounding = true, Background = Brushes.Transparent };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
-        host.Children.Add(row);
-        int shift = 0;
+        // Move one intact strip behind the clip. Replacing its children on every wheel step
+        // would lose both the outgoing icons and the current position during a quick reversal.
+        var host = new Canvas { Height = sizes.Nav, ClipToBounds = true, Background = Brushes.Transparent };
+        var pan = new TranslateTransform();
+        var slide = new TranslateTransform();
+        var band = new Grid { Height = sizes.Nav, UseLayoutRounding = false, RenderTransform = pan };
+        var selection = new Border { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, RenderTransform = slide,
+            Background = UI.Brush(Look.FillSelected), CornerRadius = new CornerRadius(Look.Corner(6)) };
+        var row = new UniformGrid { Rows = 1 };
+        band.Children.Add(selection);
+        band.Children.Add(row);
+        host.Children.Add(band);
+        // Let the last few icons fit at a slightly tighter spacing. In a narrow strip, share the
+        // whole width among complete buttons so the edge fade covers the last icon on either side.
+        int Slots(double width) => Math.Max(1, (int)Math.Floor(width / sizes.MinNavWidth));
+        int? browsed = null;
         (string Current, int Start, double Width, int Count)? shown = null;
         List<(string Id, string Name)> Entries()
         {
@@ -129,8 +312,8 @@ public partial class MainWindow
             var anchors = sheet.Anchors;
             if (anchors.Count == 0) return "";
             string current = anchors[0].Id;
-            if (viewer.ScrollableHeight > 0 && viewer.VerticalOffset >= viewer.ScrollableHeight - 2) return anchors[^1].Id;
-            foreach (var (id, y) in anchors) if (y <= viewer.VerticalOffset + 8) current = id;
+            if (viewer.ScrollableHeight > 0 && glide.Place >= viewer.ScrollableHeight - 2) return anchors[^1].Id;
+            foreach (var (id, y) in anchors) if (y <= glide.Place + 8) current = id;
             return current;
         }
         void Refresh(bool force = false)
@@ -140,34 +323,75 @@ public partial class MainWindow
             if (entries.Count == 0 || width <= 0) return;
             string current = Current();
             int at = Math.Max(0, entries.FindIndex(entry => entry.Id == current));
-            bool fits = entries.Count * sizes.NavWidth <= width;
-            int slots = fits ? entries.Count : Math.Max(1, (int)Math.Floor(width / sizes.NavWidth));
-            int start = fits ? 0 : Math.Max(0, Math.Min(at - (slots - 1) / 2 + shift, entries.Count - slots));
+            int slots = Math.Min(entries.Count, Slots(width));
+            bool fits = slots == entries.Count;
+            int start = Math.Clamp(browsed ?? (at - (slots - 1) / 2), 0, entries.Count - slots);
             if (!force && shown == (current, start, width, entries.Count)) return;
-            shown = (current, start, width, entries.Count);
-            row.Children.Clear();
-            foreach (var (id, name) in entries.Skip(start).Take(slots)) row.Children.Add(PickerNavItem(page, id, name, id == current, sizes, () =>
+            bool rebuild = shown?.Count != entries.Count;
+            bool resize = rebuild || shown?.Width != width;
+            bool animate = !resize && host.IsLoaded && Animates;
+            double step = fits ? Math.Min(width / slots, sizes.NavWidth) : width / slots;
+            if (resize)
             {
-                shift = 0;
-                if (sheet.Anchors.FirstOrDefault(anchor => anchor.Id == id) is { Id: not null } anchor) glide.To(anchor.Y);
-            }));
+                band.Width = step * entries.Count;
+                selection.Width = step;
+            }
+            if (rebuild)
+            {
+                row.Children.Clear();
+                foreach (var (id, name) in entries)
+                {
+                    var item = new Border { CornerRadius = selection.CornerRadius, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+                    HoverTip(item, name);
+                    AutomationProperties.SetName(item, name);
+                    item.MouseEnter += (_, _) => { if (shown?.Current != id) item.Background = UI.Brush(Look.Hex("hover")); };
+                    item.MouseLeave += (_, _) => item.Background = Brushes.Transparent;
+                    item.MouseLeftButtonUp += (_, e) =>
+                    {
+                        e.Handled = true;
+                        browsed = null;
+                        if (sheet.Anchors.FirstOrDefault(anchor => anchor.Id == id) is { Id: not null } anchor)
+                        {
+                            glide.To(anchor.Y);
+                            Refresh();
+                        }
+                    };
+                    item.MouseRightButtonUp += (_, e) => e.Handled = true;
+                    row.Children.Add(item);
+                }
+            }
+            if (rebuild || shown?.Current != current)
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var id = entries[i].Id;
+                    bool on = id == current;
+                    if (!rebuild && !on && id != shown?.Current) continue;
+                    var item = (Border)row.Children[i];
+                    item.Child = PickerNavMark(page, id, Look.ColorOf(on ? "textPrimary" : "textSecondary"), PickerPixels);
+                    item.Background = !on && item.IsMouseOver ? UI.Brush(Look.Hex("hover")) : Brushes.Transparent;
+                    AutomationProperties.SetItemStatus(item, on ? Loc.T("当前分组", "Current group") : "");
+                }
+            }
+            // Keep auto-centring in step with the highlight. Wheel browsing keeps its usual glide.
+            bool changed = shown?.Current != current;
+            if (resize || shown?.Start != start) Soft.Glide(pan, TranslateTransform.XProperty, -start * step, animate, changed ? Soft.Quick : Soft.Choose);
+            if (resize || changed) Soft.Glide(slide, TranslateTransform.XProperty, at * step, animate, Soft.Quick);
+            shown = (current, start, width, entries.Count);
             bool left = !fits && start > 0, right = !fits && start + slots < entries.Count;
-            host.OpacityMask = left || right ? EdgeFade(width, sizes.NavWidth, left, right) : null;
+            host.OpacityMask = left || right ? EdgeFade(width, width / slots, left, right) : null;
         }
-        viewer.ScrollChanged += (_, e) => { if (e.VerticalChange != 0) shift = 0; Refresh(); };
-        host.SizeChanged += (_, _) => Refresh();
+        viewer.ScrollChanged += (_, e) => { if (e.VerticalChange != 0) browsed = null; Refresh(); };
+        host.SizeChanged += (_, _) => { browsed = null; Refresh(); };
         sheet.LaidOut += () => Refresh(force: true);
         host.PreviewMouseWheel += (_, e) =>
         {
-            var entries = Entries();
-            if (entries.Count * sizes.NavWidth <= host.ActualWidth) return;
+            if (shown is not { } visible || visible.Count <= Slots(host.ActualWidth) || e.Delta == 0) return;
             e.Handled = true;
-            shift += e.Delta < 0 ? 1 : -1;
-            int slots = Math.Max(1, (int)Math.Floor(host.ActualWidth / sizes.NavWidth));
-            int at = Math.Max(0, entries.FindIndex(entry => entry.Id == Current()));
-            // No further than either end.
-            shift = Math.Clamp(shift, -(at - (slots - 1) / 2), entries.Count - slots - (at - (slots - 1) / 2));
-            Refresh(force: true);
+            // Start from what is actually visible, even at the ends where the selected group
+            // cannot be centred. Otherwise the first wheel notch is lost.
+            browsed = visible.Start - Math.Sign(e.Delta);
+            Refresh();
         };
         return host;
     }
@@ -181,33 +405,43 @@ public partial class MainWindow
         fade.GradientStops.Add(new GradientStop(right ? Colors.Transparent : Colors.Black, 1));
         return fade;
     }
-    private Border PickerNavItem(PickerPage page, string id, string name, bool on, PickerSizes sizes, Action go)
+    // The drawing fills no layout slot of its own. Its actual ink (including round stroke caps,
+    // or the trimmed DirectWrite bitmap) shares the centre of the final button on both axes.
+    private sealed class PickerMark(Drawing drawing) : FrameworkElement
     {
-        string color = on ? Look.Primary : Look.Secondary;
-        FrameworkElement mark;
+        protected override void OnRender(DrawingContext dc)
+        {
+            var ink = drawing.Bounds;
+            double x = (RenderSize.Width - ink.Left - ink.Right) / 2;
+            double y = (RenderSize.Height - ink.Top - ink.Bottom) / 2;
+            dc.PushTransform(new TranslateTransform(x, y));
+            dc.DrawDrawing(drawing);
+            dc.Pop();
+        }
+    }
+
+    internal static FrameworkElement PickerNavMark(PickerPage page, string id, Color color, double pixels)
+    {
         if (page == PickerPage.Symbols && PickerMarks.TryGetValue(id, out var text))
         {
-            var glyph = PickerGlyphs.Get(text, false, 13, PickerPixels, Look.ColorOf(on ? "textPrimary" : "textSecondary"));
-            mark = glyph is null ? new Border() : new Image { Source = glyph.Image, Width = glyph.Width, Height = glyph.Height, Stretch = Stretch.Fill };
+            var glyph = PickerGlyphs.Get(text, false, 13, pixels, color);
+            if (glyph is null) return new Border();
+            return new PickerMark(new ImageDrawing(glyph.Image, new Rect(0, 0, glyph.Width, glyph.Height)));
         }
-        else
-        {
-            var path = new Path { Data = CachedGeometry(PickerIcons.GetValueOrDefault(id == PickerSheet.RecentId ? "clock" : id, PickerIcons["clock"])), Stroke = UI.Brush(color), StrokeThickness = 1.75,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, Width = 24, Height = 24, LayoutTransform = new ScaleTransform(2 / 3.0, 2 / 3.0) };
-            mark = path;
-        }
-        mark.HorizontalAlignment = HorizontalAlignment.Center; mark.VerticalAlignment = VerticalAlignment.Center;
-        var item = new Border { Width = sizes.NavWidth, Height = sizes.Nav, CornerRadius = new CornerRadius(Look.Corner(6)), Child = mark, Cursor = Cursors.Hand,
-            Background = on ? UI.Brush(Look.Hex("fillSelected")) : Brushes.Transparent };
-        HoverTip(item, name);
-        AutomationProperties.SetName(item, name);
-        if (on) AutomationProperties.SetItemStatus(item, Loc.T("当前分组", "Current group"));
-        item.MouseEnter += (_, _) => { if (!on) item.Background = UI.Brush(Look.Hex("hover")); };
-        item.MouseLeave += (_, _) => { if (!on) item.Background = Brushes.Transparent; };
-        item.MouseLeftButtonUp += (_, e) => { e.Handled = true; go(); };
-        item.MouseRightButtonUp += (_, e) => e.Handled = true;
-        return item;
+        var key = id == PickerSheet.RecentId || !PickerOutlines.ContainsKey(id) ? "clock" : id;
+        return new PickerMark(new GeometryDrawing(new SolidColorBrush(color), null, PickerOutlines[key]));
     }
+
+    // Stroke before measuring: WPF approximates a curved stroke differently after a scale transform.
+    // Keep the outline, not its colour, across changes of theme.
+    private static readonly Dictionary<string, Geometry> PickerOutlines = PickerIcons.ToDictionary(pair => pair.Key, pair =>
+    {
+        var pen = new Pen(Brushes.Transparent, 1.75) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+        Geometry outline = Geometry.Parse(pair.Value).GetWidenedPathGeometry(pen, .001, ToleranceType.Absolute);
+        outline.Transform = new ScaleTransform(2.0 / 3, 2.0 / 3);
+        outline.Freeze();
+        return outline;
+    });
 
     // ---- Using one ----
     // Typed into the window being typed in, and to the front of the page's recent row.

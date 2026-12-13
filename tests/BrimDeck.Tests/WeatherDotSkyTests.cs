@@ -185,7 +185,7 @@ internal static class WeatherDotSkyTests
             && ds.WeatherDotWidth == 1200 && ds.WeatherDotHeight == 140);
 
         // 9. Every built-in theme resolves valid colors, motion pace, and surface luminance (day & night)
-        bool allThemesValid = PanelThemes.BuiltIns.Count >= 13;
+        bool allThemesValid = PanelThemes.BuiltIns.Count >= 11;
         foreach (var entry in PanelThemes.BuiltIns)
         {
             foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
@@ -198,7 +198,7 @@ internal static class WeatherDotSkyTests
         check("DotSky: all built-in panel themes provide valid palette tokens and positive motion pace", allThemesValid);
 
         // 10. Theme-derived WeatherDotThemeColors preserves theme hue and contrast across every built-in theme (day & night)
-        bool allDotPalettesValid = PanelThemes.BuiltIns.Count >= 13;
+        bool allDotPalettesValid = PanelThemes.BuiltIns.Count >= 10;
         foreach (var entry in PanelThemes.BuiltIns)
         {
             foreach (var dl in new[] { DaylightLook.Day, DaylightLook.Night })
@@ -239,7 +239,7 @@ internal static class WeatherDotSkyTests
         }
         check("DotSky: WeatherDotThemeColors meets contrast and layer separation across all built-in themes", allDotPalettesValid);
 
-        // High-transparency (50% and 90% transparency) visual resilience across ALL 13 built-in themes (day & night).
+        // High-transparency (50% and 90% transparency) visual resilience across all built-in themes (day & night).
         bool highTransparencyOk = true;
         foreach (var theme in PanelThemes.BuiltIns)
         {
@@ -286,14 +286,13 @@ internal static class WeatherDotSkyTests
         var cyber = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.Demo, true, []), DaylightLook.Night), 1.0);
         var dracula = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find("dracula", true, []), DaylightLook.Night), 1.0);
         var holiday = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.IslandHoliday, false, []), DaylightLook.Day), 1.0);
-        var glassDark = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.GlassDark, true, []), DaylightLook.Night), 1.0);
         var pixel = WeatherDotThemeColors.From(PanelThemes.Resolve(PanelThemes.Find(PanelThemes.PixelBlocks, true, []), DaylightLook.Night), 1.0);
         check("DotSky: WeatherDotThemeColors adapts well, clouds, rain, and sun hues to each theme identity",
             cyber.WellRef.B > cyber.WellRef.R && cyber.Cloud.B > cyber.Cloud.R && cyber.Rain.G > 200 && cyber.Rain.B > 200 && cyber.Rain.R < 80
             && cyber.Sun.R > 200 && cyber.Sun.G > 200 && cyber.WellBg.A < 255
             && dracula.WellRef.B > dracula.WellRef.G && dracula.Rain.B > dracula.Rain.G
             && holiday.IsLight && holiday.WellRef.R > holiday.WellRef.B && holiday.Rain.G > holiday.Rain.R
-            && !glassDark.IsLight && glassDark.WellBg.A < 200);
+            && !pixel.IsLight && pixel.Rain.G > 200 && pixel.Rain.G > pixel.Rain.R && pixel.Rain.G > pixel.Rain.B);
 
         // P2: Exhaustive No-Fake-Weather & Parametric Engine Invariants across all WMO codes, day/night, thermal, unknown, and zero-alloc rendering.
         int?[] allCodes = [null, 0, 1, 2, 3, 5, 6, 7, 9, 10, 18, 34, 38, 45, 47, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 68, 69, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99];
@@ -395,6 +394,22 @@ internal static class WeatherDotSkyTests
             && svalbard.Kind == WeatherTerrainKind.PolarTundra && svalbard.PermanentSnowCap
             && zhengzhou.Kind == WeatherTerrainKind.Plain);
 
+        check("Terrain: match words, not substrings of city names",
+            WeatherTerrainAnalyzer.InferOffline("Cambridge · England · United Kingdom", 52.2, 0.12).Kind != WeatherTerrainKind.KarstHills
+            && WeatherTerrainAnalyzer.InferOffline("Bayreuth · Bavaria · Germany", 49.94, 11.58).Kind != WeatherTerrainKind.Coastal
+            && WeatherTerrainAnalyzer.InferOffline("Blue Ridge · Georgia · United States", 34.86, -84.32).Kind == WeatherTerrainKind.KarstHills
+            && WeatherTerrainAnalyzer.InferOffline("Byron Bay · New South Wales · Australia", -28.65, 153.61).Kind == WeatherTerrainKind.Coastal);
+        const string albanyName = "Albany · New York · United States";
+        var albany = WeatherTerrainAnalyzer.InferOffline(albanyName, 42.65, -73.75);
+        var inland = WeatherTerrainAnalyzer.SummarizeDem(Enumerable.Repeat(45.0, 17).ToArray())!;
+        check("Terrain: New York state does not imply NYC before or after elevation lookup",
+            albany.Kind != WeatherTerrainKind.Skyline && !albany.HasWater
+            && WeatherTerrainAnalyzer.FuseWithDem(albany, albanyName, 42.65, -73.75, inland).Kind != WeatherTerrainKind.Skyline
+            && WeatherTerrainAnalyzer.InferOffline("New York City · New York · United States", 40.71, -74.01)
+                is { Kind: WeatherTerrainKind.Skyline, HasWater: true }
+            && WeatherTerrainAnalyzer.InferOffline("余杭区 · 杭州市 · 浙江省 · 中国", 30.3, 120.0).Kind == WeatherTerrainKind.LakeRiver
+            && WeatherTerrainAnalyzer.InferOffline("Hilo · Hawaii · United States", 19.7, -155.1).Kind == WeatherTerrainKind.TropicalIsland);
+
         // DEM parsing, CityKey coordinate extraction, and DEM fusion for arbitrary unknown coordinates
         var demJson = "{\"elevation\":[12,0,0,0,80,140,120,0,0,0,0,220,310,250,0,0,0]}";
         var demCoast = WeatherTerrainService.ParseElevationJson(demJson);
@@ -404,10 +419,11 @@ internal static class WeatherDotSkyTests
         var demAlpine = WeatherTerrainService.ParseElevationJson(demHighJson);
         var unknownAlpine = WeatherTerrainAnalyzer.Resolve(WeatherDotBackdropMode.Auto, "Remote Valley", 30.1, 92.3, demAlpine);
         bool coordsOk = WeatherTerrainAnalyzer.TryParseCoordsFromCityKey("city/%E8%B4%B5%E9%98%B3/26.618/106.623/101260101|auto", out double pLat, out double pLon)
-            && Math.Abs(pLat - 26.618) < 1e-6 && Math.Abs(pLon - 106.623) < 1e-6;
+            && Math.Abs(pLat - 26.618) < 1e-6 && Math.Abs(pLon - 106.623) < 1e-6
+            && !WeatherTerrainAnalyzer.TryParseCoordsFromCityKey("weathercn:101260101", out _, out _);
         string elevUrl = WeatherTerrainService.BuildElevationUrl(26.618, 106.623);
 
-        check("Terrain: DEM parsing, CityKey coord parsing, and DEM fusion promote arbitrary coordinates accurately",
+        check("Terrain: DEM parsing, Open-Meteo elevation URL, CityKey coords, and DEM fusion work for unknown places",
             demCoast is { SeaPoints: >= 6 }
             && unknownTropical.Kind == WeatherTerrainKind.TropicalIsland && unknownTropical.HasWater && unknownTropical.HasDem
             && unknownTemperate.Kind == WeatherTerrainKind.Coastal && unknownTemperate.HasWater
@@ -415,11 +431,11 @@ internal static class WeatherDotSkyTests
             && unknownAlpine.Kind == WeatherTerrainKind.Alpine && unknownAlpine.PermanentSnowCap && unknownAlpine.RidgePacked != 0
             && coordsOk
             && elevUrl.StartsWith("https://api.open-meteo.com/v1/elevation?latitude=", StringComparison.Ordinal)
-            && elevUrl.Split(',').Length == 33); // 17 lats + 17 lons -> 32 commas across 2 params
+            && elevUrl.Split(',').Length == 33);
 
-        // Render all 15 terrain kinds: height ceiling respected, 0B allocation, weather/night/fog/snow synergy
+        // Render all 15 terrain kinds: height ceiling respected, 0B allocation, weather/night/fog/snow synergy, and edge sizes
         bool allTerrainsOk = true;
-        var tBuf = new WeatherDotLayer[36 * 22];
+        var tBuf = new WeatherDotLayer[46 * 22];
         const int tCols = 36, tRows = 22, tHz = 16;
         int maxH = Math.Clamp((tHz - 3) / 3, 2, 5);
         foreach (WeatherDotBackdropMode mode in Enum.GetValues<WeatherDotBackdropMode>())
@@ -427,8 +443,7 @@ internal static class WeatherDotSkyTests
             if (mode == WeatherDotBackdropMode.Auto) continue;
             var prof = WeatherTerrainProfile.ForPreset(mode, seed: 42);
             var clearScene = new WeatherSceneParams(WeatherPhenomenon.Unknown, 22.0, 6.0, 18.0, false, 0.5) { Terrain = prof };
-            WeatherDotSky.RenderScene(tCols, tRows, tHz, in clearScene, tick: 0, tBuf.AsSpan());
-            // Upper sky above terrain height ceiling must remain completely untouched (Off) under Unknown weather.
+            WeatherDotSky.RenderScene(tCols, tRows, tHz, in clearScene, tick: 0, tBuf.AsSpan(0, tCols * tRows));
             for (int y = 0; y < tHz - maxH; y++)
                 for (int x = 0; x < tCols; x++)
                     if (tBuf[y * tCols + x] != WeatherDotLayer.Off) allTerrainsOk = false;
@@ -439,6 +454,24 @@ internal static class WeatherDotSkyTests
             if (!hasTerrainDot) allTerrainsOk = false;
         }
 
+        // Edge-size safety sweep across all 15 terrains x seeds x snowy
+        int[] edgeCols = [10, 18, 30, 46];
+        int[] edgeRows = [8, 12, 16];
+        byte[] edgeSeeds = [0, 73, 255];
+        foreach (var kind in Enum.GetValues<WeatherTerrainKind>())
+            foreach (int ec in edgeCols)
+                foreach (int er in edgeRows)
+                {
+                    int ehz = Math.Clamp(er - 3, 4, er - 1);
+                    foreach (byte seed in edgeSeeds)
+                        foreach (bool snowy in new[] { false, true })
+                        {
+                            var prof = new WeatherTerrainProfile(kind, seed, 3, (byte)(seed % 3), true, true, snowy, 1200, WeatherTerrainProfile.RidgeValidBit);
+                            var sc = new WeatherSceneParams(snowy ? WeatherPhenomenon.Resolve(73) : WeatherPhenomenon.Resolve(0), 21.0, 6.0, 18.0, false, 0.4) { Terrain = prof };
+                            WeatherDotSky.RenderScene(ec, er, ehz, in sc, tick: 3, tBuf.AsSpan(0, ec * er));
+                        }
+                }
+
         // Skyline night lights ON at night, OFF at midday; Coastal lighthouse ON in daytime fog; Zero-alloc proof with terrain
         var skyProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Skyline);
         var skyDay = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 13.0, 6.0, 18.0, true, 0.5) { Terrain = skyProfile }, 0);
@@ -448,9 +481,9 @@ internal static class WeatherDotSkyTests
         var snowKarst = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(73), 10.0, 6.0, 18.0, true, 0.5) { Terrain = guiyang }, 0);
 
         var tAllocScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(63), 21.0, 6.0, 18.0, false, 0.5) { Terrain = skyProfile };
-        WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, 0, tBuf.AsSpan());
+        WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, 0, tBuf.AsSpan(0, 36 * 22));
         long tAlloc0 = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 60; i++) WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, i, tBuf.AsSpan());
+        for (int i = 0; i < 60; i++) WeatherDotSky.RenderScene(36, 22, 16, in tAllocScene, i, tBuf.AsSpan(0, 36 * 22));
         long tAlloc1 = GC.GetAllocatedBytesForCurrentThread();
 
         // Full built-in theme + 90% high-transparency contrast check for Water & AccentLit
@@ -467,13 +500,98 @@ internal static class WeatherDotSkyTests
             }
         }
 
-        check("Terrain: all 15 backdrops obey height ceiling, 0B alloc, weather/night/fog/snow synergy, and full-theme contrast",
+        // DEM and coordinate robustness invariants (-0.00 normalization, nodata/sparse rings, flat DEM RidgeValidBit, NaN/out-of-range)
+        string gkZero = WeatherTerrainService.GridKey(-0.01, -0.01);
+        string gkNan = WeatherTerrainService.GridKey(double.NaN, double.PositiveInfinity);
+        double[] nodata = [100, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999, -9999];
+        double[] tooFew = [100, 110, 120, 130, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN];
+        double[] flatDem = Enumerable.Repeat(120.0, 17).ToArray();
+        var demFlat = WeatherTerrainAnalyzer.SummarizeDem(flatDem);
+        var flatProfile = WeatherTerrainAnalyzer.FuseWithDem(
+            new WeatherTerrainProfile(WeatherTerrainKind.Alpine, 1, 2, 0, false, false, false, WeatherTerrainProfile.UnknownElevation, 0),
+            "Test", 30.0, 100.0, demFlat!);
+        var badDem = new WeatherTerrainDem(double.NaN, 0, 100, double.PositiveInfinity, 0, 0, 0);
+        var outCoordProfile = WeatherTerrainAnalyzer.InferOffline("OutCoordCity", 999.0, -999.0);
+        string urlNan = WeatherTerrainService.BuildElevationUrl(double.NaN, double.PositiveInfinity);
+
+        check("Terrain: all 15 backdrops obey height ceiling, edge sizes, 0B alloc, weather/night/fog/snow synergy, full-theme contrast, and DEM edge invariants",
             allTerrainsOk
             && !skyDay.Contains(WeatherDotLayer.AccentLit) && skyNight.Contains(WeatherDotLayer.AccentLit) && skyNight.Contains(WeatherDotLayer.Water)
             && coastFog.Contains(WeatherDotLayer.AccentLit) && coastFog.Contains(WeatherDotLayer.Water)
             && snowKarst.Contains(WeatherDotLayer.Snow) && snowKarst.Contains(WeatherDotLayer.Water)
             && (tAlloc1 - tAlloc0) == 0
-            && terrainThemeOk);
+            && terrainThemeOk
+            && gkZero == "v1|0.00,0.00" && !gkZero.Contains("-0.00", StringComparison.Ordinal)
+            && !gkNan.Contains("NaN", StringComparison.Ordinal) && !gkNan.Contains("Infinity", StringComparison.Ordinal)
+            && WeatherTerrainAnalyzer.SummarizeDem(nodata) is null && WeatherTerrainAnalyzer.SummarizeDem(tooFew) is null
+            && flatProfile.HasDem && flatProfile.SampleRidge(0) == 0 && WeatherTerrainProfile.Default.SampleRidge(0) == -1
+            && WeatherTerrainService.ParseElevationJson(null) is null && WeatherTerrainService.ParseElevationJson("") is null
+            && outCoordProfile.Kind == WeatherTerrainKind.Plain
+            && WeatherTerrainAnalyzer.FuseWithDem(outCoordProfile, "OutCoordCity", 30.0, 100.0, badDem) == outCoordProfile
+            && !urlNan.Contains("NaN", StringComparison.Ordinal) && !urlNan.Contains("Infinity", StringComparison.Ordinal));
+
+        // Compact sun preservation, new-moon no reflection, CanyonMesa DEM modulation, monochrome water contrast.
+        var alpineSeed2 = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.Alpine, seed: 2);
+        var compactClassic = Render(24, 12, 7, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 12.0, 6.0, 18.0, true, 0.5), 0);
+        var compactAlpine = Render(24, 12, 7, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 12.0, 6.0, 18.0, true, 0.5) { Terrain = alpineSeed2 }, 0);
+        bool compactSunPreserved = true;
+        for (int i = 0; i < 24 * 7; i++)
+            if (compactClassic[i] == WeatherDotLayer.Sun && compactAlpine[i] != WeatherDotLayer.Sun)
+                compactSunPreserved = false;
+
+        var lakeProfile = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.LakeRiver);
+        var newMoonLake = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 0.0, 6.0, 18.0, false, 0.0) { Terrain = lakeProfile }, 0);
+        var fullMoonLake = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Resolve(0), 0.0, 6.0, 18.0, false, 0.5) { Terrain = lakeProfile }, 0);
+        foreach (double hour in new[] { 5.5, 18.5 })
+        {
+            var twilight = Render(36, 22, 16, Scene(0, hour, moon: 0) with { Terrain = skyProfile }, 0);
+            var water = twilight.AsSpan(16 * 36, 36);
+            check($"Terrain: twilight at {hour} keeps the glow without a new-moon reflection",
+                water.Contains(WeatherDotLayer.Glow) && !water.Contains(WeatherDotLayer.Moon));
+        }
+        bool newMoonWaterLit = false, fullMoonWaterLit = false;
+        for (int x = 0; x < 36; x++)
+        {
+            if (newMoonLake[16 * 36 + x] == WeatherDotLayer.Moon) newMoonWaterLit = true;
+            if (fullMoonLake[16 * 36 + x] == WeatherDotLayer.Moon) fullMoonWaterLit = true;
+        }
+
+        ulong lowRidge = WeatherTerrainProfile.RidgeValidBit;
+        ulong highRidge = WeatherTerrainProfile.RidgeValidBit;
+        for (int s = 0; s < 16; s++) highRidge |= 7UL << (s * 3);
+        var mesaLow = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.CanyonMesa, 42) with { ElevationMeters = 1200, RidgePacked = lowRidge };
+        var mesaHigh = WeatherTerrainProfile.ForPreset(WeatherDotBackdropMode.CanyonMesa, 42) with { ElevationMeters = 1200, RidgePacked = highRidge };
+        var gMesaLow = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Unknown, 12.0, 6.0, 18.0, true, 0.5) { Terrain = mesaLow }, 0);
+        var gMesaHigh = Render(36, 22, 16, new WeatherSceneParams(WeatherPhenomenon.Unknown, 12.0, 6.0, 18.0, true, 0.5) { Terrain = mesaHigh }, 0);
+        bool mesaDiffers = !gMesaLow.AsSpan().SequenceEqual(gMesaHigh.AsSpan());
+        bool mesaUnderCeiling = true;
+        for (int y = 0; y < 16 - 5; y++)
+            for (int x = 0; x < 36; x++)
+                if (gMesaLow[y * 36 + x] != WeatherDotLayer.Off || gMesaHigh[y * 36 + x] != WeatherDotLayer.Off)
+                    mesaUnderCeiling = false;
+
+        var monoTheme = new PanelThemeInfo("custom-mono", PanelThemeKind.Custom, new PanelThemeFile
+        {
+            Colors = new Dictionary<string, string>
+            {
+                ["surface"] = "#080808",
+                ["popup"] = "#080808",
+                ["fill"] = "#080808",
+                ["input"] = "#232323",
+                ["accent"] = "#5D5D5D",
+                ["textPrimary"] = "#EAEAEA",
+                ["textSecondary"] = "#A8A8A8",
+                ["textTertiary"] = "#787878",
+                ["caution"] = "#D0B060"
+            }
+        }, null, null);
+        var monoPal = PanelThemes.Resolve(monoTheme);
+        var monoDot = WeatherDotThemeColors.From(monoPal, 1.0);
+        bool monoWaterOk = ThemeColor.Contrast(monoDot.Water.Over(monoDot.WellRef), monoDot.WellRef) >= 2.2
+            && ThemeColor.Difference(monoDot.Water, monoDot.Hill) >= 0.04;
+
+        check("Terrain: compact sun preserved, new-moon no reflection, CanyonMesa DEM boost, monochrome water distinction",
+            compactSunPreserved && !newMoonWaterLit && fullMoonWaterLit && mesaDiffers && mesaUnderCeiling && monoWaterOk);
 
         // Non-finite celestial and extreme range-bar overflow invariants.
         var nonFiniteScene = new WeatherSceneParams(WeatherPhenomenon.Resolve(0), double.NaN, double.PositiveInfinity, double.NegativeInfinity, false, double.NaN);

@@ -24,6 +24,9 @@ public interface IWindowsNoticeHost
     WindowsNoticeNotificationRead ReadOne(uint id);
     // The polling probe: whether one of these ids names a notification, or the lookup failed (either asks for a full reading).
     bool Probe(IEnumerable<uint> ids);
+    // A database write can be housekeeping. An empty result skips expensive listener misses.
+    // Null means the database could not be checked, so try all ids as before.
+    IReadOnlySet<uint>? DatabaseCandidates(uint newest) => null;
     // The notification with this id as Windows has it now, looked up once without waiting for it to appear (the probe after the
     // notification database was written, WindowsNoticeLoop.DatabaseChanged). Fails as ReadOne does.
     WindowsNoticeNotificationRead Peek(uint id) => ReadOne(id);
@@ -332,9 +335,12 @@ public sealed class WindowsNoticeLoop
             newest = _list.Newest; confirmed = _list.Confirmed;
         }
         if (newest == 0) return;
+        var candidates = host.DatabaseCandidates(newest);
+        if (candidates is { Count: 0 }) return;
         // Until a notice has confirmed the newest id, tiles and badges may have taken the next ones: a few are looked up.
         foreach (uint id in WindowsNoticePace.ProbeIds(newest, now, confirmed ? run.WideUntil : DateTimeOffset.MaxValue))
         {
+            if (candidates is not null && !candidates.Contains(id)) continue;
             lock (Gate) if (_list.Contains(id)) continue;
             WindowsNoticeNotificationRead found;
             try { found = host.Peek(id); }

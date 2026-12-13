@@ -100,12 +100,10 @@ public sealed record WeatherDotThemeColors(
         ThemeColor rawSurface = palette["surface"];
         ThemeColor surface = rawSurface.Over(ThemeColor.Black);
         bool isLight = !palette.IsDark;
-        bool isGlass = effects.Glass is not null || rawSurface.A < 255;
+        bool isGlass = rawSurface.A < 255;
         double opacity = double.IsFinite(surfaceOpacity) ? Math.Clamp(surfaceOpacity, 0.0, 1.0) : 1.0;
         double translucent = isGlass ? 1.0 : Math.Clamp(1.0 - opacity, 0.0, 1.0);
         bool isPixel = effects.Pixel > 0;
-        bool isCut = effects.Cut > 0;
-        bool isHud = effects.Decor?.Hud is not null;
         bool hasSurfaceGradient = effects.SurfaceGradient is { Count: > 1 };
 
         ThemeColor[] surfaceStops = palette.SurfaceStops.Count > 0 ? [.. palette.SurfaceStops] : [surface];
@@ -144,11 +142,9 @@ public sealed record WeatherDotThemeColors(
                     : (byte)255;
             wellBg = wellAlpha < 255 ? baseWell.WithAlpha(wellAlpha) : baseWell;
             ThemeColor wellOpaque = wellBg.Over(surface);
-            wellBorder = (isCut || isHud)
-                ? ThemeColor.Mix(wellOpaque, rim.Over(surface), 0.45)
-                : isPixel
-                    ? rim
-                    : (hairline.A >= 0x16 ? hairline : ThemeColor.Mix(wellOpaque, tertiary, 0.30));
+            wellBorder = isPixel
+                ? rim
+                : (hairline.A >= 0x16 ? hairline : ThemeColor.Mix(wellOpaque, tertiary, 0.30));
             if (translucent > 0.005)
             {
                 byte minBorderAlpha = (byte)Math.Round(40 + 28 * translucent);
@@ -206,7 +202,26 @@ public sealed record WeatherDotThemeColors(
         ThemeColor waterBase = ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.34 : 0.40);
         ThemeColor water = FitWell(waterBase, 2.2);
         if (ThemeColor.Difference(water, hill) < 0.04)
-            water = FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.20 : 0.24), 2.5);
+        {
+            ReadOnlySpan<ThemeColor> candidates =
+            [
+                FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.20 : 0.24), 2.5),
+                FitWell(ThemeColor.Mix(accent, primary, wellIsLight ? 0.18 : 0.35), 3.4),
+                FitWell(ThemeColor.Mix(primary, wellRef, wellIsLight ? 0.22 : 0.30), 3.6),
+                FitWell(ThemeColor.Mix(accent, wellRef, wellIsLight ? 0.48 : 0.54), 2.2),
+                FitWell(primary, 4.0)
+            ];
+            ThemeColor best = water;
+            double bestDiff = ThemeColor.Difference(water, hill);
+            foreach (var cand in candidates)
+            {
+                if (ThemeColor.Contrast(cand, wellRef) < 2.2) continue;
+                double diff = ThemeColor.Difference(cand, hill);
+                if (diff >= 0.04) { best = cand; break; }
+                if (diff > bestDiff) { best = cand; bestDiff = diff; }
+            }
+            water = best;
+        }
         ThemeColor accentLitBase = ThemeColor.Mix(caution, primary, wellIsLight ? 0.16 : 0.32);
         ThemeColor accentLit = FitWell(accentLitBase, 3.4);
 

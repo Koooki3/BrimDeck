@@ -19,12 +19,19 @@ internal static class HeapPages
     // one private reservation of many GB (the collector's regions).
     internal static long Trim()
     {
-        long taken = Visit(trim: true);
-        Volatile.Write(ref _out, taken > 0);
-        return taken;
+        // A save, sync and the regular timer can all finish together. One scan covers them.
+        if (Interlocked.Exchange(ref _trimming, 1) != 0) return 0;
+        try
+        {
+            long taken = Visit(trim: true);
+            Volatile.Write(ref _out, taken > 0);
+            return taken;
+        }
+        finally { Volatile.Write(ref _trimming, 0); }
     }
+    private static int _trimming;
 
-    // Whether pages were taken out since the last Prefetch: the pointer moving near the row asks on every move.
+    // Whether pages were taken out since the last Prefetch.
     internal static bool Out => Volatile.Read(ref _out);
 
     // Once after each Trim.
@@ -36,7 +43,9 @@ internal static class HeapPages
 
     private static bool _out;
 
-    private static HashSet<nint> AllHeaps()
+    // Address hints only. A component can destroy its heap as soon as GetProcessHeaps returns.
+    // Never pass a handle from this snapshot to a heap operation.
+    private static HashSet<nint> HeapAddresses()
     {
         var set = new HashSet<nint>();
         nint def = GetProcessHeap();
@@ -52,62 +61,80 @@ internal static class HeapPages
         return set;
     }
 
-    internal static void CompactAllHeaps()
+    // A null heap asks Windows to optimize all low-fragmentation heaps and decommit unused memory.
+    // Let the heap manager do the iteration. Even a second handle check would race HeapDestroy.
+    internal static bool OptimizeHeaps()
     {
-        foreach (var heap in AllHeaps()) HeapCompact(heap, 0);
+        var options = new HeapOptimizeResourcesInformation { Version = 1 };
+        return HeapSetInformation(0, HeapOptimizeResources, ref options, (nuint)Marshal.SizeOf<HeapOptimizeResourcesInformation>());
     }
 
     private static long Visit(bool trim)
     {
-        var heaps = AllHeaps();
+        var heaps = HeapAddresses();
         var ranges = trim ? null : new List<MemoryRange>();
         long taken = 0;
         nint address = 0;
         var info = default(MemoryInfo);
         nint size = Marshal.SizeOf<MemoryInfo>();
-        // The managed heap's reservation, found in a first pass.
-        var managed = new HashSet<nint>();
-        var reserved = new Dictionary<nint, long>();
-        while (VirtualQuery(address, out info, size) != 0)
+        // VirtualQuery walks an allocation's consecutive regions in address order. Keep
+        // just its readable prefix until its reservation identifies it as the managed heap.
+        // This avoids a dictionary for every private allocation and a second process-wide scan.
+        var pending = new List<MemoryRange>();
+        void Take(MemoryRange range)
         {
-            nint after = info.BaseAddress + info.RegionSize;
-            if (info.Type == MemPrivate && info.State != MemFree)
-            {
-                reserved.TryGetValue(info.AllocationBase, out long sum);
-                reserved[info.AllocationBase] = sum + info.RegionSize;
-            }
-            if (after <= address) break;
-            address = after;
+            if (ranges is null) VirtualUnlock(range.Address, range.Size);
+            else ranges.Add(range);
+            taken += range.Size;
         }
-        foreach (var (start, total) in reserved) if (total >= ManagedReservation) managed.Add(start);
-        address = 0;
         nint segment = 0;
         bool ours = false;
         while (VirtualQuery(address, out info, size) != 0)
         {
             nint next = info.BaseAddress + info.RegionSize;
-            if (info.Type == MemPrivate && info.State == MemCommit)
+            if (next <= address) break;
+            if (info.Type == MemPrivate && info.State != MemFree)
             {
                 if (info.AllocationBase != segment)
                 {
+                    pending.Clear();
                     segment = info.AllocationBase;
-                    ours = heaps.Contains(segment) || managed.Contains(segment)
-                        || info.BaseAddress == segment && Readable(info.Protect) && info.RegionSize >= 0x30
-                        && unchecked((uint)Marshal.ReadInt32(segment, 0x10)) == 0xFFEEFFEE && heaps.Contains(Marshal.ReadIntPtr(segment, 0x28));
+                    ours = heaps.Contains(segment)
+                        || info.State == MemCommit && info.BaseAddress == segment && Readable(info.Protect) && info.RegionSize >= HeaderSize
+                        && IsHeapSegment(segment, heaps);
                 }
-                if (ours && Readable(info.Protect))
+                if (!ours && next - segment >= ManagedReservation)
                 {
-                    if (ranges is null) VirtualUnlock(info.BaseAddress, info.RegionSize);
-                    else ranges.Add(new MemoryRange { Address = info.BaseAddress, Size = info.RegionSize });
-                    taken += info.RegionSize;
+                    ours = true;
+                    foreach (var range in pending) Take(range);
+                    pending.Clear();
+                }
+                if (info.State == MemCommit && Readable(info.Protect))
+                {
+                    var range = new MemoryRange { Address = info.BaseAddress, Size = info.RegionSize };
+                    if (ours) Take(range);
+                    else pending.Add(range);
                 }
             }
-            if (next <= address) break;
             address = next;
         }
         if (ranges is { Count: > 0 }) PrefetchVirtualMemory(GetCurrentProcess(), (nuint)ranges.Count, [.. ranges], 0);
         return taken;
     }
+
+    // A region can disappear between VirtualQuery and reading the header. Ask Windows to copy it
+    // in one operation so an unreadable or partial header is skipped, even during a concurrent trim.
+    private const int HeaderSize = 0x30;
+    [StructLayout(LayoutKind.Explicit, Size = HeaderSize)]
+    private struct SegmentHeader
+    {
+        [FieldOffset(0x10)] public uint Signature;
+        [FieldOffset(0x28)] public nint Heap;
+    }
+
+    internal static bool IsHeapSegment(nint address, HashSet<nint> heaps) =>
+        ReadProcessMemory(GetCurrentProcess(), address, out var header, HeaderSize, out var read)
+        && read == HeaderSize && header.Signature == 0xFFEEFFEE && heaps.Contains(header.Heap);
 
     private static bool Readable(uint protect) => (protect & 0x100) == 0 && (protect & 0x66) != 0;
 
@@ -128,7 +155,10 @@ internal static class HeapPages
     [DllImport("kernel32.dll")] private static extern bool VirtualUnlock(nint address, nint size);
     [DllImport("kernel32.dll")] private static extern nint GetProcessHeap();
     [DllImport("kernel32.dll")] private static extern uint GetProcessHeaps(uint count, [Out] nint[]? heaps);
-    [DllImport("kernel32.dll")] private static extern nuint HeapCompact(nint heap, uint flags);
+    private const int HeapOptimizeResources = 3;
+    [StructLayout(LayoutKind.Sequential)] private struct HeapOptimizeResourcesInformation { public uint Version, Flags; }
+    [DllImport("kernel32.dll")] private static extern bool HeapSetInformation(nint heap, int informationClass, ref HeapOptimizeResourcesInformation information, nuint size);
+    [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(nint process, nint address, out SegmentHeader header, nuint size, out nuint read);
     [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
     [StructLayout(LayoutKind.Sequential)] private struct MemoryRange { public nint Address, Size; }
     [DllImport("kernel32.dll")] private static extern bool PrefetchVirtualMemory(nint process, nuint count, MemoryRange[] ranges, uint flags);

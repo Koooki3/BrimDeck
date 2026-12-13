@@ -150,7 +150,7 @@ Command Code CLI 与桌面版共用同一个数据目录（`%USERPROFILE%\.comma
 
 ## Xiaomi MiMo 桌面订阅
 
-MiMo Code CLI 与 Xiaomi MiMo 桌面版共用同一个数据库（`%USERPROFILE%\.local\share\mimocode\mimocode.db`），两者的对话记录一起统计。
+MiMo Code CLI 与 Xiaomi MiMo 桌面版默认共用 `%USERPROFILE%\.local\share\mimocode\mimocode.db`。设置了绝对路径 `MIMOCODE_HOME` 时，数据目录为其中的 `data`，其次使用 `XDG_DATA_HOME\mimocode`。`MIMOCODE_DB` 可单独指定数据库文件，相对路径从数据目录算起。
 
 - **配额**：显示 Xiaomi MiMo 桌面版会员的每周额度的已用比例与重置时间，名称旁显示会员档位（入门、进阶、高阶或尊享）。桌面版会员与 Token Plan 是两套独立的订阅，这里不显示 Token Plan 的额度。
 - **登录**：桌面版会员没有 API 密钥，需要在 BrimDeck 中单独登录小米账号。在设置中展开 Xiaomi MiMo 桌面订阅行，点击“登录”，BrimDeck 会用默认浏览器（不是 Chrome、Edge 等 Chromium 浏览器时改用 Edge）在一个独立的新窗口中打开小米账号的官方登录页，可用密码、手机号、微信、支付宝等方式登录，需在 10 分钟内完成。登录后 BrimDeck 关闭这个窗口，只保存查询额度所需的登录信息，加密保存在本机；你平时使用的浏览器与它的登录状态不受影响。登录过期时自动续期，续期失败时状态显示“登录已失效”，重新登录即可。点击“退出登录”删除本机保存的登录信息。
@@ -158,7 +158,7 @@ MiMo Code CLI 与 Xiaomi MiMo 桌面版共用同一个数据库（`%USERPROFILE%
 
 ## Xiaomi MiMo
 
-自动读取 Xiaomi MiMo 桌面版与 MiMo Code CLI 已关联的开放平台 API 密钥或 Token Plan（与数据库同目录的 `auth.json`），不需要在 BrimDeck 中填写。
+自动读取 Xiaomi MiMo 桌面版与 MiMo Code CLI 已关联的开放平台 API 密钥或 Token Plan，不需要在 BrimDeck 中填写。单独更改数据库位置后，`auth.json` 仍从 MiMo 数据目录读取。
 
 - 关联了 Token Plan 时显示套餐名称与 Credits 额度；关联了按量计费 API 密钥时显示账户余额、充值余额、赠送余额与本月扣费。两者都关联时，在同一列中一起显示。
 - 每次刷新都重新读取这个文件。桌面版关联和 CLI 登录都会改写它，例如在 CLI 中重新登录后，桌面版关联的 Token Plan 会从文件中消失，这里也随之不再显示。

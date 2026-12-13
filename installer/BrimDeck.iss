@@ -40,6 +40,9 @@
 #ifndef MutexPrefix
   #define MutexPrefix "BrimDeck.Instance."
 #endif
+#ifndef MoveMutexPrefix
+  #define MoveMutexPrefix "BrimDeck.Moving."
+#endif
 ; Value the app writes under HKCU\...\Run for launch at startup (StartupRegistration).
 #ifndef RunValue
   #define RunValue "BrimDeck"
@@ -125,6 +128,9 @@ UninstallButton=卸载
 DeleteUserData=删除用户数据
 Uninstalled={#AppName} 已卸载。
 FolderNotSecured=无法为安装文件夹设置单独的访问权限：%1%n%n这个文件夹仍沿用上级文件夹的权限，这台电脑上的其他用户可能可以修改其中的程序。建议改装到 Program Files，或用户自己的 AppData\Local\Programs 下。
+MoveRunning=正在迁移数据。请等待迁移完成并退出 {#AppName}，然后重试。
+DataRetry=部分数据未能删除。请检查磁盘连接、文件占用和访问权限，然后重试。选择“取消”将继续卸载，并保留数据位置记录以便后续清理。
+DataRemaining={#AppName} 已卸载，但仍有数据未能清理。请检查以下目录及其中的 data-location.json 所记录的位置：
 en.ExitFirstTitle=Quit {#AppName} first
 en.ExitFirstText={#AppName} is running. Right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
 en.DesktopShortcut=Create a desktop shortcut
@@ -136,6 +142,9 @@ en.UninstallButton=Uninstall
 en.DeleteUserData=Delete user data
 en.Uninstalled={#AppName} was uninstalled.
 en.FolderNotSecured=Setup could not give the install folder rights of its own: %1%n%nThe folder keeps the rights of the folder above it, so other users of this computer may be able to change the program in it. Installing into Program Files, or into AppData\Local\Programs of your own profile, is recommended.
+en.MoveRunning=A data move is in progress. Wait for it to finish, then exit {#AppName} and retry.
+en.DataRetry=Some data could not be deleted. Check the drive, close open files and check permissions, then retry. Cancel continues the uninstall and keeps the location file for later cleanup.
+en.DataRemaining={#AppName} was uninstalled, but some data remains. Check the folder below and any locations listed in its data-location.json file.
 
 ; The folder's rights are settled before any file is copied into it (SecureAppDir).
 [Dirs]
@@ -167,6 +176,7 @@ var
   DesktopShortcut: Boolean;
   DesktopCheck, LaunchCheck: TNewCheckBox;
   DeleteUserData: Boolean;
+  MovedDataPending, DataPending: Boolean;
   // The banners BrimDeck turned off could not all be given back (RestoreNoticeBanners): its ledger is kept for another try.
   BannersPending: Boolean;
   // The installed version as PrepareToInstall found and saved it: its folder, the copy of it, and the values of its
@@ -196,9 +206,14 @@ begin
   Result := HasParam('/RELAUNCH');
 end;
 
+function MovingData: Boolean;
+begin
+  Result := CheckForMutexes('Local\{#MoveMutexPrefix}' + GetUserNameString);
+end;
+
 function AppRunning: Boolean;
 begin
-  Result := CheckForMutexes('Local\{#MutexPrefix}' + GetUserNameString);
+  Result := MovingData or CheckForMutexes('Local\{#MutexPrefix}' + GetUserNameString);
 end;
 
 // Silent runs come from an in-app update, which starts Setup and then exits, so they wait for that exit.
@@ -220,6 +235,15 @@ begin
       end;
       Sleep(250);
       Waited := Waited + 250;
+    end
+    else if MovingData then
+    begin
+      if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), CustomMessage('MoveRunning'),
+        mbError, MB_RETRYCANCEL, [], 0) = IDCANCEL then
+      begin
+        Result := False;
+        Exit;
+      end;
     end
     else if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), CustomMessage('ExitFirstText'),
       mbError, MB_RETRYCANCEL, [], 0) = IDCANCEL then
@@ -894,11 +918,15 @@ procedure DeleteMovedData;
 var
   ResultCode: Integer;
 begin
-  if not FileExists(ExpandConstant('{#DataDir}\data-location.json')) then
-    Exit;
-  if not (FileExists(ExpandConstant('{app}\{#MainExe}')) and Exec(ExpandConstant('{app}\{#MainExe}'), '--delete-data "' + ExpandConstant('{#DataDir}') + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0)) then
+  // Only the helper can distinguish an absent location file from one it cannot read.
+  repeat
+    ResultCode := -1;
+    MovedDataPending := not (FileExists(ExpandConstant('{app}\{#MainExe}')) and Exec(ExpandConstant('{app}\{#MainExe}'), '--delete-data "' + ExpandConstant('{#DataDir}') + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0));
+    if not MovedDataPending then Exit;
     Log('Some data moved out of the default folder could not be deleted (code ' + IntToStr(ResultCode) + ').');
+    if not HasParam('/UI') then Exit;
+  until MsgBox(CustomMessage('DataRetry'), mbError, MB_RETRYCANCEL) = IDCANCEL;
 end;
 
 // Deletes the data folder but, while banners are pending, its ledger. The ledger is never moved: everything else in the folder
@@ -911,9 +939,10 @@ var
   I: Integer;
 begin
   Dir := ExpandConstant('{#DataDir}');
-  if not BannersPending then
+  if not BannersPending and not MovedDataPending then
   begin
     DelTree(Dir, True, True, True);
+    DataPending := DirExists(Dir);
     Exit;
   end;
   Names := TStringList.Create;
@@ -921,8 +950,10 @@ begin
     if FindFirst(Dir + '\*', Found) then
     try
       repeat
-        if (Found.Name <> '.') and (Found.Name <> '..') and (CompareText(Found.Name, 'notice-banners.json') <> 0)
-          and (CompareText(Found.Name, 'notice-banners.json.bak') <> 0) then
+        if (Found.Name <> '.') and (Found.Name <> '..')
+          and not (MovedDataPending and (CompareText(Found.Name, 'data-location.json') = 0))
+          and not (BannersPending and ((CompareText(Found.Name, 'notice-banners.json') = 0)
+          or (CompareText(Found.Name, 'notice-banners.json.bak') = 0))) then
           Names.Add(Found.Name);
       until not FindNext(Found);
     finally
@@ -936,7 +967,8 @@ begin
   finally
     Names.Free;
   end;
-  Log('The data folder was deleted except notice-banners.json, kept for the banners not given back.');
+  DataPending := True;
+  Log('Data removal incomplete. Retaining the location file or banner ledger needed for recovery.');
 end;
 
 // Enhanced sensors set up a service in Program Files (BrimDeck's SensorSetup); it goes with BrimDeck, removed by BrimDeck itself
@@ -957,7 +989,9 @@ begin
     SetCommandPath(ExpandConstant('{app}'), False);
     RemoveStartupEntry;
     RestoreNoticeBanners;
+#ifndef IsolatedUpdateTest
     RemoveSensorService;
+#endif
     if DeleteUserData then
       DeleteMovedData;
   end
@@ -966,11 +1000,17 @@ begin
     DeleteDataFolder;
     // Earlier versions kept the recent notices in the install folder; a copy never started since may still have them there.
     DelTree(ExpandConstant('{app}\notices'), True, True, True);
+    DataPending := DataPending or DirExists(ExpandConstant('{app}\notices'));
   end
   else if CurUninstallStep = usDone then
   begin
     TellEnvironmentChanged;
     if HasParam('/UI') then
-      MsgBox(CustomMessage('Uninstalled'), mbInformation, MB_OK);
+    begin
+      if DataPending then
+        MsgBox(CustomMessage('DataRemaining') + #13#10 + ExpandConstant('{#DataDir}'), mbError, MB_OK)
+      else
+        MsgBox(CustomMessage('Uninstalled'), mbInformation, MB_OK);
+    end;
   end;
 end;

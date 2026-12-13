@@ -215,6 +215,19 @@ public static class WeatherCache
         }
     }
 
+    // The view can keep drawing stale data during a refresh without doing disk I/O on each clock tick.
+    internal static T? PeekMemory<T>(string ns, string key, TimeSpan ttl, out bool fresh) where T : class
+    {
+        if (Memory.TryGetValue(ns + "/" + key, out var entry) && entry.Value is T hit)
+        {
+            TouchIfDue(entry, ns, key);
+            fresh = InDate(entry.At, ttl);
+            return hit;
+        }
+        fresh = false;
+        return null;
+    }
+
     private static bool TryLookup<T>(string id, string ns, string key, out T value, out DateTimeOffset at) where T : class
     {
         value = null!; at = default;
