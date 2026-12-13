@@ -41,6 +41,7 @@ try
     await WslAgentRelayTests.Run(Check);
     WslTranscriptWatchTests.Run(Check);
     AgentHookTests.Run(Check);
+    AgentSystemV2Tests.Run(Check);
     AgentCodexHookLimitsTests.Run(Check);
     WslAgentHarnessesTests.Run(Check);
     AgentConnectTests.Run(Check);

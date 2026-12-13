@@ -638,7 +638,7 @@ public partial class MainWindow
     // until then.
     private void NoticesPageShown()
     {
-        AgentHookPresence.Refresh(Settings.AgentHarnessesFound, Dispatcher);
+        AgentHookPresence.Refresh(Settings.AgentHarnessesFound, Dispatcher, Settings.AgentWslFound, Settings.AgentHarnessesSeen);
         TakeFreshNotices();
         ResetNoticePages();
         SettleNoticeFocus();
@@ -1393,10 +1393,12 @@ public partial class MainWindow
         // the messages in view are laid out again for each width of a drag (ViewportStack).
         var words = new ViewportStack { Margin = new Thickness(0, 0, 0, WordsFadeHeight) };
         if (NoticeTimeLine(notice, now) is { } timeLine) { timeLine.FontSize = TextSize.Strong; timeLine.FontWeight = FontWeights.SemiBold; timeLine.Margin = new Thickness(0, 0, 0, 4); words.Children.Add(timeLine); }
+        bool maskAgent = Settings.AgentPrivacyMode && (asSession is not null || AgentKeys.Harness(notice.ReplaceKey) is not null);
         if (notice.Body.Length > 0)
         {
-            var body = SelectableWords(shown.Body, group.Count > 1 ? 14 : 13, group.Count > 1 ? 22 : 21, Look.Primary, line: false);
-            if (shown.HasCode) AutomationProperties.SetName(body, shown.SpokenBody);
+            string bodyText = maskAgent ? AgentPrivacy.MaskIfPrivate(shown.Body, true, Loc.T("（已开启隐私脱敏）", "(Redacted by privacy mode)")) : shown.Body;
+            var body = SelectableWords(bodyText, group.Count > 1 ? 14 : 13, group.Count > 1 ? 22 : 21, Look.Primary, line: false);
+            if (shown.HasCode) AutomationProperties.SetName(body, maskAgent ? bodyText : shown.SpokenBody);
             if (group.Count > 1)
             {
                 // Among the messages of a conversation the newest carries its time on the right as the others do.
@@ -1418,7 +1420,11 @@ public partial class MainWindow
                 }
             }
         }
-        if (notice.Code.Length > 0) words.Children.Add(NoticeCodeBlock(notice.Code));
+        if (notice.Code.Length > 0)
+        {
+            string codeText = maskAgent ? AgentPrivacy.MaskIfPrivate(notice.Code, true, Loc.T("（命令参数已脱敏）", "(Command redacted by privacy mode)")) : notice.Code;
+            words.Children.Add(NoticeCodeBlock(codeText));
+        }
         if (notice.Progress is { } progress) words.Children.Add(ProgressTrack(progress, accent));
         if (group.Count > 1)
         {
@@ -1713,10 +1719,11 @@ public partial class MainWindow
         // foot and the command out of sight.
         var choices = BrimDeck.Core.Agents.AgentKeys.Ask(notice.ReplaceKey) is not null && !AgendaReminders.Owns(notice)
             ? own.Where(action => !ReferenceEquals(action, mainAction)).Skip(1).ToList() : [];
+        bool addedMore = false;
         foreach (var action in own.Where(action => !choices.Contains(action)).OrderBy(action => ReferenceEquals(action, mainAction)))
         {
             bool main = ReferenceEquals(action, mainAction);
-            if (main && choices.Count > 0) flow.Add(MoreChoices(notice, center, choices));
+            if (main && choices.Count > 0) { flow.Add(MoreChoices(notice, center, choices)); addedMore = true; }
             if (AgendaReminders.Owns(notice)) { flow.Add(ReminderButton(notice, action, main)); if (main) row.MainLast = true; continue; }
             var button = PillButton(action.Label, action.Label, async () => { await center.RunAsync(notice, action); RenderNotices(); }, primary: main);
             flow.Add(button);
@@ -1724,6 +1731,7 @@ public partial class MainWindow
             row.MainLast = true;
             if (action.Kind == NoticeActionKind.Open) CompactToOpenIcon(row, button, action.Label);
         }
+        if (!addedMore && choices.Count > 0) flow.Add(MoreChoices(notice, center, choices));
         foreach (var action in center.TimeActions(notice).Take(2))
             flow.Add(PillButton(action.Label, action.Label, () => { center.TimeAction(notice, action.Key); RenderNotices(); }));
         // A call that still rings is answered or declined here, with its window's own buttons, in place of opening the application.

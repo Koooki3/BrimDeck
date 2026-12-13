@@ -1,0 +1,14 @@
+<idea-plugin>
+    <id>dev.brimdeck.jetbrains.bridge</id>
+    <name>BrimDeck Agent Bridge</name>
+    <vendor>BrimDeck</vendor>
+    <description><![CDATA[
+        Lightweight local IPC companion plugin connecting JetBrains IDEs (IntelliJ IDEA, PyCharm, WebStorm, GoLand, Rider, CLion, RustRover, Android Studio) to BrimDeck for project/window attribution and Junie/AI Assistant read-only status observation.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <postStartupActivity implementation="dev.brimdeck.jetbrains.BrimDeckProjectActivity"/>
+    </extensions>
+</idea-plugin>
