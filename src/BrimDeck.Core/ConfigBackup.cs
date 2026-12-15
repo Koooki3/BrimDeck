@@ -121,7 +121,9 @@ public static class ConfigBackup
             var settingsCenter = Text(SettingsCenterEntry);
             return new BackupPackage(manifest, settings, themes, prices, keys, secrets) { Sounds = sounds, SettingsCenter = settingsCenter };
         }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or NotSupportedException or ArgumentException or FormatException)
+        // Any other failure too, since a faulty migration step can throw anything: the import then says that the file cannot be used,
+        // and nothing has been written yet.
+        catch (Exception ex) when (ex is not BackupException and not OutOfMemoryException)
         { throw Damaged(); }
     }
 
