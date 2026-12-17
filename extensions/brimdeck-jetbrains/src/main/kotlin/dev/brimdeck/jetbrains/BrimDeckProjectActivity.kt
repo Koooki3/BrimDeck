@@ -7,11 +7,8 @@ import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
-import java.io.Closeable
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -25,19 +22,13 @@ class BrimDeckProjectActivity : ProjectActivity {
         val hostApp = classifyHostApp(ApplicationNamesInfo.getInstance().productName)
         val pipePath = resolveWindowsPipe() ?: return
         val sessionId = "jb-$hostApp-${project.locationHash}"
-        val disposed = AtomicBoolean(false)
-        val activeConnections = ConcurrentHashMap.newKeySet<Closeable>()
-        val activeTasks = ConcurrentHashMap.newKeySet<Future<*>>()
+        val registry = BrimDeckPipeClient.ConnectionRegistry()
 
         Disposer.register(project) {
-            disposed.set(true)
-            for (conn in activeConnections) runCatching { conn.close() }
-            activeConnections.clear()
-            for (task in activeTasks) runCatching { task.cancel(true) }
-            activeTasks.clear()
+            registry.disposeAll()
         }
 
-        reportAsync(pipePath, hostApp, project, sessionId, "started", null, disposed, activeConnections, activeTasks)
+        reportAsync(pipePath, hostApp, project, sessionId, "started", null, registry)
 
         project.messageBus.connect(project).subscribe(
             ToolWindowManagerListener.TOPIC,
@@ -45,7 +36,7 @@ class BrimDeckProjectActivity : ProjectActivity {
                 override fun stateChanged(toolWindowManager: ToolWindowManager) {
                     val activeId = toolWindowManager.activeToolWindowId ?: return
                     if (isAiToolWindow(activeId)) {
-                        reportAsync(pipePath, hostApp, project, sessionId, "idle", activeId, disposed, activeConnections, activeTasks)
+                        reportAsync(pipePath, hostApp, project, sessionId, "idle", activeId, registry)
                     }
                 }
             }
@@ -59,11 +50,9 @@ class BrimDeckProjectActivity : ProjectActivity {
         sessionId: String,
         state: String,
         tool: String?,
-        disposed: AtomicBoolean,
-        activeConnections: MutableSet<Closeable>,
-        activeTasks: MutableSet<Future<*>>
+        registry: BrimDeckPipeClient.ConnectionRegistry
     ) {
-        if (disposed.get() || project.isDisposed) return
+        if (registry.isDisposed() || project.isDisposed) return
         val n = seq.incrementAndGet()
         val workspace = jsonEscape(project.basePath ?: "")
         val name = jsonEscape(project.name)
@@ -73,20 +62,22 @@ class BrimDeckProjectActivity : ProjectActivity {
             "\"appId\":\"${jsonEscape(hostApp)}\",\"appName\":\"$fullName\"," +
             "\"session\":\"${jsonEscape(sessionId)}\",\"state\":\"${jsonEscape(state)}\",\"context\":\"$name\",\"workspace\":\"$workspace\"," +
             "\"hostApp\":\"${jsonEscape(hostApp)}\",\"hostPid\":${ProcessHandle.current().pid()},\"sourceKind\":\"extension\",\"readOnly\":true$toolField}"
-        lateinit var future: Future<*>
-        future = ApplicationManager.getApplication().executeOnPooledThread {
+
+        var submitted: Future<*>? = null
+        val future = ApplicationManager.getApplication().executeOnPooledThread {
             try {
-                if (!disposed.get() && !project.isDisposed) {
-                    BrimDeckPipeClient.sendFrame(pipePath, payload, activeConnections = activeConnections)
+                if (!registry.isDisposed() && !project.isDisposed) {
+                    BrimDeckPipeClient.sendFrame(pipePath, payload, registry = registry)
                 }
             } finally {
-                activeTasks.remove(future)
+                submitted?.let { registry.unregisterTask(it) }
             }
         }
-        activeTasks.add(future)
-        if (disposed.get() || project.isDisposed) {
+        submitted = future
+        if (!registry.registerTask(future)) {
             future.cancel(true)
-            activeTasks.remove(future)
+        } else if (project.isDisposed) {
+            registry.disposeAll()
         }
     }
 
