@@ -5,7 +5,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.AsynchronousFileChannel
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
@@ -13,8 +12,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Minimal local Named Pipe client speaking BrimDeck's 4-byte little-endian length-prefixed UTF-8 JSON frame protocol.
@@ -30,13 +27,19 @@ object BrimDeckPipeClient {
     }
 
     /**
-     * Thread-safe lifecycle registry shared by BrimDeckProjectActivity so disposal and registration are atomic.
+     * Thread-safe lifecycle registry shared by BrimDeckProjectActivity so disposal, connection registration,
+     * and pooled task slot registration/unregistration are strictly atomic with zero leaked handles or futures.
      */
     class ConnectionRegistry {
         private val lock = Any()
         private var disposed = false
         private val connections = LinkedHashSet<Closeable>()
-        private val tasks = LinkedHashSet<Future<*>>()
+        private val tasks = LinkedHashSet<TaskSlot>()
+
+        class TaskSlot {
+            internal var future: Future<*>? = null
+            internal var finished: Boolean = false
+        }
 
         fun isDisposed(): Boolean = synchronized(lock) { disposed }
 
@@ -55,34 +58,52 @@ object BrimDeckPipeClient {
             synchronized(lock) { connections.remove(handle) }
         }
 
-        fun registerTask(task: Future<*>): Boolean {
+        // Reserves a TaskSlot before task submission so fast-completing tasks can never unregister before registration.
+        fun reserveTaskSlot(): TaskSlot? {
             synchronized(lock) {
-                if (disposed) {
-                    runCatching { task.cancel(true) }
-                    return false
-                }
-                tasks.add(task)
-                return true
+                if (disposed) return null
+                val slot = TaskSlot()
+                tasks.add(slot)
+                return slot
             }
         }
 
-        fun unregisterTask(task: Future<*>) {
-            synchronized(lock) { tasks.remove(task) }
+        fun attachTaskFuture(slot: TaskSlot, future: Future<*>) {
+            val cancelNow = synchronized(lock) {
+                slot.future = future
+                if (disposed) {
+                    tasks.remove(slot)
+                    true
+                } else if (slot.finished) {
+                    tasks.remove(slot)
+                    false
+                } else {
+                    false
+                }
+            }
+            if (cancelNow) runCatching { future.cancel(true) }
+        }
+
+        fun finishTaskSlot(slot: TaskSlot) {
+            synchronized(lock) {
+                slot.finished = true
+                tasks.remove(slot)
+            }
         }
 
         fun disposeAll() {
             val connsSnapshot: List<Closeable>
-            val tasksSnapshot: List<Future<*>>
+            val futuresSnapshot: List<Future<*>>
             synchronized(lock) {
                 if (disposed) return
                 disposed = true
                 connsSnapshot = connections.toList()
-                tasksSnapshot = tasks.toList()
+                futuresSnapshot = tasks.mapNotNull { it.future }
                 connections.clear()
                 tasks.clear()
             }
             for (conn in connsSnapshot) runCatching { conn.close() }
-            for (task in tasksSnapshot) runCatching { task.cancel(true) }
+            for (task in futuresSnapshot) runCatching { task.cancel(true) }
         }
     }
 
@@ -103,70 +124,96 @@ object BrimDeckPipeClient {
         val bytes = jsonPayload.toByteArray(StandardCharsets.UTF_8)
         if (bytes.size > MAX_FRAME) return null
 
-        val path = Path.of(pipePath)
-        if (!Files.exists(path)) return null
-
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(100L))
-        val channelRef = AtomicReference<AsynchronousFileChannel?>()
-        val pendingIo = AtomicReference<Future<Int>?>()
-        val openTaskRef = AtomicReference<Future<AsynchronousFileChannel>?>()
-        val cancelled = AtomicBoolean(false)
+        val stateLock = Any()
+        var cancelled = false
+        var channel: AsynchronousFileChannel? = null
+        var pendingIo: Future<Int>? = null
+        var openTask: Future<AsynchronousFileChannel?>? = null
 
         val handle = Closeable {
-            cancelled.set(true)
-            runCatching { openTaskRef.getAndSet(null)?.cancel(true) }
-            runCatching { pendingIo.getAndSet(null)?.cancel(true) }
+            val chToClose: AsynchronousFileChannel?
+            val ioToCancel: Future<Int>?
+            val openToCancel: Future<AsynchronousFileChannel?>?
+            synchronized(stateLock) {
+                cancelled = true
+                chToClose = channel
+                channel = null
+                ioToCancel = pendingIo
+                pendingIo = null
+                openToCancel = openTask
+                openTask = null
+            }
+            runCatching { openToCancel?.cancel(true) }
+            runCatching { ioToCancel?.cancel(true) }
             // Closing an AsynchronousFileChannel cancels pending overlapped I/O via CancelIoEx on Windows.
-            runCatching { channelRef.getAndSet(null)?.close() }
+            runCatching { chToClose?.close() }
         }
 
         if (registry != null && !registry.registerConnection(handle)) return null
 
         return try {
-            val openFuture = openExecutor.submit<AsynchronousFileChannel> {
-                val ch = AsynchronousFileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)
-                if (cancelled.get()) {
-                    runCatching { ch.close() }
-                    throw InterruptedException("Pipe send cancelled")
+            val path = Path.of(pipePath)
+            val openFuture = openExecutor.submit<AsynchronousFileChannel?> {
+                if (synchronized(stateLock) { cancelled }) return@submit null
+                val opened = AsynchronousFileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)
+                // Atomic ownership handoff: if cancelled won before handoff, close immediately so no handle can leak.
+                val accepted = synchronized(stateLock) {
+                    if (cancelled) {
+                        false
+                    } else {
+                        channel = opened
+                        true
+                    }
                 }
-                ch
+                if (!accepted) {
+                    runCatching { opened.close() }
+                    return@submit null
+                }
+                opened
             }
-            openTaskRef.set(openFuture)
+            val shouldCancelOpen = synchronized(stateLock) {
+                if (cancelled) {
+                    true
+                } else {
+                    openTask = openFuture
+                    false
+                }
+            }
+            if (shouldCancelOpen) {
+                runCatching { openFuture.cancel(true) }
+                return null
+            }
 
             val openRemaining = remainingMs(deadlineNs)
-            if (openRemaining <= 0L || cancelled.get()) {
+            if (openRemaining <= 0L) {
                 handle.close()
                 return null
             }
 
-            val channel = try {
+            val activeChannel = try {
                 openFuture.get(openRemaining, TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {
                 handle.close()
                 return null
             } finally {
-                openTaskRef.set(null)
-            }
-
-            if (!channelRef.compareAndSet(null, channel) || cancelled.get()) {
-                runCatching { channel.close() }
-                return null
-            }
+                synchronized(stateLock) { if (openTask === openFuture) openTask = null }
+            } ?: return null
 
             val frame = ByteBuffer.allocate(4 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
             frame.putInt(bytes.size)
             frame.put(bytes)
             frame.flip()
-            if (!writeFully(channel, frame, deadlineNs, pendingIo, cancelled)) return null
+            if (!writeFully(activeChannel, frame, deadlineNs, stateLock, { cancelled }, { f -> synchronized(stateLock) { pendingIo = f } })) return null
 
             val replyHeader = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-            if (!readFully(channel, replyHeader, deadlineNs, pendingIo, cancelled)) return null
+            if (!readFully(activeChannel, replyHeader, deadlineNs, stateLock, { cancelled }, { f -> synchronized(stateLock) { pendingIo = f } })) return null
             replyHeader.flip()
             val replyLen = replyHeader.int
             if (replyLen !in 1..MAX_FRAME) return null
 
             val replyBuf = ByteBuffer.allocate(replyLen)
-            if (!readFully(channel, replyBuf, deadlineNs, pendingIo, cancelled)) return null
+            if (!readFully(activeChannel, replyBuf, deadlineNs, stateLock, { cancelled }, { f -> synchronized(stateLock) { pendingIo = f } })) return null
             String(replyBuf.array(), StandardCharsets.UTF_8)
         } catch (_: Exception) {
             null
@@ -183,21 +230,22 @@ object BrimDeckPipeClient {
         channel: AsynchronousFileChannel,
         buf: ByteBuffer,
         deadlineNs: Long,
-        pendingIo: AtomicReference<Future<Int>?>,
-        cancelled: AtomicBoolean
+        stateLock: Any,
+        isCancelled: () -> Boolean,
+        setPending: (Future<Int>?) -> Unit
     ): Boolean {
         while (buf.hasRemaining()) {
             val left = remainingMs(deadlineNs)
-            if (left <= 0L || cancelled.get()) return false
+            if (left <= 0L || synchronized(stateLock) { isCancelled() }) return false
             val f = channel.write(buf, 0L)
-            pendingIo.set(f)
+            setPending(f)
             val n = try {
                 f.get(left, TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {
                 f.cancel(true)
                 return false
             } finally {
-                pendingIo.compareAndSet(f, null)
+                setPending(null)
             }
             if (n <= 0) return false
         }
@@ -208,21 +256,22 @@ object BrimDeckPipeClient {
         channel: AsynchronousFileChannel,
         buf: ByteBuffer,
         deadlineNs: Long,
-        pendingIo: AtomicReference<Future<Int>?>,
-        cancelled: AtomicBoolean
+        stateLock: Any,
+        isCancelled: () -> Boolean,
+        setPending: (Future<Int>?) -> Unit
     ): Boolean {
         while (buf.hasRemaining()) {
             val left = remainingMs(deadlineNs)
-            if (left <= 0L || cancelled.get()) return false
+            if (left <= 0L || synchronized(stateLock) { isCancelled() }) return false
             val f = channel.read(buf, 0L)
-            pendingIo.set(f)
+            setPending(f)
             val n = try {
                 f.get(left, TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {
                 f.cancel(true)
                 return false
             } finally {
-                pendingIo.compareAndSet(f, null)
+                setPending(null)
             }
             if (n < 0) return false
         }

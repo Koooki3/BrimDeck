@@ -7,7 +7,6 @@ import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -52,7 +51,8 @@ class BrimDeckProjectActivity : ProjectActivity {
         tool: String?,
         registry: BrimDeckPipeClient.ConnectionRegistry
     ) {
-        if (registry.isDisposed() || project.isDisposed) return
+        if (project.isDisposed) return
+        val slot = registry.reserveTaskSlot() ?: return
         val n = seq.incrementAndGet()
         val workspace = jsonEscape(project.basePath ?: "")
         val name = jsonEscape(project.name)
@@ -63,20 +63,22 @@ class BrimDeckProjectActivity : ProjectActivity {
             "\"session\":\"${jsonEscape(sessionId)}\",\"state\":\"${jsonEscape(state)}\",\"context\":\"$name\",\"workspace\":\"$workspace\"," +
             "\"hostApp\":\"${jsonEscape(hostApp)}\",\"hostPid\":${ProcessHandle.current().pid()},\"sourceKind\":\"extension\",\"readOnly\":true$toolField}"
 
-        var submitted: Future<*>? = null
-        val future = ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                if (!registry.isDisposed() && !project.isDisposed) {
-                    BrimDeckPipeClient.sendFrame(pipePath, payload, registry = registry)
+        val future = try {
+            ApplicationManager.getApplication().executeOnPooledThread {
+                try {
+                    if (!registry.isDisposed() && !project.isDisposed) {
+                        BrimDeckPipeClient.sendFrame(pipePath, payload, registry = registry)
+                    }
+                } finally {
+                    registry.finishTaskSlot(slot)
                 }
-            } finally {
-                submitted?.let { registry.unregisterTask(it) }
             }
+        } catch (ex: Throwable) {
+            registry.finishTaskSlot(slot)
+            throw ex
         }
-        submitted = future
-        if (!registry.registerTask(future)) {
-            future.cancel(true)
-        } else if (project.isDisposed) {
+        registry.attachTaskFuture(slot, future)
+        if (project.isDisposed) {
             registry.disposeAll()
         }
     }
