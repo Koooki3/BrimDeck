@@ -4,9 +4,14 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ApplicationNamesInfo
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
+import java.io.Closeable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -20,8 +25,19 @@ class BrimDeckProjectActivity : ProjectActivity {
         val hostApp = classifyHostApp(ApplicationNamesInfo.getInstance().productName)
         val pipePath = resolveWindowsPipe() ?: return
         val sessionId = "jb-$hostApp-${project.locationHash}"
+        val disposed = AtomicBoolean(false)
+        val activeConnections = ConcurrentHashMap.newKeySet<Closeable>()
+        val activeTasks = ConcurrentHashMap.newKeySet<Future<*>>()
 
-        reportAsync(pipePath, hostApp, project, sessionId, "started", null)
+        Disposer.register(project) {
+            disposed.set(true)
+            for (conn in activeConnections) runCatching { conn.close() }
+            activeConnections.clear()
+            for (task in activeTasks) runCatching { task.cancel(true) }
+            activeTasks.clear()
+        }
+
+        reportAsync(pipePath, hostApp, project, sessionId, "started", null, disposed, activeConnections, activeTasks)
 
         project.messageBus.connect(project).subscribe(
             ToolWindowManagerListener.TOPIC,
@@ -29,14 +45,25 @@ class BrimDeckProjectActivity : ProjectActivity {
                 override fun stateChanged(toolWindowManager: ToolWindowManager) {
                     val activeId = toolWindowManager.activeToolWindowId ?: return
                     if (isAiToolWindow(activeId)) {
-                        reportAsync(pipePath, hostApp, project, sessionId, "idle", activeId)
+                        reportAsync(pipePath, hostApp, project, sessionId, "idle", activeId, disposed, activeConnections, activeTasks)
                     }
                 }
             }
         )
     }
 
-    private fun reportAsync(pipePath: String, hostApp: String, project: Project, sessionId: String, state: String, tool: String?) {
+    private fun reportAsync(
+        pipePath: String,
+        hostApp: String,
+        project: Project,
+        sessionId: String,
+        state: String,
+        tool: String?,
+        disposed: AtomicBoolean,
+        activeConnections: MutableSet<Closeable>,
+        activeTasks: MutableSet<Future<*>>
+    ) {
+        if (disposed.get() || project.isDisposed) return
         val n = seq.incrementAndGet()
         val workspace = jsonEscape(project.basePath ?: "")
         val name = jsonEscape(project.name)
@@ -46,8 +73,20 @@ class BrimDeckProjectActivity : ProjectActivity {
             "\"appId\":\"${jsonEscape(hostApp)}\",\"appName\":\"$fullName\"," +
             "\"session\":\"${jsonEscape(sessionId)}\",\"state\":\"${jsonEscape(state)}\",\"context\":\"$name\",\"workspace\":\"$workspace\"," +
             "\"hostApp\":\"${jsonEscape(hostApp)}\",\"hostPid\":${ProcessHandle.current().pid()},\"sourceKind\":\"extension\",\"readOnly\":true$toolField}"
-        ApplicationManager.getApplication().executeOnPooledThread {
-            BrimDeckPipeClient.sendFrame(pipePath, payload)
+        lateinit var future: Future<*>
+        future = ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                if (!disposed.get() && !project.isDisposed) {
+                    BrimDeckPipeClient.sendFrame(pipePath, payload, activeConnections = activeConnections)
+                }
+            } finally {
+                activeTasks.remove(future)
+            }
+        }
+        activeTasks.add(future)
+        if (disposed.get() || project.isDisposed) {
+            future.cancel(true)
+            activeTasks.remove(future)
         }
     }
 
