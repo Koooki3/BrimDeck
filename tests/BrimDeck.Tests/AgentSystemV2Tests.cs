@@ -22,6 +22,7 @@ internal static class AgentSystemV2Tests
         PrivacyAndProcessAncestry(check);
         AdversarialReviewRegressions(check);
         Pr558ReviewHardeningRegressions(check);
+        Pr620And621ReviewHardeningRegressions(check);
         PerformanceBudget(check);
     }
 
@@ -557,6 +558,137 @@ internal static class AgentSystemV2Tests
             winNotice.AgentSessionKey == AgentIdentity.FormatKey("claude", AgentEnvironments.Windows, "", "s1")
             && sshNotice.AgentSessionKey == AgentIdentity.FormatKey("claude", AgentEnvironments.Ssh, "prod-01", "s1")
             && outWin.Receipt == NoticeReceipt.Accepted && outSsh.Receipt == NoticeReceipt.Accepted && hub.Notices.Count == 2);
+    }
+
+    private static void Pr620And621ReviewHardeningRegressions(Action<string, bool> check)
+    {
+        static JsonElement Json(string raw) { using var doc = JsonDocument.Parse(raw); return doc.RootElement.Clone(); }
+
+        // PR #620 regressions
+        var copNoId1 = AgentHook.Plan(AgentHookFormats.Copilot, "copilot", "GitHub Copilot",
+            Json("""{"hook_event_name":"preToolUse","session_id":"c-par","toolName":"bash","toolArgs":{"command":"echo 1"}}"""), chinese: false);
+        var copNoId2 = AgentHook.Plan(AgentHookFormats.Copilot, "copilot", "GitHub Copilot",
+            Json("""{"hook_event_name":"preToolUse","session_id":"c-par","toolName":"bash","toolArgs":{"command":"echo 2"}}"""), chinese: false);
+        var copToolCallId = AgentHook.Plan(AgentHookFormats.Copilot, "copilot", "GitHub Copilot",
+            Json("""{"hook_event_name":"preToolUse","session_id":"c-par","toolCallId":"tc-42","toolName":"bash","toolArgs":{"command":"npm test"}}"""), chinese: false);
+        var copPostToolCallId = AgentHook.Plan(AgentHookFormats.Copilot, "copilot", "GitHub Copilot",
+            Json("""{"hook_event_name":"postToolUse","session_id":"c-par","toolCallId":"tc-42","toolName":"bash","toolArgs":{"command":"npm test"}}"""), chinese: false);
+        var augment = AgentHarnesses.Find("augment")!;
+        var augPrompt = AgentHook.Plan(AgentHookFormats.Augment, "augment", "Augment Code",
+            Json("""{"hook_event_name":"PromptSubmit","session_id":"a2","user_prompt":"fix mcp matcher"}"""), chinese: false);
+        bool augHooksOk = augment.Hooks.Any(h => h.Event == "PromptSubmit")
+            && augment.Hooks.All(h => h.Event != "UserPromptSubmit")
+            && augment.Hooks.Where(h => h.Event is "PreToolUse" or "PostToolUse").All(h => h.Matcher == ".*");
+        var kiro = AgentHarnesses.Find("kiro")!;
+        var kiroEnvPaths = new AgentPaths(@"C:\Users\u", @"C:\Users\u\AppData\Roaming", @"C:\Users\u\AppData\Local",
+            v => v == "KIRO_HOME" ? @"D:\custom-kiro" : null);
+        var kiroRelPaths = new AgentPaths(@"C:\Users\u", @"C:\Users\u\AppData\Roaming", @"C:\Users\u\AppData\Local",
+            v => v == "KIRO_HOME" ? "relative-path" : null);
+        bool kiroHomeOk = kiro.SettingsFile(kiroEnvPaths) == @"D:\custom-kiro\hooks\brimdeck.json"
+            && kiro.Evidence(kiroEnvPaths).Contains(@"D:\custom-kiro")
+            && kiro.SettingsFile(kiroRelPaths) == @"C:\Users\u\.kiro\hooks\brimdeck.json";
+        var gemAfter = AgentHook.Plan(AgentHookFormats.GeminiCli, "gemini-cli", "Gemini CLI",
+            Json("""{"hook_event_name":"AfterAgent","session_id":"g1","prompt_response":"Completed."}"""), chinese: false);
+        var gemBefore = AgentHook.Plan(AgentHookFormats.GeminiCli, "gemini-cli", "Gemini CLI",
+            Json("""{"hook_event_name":"BeforeTool","session_id":"g1","tool_name":"run_shell_command","tool_input":{"command":"ls"}}"""), chinese: false);
+        var acpProgress = AgentHook.Plan(AgentHookFormats.Acp, "acp", "Junie ACP",
+            Json("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s9","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-other","status":"in_progress"}}}"""),
+            chinese: false);
+        var acpCompleted = AgentHook.Plan(AgentHookFormats.Acp, "acp", "Junie ACP",
+            Json("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s9","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc9","status":"completed"}}}"""),
+            chinese: false);
+        check("AgentV2 PR620 regressions: Copilot parallel IDs, Augment PromptSubmit/.* matcher, Kiro KIRO_HOME, Gemini prompt_response, ACP terminal toolCallUpdate",
+            !string.IsNullOrEmpty(copNoId1.Ask?.RequestId) && copNoId1.Ask!.ReplaceId != copNoId2.Ask?.ReplaceId
+            && copToolCallId.Ask?.ReplaceId == "agent:copilot:c-par#tc-42" && copPostToolCallId.Report?.RequestId == "tc-42"
+            && augPrompt.Report is { State: AgentSessionStates.Working, Title: "fix mcp matcher" } && augHooksOk && kiroHomeOk
+            && gemAfter.Report is { State: AgentSessionStates.Done, Body: "Completed." }
+            && gemBefore.Ask?.Actions?.FirstOrDefault(a => a.Key == AgentHook.Allow)?.Label == "Pass hook"
+            && acpProgress.Report is null && acpCompleted.Report is { State: AgentSessionStates.Working, RequestId: "tc9" });
+
+        // PR #621 regressions
+        string temp = Path.Combine(Path.GetTempPath(), "BrimDeck-Full-PR621-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            string bigTranscript = Path.Combine(temp, "big-claude.jsonl");
+            using (var sw = new StreamWriter(bigTranscript))
+            {
+                sw.WriteLine("""{"type":"assistant","message":{"id":"m-early","model":"claude-opus-4","usage":{"input_tokens":500,"output_tokens":10}}}""");
+                sw.WriteLine("""{"type":"assistant","message":{"id":"m-early","model":"claude-opus-4","usage":{"input_tokens":500,"output_tokens":40}}}""");
+                string pad = new('x', 4000);
+                for (int i = 0; i < 160; i++) sw.WriteLine("{\"type\":\"progress\",\"pad\":\"" + pad + "\"}");
+                sw.WriteLine("""{"type":"assistant","message":{"id":"m-late","model":"claude-opus-4","usage":{"input_tokens":200,"output_tokens":60}}}""");
+            }
+            var bigSession = new AgentSession("claude", "Claude Code", "s-big", AgentState.Done, "app", "", "", T0, T0) { Transcript = bigTranscript };
+            var bigUsage = AgentUsageLinker.ReadTranscriptUsage(bigSession);
+
+            var localSnap = new ProviderSnapshot(ProviderId.Claude)
+            {
+                Configurations = [ProviderCatalog.LocalQuota],
+                Metrics = [UsageMetric.FromQuota(new Quota("Local", 20, null))]
+            };
+            var onlineEmpty = new ProviderSnapshot(ProviderId.Claude);
+            var (remNoLocal, _) = AgentUsageLinker.MatchProviderQuota(bigSession, [onlineEmpty, localSnap]);
+            var localSettings = new DeckSettings
+            {
+                Apps = [new AppEntry { Id = ProviderId.Claude, Enabled = true, QuotaSource = ProviderId.Claude, UsageSource = ProviderId.Claude, QuotaOnline = false }]
+            };
+            var (remOptInLocal, _) = AgentUsageLinker.MatchProviderQuota(bigSession, [onlineEmpty, localSnap], localSettings);
+
+            var now = DateTimeOffset.UtcNow;
+            string tasksRoot = Path.Combine(temp, "Roaming", "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "tasks");
+            for (int i = 0; i < 70; i++)
+            {
+                string d = Path.Combine(tasksRoot, $"newer-{i:D3}");
+                Directory.CreateDirectory(d);
+                string f = Path.Combine(d, "ui_messages.json");
+                File.WriteAllText(f, $"[{{\"ts\":{now.AddDays(-2).ToUnixTimeMilliseconds()},\"type\":\"say\",\"say\":\"task\",\"text\":\"Old {i}\"}}]");
+                File.SetLastWriteTimeUtc(f, now.AddDays(-2).UtcDateTime);
+                Directory.SetLastWriteTimeUtc(d, now.AddMinutes(-i).UtcDateTime);
+            }
+            string activeOldDir = Path.Combine(tasksRoot, "active-old-dir");
+            Directory.CreateDirectory(activeOldDir);
+            string activeUi = Path.Combine(activeOldDir, "ui_messages.json");
+            long tsNow = now.ToUnixTimeMilliseconds();
+            File.WriteAllText(activeUi, $$"""
+                [
+                  {"ts": {{tsNow}}, "type": "say", "say": "task", "text": "Fix lock retry"},
+                  {"ts": {{tsNow}}, "type": "say", "say": "api_req_started", "text": "{\"tokensIn\":null,\"tokensOut\":\"bad\",\"cost\":null}"},
+                  {"ts": {{tsNow}}, "type": "say", "say": "api_req_started", "text": "{\"tokensIn\":300,\"tokensOut\":120,\"cost\":0.01}"}
+                ]
+                """);
+            Directory.SetLastWriteTimeUtc(activeOldDir, now.AddDays(-10).UtcDateTime);
+            File.SetLastWriteTimeUtc(activeUi, now.UtcDateTime);
+
+            var reader = new LocalAgentStateReader();
+            List<LocalAgentObservation> lockedScan;
+            using (new FileStream(activeUi, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                lockedScan = reader.Scan(Path.Combine(temp, "Roaming"), Path.Combine(temp, "Home"), now);
+            }
+            var unlockedObs = reader.Scan(Path.Combine(temp, "Roaming"), Path.Combine(temp, "Home"), now)
+                .FirstOrDefault(o => o.SessionId == "vscode:active-old-dir");
+
+            var sessions = new AgentSessions();
+            bool a1 = unlockedObs is not null && sessions.Apply(unlockedObs.ToNoticeMessage(), T0);
+            var st1 = sessions.Find("cline", "vscode:active-old-dir");
+            bool a2 = unlockedObs is not null && sessions.Apply(unlockedObs.ToNoticeMessage(), T0.AddSeconds(15));
+            var st2 = sessions.Find("cline", "vscode:active-old-dir");
+
+            check("AgentV2 PR621 regressions: full transcript final usage, LocalQuota alignment, >64 dirs, lock retry, null JSON, local idempotency, privacy & token boundary",
+                bigUsage is { Model: "claude-opus-4", TokenInput: 700, TokenOutput: 100 }
+                && remNoLocal is null && remOptInLocal == 80
+                && !lockedScan.Any(o => o.SessionId == "vscode:active-old-dir")
+                && unlockedObs is { TokenInput: 300, TokenOutput: 120 }
+                && a1 && !a2 && st1 is { Turns.Count: 1 } && st2 is { Turns.Count: 1 } && st2.Since == st1.Since
+                && AgentPrivacy.SafeSessionTitle("Secret", "Claude Code", "alice", true) == "Claude Code"
+                && AgentPrivacy.TitleMatchesWorkspace("app - Visual Studio Code", "app", @"D:\work\app")
+                && !AgentPrivacy.TitleMatchesWorkspace("app-test - Visual Studio Code", "app", @"D:\work\app"));
+        }
+        finally
+        {
+            try { Directory.Delete(temp, true); } catch (IOException) { }
+        }
     }
 
     private static void PerformanceBudget(Action<string, bool> check)

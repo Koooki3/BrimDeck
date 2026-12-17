@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 const net = require("node:net");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { execFile } = require("node:child_process");
 
 const MAX_FRAME = 64 * 1024;
 const PROTOCOL_VERSION = 1;
@@ -57,17 +57,18 @@ function tryDecodeFrame(buffer) {
 }
 
 /**
- * Resolves the local IPC endpoint path:
+ * Asynchronously resolves the local IPC endpoint path without blocking the extension host event loop:
  * - Windows: \\.\pipe\BrimDeck.Notices.<sessionId>.<sha256(sid)[..16]>
  * - Linux/WSL: $XDG_RUNTIME_DIR/brimdeck-notify.sock
- * @param {{ pipeOverride?: string }} [options]
- * @returns {string | null}
+ * @param {{ pipeOverride?: string, timeoutMs?: number }} [options]
+ * @returns {Promise<string | null>}
  */
-function resolveEndpoint(options = {}) {
-  if (options.pipeOverride) return options.pipeOverride;
+function resolveEndpointAsync(options = {}) {
+  if (options.pipeOverride) return Promise.resolve(options.pipeOverride);
   if (process.platform === "win32") {
-    try {
-      const out = execFileSync(
+    const timeout = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 2500;
+    return new Promise((resolve) => {
+      execFile(
         "powershell.exe",
         [
           "-NoProfile",
@@ -75,21 +76,25 @@ function resolveEndpoint(options = {}) {
           "-Command",
           "$p=[Diagnostics.Process]::GetCurrentProcess().SessionId;$s=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;Write-Output \"$p|$s\""
         ],
-        { encoding: "utf8", timeout: 2500, windowsHide: true }
-      ).trim();
-      const [sidStr, userSid] = out.split("|");
-      const sessionId = Number.parseInt(sidStr, 10);
-      if (Number.isFinite(sessionId) && userSid) {
-        return `\\\\.\\pipe\\${computePipeName(sessionId, userSid)}`;
-      }
-    } catch {
-      return null;
-    }
-    return null;
+        { encoding: "utf8", timeout, windowsHide: true },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          const [sidStr, userSid] = String(stdout).trim().split("|");
+          const sessionId = Number.parseInt(sidStr, 10);
+          if (Number.isFinite(sessionId) && userSid) {
+            resolve(`\\\\.\\pipe\\${computePipeName(sessionId, userSid)}`);
+            return;
+          }
+          resolve(null);
+        }
+      );
+    });
   }
   const runtimeDir = process.env.XDG_RUNTIME_DIR;
-  if (runtimeDir) return path.join(runtimeDir, "brimdeck-notify.sock");
-  return null;
+  return Promise.resolve(runtimeDir ? path.join(runtimeDir, "brimdeck-notify.sock") : null);
 }
 
 /**
@@ -142,6 +147,6 @@ module.exports = {
   computePipeName,
   encodeFrame,
   tryDecodeFrame,
-  resolveEndpoint,
+  resolveEndpointAsync,
   sendFrame
 };

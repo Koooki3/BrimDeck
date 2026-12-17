@@ -9,6 +9,7 @@ const {
   computePipeName,
   encodeFrame,
   tryDecodeFrame,
+  resolveEndpointAsync,
   sendFrame
 } = require("../lib/pipe");
 const {
@@ -52,7 +53,17 @@ test("classifyHostApp and classifyEnvironment map IDEs and remote contexts", () 
   assert.deepEqual(classifyEnvironment("ssh-remote", "ssh-remote+prod-box"), { env: "ssh", remoteHost: "prod-box" });
   assert.deepEqual(classifyEnvironment("dev-container", "dev-container+abc"), { env: "container", remoteHost: "dev-container+abc" });
   assert.equal(sanitizePath("C:\\Users\\alice\\repo"), "C:\\Users\\<user>\\repo");
+  assert.equal(sanitizePath("C:\\Users\\Alice Smith\\repo"), "C:\\Users\\<user>\\repo");
   assert.equal(sanitizePath("/home/bob/work"), "/home/<user>/work");
+  assert.equal(sanitizePath("/Users/Jane Doe/src"), "/Users/<user>/src");
+});
+
+test("resolveEndpointAsync resolves pipe override and local Windows endpoint asynchronously", async () => {
+  assert.equal(await resolveEndpointAsync({ pipeOverride: "\\\\.\\pipe\\custom" }), "\\\\.\\pipe\\custom");
+  if (process.platform === "win32") {
+    const resolved = await resolveEndpointAsync();
+    assert.ok(typeof resolved === "string" && resolved.startsWith("\\\\.\\pipe\\BrimDeck.Notices."));
+  }
 });
 
 test("sendFrame exchanges frames over a real local Named Pipe server", async () => {

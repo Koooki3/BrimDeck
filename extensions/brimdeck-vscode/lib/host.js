@@ -58,7 +58,7 @@ function classifyEnvironment(remoteName, authority) {
  * @returns {string}
  */
 function sanitizePath(text) {
-  return String(text || "").replace(/([A-Za-z]:\\Users\\|\/home\/|\/Users\/)[^\\/\s"']+/gi, "$1<user>");
+  return String(text || "").replace(/([A-Za-z]:\\Users\\|\/home\/|\/Users\/)[^\\/"'\r\n]+/gi, "$1<user>");
 }
 
 module.exports = {
