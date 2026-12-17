@@ -599,7 +599,10 @@ internal static class AgentSystemV2Tests
             chinese: false);
         check("AgentV2 PR620 regressions: Copilot parallel IDs, Augment PromptSubmit/.* matcher, Kiro KIRO_HOME, Gemini prompt_response, ACP terminal toolCallUpdate",
             !string.IsNullOrEmpty(copNoId1.Ask?.RequestId) && copNoId1.Ask!.ReplaceId != copNoId2.Ask?.ReplaceId
-            && copToolCallId.Ask?.ReplaceId == "agent:copilot:c-par#tc-42" && copPostToolCallId.Report?.RequestId == "tc-42"
+            && copToolCallId.Ask?.ReplaceId == "agent:copilot:c-par#tc-42"
+            && copToolCallId.Ask?.Actions?.FirstOrDefault(a => a.Key == AgentHook.Allow)?.Label == "Allow"
+            && string.IsNullOrEmpty(copToolCallId.Ask?.Body)
+            && copPostToolCallId.Report?.RequestId == "tc-42"
             && augPrompt.Report is { State: AgentSessionStates.Working, Title: "fix mcp matcher" } && augHooksOk && kiroHomeOk
             && gemAfter.Report is { State: AgentSessionStates.Done, Body: "Completed." }
             && gemBefore.Ask?.Actions?.FirstOrDefault(a => a.Key == AgentHook.Allow)?.Label == "Pass hook"
@@ -675,7 +678,18 @@ internal static class AgentSystemV2Tests
             bool a2 = unlockedObs is not null && sessions.Apply(unlockedObs.ToNoticeMessage(), T0.AddSeconds(15));
             var st2 = sessions.Find("cline", "vscode:active-old-dir");
 
-            check("AgentV2 PR621 regressions: full transcript final usage, LocalQuota alignment, >64 dirs, lock retry, null JSON, local idempotency, privacy & token boundary",
+            var usageGate = new AgentUsageGate();
+            long preTok = usageGate.Begin("claude\u0001s-reuse");
+            usageGate.Invalidate("claude\u0001s-reuse");
+            long newTok = usageGate.Begin("claude\u0001s-reuse");
+            bool gateOk = newTok > preTok && usageGate.TryAccept("claude\u0001s-reuse", newTok) && !usageGate.TryAccept("claude\u0001s-reuse", preTok);
+
+            var hwndSessions = new AgentSessions();
+            hwndSessions.Apply(new NoticeMessage { Type = NoticeTypes.Agent, AppId = "claude", AppName = "Claude Code", Session = "s-h", State = AgentSessionStates.Working, HostApp = "vscode", HostPid = 4200, HostHwnd = 98765, Workspace = @"D:\work\app", SourceKind = AgentSourceKinds.Hook }, T0);
+            hwndSessions.Apply(new NoticeMessage { Type = NoticeTypes.Agent, AppId = "claude", AppName = "Claude Code", Session = "s-h", State = AgentSessionStates.Idle, HostApp = "vscode", Workspace = @"D:\work\app", SourceKind = AgentSourceKinds.Extension, ReadOnly = true }, T0.AddSeconds(2));
+            bool hwndOk = hwndSessions.Find("claude", "s-h") is { HostHwnd: 98765, HostSourceKind: AgentSourceKinds.Extension, HostHwndSourceKind: AgentSourceKinds.Hook };
+
+            check("AgentV2 PR621 regressions: full transcript final usage, LocalQuota alignment, >64 dirs, lock retry, null JSON, local idempotency, privacy, token boundary, monotonic gate & hwnd provenance",
                 bigUsage is { Model: "claude-opus-4", TokenInput: 700, TokenOutput: 100 }
                 && remNoLocal is null && remOptInLocal == 80
                 && !lockedScan.Any(o => o.SessionId == "vscode:active-old-dir")
@@ -683,7 +697,8 @@ internal static class AgentSystemV2Tests
                 && a1 && !a2 && st1 is { Turns.Count: 1 } && st2 is { Turns.Count: 1 } && st2.Since == st1.Since
                 && AgentPrivacy.SafeSessionTitle("Secret", "Claude Code", "alice", true) == "Claude Code"
                 && AgentPrivacy.TitleMatchesWorkspace("app - Visual Studio Code", "app", @"D:\work\app")
-                && !AgentPrivacy.TitleMatchesWorkspace("app-test - Visual Studio Code", "app", @"D:\work\app"));
+                && !AgentPrivacy.TitleMatchesWorkspace("app-test - Visual Studio Code", "app", @"D:\work\app")
+                && gateOk && hwndOk);
         }
         finally
         {
