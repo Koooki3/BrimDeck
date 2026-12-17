@@ -1,0 +1,52 @@
+{
+  "name": "brimdeck-vscode-bridge",
+  "displayName": "BrimDeck Agent Bridge",
+  "description": "Lightweight companion bridge connecting VS Code-family IDEs (VS Code, Cursor, Windsurf, Antigravity, TRAE, Positron, Remote-SSH/WSL/Containers) to BrimDeck over local IPC.",
+  "version": "1.0.0",
+  "publisher": "brimdeck",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "brimdeck.testConnection",
+        "title": "BrimDeck: Test Bridge Connection"
+      },
+      {
+        "command": "brimdeck.copyDiagnostics",
+        "title": "BrimDeck: Copy Sanitized Diagnostics"
+      }
+    ],
+    "configuration": {
+      "title": "BrimDeck Agent Bridge",
+      "properties": {
+        "brimdeck.bridge.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Report IDE workspace, window focus, and detected AI extension context to local BrimDeck."
+        },
+        "brimdeck.bridge.reportWorkspacePath": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include local workspace folder path so BrimDeck can accurately jump back to this window."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/extension.test.js"
+  }
+}
