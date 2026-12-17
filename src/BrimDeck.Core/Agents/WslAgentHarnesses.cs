@@ -112,7 +112,7 @@ public static class WslAgentHarnesses
         "trae" => [P(uncHome, ".trae", "hooks.json"), P(uncHome, ".trae", "argv.json")],
         "trae-cn" => [P(uncHome, ".trae-cn", "hooks.json"), P(uncHome, ".trae-cn", "argv.json")],
         "zcode" => [P(uncHome, ".zcode", "cli", "config.json")],
-        "dsh" => [P(uncHome, ".dsh", "profiles"), P(uncHome, ".dsh", "sessions"), P(uncHome, ".dsh", DshPlugin.FileName)],
+        "dsh" => [P(uncHome, ".dsh", "profiles"), P(uncHome, ".dsh", "sessions"), P(uncHome, ".dsh", DshPlugin.FileName), P(uncHome, ".local", "bin", "dsh")],
         "copilot" => [P(uncHome, ".copilot"), P(uncHome, ".copilot", "hooks"), P(uncHome, ".local", "bin", "copilot")],
         "windsurf" => [P(uncHome, ".codeium", "windsurf"), P(uncHome, ".codeium", "windsurf", "hooks.json")],
         "gemini-cli" => [P(uncHome, ".gemini", "settings.json"), P(uncHome, ".local", "bin", "gemini")],

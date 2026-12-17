@@ -420,7 +420,8 @@ internal sealed class AgentCenter
         if (!_titling.Add(session.Key)) return;
         try
         {
-            var title = await Task.Run(() => AgentTitles.Read(session.Harness, session.Id, session.Transcript));
+            string? localTranscript = IsLocalDrivePath(session.Transcript) ? session.Transcript : null;
+            var title = await Task.Run(() => AgentTitles.Read(session.Harness, session.Id, localTranscript));
             if (_sessions.TitledByKey(session.Key, title)) Changed?.Invoke();
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }

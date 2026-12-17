@@ -42,6 +42,7 @@ try
     WslTranscriptWatchTests.Run(Check);
     AgentHookTests.Run(Check);
     AgentSystemV2Tests.Run(Check);
+    AgentSystemV2CoreTests.Run(Check);
     AgentCodexHookLimitsTests.Run(Check);
     WslAgentHarnessesTests.Run(Check);
     AgentConnectTests.Run(Check);
