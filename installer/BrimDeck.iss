@@ -216,6 +216,8 @@ end;
 
 // Silent runs come from an in-app update, which starts Setup and then exits, so they wait for that exit.
 // Interactive runs ask the user to quit BrimDeck from the tray menu.
+// An in-app update (/RELAUNCH) waits however long BrimDeck takes: it has already been asked to exit, and giving up would leave
+// no version running, since only Setup starts it again. Other silent runs give up after 30 seconds.
 function EnsureAppClosed(Silent: Boolean): Boolean;
 var
   Waited: Integer;
@@ -226,13 +228,14 @@ begin
   begin
     if Silent then
     begin
-      if Waited >= 30000 then
+      if (Waited >= 30000) and not RelaunchRequested then
       begin
         Result := False;
         Exit;
       end;
       Sleep(250);
-      Waited := Waited + 250;
+      if Waited < 30000 then
+        Waited := Waited + 250;
     end
     else if MovingData then
     begin
@@ -964,6 +967,16 @@ begin
     ShellExec('runas', ExpandConstant('{app}\{#MainExe}'), '--sensor-service remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// 开机自启动 › 高优先级 set up a startup service in Program Files (BrimDeck's StartupService). BrimDeck, run as this user, takes this
+// account off it with one administrator prompt, and removes the service with the last account.
+procedure RemoveStartupService;
+var
+  Code: Integer;
+begin
+  if RegKeyExists(HKLM64, 'SOFTWARE\BrimDeck\Startup\Users') and FileExists(ExpandConstant('{app}\{#MainExe}')) then
+    Exec(ExpandConstant('{app}\{#MainExe}'), '--remove-startup-service', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if (CurUninstallStep = usUninstall) and not HasParam('/UPGRADE') then
@@ -974,6 +987,7 @@ begin
     RestoreNoticeBanners;
 #ifndef IsolatedUpdateTest
     RemoveSensorService;
+    RemoveStartupService;
 #endif
     if DeleteUserData then
       DeleteMovedData;

@@ -108,10 +108,12 @@ public static class WslAgentHarnesses
         "commandcode" => [P(uncHome, ".commandcode", "auth.json"), P(uncHome, ".commandcode", "projects")],
         "mimo" => [P(uncHome, ".mimocode", "bin", "mimo"), P(uncHome, ".config", "mimocode")],
         "workbuddy" => [P(uncHome, ".workbuddy", "settings.json"), P(uncHome, ".workbuddy", "projects")],
+        "codebuddy" => [P(uncHome, ".codebuddy", "settings.json"), P(uncHome, ".local", "bin", "codebuddy")],
         "workbuddy-ai" => [P(uncHome, ".workbuddy-ai", "settings.json"), P(uncHome, ".workbuddy-ai", "projects")],
         "trae" => [P(uncHome, ".trae", "hooks.json"), P(uncHome, ".trae", "argv.json")],
         "trae-cn" => [P(uncHome, ".trae-cn", "hooks.json"), P(uncHome, ".trae-cn", "argv.json")],
         "zcode" => [P(uncHome, ".zcode", "cli", "config.json")],
+        "dsh" => [P(uncHome, ".dsh", "profiles"), P(uncHome, ".dsh", "sessions"), P(uncHome, ".dsh", "brimdeck.mjs"), P(uncHome, ".local", "bin", "dsh")],
         _ => []
     };
 

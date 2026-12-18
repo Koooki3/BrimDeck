@@ -11,7 +11,9 @@ namespace BrimDeck;
 
 // Most changes can affect the panel geometry. A setting confined to one page need not
 // resize the layered window or replace the collapsed row and its running animations.
-internal enum DeckRefresh { All, MusicPage, InstrumentalTitle, Clipboard, Notices, AgentStrip, None }
+// PanelOnly: the window's own settings (whether a recording app may capture it), taken by ApplySettings without building the row.
+// ClickThrough: pass-through switches, applied by ClickThroughChanged without building the row.
+internal enum DeckRefresh { All, MusicPage, InstrumentalTitle, Clipboard, Notices, AgentStrip, PanelOnly, ClickThrough, None }
 
 public partial class App : Application
 {
@@ -57,6 +59,8 @@ public partial class App : Application
     private MediaSessions? _restingMedia;
     internal event Action? MediaChanged;
     internal LyricsService Lyrics { get; private set; } = null!;
+    // The user's lyric folders (Settings › Music › Local lyrics).
+    internal LocalLyricsLibrary LocalLyrics { get; private set; } = null!;
     // The clipboard history and the file transfer, shared by every panel (ShelfService).
     internal ShelfService Shelf { get; private set; } = null!;
     // Only while BrimDeck runs as administrator and the shell does not (DropHelper).
@@ -115,6 +119,8 @@ public partial class App : Application
         Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
         var suffix = Environment.UserName;
         var eventName = "Local\\BrimDeck.Settings." + suffix;
+        // Started by the startup service (开机自启动 › 高优先级), which also starts BrimDeck in sessions where it may run already.
+        bool autostart = e.Args.Contains(BrimDeck.Startup.StartupKeys.AutostartSwitch);
         _mutex = new Mutex(true, "Local\\BrimDeck.Instance." + suffix, out var first);
         if (DataMover.StartupBlocked(out var error))
         {
@@ -131,6 +137,7 @@ public partial class App : Application
         }
         if (!first)
         {
+            if (autostart) { Shutdown(); return; }
             try { using var existing = EventWaitHandle.OpenExisting(eventName); existing.Set(); } catch (WaitHandleCannotBeOpenedException) { }
             Shutdown(); return;
         }
@@ -169,9 +176,8 @@ public partial class App : Application
         if (Store.IsFirstStart) FlushSettings();
         try
         {
-            Settings.LaunchAtStartup = StartupRegistration.IsEnabled();
-            // When moving from the old EXE to an installed copy, keep an enabled startup entry at the new stable path.
-            if (Settings.LaunchAtStartup) StartupRegistration.SetEnabled(true);
+            // When moving from the old EXE to an installed copy, the startup entry or the service's path follows to the new place.
+            Settings.StartupMode = StartupRegistration.Refresh();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         Prices = new Pricing(folder);
@@ -179,6 +185,10 @@ public partial class App : Application
         MiMo = new MiMoAccount(folder);
         DoubaoQuota = new DoubaoQuotaAccount(folder);
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
+        // The folders are listed again for changes made while BrimDeck was closed once start-up is over.
+        LocalLyrics = new LocalLyricsLibrary(Path.Combine(folder, LocalLyricsLibrary.FileName));
+        Lyrics.Local = LocalLyrics;
+        LocalLyrics.Start(TimeSpan.FromSeconds(15));
         Usage = new UsageService(new DesktopSources(MiMo, DoubaoQuota), secrets: Secrets, quotaCache: Path.Combine(folder, ClaudeQuotaCache.FileName),
             kimiQuotaCache: Path.Combine(folder, KimiQuotaCache.FileName), cursorPriceCache: Path.Combine(folder, CursorPrices.FileName));
         Notices = new NoticeCenter(this);
@@ -211,6 +221,7 @@ public partial class App : Application
         // used to skip every later one, which left a panel with no tray icon, no saving and no answer to a second start.
         Step(Deck.Show);
         Step(Notices.ApplySettings);
+        Step(Agents.ApplyDesktopSettings);
         // The planner's reminders are notices: given once the notices take them in.
         Step(() => Agenda.Notices = Notices);
         Step(Mail.ApplySettings);
@@ -453,9 +464,12 @@ public partial class App : Application
         // A panel whose collapsed row changes asks again as it is built (PresentMonitor).
         UpdateMonitorExtras();
         if (refresh == DeckRefresh.All) ApplyToDecks(styles);
+        else if (refresh == DeckRefresh.PanelOnly) foreach (var deck in Decks.ToList()) deck.ApplySettingsKeepingRow();
+        else if (refresh == DeckRefresh.ClickThrough) foreach (var deck in Decks.ToList()) deck.ClickThroughChanged();
         else if (refresh != DeckRefresh.None)
             foreach (var deck in Decks.ToList()) deck.RefreshPageSettings(refresh);
         Notices.ApplySettings();
+        Agents.ApplyDesktopSettings();
         Mail.ApplySettings();
         // The planner's to-dos left on earlier days move to today once the setting says so (AgendaCenter.ApplySettings).
         Agenda.ApplySettings();
@@ -468,6 +482,14 @@ public partial class App : Application
     }
     // The settings window's size group follows changes made on the panel (a drag, or content that changed the auto width).
     internal void CollapsedChanged() => _settingsWindow?.CollapsedChanged();
+    // Each panel's window-rule answer, taken before a rule is edited and passed to RulesChanged after it.
+    internal Dictionary<MainWindow, WindowBehavior> RuleAnswers() => Decks.ToDictionary(deck => deck, deck => deck.RuleAnswer);
+    // A window rule was edited in the settings (the row is not rebuilt for it): each panel whose answer changed re-applies it.
+    internal void RulesChanged(IReadOnlyDictionary<MainWindow, WindowBehavior> before)
+    {
+        foreach (var deck in Decks.ToList())
+            if (before.TryGetValue(deck, out var answer)) deck.RulesChanged(answer);
+    }
     // A new reading may bring quotas an application row's ring choices did not have yet (SettingsWindow.QuotasChanged).
     internal void SnapshotsChanged() => _settingsWindow?.QuotasChanged();
     private void SystemThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
@@ -587,12 +609,12 @@ public partial class App : Application
         else if (!wanted && Media is not null)
         {
             Media.Changed -= RaiseMediaChanged; Media.SetPresentationActive(false, false);
-            Media.CloudyFullControl = false; Media.NeteaseAutoFullControl = false; Media.NeteaseFileControlWanted = false; Media.KugouFullControlWanted = false;
+            Media.CloudyFullControl = false; Media.BodianFullControl = false; Media.NeteaseAutoFullControl = false; Media.NeteaseFileControlWanted = false; Media.KugouFullControlWanted = false;
             _restingMedia = Media; Media = null; RaiseMediaChanged();
         }
         // Switching the setting off leaves full control on until BrimDeck restarts.
         if (Settings.AppleMusicFullControl && Media is { AppleMusicFullControl: false } media) media.EnableAppleMusicFullControl();
-        if (Media is not null) { Media.CloudyFullControl = Settings.CloudyFullControl; Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
+        if (Media is not null) { Media.CloudyFullControl = Settings.CloudyFullControl; Media.BodianFullControl = Settings.BodianFullControl; Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
     }
     private void RaiseMediaChanged() => MediaChanged?.Invoke();
     // Audio levels are read while any panel shows music: the player's while it shows a song's bars, the whole system's while
@@ -603,7 +625,7 @@ public partial class App : Application
         if (system) _presentingSystemAudio.Add(deck); else _presentingSystemAudio.Remove(deck);
         Media?.SetPresentationActive(_presentingMedia.Count > 0, _presentingSystemAudio.Count > 0);
     }
-    // Cloudy's heart and playback mode are read again every few seconds only while a panel shows the music page open.
+    // On older Cloudy builds, only poll the window's accessibility controls while a music page is open.
     internal void PresentMusicPage(MainWindow deck, bool shown)
     {
         if (shown) _showingMusicPage.Add(deck); else _showingMusicPage.Remove(deck);
@@ -841,7 +863,10 @@ public partial class App : Application
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Loc.Use(Loc.SystemLanguage());
-                string text = Loc.T($"无法打开设置文件：\n{store.FilePath}\n\n{ex.Message}\n\n文件可能正被其他程序占用，或当前用户没有读取权限。设置没有改动。取消将退出 BrimDeck。",
+                string text = ex is SettingsKeepException keep
+                    ? Loc.T($"无法读取设置文件：\n{keep.FilePath}\n\n{keep.Reason.Message}\n\n使用默认设置前需要先另存原文件，但另存失败：{keep.Message}\n\n为避免覆盖原有设置，BrimDeck 暂不启动。请检查磁盘空间和文件夹权限后重试。设置没有改动。取消将退出 BrimDeck。",
+                        $"The settings file cannot be read:\n{keep.FilePath}\n\n{keep.Reason.Message}\n\nBefore default settings are used, the original file must be copied aside, and that failed: {keep.Message}\n\nSo that your settings are not overwritten, BrimDeck does not start. Check the free disk space and the folder's permissions, then try again. Your settings have not been changed. Cancel exits BrimDeck.")
+                    : Loc.T($"无法打开设置文件：\n{store.FilePath}\n\n{ex.Message}\n\n文件可能正被其他程序占用，或当前用户没有读取权限。设置没有改动。取消将退出 BrimDeck。",
                     $"The settings file cannot be opened:\n{store.FilePath}\n\n{ex.Message}\n\nAnother program may be using it, or you may not have permission to read it. Your settings have not been changed. Cancel exits BrimDeck.");
                 if (MessageBox.Show(text, "BrimDeck", MessageBoxButton.RetryCancel, MessageBoxImage.Warning, MessageBoxResult.Retry) != MessageBoxResult.Retry) return false;
             }
@@ -904,7 +929,7 @@ public partial class App : Application
     {
         // The notices save their last state before the settings are written for the last time.
         // A change still waiting for its timer is written too: signing out ends the app here, without ExitApplication.
-        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); if (_save.IsEnabled) FlushSettings(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates();
+        Exiting = true; Lifetime.Cancel(); Agents?.StopLogs(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); if (_save.IsEnabled) FlushSettings(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates();
 #if MEM_BENCH
         MemBench.Uninstall();
 #endif
@@ -913,7 +938,7 @@ public partial class App : Application
         if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
         DeviceBatteryPaceStore.Finish(DevicePace);
-        Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);
+        LocalLyrics?.Dispose(); Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);
     }
     [DllImport("shell32", CharSet = CharSet.Unicode)] private static extern int SetCurrentProcessExplicitAppUserModelID(string id);
 }

@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using BrimDeck.Core;
@@ -22,8 +23,9 @@ public partial class MainWindow
     private bool PanelIgnoresPointer => ClickThrough && _expanded && (!Settings.ClickThroughPanel || _app.HoldPassThrough);
     // Whether a panel opened by a shortcut takes the keyboard (PanelKeyboard) and Esc.
     private bool PanelTakesKeyboard => !ClickThrough || (Settings.ClickThroughKeyboard && !_app.HoldPassThrough);
-    // Esc is held while the panel is open and takes the keyboard, and in move mode.
-    private bool HoldsEscape => _expanded && !_preview && PanelTakesKeyboard || _moveArmed;
+    // Esc is held while the panel is open and takes the keyboard, and in move mode. A pinned panel, which may stay open for long,
+    // leaves Esc to the other programs.
+    private bool HoldsEscape => _expanded && !_preview && PanelTakesKeyboard && !_expandPinned || _moveArmed;
     // A watched Esc for temporary pass-through (App.HoldKeyDown) is left to the panel while EscapeDismissal holds it.
     internal bool ReservesEscape => HoldsEscape;
 
@@ -48,6 +50,15 @@ public partial class MainWindow
         if (_expanded) _passingAround = false;
         UpdatePassing();
         UpdatePointerTracking();
+    }
+
+    // Pass-through turned on or off without laying the panel out again: a switch in the settings (DeckRefresh.ClickThrough),
+    // which does not rebuild the compact row, or a hold. LayoutExpansion hides the hover strip while pass-through is on, so a
+    // click near the edge falls to the window beneath; the strip is placed again here as LayoutExpansion places it.
+    internal void ClickThroughChanged()
+    {
+        ApplyClickThrough();
+        PlaceHoverStrip(_expanded, !_expanded && CollapsedNow().Style == CompactStyle.Line);
     }
 
     // From TrackPointer: collapsed, the window lets clicks through while the pointer is outside the surface's pointer area. The
@@ -80,7 +91,7 @@ public partial class MainWindow
             _pointerInside = false; _cursorInCompact = false;
             SetHoverEdge(ResizeEdges.None);
         }
-        ApplyClickThrough();
+        ClickThroughChanged();
     }
 
     private const int ExStyle = -20;
