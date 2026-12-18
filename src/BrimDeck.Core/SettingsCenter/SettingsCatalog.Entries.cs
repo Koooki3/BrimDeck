@@ -14,9 +14,10 @@ public static partial class SettingsCatalog
         // =========================================================================
         list.AddRange([
             Prop("general.startup.launch", PageGeneral, "开机自启动", "Start with Windows",
-                nameof(DeckSettings.LaunchAtStartup), s => s.LaunchAtStartup, (s, v) => s.LaunchAtStartup = v,
-                descZh: "登录 Windows 时自动在后台启动 BrimDeck", descEn: "Launch BrimDeck automatically when signing in to Windows",
-                kwZh: ["开机", "自启", "启动", "登录启动", "autorun"], kwEn: ["boot", "startup", "autostart", "login"],
+                nameof(DeckSettings.StartupMode), s => s.StartupMode, (s, v) => s.StartupMode = v,
+                kind: SettingControlKind.Choice,
+                descZh: "选择关闭、普通或高优先级（系统服务）在登录 Windows 时启动 BrimDeck", descEn: "Choose Off, On, or High priority (startup service) when signing in to Windows",
+                kwZh: ["开机", "自启", "启动", "登录启动", "高优先级", "启动服务", "autorun"], kwEn: ["boot", "startup", "autostart", "login", "high priority", "service"],
                 applyEffect: ApplyEffect.StartupRegistration),
 
             Prop("general.startup.trayIcon", PageGeneral, "显示托盘图标", "Show tray icon",
@@ -213,6 +214,21 @@ public static partial class SettingsCatalog
             Prop("hotkeys.panel.expand", PageHotkeys, "展开/收起面板快捷键", "Expand / collapse shortcut",
                 nameof(DeckSettings.ExpandHotkey), s => s.ExpandHotkey, (s, v) => s.ExpandHotkey = v,
                 kind: SettingControlKind.Hotkey, kwZh: ["快捷键", "展开面板"], kwEn: ["hotkey", "expand", "toggle"]),
+            Prop("hotkeys.panel.pinExpand", PageHotkeys, "展开并固定/收起面板快捷键", "Expand and pin / collapse shortcut",
+                nameof(DeckSettings.PinExpandHotkey), s => s.PinExpandHotkey, (s, v) => s.PinExpandHotkey = v,
+                kind: SettingControlKind.Hotkey, level: SettingLevel.Advanced,
+                descZh: "展开后保持固定，鼠标移开或点击他处不收起，再按一次收起", descEn: "Keep the expanded panel open until pressed again",
+                kwZh: ["展开固定", "固定面板", "常驻展开", "pin"], kwEn: ["pin expand", "keep open", "pin"]),
+            Prop("hotkeys.pages.next", PageHotkeys, "下一个页面快捷键", "Next page shortcut",
+                nameof(DeckSettings.NextPageHotkey), s => s.NextPageHotkey, (s, v) => s.NextPageHotkey = v,
+                kind: SettingControlKind.Hotkey, level: SettingLevel.Advanced,
+                descZh: "面板展开时按顺序切换到下一个页面", descEn: "Cycle to the next shown page while expanded",
+                kwZh: ["下一页", "切换页面", "循环切页"], kwEn: ["next page", "cycle page"]),
+            Prop("hotkeys.pages.previous", PageHotkeys, "上一个页面快捷键", "Previous page shortcut",
+                nameof(DeckSettings.PreviousPageHotkey), s => s.PreviousPageHotkey, (s, v) => s.PreviousPageHotkey = v,
+                kind: SettingControlKind.Hotkey, level: SettingLevel.Advanced,
+                descZh: "面板展开时按顺序切换到上一个页面", descEn: "Cycle to the previous shown page while expanded",
+                kwZh: ["上一页", "切换页面", "循环切页"], kwEn: ["previous page", "prev page", "cycle page"]),
             Prop("hotkeys.panel.openSettings", PageHotkeys, "打开设置快捷键", "Open settings shortcut",
                 nameof(DeckSettings.SettingsHotkey), s => s.SettingsHotkey, (s, v) => s.SettingsHotkey = v,
                 kind: SettingControlKind.Hotkey, kwZh: ["打开设置", "快捷键"], kwEn: ["settings hotkey"]),
@@ -465,7 +481,8 @@ public static partial class SettingsCatalog
                     nameof(DeckSettings.WeatherPage), nameof(DeckSettings.WeatherWidth), nameof(DeckSettings.WeatherHeight),
                     nameof(DeckSettings.WeatherDotWidth), nameof(DeckSettings.WeatherDotHeight),
                     nameof(DeckSettings.AgendaPage), nameof(DeckSettings.AgendaWidth), nameof(DeckSettings.AgendaHeight),
-                    nameof(DeckSettings.NoticesPage), nameof(DeckSettings.NoticesWidth), nameof(DeckSettings.NoticesHeight)
+                    nameof(DeckSettings.NoticesPage), nameof(DeckSettings.NoticesWidth), nameof(DeckSettings.NoticesHeight),
+                    nameof(DeckSettings.NoticeListCollapsed)
                 ], kind: SettingControlKind.Composite,
                 descZh: "开关各功能展开页面、拖拽调整标签页顺序并为每页设置独立宽高",
                 descEn: "Enable/disable expanded pages, drag-reorder tabs, and set per-page dimensions",
@@ -476,6 +493,7 @@ public static partial class SettingsCatalog
                     || s.MonitorPage != DefaultSettings.MonitorPage || s.ClipboardPage != DefaultSettings.ClipboardPage
                     || s.DevicesPage != DefaultSettings.DevicesPage || s.WeatherPage != DefaultSettings.WeatherPage
                     || s.AgendaPage != DefaultSettings.AgendaPage || s.NoticesPage != DefaultSettings.NoticesPage
+                    || s.NoticeListCollapsed != DefaultSettings.NoticeListCollapsed
                     || !Near(s.Width, Math.Max(DefaultSettings.Width, s.MinimumWidth)) || !Near(s.Height, DefaultSettings.Height)
                     || !Near(s.MusicWidth, DefaultSettings.MusicWidth) || !Near(s.MusicHeight, DefaultSettings.MusicHeight)
                     || !Near(s.MonitorWidth, DefaultSettings.MonitorWidth) || !Near(s.MonitorHeight, DefaultSettings.MonitorHeight)
@@ -497,6 +515,7 @@ public static partial class SettingsCatalog
                     s.WeatherDotWidth = def.WeatherDotWidth; s.WeatherDotHeight = def.WeatherDotHeight;
                     s.AgendaPage = def.AgendaPage; s.AgendaWidth = def.AgendaWidth; s.AgendaHeight = def.AgendaHeight;
                     s.NoticesPage = def.NoticesPage; s.NoticesWidth = def.NoticesWidth; s.NoticesHeight = def.NoticesHeight;
+                    s.NoticeListCollapsed = def.NoticeListCollapsed;
                 }),
 
             Prop("appearance.expanded.defaultPage", PageExpanded, "展开时默认打开页面", "Default expanded page",
@@ -642,18 +661,35 @@ public static partial class SettingsCatalog
                 kwZh: ["忽略播放器", "屏蔽浏览器", "媒体来源", "SMTC"], kwEn: ["ignored players", "smtc", "exclude media"],
                 resetPolicy: ResetPolicy.UserDataNeverReset, isModified: s => s.IgnoredMediaApps.Count > 0),
 
-            GroupEntry("music.players.fullControl", PageMusicPlayers, "播放器增强控制（网易云 / Cloudy / 酷狗 / Apple Music）", "Enhanced player control (NetEase / Cloudy / KuGou / Apple Music)",
+            GroupEntry("music.players.fullControl", PageMusicPlayers, "播放器增强控制（网易云 / Cloudy / 酷狗 / 波点 / Apple Music）", "Enhanced player control (NetEase / Cloudy / KuGou / Bodian / Apple Music)",
                 [
                     nameof(DeckSettings.NeteaseAutoFullControl),
                     nameof(DeckSettings.NeteaseFullControl), nameof(DeckSettings.CloudyFullControl),
-                    nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl)
+                    nameof(DeckSettings.KugouFullControl), nameof(DeckSettings.AppleMusicFullControl),
+                    nameof(DeckSettings.BodianFullControl)
                 ], kind: SettingControlKind.Composite, level: SettingLevel.Expert,
-                descZh: "启用网易云音乐、Cloudy、酷狗音乐与 Apple Music 的精确进度、收藏与高级控制",
-                descEn: "Enable exact timeline, like, and enhanced controls for NetEase, Cloudy, KuGou, and Apple Music",
-                kwZh: ["网易云", "Cloudy", "酷狗", "QQ音乐", "汽水音乐", "Apple Music", "完整控制", "喜欢", "红心"],
-                kwEn: ["netease", "cloudy", "kugou", "apple music", "qq music", "full control"],
+                descZh: "启用网易云音乐、Cloudy、酷狗音乐、波点音乐与 Apple Music 的精确进度、收藏与高级控制",
+                descEn: "Enable exact timeline, like, and enhanced controls for NetEase, Cloudy, KuGou, Bodian, and Apple Music",
+                kwZh: ["网易云", "Cloudy", "酷狗", "波点", "波点音乐", "QQ音乐", "汽水音乐", "Apple Music", "完整控制", "喜欢", "红心"],
+                kwEn: ["netease", "cloudy", "kugou", "bodian", "apple music", "qq music", "full control"],
                 resetPolicy: ResetPolicy.PageConfirmOnly,
-                isModified: s => s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl),
+                isModified: s => s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl || s.BodianFullControl),
+
+            GroupEntry("music.localLyrics.folders", PageLocalLyrics, "本地歌词文件夹", "Local lyric folders",
+                [], kind: SettingControlKind.List, backing: BackingKind.SystemAction, scope: SettingScope.System,
+                descZh: "添加本地歌词与音频目录，优先读取 .lrc/.krc/.qrc/.ttml 及 MP3/FLAC/M4A 内嵌歌词",
+                descEn: "Add local folders to read .lrc/.krc/.qrc/.ttml and embedded MP3/FLAC/M4A lyrics first",
+                kwZh: ["本地歌词", "歌词文件夹", "lrc", "krc", "qrc", "ttml", "内嵌歌词", "离线歌词"],
+                kwEn: ["local lyrics", "lyric folders", "lrc", "krc", "qrc", "ttml", "embedded lyrics"],
+                resetPolicy: ResetPolicy.UserDataNeverReset),
+
+            GroupEntry("music.localLyrics.songs", PageLocalLyrics, "已索引的本地歌词歌曲", "Indexed local lyric songs",
+                [], kind: SettingControlKind.List, backing: BackingKind.SystemAction, scope: SettingScope.System,
+                descZh: "按歌名、歌手或专辑检索本地歌词文件，选择使用的歌词版本或改用在线歌词",
+                descEn: "Search matched songs by title, artist, or album and choose which local lyric file to use",
+                kwZh: ["本地歌曲", "歌词列表", "歌词搜索", "在线歌词"],
+                kwEn: ["local songs", "lyric list", "online lyrics"],
+                resetPolicy: ResetPolicy.UserDataNeverReset),
 
             GroupEntry("music.gestures.controls", PageMusicGestures, "音乐拖动与触控板手势", "Music drag & touchpad gestures",
                 [
@@ -853,12 +889,12 @@ public static partial class SettingsCatalog
                 resetPolicy: ResetPolicy.UserDataNeverReset, isModified: s => s.NoticeWslDistros.Count > 0),
 
             GroupEntry("notices.agents.tools", PageAgents, "Coding Agent 工具钩子与审批策略", "Coding agent hooks & approval holds",
-                [nameof(DeckSettings.AgentApprovalsHeld), nameof(DeckSettings.AgentQuestionsHeld)],
+                [nameof(DeckSettings.AgentApprovalsHeld), nameof(DeckSettings.AgentQuestionsHeld), nameof(DeckSettings.AgentDesktopOn)],
                 kind: SettingControlKind.Composite,
-                descZh: "管理 Claude Code、Codex、OpenCode、Cursor 等工具的钩子安装与审批等待",
-                descEn: "Manage coding agent hook installs and approval/question holds",
-                kwZh: ["Agent", "Claude Code", "Codex", "钩子", "Hooks", "审批提醒"], kwEn: ["agent", "hooks", "approval", "claude code", "codex"],
-                isModified: s => s.AgentApprovalsHeld.Count > 0 || s.AgentQuestionsHeld.Count > 0,
+                descZh: "管理 Claude Code、Codex、OpenCode、Cursor 等命令行与桌面客户端的接入与审批等待",
+                descEn: "Manage coding agent hook installs, desktop clients, and approval/question holds",
+                kwZh: ["Agent", "Claude Code", "Codex", "钩子", "Hooks", "审批提醒", "桌面客户端"], kwEn: ["agent", "hooks", "desktop", "approval", "claude code", "codex"],
+                isModified: s => s.AgentApprovalsHeld.Count > 0 || s.AgentQuestionsHeld.Count > 0 || s.AgentDesktopOn.Count > 0,
                 reset: (s, _) => { s.AgentApprovalsHeld = []; s.AgentQuestionsHeld = []; }),
             GroupEntry("notices.agents.styles", PageAgents, "Agent 各时刻提示样式", "Agent moment notification styles",
                 [nameof(DeckSettings.AgentStyles), nameof(DeckSettings.AgentStyleOf)], kind: SettingControlKind.Editor, level: SettingLevel.Advanced,

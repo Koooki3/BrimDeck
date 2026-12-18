@@ -25,7 +25,7 @@ static partial class SettingsRegistryTests
         var all = SettingsCatalog.All;
         check("SettingsCatalog.All is non-empty", all.Count >= 110);
 
-        // 11 compact top-level categories, <= 4 sub-tabs each, 1:1 coverage of legacy pages 0..24.
+        // 11 compact top-level categories, <= 4 sub-tabs each, 1:1 coverage of legacy pages 0..25.
         check("SettingsCatalog has 11 top-level categories", SettingsCatalog.Categories.Count == 11);
         check("Every category has <= 4 sections", SettingsCatalog.Categories.All(c => c.Sections.Count is >= 1 and <= 4));
 
@@ -34,9 +34,9 @@ static partial class SettingsRegistryTests
             .Where(s => s.LegacyPage.HasValue)
             .Select(s => s.LegacyPage!.Value)
             .ToList();
-        check("All 25 legacy pages (0..24) mapped 1:1 without duplicates",
-            legacyPages.Count == 25 && legacyPages.Distinct().Count() == 25 &&
-            Enumerable.Range(0, 25).All(legacyPages.Contains));
+        check("All 26 legacy pages (0..25) mapped 1:1 without duplicates",
+            legacyPages.Count == 26 && legacyPages.Distinct().Count() == 26 &&
+            Enumerable.Range(0, 26).All(legacyPages.Contains));
 
         // SettingId uniqueness, format, valid routes, bilingual titles, and deep-link roundtrip.
         var seenIds = new HashSet<string>(StringComparer.Ordinal);

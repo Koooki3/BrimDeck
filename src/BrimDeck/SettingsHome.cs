@@ -112,12 +112,7 @@ public sealed partial class SettingsWindow
         };
 
         Group(
-            Anchor("general.startup.launch", Toggle(Loc.T("开机自启动", "Start with Windows"), S.LaunchAtStartup, value =>
-            {
-                try { Native.StartupRegistration.SetEnabled(value); Change(s => s.LaunchAtStartup = value); }
-                catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
-                { SaveStatus(Loc.T("无法设置自启动：", "Could not change startup setting: ") + ex.Message, true); ShowRoute(SettingsRoute.Home); }
-            })),
+            Anchor("general.startup.launch", Row(Loc.T("开机自启动", "Start with Windows"), SegmentBorder(StartupModes()))),
             Anchor("general.interaction.animations", Toggle(Loc.T("启用界面动画", "Animations"), S.Animations, value => Change(s => s.Animations = value))),
             Anchor("general.compat.clickThrough", Toggle(Loc.T("全局鼠标穿透", "Mouse click-through"), S.ClickThrough, value => Change(s => { s.ClickThrough = value; s.ClickThroughByRule = false; }))),
             Anchor("notices.quiet.respectFocus", Toggle(Loc.T("遵循 Windows 专注时段（免打扰）", "Respect Windows Focus Assist"), S.NoticeRespectFocus, value => Change(s => s.NoticeRespectFocus = value))),

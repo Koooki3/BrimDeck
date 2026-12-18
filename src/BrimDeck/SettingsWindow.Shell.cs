@@ -842,6 +842,7 @@ public sealed partial class SettingsWindow
         _syncNameTimer?.Stop();
         _sourceTestCancellation?.Cancel();
         if (nextRoute.LegacyPage != ThemePage) WatchThemeFolder(false);
+        LeaveLocalLyrics();
         EndAppDrag(false, false);
         _appRowMotionVersions.Clear();
         _sourceRows.Clear();
@@ -1028,6 +1029,7 @@ public sealed partial class SettingsWindow
             case MailSettingsPage: MailSettings(); break;
             case AgendaSettingsPage: AgendaSettings(); break;
             case WeatherSettingsPage: WeatherSettings(); break;
+            case LocalLyricsPage: LocalLyricsSettings(); break;
         }
     }
 }

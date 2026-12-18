@@ -48,6 +48,8 @@ internal static class SettingsCenterChecks
             SetProp(app, nameof(App.Mail), new MailCenter(app));
             SetProp(app, nameof(App.Agenda), new AgendaCenter(tempDir, Dispatcher.CurrentDispatcher));
             SetProp(app, nameof(App.ClipboardSync), new ClipboardSyncService(app, tempDir));
+            var localLyrics = new LocalLyricsLibrary(Path.Combine(tempDir, LocalLyricsLibrary.FileName));
+            SetProp(app, nameof(App.LocalLyrics), localLyrics);
 
             var win = new SettingsWindow(app)
             {
@@ -223,6 +225,7 @@ internal static class SettingsCenterChecks
             Console.WriteLine($"PASS: S7 WPF route-switch benchmark: avg={avg:F1} ms, P50={times[times.Length / 2]:F1} ms, P95={p95:F1} ms");
 
             win.Close();
+            localLyrics.Dispose();
             return 0;
         }
         catch (Exception ex)

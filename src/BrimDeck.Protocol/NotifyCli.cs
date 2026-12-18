@@ -132,8 +132,9 @@ public static class NotifyCli
         }
         catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return Print(AgentHook.Quiet(hook.Format, "")); }
         bool chinese = System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-        var plan = AgentHook.Plan(hook.Format, hook.Id, hook.Name, input, chinese);
+        var plan = AgentHook.Plan(hook.Format, hook.Id, hook.Name, input, chinese, hook.Event);
         if (hook.Icon is { } icon) Stamp(plan, icon);
+        StampHost(plan, ProcessAncestry.DetectCurrent());
         var quick = sender.SendQuick ?? sender.Send;
         // BrimDeck is not running: nothing more is tried, so the tool waits for nothing.
         if (plan.Report is { } report && await quick(report) is null) return Print(plan.Quiet);
@@ -157,10 +158,26 @@ public static class NotifyCli
             stop.Cancel();
         }
         var (reply, result) = await waiting;
-        if (reply?.Waiting != true || plan.Reply(result) is not { } output) return Print(plan.Quiet);
-        Print(output);
-        if (plan.Answered is { } answered) await quick(answered);
-        return 0;
+        if (reply?.Waiting != true) return Print(plan.Quiet);
+        string? output = plan.Reply(result);
+        int exitCode = plan.ExitCode?.Invoke(result) ?? 0;
+        if (output is null && exitCode == 0) return Print(plan.Quiet);
+        if (output is { Length: > 0 }) Print(output);
+        if (plan.Stderr?.Invoke(result) is { Length: > 0 } errText) Console.Error.WriteLine(errText);
+        if (result is { Result: NoticeWaits.Action } && result.ActionKey != AgentHook.Terminal && plan.Answered is { } answered) await quick(answered);
+        return exitCode;
+    }
+
+    private static void StampHost(AgentHookPlan plan, HostAttribution? host)
+    {
+        if (host is not { } h) return;
+        foreach (var message in new[] { plan.Report, plan.Answered, plan.Watch?.Moved, plan.Watch?.Interrupted })
+        {
+            if (message?.Type != NoticeTypes.Agent) continue;
+            message.HostApp ??= h.HostApp;
+            message.HostPid ??= h.HostPid;
+            message.HostHwnd ??= h.HostHwnd;
+        }
     }
 
     // The hook's --icon on every report of the session's state it may send. Its notices name none of their own: they show the
@@ -399,6 +416,17 @@ public static class NotifyCli
         if (reply is { Result: NoticeResults.Rejected, Detail: "unknown-type" } && sent?.Type is NoticeTypes.List or NoticeTypes.Remove)
         {
             Console.Error.WriteLine(Name + ": this BrimDeck cannot " + sent.Type + " notices; update BrimDeck.");
+            return Refused;
+        }
+        // A turn's speed alone: a BrimDeck from before it asks for a state; the session or the turn named is not known.
+        if (reply is { Result: NoticeResults.Rejected, Detail: "bad-agent" } && sent is { Type: NoticeTypes.Agent, State: null, TurnSpeed: not null })
+        {
+            Console.Error.WriteLine(Name + ": this BrimDeck cannot take a turn's speed without --state; update BrimDeck.");
+            return Refused;
+        }
+        if (reply is { Result: NoticeResults.Rejected, Detail: "no-session" or "no-turn" } && sent?.Type == NoticeTypes.Agent)
+        {
+            Console.Error.WriteLine(Name + ": " + (reply.Detail == "no-session" ? "BrimDeck knows no such session; report its state first." : "BrimDeck knows no turn " + sent.TurnId + " in that session."));
             return Refused;
         }
         if (reply.Result == NoticeResults.Rejected) { Console.Error.WriteLine(Name + ": " + "BrimDeck refused the notice: " + (reply.Detail ?? "unknown reason")); return Refused; }
