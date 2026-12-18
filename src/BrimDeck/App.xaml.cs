@@ -64,6 +64,8 @@ public partial class App : Application
     private MediaSessions? _restingMedia;
     internal event Action? MediaChanged;
     internal LyricsService Lyrics { get; private set; } = null!;
+    // The user's lyric folders (Settings › Music › Local lyrics).
+    internal LocalLyricsLibrary LocalLyrics { get; private set; } = null!;
     // The clipboard history and the file transfer, shared by every panel (ShelfService).
     internal ShelfService Shelf { get; private set; } = null!;
     // Only while BrimDeck runs as administrator and the shell does not (DropHelper).
@@ -133,6 +135,8 @@ public partial class App : Application
             new RoutedEventHandler((sender, _) => PanelTheme.Text((System.Windows.Controls.ContextMenu)sender, ((System.Windows.Controls.ContextMenu)sender).PlacementTarget)));
         Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
         var eventName = AppInstance.Settings;
+        // Started by the startup service (开机自启动 › 高优先级), which also starts BrimDeck in sessions where it may run already.
+        bool autostart = e.Args.Contains(BrimDeck.Startup.StartupKeys.AutostartSwitch);
         _mutex = new Mutex(true, AppInstance.Mutex, out var first);
         if (DataMover.StartupBlocked(out var error))
         {
@@ -149,6 +153,7 @@ public partial class App : Application
         }
         if (!first)
         {
+            if (autostart) { Shutdown(); return; }
             try { using var existing = EventWaitHandle.OpenExisting(eventName); existing.Set(); } catch (WaitHandleCannotBeOpenedException) { }
             Shutdown(); return;
         }
@@ -187,9 +192,8 @@ public partial class App : Application
         if (Store.IsFirstStart) FlushSettings();
         try
         {
-            Settings.LaunchAtStartup = StartupRegistration.IsEnabled();
-            // When moving from the old EXE to an installed copy, keep an enabled startup entry at the new stable path.
-            if (Settings.LaunchAtStartup) StartupRegistration.SetEnabled(true);
+            // When moving from the old EXE to an installed copy, the startup entry or the service's path follows to the new place.
+            Settings.StartupMode = StartupRegistration.Refresh();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         Prices = new Pricing(folder);
@@ -197,6 +201,10 @@ public partial class App : Application
         MiMo = new MiMoAccount(folder);
         DoubaoQuota = new DoubaoQuotaAccount(folder);
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
+        // The folders are listed again for changes made while BrimDeck was closed once start-up is over.
+        LocalLyrics = new LocalLyricsLibrary(Path.Combine(folder, LocalLyricsLibrary.FileName));
+        Lyrics.Local = LocalLyrics;
+        LocalLyrics.Start(TimeSpan.FromSeconds(15));
         Usage = new UsageService(new DesktopSources(MiMo, DoubaoQuota), secrets: Secrets, quotaCache: Path.Combine(folder, ClaudeQuotaCache.FileName),
             kimiQuotaCache: Path.Combine(folder, KimiQuotaCache.FileName), cursorPriceCache: Path.Combine(folder, CursorPrices.FileName));
         Activity = new ActivityCoordinator(Usage, Secrets, new ActivityCacheStore(folder));
@@ -232,6 +240,7 @@ public partial class App : Application
         // used to skip every later one, which left a panel with no tray icon, no saving and no answer to a second start.
         Step(Deck.Show);
         Step(Notices.ApplySettings);
+        Step(Agents.ApplyDesktopSettings);
         // The planner's reminders are notices: given once the notices take them in.
         Step(() => Agenda.Notices = Notices);
         Step(Mail.ApplySettings);
@@ -572,6 +581,7 @@ public partial class App : Application
         else if (refresh != DeckRefresh.None)
             foreach (var deck in Decks.ToList()) deck.RefreshPageSettings(refresh);
         Notices.ApplySettings();
+        Agents.ApplyDesktopSettings();
         Mail.ApplySettings();
         // The planner's to-dos left on earlier days move to today once the setting says so (AgendaCenter.ApplySettings).
         Agenda.ApplySettings();
@@ -716,12 +726,12 @@ public partial class App : Application
         else if (!wanted && Media is not null)
         {
             Media.Changed -= RaiseMediaChanged; Media.SetPresentationActive(false, false);
-            Media.CloudyFullControl = false; Media.NeteaseAutoFullControl = false; Media.NeteaseFileControlWanted = false; Media.KugouFullControlWanted = false;
+            Media.CloudyFullControl = false; Media.BodianFullControl = false; Media.NeteaseAutoFullControl = false; Media.NeteaseFileControlWanted = false; Media.KugouFullControlWanted = false;
             _restingMedia = Media; Media = null; RaiseMediaChanged();
         }
         // Switching the setting off leaves full control on until BrimDeck restarts.
         if (Settings.AppleMusicFullControl && Media is { AppleMusicFullControl: false } media) media.EnableAppleMusicFullControl();
-        if (Media is not null) { Media.CloudyFullControl = Settings.CloudyFullControl; Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
+        if (Media is not null) { Media.CloudyFullControl = Settings.CloudyFullControl; Media.BodianFullControl = Settings.BodianFullControl; Media.Ignored = Settings.IgnoredMediaApps; Media.NeteaseAutoFullControl = Settings.NeteaseAutoFullControl; Media.NeteaseFileControlWanted = Settings.NeteaseFullControl; Media.KugouFullControlWanted = Settings.KugouFullControl; Media.SystemStandIn = ShownSettings.Any(settings => settings.EqualizerAlwaysShown); }
     }
     private void RaiseMediaChanged() => MediaChanged?.Invoke();
     // Audio levels are read while any panel shows music: the player's while it shows a song's bars, the whole system's while
@@ -1046,7 +1056,7 @@ public partial class App : Application
     {
         // The notices save their last state before the settings are written for the last time.
         // A change still waiting for its timer is written too: signing out ends the app here, without ExitApplication.
-        Exiting = true; Lifetime.Cancel(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); Activity?.Dispose(); if (_save.IsEnabled) FlushSettings(); _save.Stop(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates();
+        Exiting = true; Lifetime.Cancel(); Agents?.StopLogs(); Mail?.Dispose(); Notices?.Dispose(); Agenda?.Dispose(); Activity?.Dispose(); if (_save.IsEnabled) FlushSettings(); _save.Stop(); _trim?.Stop(); _release?.Stop(); RequestGate.Flush(); FinishWriting(); StopBackgroundUpdates();
 #if MEM_BENCH
         MemBench.Uninstall();
 #endif
@@ -1055,7 +1065,7 @@ public partial class App : Application
         if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
         DeviceBatteryPaceStore.Finish(DevicePace);
-        Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);
+        LocalLyrics?.Dispose(); Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);
     }
     [DllImport("shell32", CharSet = CharSet.Unicode)] private static extern int SetCurrentProcessExplicitAppUserModelID(string id);
 }

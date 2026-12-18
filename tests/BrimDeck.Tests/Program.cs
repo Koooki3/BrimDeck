@@ -42,6 +42,14 @@ try
     WslTranscriptWatchTests.Run(Check);
     AgentHookTests.Run(Check);
     AgentSystemV2Tests.Run(Check);
+    AgentSpeedTests.Run(Check);
+    AgentSpeedCodeAgentTests.Run(root, Check);
+    AgentSpeedQoderTests.Run(root, Check);
+    AgentSpeedSqliteTests.Run(root, Check);
+    AgentSpeedTraeTests.Run(root, Check);
+    AgentSpeedGroupATests.Run(root, Check);
+    AgentSpeedGroupCTests.Run(root, Check);
+    DesktopAgentLogTests.Run(root, Check);
     AgentSystemV2CoreTests.Run(Check);
     AgentCodexHookLimitsTests.Run(Check);
     WslAgentHarnessesTests.Run(Check);
@@ -51,6 +59,7 @@ try
     NoticeCodeTests.Run(root, Check);
     NoticeWindowsAppTests.Run(Check);
     NoticeFocusTests.Run(Check);
+    NoticeRowOrderTests.Run(Check);
     NoticeFilterTests.Run(Check);
     NoticeFlashTests.Run(Check);
     NoticeDingTalkTests.Run(Check);
@@ -70,7 +79,10 @@ try
     await NeteaseSongDetailsTests.Run(Check);
     await AppleMusicLyricsTests.Run(root, Check);
     await QueMusicLyricsTests.Run(root, Check);
+    LocalLyricFilesTests.Run(root, Check);
+    await LocalLyricsLibraryTests.Run(root, Check);
     await SodaMusicLyricsTests.Run(root, Check);
+    await BodianTests.Run(Check);
     await KugouTests.Run(Check);
     CompactMotionTests.Run(Check);
     AuditPerfTests.Run(Check);
@@ -173,6 +185,7 @@ try
     SettingsUnavailableTests.Run(root, Check);
     ConfigBackupTests.Run(root, Check);
     MemoryModeTests.Run(Check);
+    StartupModeTests.Run(Check);
     RenderPathTests.Run(Check);
     OffPeakTests.Run(root, Check);
     UsageTrendTests.Run(Check);

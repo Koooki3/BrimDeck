@@ -327,7 +327,7 @@ public static class MotionCurve
     public static double Linear(double elapsed, double duration) => duration <= 0 ? 1 : Math.Clamp(elapsed / duration, 0, 1);
     public static double Step(double t, int steps) => steps < MotionSafety.StepsMin || t <= 0 || t >= 1 ? Math.Clamp(t, 0, 1) : Math.Ceiling(t * steps) / steps;
     // The theme's curve: steps (linear within them) or the soft landing the rest of BrimDeck uses (Soft.Out).
-    public static double Ease(double t, int steps) => steps >= MotionSafety.StepsMin ? Step(t, steps) : Curves.Bezier(.22, .8, .28, 1, Math.Clamp(t, 0, 1));
+    public static double Ease(double t, int steps = 0) => steps >= MotionSafety.StepsMin ? Step(t, steps) : Curves.Bezier(.22, .8, .28, 1, Math.Clamp(t, 0, 1));
     // For what fades out: the slow start of Soft.InOut, or steps.
     public static double EaseOut(double t, int steps) => steps >= MotionSafety.StepsMin ? Step(t, steps) : Curves.Bezier(.45, 0, .25, 1, Math.Clamp(t, 0, 1));
     // A hover mark leaving (motion-review F13): the soft landing what arrives takes, leaving at once, or steps. Its flat end is

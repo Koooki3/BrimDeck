@@ -110,12 +110,14 @@ public static partial class SettingsCatalog
     public const int PageMail = 22;
     public const int PageAgenda = 23;
     public const int PageWeather = 24;
-    public const int PageActivity = 25;
+    public const int PageLocalLyrics = 25;
+    public const int PageActivity = 26;
 
     // Documented internal / runtime-memory / legacy-migration DeckSettings properties intentionally excluded from user-facing catalog.
     public static readonly IReadOnlySet<string> InternalExcludedDeckProperties = new HashSet<string>(StringComparer.Ordinal)
     {
         nameof(DeckSettings.AppVersion),
+        nameof(DeckSettings.LaunchAtStartup),
         nameof(DeckSettings.ThemeChoices),
         nameof(DeckSettings.ShapeStyle),
         nameof(DeckSettings.ClickThroughByRule),
@@ -170,7 +172,7 @@ public static partial class SettingsCatalog
 
     public static DeckSettings Defaults => DefaultSettings;
 
-    // 11 compact top-level categories (0 sidebar scroll at 640 DIP min height, <= 4 sub-tabs per category, 1:1 mapping for all 26 legacy pages).
+    // 11 compact top-level categories (0 sidebar scroll at 640 DIP min height, <= 4 sub-tabs per category, 1:1 mapping for all 27 legacy pages).
     public static IReadOnlyList<SettingsCategory> Categories { get; } =
     [
         new("home", "首页", "Home", "home",
@@ -203,6 +205,7 @@ public static partial class SettingsCatalog
         [
             new("style", "music", "样式", "Style", PageMusicStyle, SupportsPageReset: true),
             new("players", "music", "播放器", "Players", PageMusicPlayers, SupportsPageReset: true),
+            new("localLyrics", "music", "本地歌词", "Local lyrics", PageLocalLyrics, SupportsPageReset: false),
             new("gestures", "music", "快捷操作", "Quick actions", PageMusicGestures, SupportsPageReset: true),
         ]),
         new("monitor", "系统监控", "Monitor", "monitor",

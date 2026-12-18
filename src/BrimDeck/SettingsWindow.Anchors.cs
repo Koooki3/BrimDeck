@@ -150,6 +150,12 @@ public sealed partial class SettingsWindow
         if (!desc.CanInlineReset || desc.Reset is null) return;
         if (desc.ApplyEffect == ApplyEffect.StartupRegistration)
         {
+            if (Native.StartupRegistration.Mode() == StartupMode.HighPriority)
+            {
+                SaveStatus(Loc.T("高优先级自启动需在“开机自启动”选项中手动切换（需要管理员确认）。",
+                    "High-priority startup must be changed directly on the Start with Windows row (requires administrator approval)."), true);
+                return;
+            }
             try { Native.StartupRegistration.SetEnabled(false); }
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {

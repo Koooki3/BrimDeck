@@ -15,7 +15,7 @@ namespace BrimDeck;
 
 public sealed partial class SettingsWindow
 {
-    internal const int ActivitySettingsPage = 25;
+    internal const int ActivitySettingsPage = 26;
     private const double ActivitySourceRowHeight = 52;
     private Guid? _editingActivitySourceId;
     private bool _activityAdvancedOpen;
