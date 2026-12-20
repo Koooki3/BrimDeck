@@ -148,8 +148,16 @@ internal sealed partial class FxSurface : FrameworkElement
     private ThemeMotion _motion = ThemeMotion.Default;
     private MotionTiming _timing = MotionTiming.From(360, 1);
     private int _generation = -1;
-    private bool _dressedSystem, _detached, _hooked, _watchingLayout;
+    private bool _dressedSystem, _detached, _hooked, _watchingLayout, _hadMarks;
     private int _stillFrames;
+    internal bool HasActiveMarks => _hover is not null || _pressed is not null || _focus is not null || AnyLeaving();
+    private void NotifyMarks()
+    {
+        bool active = HasActiveMarks;
+        if (active == _hadMarks) return;
+        _hadMarks = active;
+        _input.InvalidateArrange();
+    }
     private Rect _lastBox = Rect.Empty;
 
     private FxMark? _hover, _pressed, _focus;
@@ -427,10 +435,11 @@ internal sealed partial class FxSurface : FrameworkElement
     }
 
     // The button went down on a control: it answers at once (this frame), and holds.
-    internal void PressOn(FrameworkElement target)
+    internal void PressOn(FrameworkElement target) => BeginPress(target, false, Clock());
+
+    internal void BeginPress(FrameworkElement target, bool byKey, double now)
     {
         if (_motion.Press == PressFx.None || _motion.PressStrength <= 0) return;
-        double now = Clock();
         var mark = ReferenceEquals(target, _hover?.Control) ? _hover : ReferenceEquals(target, _pressed?.Control) ? _pressed : FxMark.For(target);
         if (mark is null) return;
         mark.Update(_scope, Dpi);
@@ -439,6 +448,7 @@ internal sealed partial class FxSurface : FrameworkElement
         double from = ReferenceEquals(mark, _pressed) ? _press.At(now, _timing, _motion.Steps).Held : 0;
         Unwatch();
         _pressed = mark;
+        _keyPress = byKey;
         mark.Serial = ++_serial;
         bool glitch = _motion.Press == PressFx.Lock && Flashes.TryTake(now);
         _press.Press(now, from, glitch);
@@ -450,17 +460,37 @@ internal sealed partial class FxSurface : FrameworkElement
     }
 
     // The button came up: on the control the press completes, elsewhere it only lets go.
-    internal void LiftOff(bool inside)
+    internal void LiftOff(bool inside) => EndPress(Clock(), inside);
+
+    internal void EndPress(double now, bool released = true)
     {
         if (_pressed is null || !_press.Down) return;
-        double now = Clock();
         // A press from the keyboard answers as a click does but leaves no particles (motion-review C7).
         bool byKey = _keyPress;
         _keyPress = false;
         Unwatch();
-        bool scan = inside && _motion.Press == PressFx.Lock && Flashes.TryTake(now);
-        _press.Release(now, inside, scan, _timing, _motion.Steps);
+        if (!released)
+        {
+            _press.Clear();
+            _pressed = null;
+            _slice.Visual = null;
+            Wake();
+            return;
+        }
+        bool scan = _motion.Press == PressFx.Lock && Flashes.TryTake(now);
+        _press.Release(now, true, scan, _timing, _motion.Steps);
         if (_press.Committed && !byKey && _motion.Particles != ParticleFx.None && _motion.ParticleStrength > 0 && _pressed.Valid) Burst(_pressed, now);
+        Wake();
+    }
+
+    internal void ClearActionMarks()
+    {
+        Unwatch();
+        _pressed = null;
+        _focus = null;
+        _press.Clear();
+        _slice.Visual = null;
+        _keyPress = false;
         Wake();
     }
 
@@ -487,13 +517,13 @@ internal sealed partial class FxSurface : FrameworkElement
         else if (_focus is not null) { _focus = null; Wake(); }
     }
 
-    internal void FocusOn(FrameworkElement element)
+    internal void FocusOn(FrameworkElement element, double? at = null)
     {
         var mark = FxMark.For(element);
         if (mark is null) return;
         mark.Update(_scope, Dpi);
         if (!mark.Valid || !FxShapes.Accepts(Dip(mark.Box), new DipRect(0, 0, ActualWidth, ActualHeight))) return;
-        _focus = mark; _focusAt = Clock();
+        _focus = mark; _focusAt = at ?? Clock();
         Wake();
     }
 
@@ -539,6 +569,7 @@ internal sealed partial class FxSurface : FrameworkElement
         bool particles = StepParticles(now);
 
         using (var dc = _visual.RenderOpen()) Draw(dc, now);
+        NotifyMarks();
 
         bool moving = AnyLeaving() || _pressed is not null || _focus is not null || particles
             || _hover is not null && (now - _hover.ShownAt < _timing.HoverIn / 1000.0 || !double.IsNaN(_hover.GlideAt) && now - _hover.GlideAt < _timing.Glide / 1000.0);
@@ -587,6 +618,7 @@ internal sealed partial class FxSurface : FrameworkElement
         Sleep(); WatchLayout(false);
         _stillFrames = 0; _lastBox = Rect.Empty;
         using (_visual.RenderOpen()) { }
+        NotifyMarks();
     }
 
     // ----- Targets -----
@@ -596,7 +628,8 @@ internal sealed partial class FxSurface : FrameworkElement
     private FrameworkElement? TargetOf(DependencyObject? source)
     {
         if (source is null) return null;
-        if (ReferenceEquals(source, _lastSource)) return _lastTarget is { IsEnabled: true, IsVisible: true } ? _lastTarget : null;
+        if (ReferenceEquals(source, _lastSource))
+            return _lastTarget is { IsEnabled: true, IsVisible: true } ? _lastTarget : null;
         FrameworkElement? found = null;
         for (var node = source; node is not null && !ReferenceEquals(node, _scope); node = Up(node))
         {

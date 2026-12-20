@@ -20,6 +20,14 @@ public sealed class EqualizerBars
     public bool Playing { get; private set; }
     public ReadOnlySpan<double> Levels => _levels;
 
+    public void CopyFrom(EqualizerBars previous)
+    {
+        previous._levels.CopyTo(_levels, 0);
+        previous._history.CopyTo(_history, 0);
+        (_next, _count, _shown, _time) = (previous._next, previous._count, previous._shown, previous._time);
+        (Peak, Playing) = (previous.Peak, previous.Playing);
+    }
+
     public void Tick(float peak, bool playing, double seconds = 1d / 30)
     {
         Peak = float.IsFinite(peak) ? Math.Clamp(peak, 0, 1) : 0; Playing = playing; _shown = 0;

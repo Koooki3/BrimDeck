@@ -154,6 +154,8 @@ Motion colors are kept readable on the surface like any other color chosen outsi
 
 The panel's own opening and closing (its length is the animation length in Settings) is the same in every theme and has no theme key: the opening passes its final size by about 0.3% of the move (about 1 DIP at the bottom edge of the tallest panel) and settles back, softer than before, so the landing reads as a soft stop rather than a bounce. The corners never bounce, and a move started by a keyboard shortcut lands without any give.
 
+The theme's advanced settings let you choose the day look's hover, press and keyboard focus styles. Save to apply the changes. Use the theme file to edit the strengths and the night or dusk settings.
+
 ### Day, dusk and night looks (night, dusk, daylight)
 
 A theme can carry a night look: `night` holds the `colors`, `apps`, `effects`, `motion` and `clock` that change at night, laid over the day look by the local clock, or while Windows apps use dark mode (`daylight.mode`); whatever it leaves out stays as by day. An optional `dusk` look, written the same way, is laid over the day look for the last `duskMinutes` before the night begins. `daylight`'s `day` and `night` are when the day and the night begin (`HH:mm`, 06:30 and 18:30 by default; the day may run past midnight, as 20:00 to 08:00 does). The user can move them in half hours in Settings › Current theme › Daytime; choosing the theme's own hours again saves no setting. Both looks are held to the readability rules below.

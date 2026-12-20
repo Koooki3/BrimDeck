@@ -33,7 +33,7 @@ internal static class SettingsCenterChecks
             app.Updates = new AppUpdates(BrimDeck.Updates.GitHubUpdates.Create(tempDir), tempDir);
             SetProp(app, nameof(App.MiMo), new MiMoAccount(tempDir));
             SetProp(app, nameof(App.DoubaoQuota), new DoubaoQuotaAccount(tempDir));
-            SetProp(app, nameof(App.Agents), new AgentCenter(app.Notices));
+            SetProp(app, nameof(App.Agents), new AgentCenter(app.Notices, app.Prices));
             SetProp(app, nameof(App.Mail), new MailCenter(app));
             SetProp(app, nameof(App.Agenda), new AgendaCenter(tempDir, Dispatcher.CurrentDispatcher));
             SetProp(app, nameof(App.ClipboardSync), new ClipboardSyncService(app, tempDir));

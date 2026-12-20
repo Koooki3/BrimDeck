@@ -118,6 +118,7 @@ public static partial class SettingsCatalog
     {
         nameof(DeckSettings.AppVersion),
         nameof(DeckSettings.LaunchAtStartup),
+        nameof(DeckSettings.CopilotAccountId),
         nameof(DeckSettings.ThemeChoices),
         nameof(DeckSettings.ShapeStyle),
         nameof(DeckSettings.ClickThroughByRule),

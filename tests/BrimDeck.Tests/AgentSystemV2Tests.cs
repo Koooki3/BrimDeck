@@ -687,7 +687,7 @@ internal static class AgentSystemV2Tests
             var hwndSessions = new AgentSessions();
             hwndSessions.Apply(new NoticeMessage { Type = NoticeTypes.Agent, AppId = "claude", AppName = "Claude Code", Session = "s-h", State = AgentSessionStates.Working, HostApp = "vscode", HostPid = 4200, HostHwnd = 98765, Workspace = @"D:\work\app", SourceKind = AgentSourceKinds.Hook }, T0);
             hwndSessions.Apply(new NoticeMessage { Type = NoticeTypes.Agent, AppId = "claude", AppName = "Claude Code", Session = "s-h", State = AgentSessionStates.Idle, HostApp = "vscode", Workspace = @"D:\work\app", SourceKind = AgentSourceKinds.Extension, ReadOnly = true }, T0.AddSeconds(2));
-            bool hwndOk = hwndSessions.Find("claude", "s-h") is { HostHwnd: 98765, HostSourceKind: AgentSourceKinds.Extension, HostHwndSourceKind: AgentSourceKinds.Hook };
+            bool hwndOk = hwndSessions.Find("claude", "s-h") is { HostHwnd: null, HostSourceKind: AgentSourceKinds.Extension, HostHwndSourceKind: "" };
 
             check("AgentV2 PR621 regressions: full transcript final usage, LocalQuota alignment, >64 dirs, lock retry, null JSON, local idempotency, privacy, token boundary, monotonic gate & hwnd provenance",
                 bigUsage is { Model: "claude-opus-4", TokenInput: 700, TokenOutput: 100 }

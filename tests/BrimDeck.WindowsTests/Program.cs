@@ -48,6 +48,7 @@ internal static class Program
             if (args is ["--only", "maximize"]) { SettingsMaximizeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "popup"]) { PopupGhostChecks.Run(Check); return Finish(); }
             if (args is ["--only", "sourcemenu"]) { SourceMenuChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "popupfade"]) { PopupFadeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "clarity"]) { TextClarityChecks.Run(Check); return Finish(); }
             if (args is ["--only", "themecards"]) { ThemeCardChecks.Run(Check); return Finish(); }
             if (args is ["--only", "glass"]) { SurfaceGlassChecks.Run(Check); GlassChecks.Run(Check); AcrylicProbeChecks.Run(Check); return Finish(); }
@@ -142,6 +143,7 @@ internal static class Program
             WindowRegionChecks.Run(Check);
             SourceMenuChecks.Run(Check);
             TextClarityChecks.Run(Check);
+            PopupFadeChecks.Run(Check);
             PanelKeyboardTests.Run(Check);
             BrimDeck.MainWindow.CheckPageCapsule(Check);
             BrimDeck.MainWindow.CheckPageCapsuleFit(Check);

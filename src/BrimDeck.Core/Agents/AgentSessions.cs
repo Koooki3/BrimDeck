@@ -53,7 +53,7 @@ public sealed record AgentSession(string Harness, string Name, string Id, AgentS
     public string? Icon { get; init; }
     // The first prompt BrimDeck saw, which names the session when its tool gives no name.
     public string FirstPrompt { get; init; } = "";
-    // Its turns as BrimDeck saw them, the oldest first, the newest last (at most AgentSessions.TurnLimit).
+    // Its turns as BrimDeck saw them, the oldest first, the newest last.
     public IReadOnlyList<AgentTurn> Turns { get; init; } = [];
 
     // Host IDE / terminal attribution and workspace root for accurate jump-to-source.
@@ -126,8 +126,6 @@ public sealed class AgentSessions
     public static readonly TimeSpan RecordAfter = TimeSpan.FromHours(24);
     // Window during which a late out-of-order Working/PostToolUse hook without a new prompt cannot regress a terminal Done/Failed/Interrupted turn.
     public static readonly TimeSpan LateHookGrace = TimeSpan.FromSeconds(4);
-    // Turns kept of each session; the oldest go first.
-    public const int TurnLimit = 20;
     private const int EventDedupLimit = 64;
 
     private sealed class EventGuard
@@ -247,12 +245,15 @@ public sealed class AgentSessions
         string? icon = message.HideIcon == true ? null : string.IsNullOrWhiteSpace(message.Icon) ? before?.Icon : message.Icon.Trim();
 
         // A new prompt starts the words over; a later report keeps what it does not say.
-        // Local-state snapshots always repeat the task's initial prompt, so an updated active snapshot with the same
-        // prompt continues the current turn instead of resetting Since and fabricating extra turns.
-        bool sameLocalPrompt = sourceKind == AgentSourceKinds.LocalState
-            && before is { State: AgentState.Working or AgentState.Approval or AgentState.Question }
-            && string.Equals(before.Prompt, Text(message.Title, ""), StringComparison.Ordinal);
-        bool fresh = state == AgentState.Working && message.Title is { Length: > 0 } && !sameLocalPrompt;
+        bool repeatedTask = sourceKind == AgentSourceKinds.LocalState && before is { State: AgentState.Working or AgentState.Approval or AgentState.Question }
+            && before.Prompt == message.Title;
+        // Antigravity repeats lastUserInput before every model call. Compare with the open turn because
+        // ask_question temporarily replaces the session prompt. A real Stop closes it even for identical prompts.
+        if (harness == AgentHookFormats.Antigravity && sourceKind == AgentSourceKinds.Hook
+            && before?.Turns is [.., { End: AgentTurnEnd.Running } current]
+            && (string.IsNullOrWhiteSpace(message.TurnId) || message.TurnId == current.Id))
+            repeatedTask = current.Prompt == Text(message.Title, "");
+        bool fresh = state == AgentState.Working && message.Title is { Length: > 0 } && !repeatedTask;
 
         // Out-of-order terminal guard: a late async Working/PostToolUse hook without a new prompt must never regress a
         // recently finished/failed/interrupted turn back to Working.
@@ -420,7 +421,8 @@ public sealed class AgentSessions
             Transcript = string.IsNullOrWhiteSpace(message.Transcript) ? before?.Transcript : message.Transcript,
             Title = before?.Title,
             Icon = icon,
-            FirstPrompt = before?.FirstPrompt is { Length: > 0 } first ? first : fresh ? Text(message.Title, "") : "",
+            FirstPrompt = before?.FirstPrompt is { Length: > 0 } first ? first
+                : fresh || sourceKind == AgentSourceKinds.LocalState ? Text(message.Title, "") : "",
             ParentSessionKey = parentKey,
             SubagentId = string.IsNullOrWhiteSpace(message.SubagentId) ? before?.SubagentId : message.SubagentId.Trim(),
             SubagentType = string.IsNullOrWhiteSpace(message.SubagentType) ? before?.SubagentType : message.SubagentType.Trim(),
@@ -512,12 +514,17 @@ public sealed class AgentSessions
             && (AgentSourceAuthority.HostRank(sourceKind) >= AgentSourceAuthority.HostRank(session.HostHwndSourceKind)
                 || session.HostHwnd is null);
         string? hostApp = canUpdateHost && !string.IsNullOrWhiteSpace(message.HostApp) ? message.HostApp.Trim() : session.HostApp;
-        int? hostPid = canUpdateHost && message.HostPid is > 0 ? message.HostPid : session.HostPid;
-        long? hostHwnd = canUpdateHwnd ? message.HostHwnd : session.HostHwnd;
+        bool changedHost = !string.Equals(hostApp, session.HostApp, StringComparison.OrdinalIgnoreCase);
+        int? hostPid = canUpdateHost && message.HostPid is > 0 ? message.HostPid : changedHost ? null : session.HostPid;
+        // The same editor may start another workspace window between reports. An ambiguous
+        // process-only hook must not keep an old window handle or a different app's PID.
+        bool suppliesHost = !string.IsNullOrWhiteSpace(message.HostApp) || message.HostPid is > 0 || message.HostHwnd is > 0;
+        bool resetWindow = changedHost || hostPid != session.HostPid || (canUpdateHost && suppliesHost &&
+            (sourceKind != session.HostSourceKind || (message.HostPid is > 0 && sourceKind == AgentSourceKinds.Hook)));
+        long? hostHwnd = canUpdateHost && message.HostHwnd is > 0 ? message.HostHwnd : resetWindow ? null : session.HostHwnd;
+        string hostHwndSource = canUpdateHost && message.HostHwnd is > 0 ? sourceKind : resetWindow ? "" : session.HostHwndSourceKind;
         string? workspace = canUpdateHost && !string.IsNullOrWhiteSpace(message.Workspace) ? message.Workspace.Trim() : session.WorkspacePath;
-        string hostSource = canUpdateHost && (!string.IsNullOrWhiteSpace(message.HostApp) || message.HostPid is > 0 || message.HostHwnd is > 0 || !string.IsNullOrWhiteSpace(message.Workspace))
-            ? sourceKind : session.HostSourceKind;
-        string hostHwndSource = canUpdateHwnd ? sourceKind : session.HostHwndSourceKind;
+        string hostSource = canUpdateHost && suppliesHost ? sourceKind : session.HostSourceKind;
         string project = session.Project;
         if (string.IsNullOrEmpty(project) && !string.IsNullOrEmpty(workspace))
         {
@@ -577,7 +584,6 @@ public sealed class AgentSessions
             Close(AgentTurnEnd.Stopped, before?.Message ?? "");
         }
         if (next is null) return turns;
-        if (next.Count > TurnLimit) next.RemoveRange(0, next.Count - TurnLimit);
         return next;
     }
 
@@ -623,6 +629,20 @@ public sealed class AgentSessions
         {
             Turns = turns, Prompt = session.Prompt.Length > 0 ? session.Prompt : prompt, FirstPrompt = session.FirstPrompt.Length > 0 ? session.FirstPrompt : prompt
         };
+        Invalidate();
+        return true;
+    }
+
+    // When BrimDeck joins a running turn, its first hook can be minutes after the user input.
+    // Only adjust the turn the reader measured, even if a new prompt came in during the read.
+    public bool CorrectTurnStart(string key, string turnId, DateTimeOffset start)
+    {
+        if (!_sessions.TryGetValue(key, out var s) || s.Turns is not [.., var last]
+            || last.Id != turnId || start >= last.StartedAt
+            || s.Turns.Count > 1 && start <= s.Turns[^2].StartedAt) return false;
+        var turns = s.Turns.ToArray();
+        turns[^1] = last with { StartedAt = start };
+        _sessions[key] = s with { Turns = turns, Since = last.End == AgentTurnEnd.Running ? start : s.Since };
         Invalidate();
         return true;
     }
@@ -866,7 +886,6 @@ public sealed class AgentSessions
                 List<AgentTurn> earlier = [.. turns.Where(t => t.StartedAt < first && t.End != AgentTurnEnd.Running)];
                 if (earlier.Count == 0 && live.Title is not null && (live.Icon is not null || normalized.Icon is null)) continue;
                 List<AgentTurn> merged = [.. earlier, .. live.Turns];
-                if (merged.Count > TurnLimit) merged.RemoveRange(0, merged.Count - TurnLimit);
                 _sessions[key] = live with
                 {
                     Turns = merged, StartedAt = normalized.StartedAt < live.StartedAt ? normalized.StartedAt : live.StartedAt,

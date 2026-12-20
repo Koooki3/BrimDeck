@@ -21,7 +21,7 @@ internal static class WindowsApprovalCheck
         var deck = app.UseOffscreen(settings, new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1);
         app.Updates = new AppUpdates(updates, app.Store.DirectoryPath);
         using var notices = app.Notices!;
-        var agents = new AgentCenter(notices);
+        var agents = new AgentCenter(notices, new Pricing(app.Store.DirectoryPath));
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         typeof(NoticeCenter).GetField("_enabled", flags)!.SetValue(notices, true);
         var handle = typeof(NoticeCenter).GetMethod("HandlePipeAsync", flags)!
