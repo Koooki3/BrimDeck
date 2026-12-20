@@ -49,6 +49,8 @@ try
     AgentSpeedGroupCTests.Run(root, Check);
     DesktopAgentLogTests.Run(root, Check);
     AgentSystemV2CoreTests.Run(Check);
+    AgentLocalUxV2Tests.Run(Check);
+    AgentProtocolV2Tests.Run(Check);
     WslAgentHarnessesTests.Run(Check);
     AgentConnectTests.Run(Check);
     await MailTests.Run(Check);
@@ -87,6 +89,7 @@ try
     MemoryNoticeTests.Run(Check);
     CompactSpacingTests.Run(Check);
     QuotaRingTests.Run(root, Check);
+    QuotaPaceTests.Run(Check);
     PanelThemeTests.Run(root, Check);
     DaylightTests.Run(root, Check);
     PanelThemeEditorTests.Run(root, Check);
@@ -113,6 +116,14 @@ try
     DeviceArrivalsTests.Run(Check);
     PhoneLinkMergeTests.Run(Check);
     EncoDeckBatteryTests.Run(Check);
+    BudsAdvertTests.Run(Check);
+    BudsHuaweiTests.Run(Check);
+    BudsVivoTests.Run(Check);
+    BudsOppoTests.Run(Check);
+    BudsSamsungTests.Run(Check);
+    BudsSonyTests.Run(Check);
+    BudsNothingTests.Run(Check);
+    BudsFastPairTests.Run(Check);
     DeviceProtocolTests.Run(Check);
     DeviceSafetyTests.Run(Check);
     DevicePollingTests.Run(Check);
@@ -163,6 +174,7 @@ try
     await ConfiguredProviderTests.Run(Check);
     await ZCodeUsageTests.Run(root, Check);
     await DshUsageTests.Run(root, Check);
+    await CopilotUsageTests.Run(root, Check);
     await KimiUsageTests.Run(root, Check);
     await ClaudeRateLimitTests.Run(root, Check);
     await ClaudeUpgradeCacheTests.Run(root, Check);

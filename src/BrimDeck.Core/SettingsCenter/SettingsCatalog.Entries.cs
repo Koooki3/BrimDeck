@@ -20,6 +20,12 @@ public static partial class SettingsCatalog
                 kwZh: ["开机", "自启", "启动", "登录启动", "高优先级", "启动服务", "autorun"], kwEn: ["boot", "startup", "autostart", "login", "high priority", "service"],
                 applyEffect: ApplyEffect.StartupRegistration),
 
+            Prop("general.startup.fullSpeed", PageGeneral, "提高运行优先级", "Higher run priority",
+                nameof(DeckSettings.FullSpeed), s => s.FullSpeed, (s, v) => s.FullSpeed = v,
+                level: SettingLevel.Advanced,
+                descZh: "关闭 Windows 能效模式限制并提高进程调度优先级，减少后台响应延迟", descEn: "Disable Windows EcoQoS throttling and raise process scheduling priority",
+                kwZh: ["运行优先级", "能效模式", "全速", "性能", "后台流畅"], kwEn: ["priority", "full speed", "ecoqos", "performance", "throttling"]),
+
             Prop("general.startup.trayIcon", PageGeneral, "显示托盘图标", "Show tray icon",
                 nameof(DeckSettings.ShowTrayIcon), s => s.ShowTrayIcon, (s, v) => s.ShowTrayIcon = v,
                 descZh: "在系统托盘保留图标以便快速打开设置与切换配置", descEn: "Keep an icon in the system tray for quick access",
@@ -597,9 +603,12 @@ public static partial class SettingsCatalog
             // =========================================================================
             Prop("music.style.lyricsEnabled", PageMusicStyle, "显示歌词", "Show lyrics",
                 nameof(DeckSettings.LyricsEnabled), s => s.LyricsEnabled, (s, v) => s.LyricsEnabled = v,
-                descZh: "在音乐页与收起栏显示实时同步歌词", descEn: "Show live synced lyrics on the music page and collapsed bar",
-                kwZh: ["歌词", "同步歌词"], kwEn: ["lyrics"],
-                isReachable: s => s.MusicPage, fallbackAnchorId: "appearance.expanded.pages"),
+                extraBacking: [nameof(DeckSettings.MusicLyricsTranslation)],
+                descZh: "在音乐页与收起栏显示实时同步歌词及翻译", descEn: "Show live synced lyrics and translations on the music page and collapsed bar",
+                kwZh: ["歌词", "同步歌词", "歌词翻译", "双语歌词"], kwEn: ["lyrics", "translation", "bilingual"],
+                isReachable: s => s.MusicPage, fallbackAnchorId: "appearance.expanded.pages",
+                isModified: s => s.LyricsEnabled != DefaultSettings.LyricsEnabled || s.MusicLyricsTranslation != DefaultSettings.MusicLyricsTranslation,
+                reset: (s, def) => { s.LyricsEnabled = def.LyricsEnabled; s.MusicLyricsTranslation = def.MusicLyricsTranslation; }),
             Prop("music.style.simulatedKaraoke", PageMusicStyle, "模拟逐字歌词", "Simulated word-by-word lyrics",
                 nameof(DeckSettings.MusicSimulatedKaraoke), s => s.MusicSimulatedKaraoke, (s, v) => s.MusicSimulatedKaraoke = v,
                 level: SettingLevel.Advanced, kwZh: ["逐字歌词", "卡拉OK"], kwEn: ["karaoke", "word-by-word"],
@@ -857,6 +866,23 @@ public static partial class SettingsCatalog
                     s.NoticeStripIcons = def.NoticeStripIcons; s.NoticeStripSummary = def.NoticeStripSummary; s.NoticeLineDot = def.NoticeLineDot;
                     s.NoticeStripAgents = def.NoticeStripAgents; s.NoticeAgentsMerged = def.NoticeAgentsMerged; s.NoticeHoverStays = def.NoticeHoverStays;
                 }),
+            GroupEntry("notices.general.popup", PageNoticesGeneral, "指示条或隐藏时弹出通知", "Pop up notices on the indicator or when hidden",
+                [
+                    nameof(DeckSettings.NoticePopupsEnabled), nameof(DeckSettings.NoticePopupsIncludePlain),
+                    nameof(DeckSettings.IndicatorNoticeStyle), nameof(DeckSettings.HiddenNoticeStyle)
+                ], kind: SettingControlKind.Composite,
+                descZh: "配置面板为指示条或隐藏时收到通知的临时弹出样式及是否包含轻提示",
+                descEn: "Configure temporary notch/capsule notice popups when collapsed to indicator or hidden",
+                kwZh: ["弹出通知", "指示条弹出", "隐藏弹出", "轻提示弹出"], kwEn: ["notice popup", "indicator popup", "hidden popup", "subtle popup"],
+                isModified: s => s.NoticePopupsEnabled != DefaultSettings.NoticePopupsEnabled
+                    || s.NoticePopupsIncludePlain != DefaultSettings.NoticePopupsIncludePlain
+                    || s.IndicatorNoticeStyle != DefaultSettings.IndicatorNoticeStyle
+                    || s.HiddenNoticeStyle != DefaultSettings.HiddenNoticeStyle,
+                reset: (s, def) =>
+                {
+                    s.NoticePopupsEnabled = def.NoticePopupsEnabled; s.NoticePopupsIncludePlain = def.NoticePopupsIncludePlain;
+                    s.IndicatorNoticeStyle = def.IndicatorNoticeStyle; s.HiddenNoticeStyle = def.HiddenNoticeStyle;
+                }),
             Prop("notices.quiet.respectFocus", PageNoticesGeneral, "遵循 Windows 专注时段（免打扰）", "Respect Windows Focus Assist",
                 nameof(DeckSettings.NoticeRespectFocus), s => s.NoticeRespectFocus, (s, v) => s.NoticeRespectFocus = v,
                 kwZh: ["免打扰", "勿扰", "专注助手", "演示模式", "静默"], kwEn: ["focus assist", "dnd", "do not disturb", "quiet"]),
@@ -909,6 +935,16 @@ public static partial class SettingsCatalog
                 descEn: "Connect mailboxes via IMAP or Microsoft OAuth for instant mail alerts",
                 kwZh: ["邮箱", "邮件", "IMAP", "Outlook", "Gmail", "QQ邮箱"], kwEn: ["mail", "email", "imap", "outlook", "gmail"],
                 resetPolicy: ResetPolicy.UserDataNeverReset, isModified: s => s.MailAccounts.Count > 0),
+            Prop("notices.mail.preferRichText", PageMail, "邮件正文首选显示方式（富文本 / 纯文本）", "Preferred mail body format (Rich / Plain text)",
+                nameof(DeckSettings.MailPreferRichText), s => s.MailPreferRichText, (s, v) => s.MailPreferRichText = v,
+                kind: SettingControlKind.Choice,
+                descZh: "选择邮件正文默认以富文本还是纯文本显示", descEn: "Choose whether email bodies default to rich text or plain text",
+                kwZh: ["邮件正文", "富文本", "纯文本", "HTML邮件"], kwEn: ["mail body", "rich text", "plain text", "html mail"]),
+            Prop("notices.mail.loadImages", PageMail, "加载邮件图片", "Load email images",
+                nameof(DeckSettings.MailLoadImages), s => s.MailLoadImages, (s, v) => s.MailLoadImages = v,
+                level: SettingLevel.Advanced,
+                descZh: "在富文本邮件中加载内嵌与远程图片（关闭时防发件人追踪）", descEn: "Load inline and remote images in rich text emails",
+                kwZh: ["邮件图片", "远程图片", "加载图片", "隐私"], kwEn: ["mail images", "remote images", "inline images"]),
             Prop("notices.codes.copy", PageMail, "自动识别并一键复制验证码", "Recognize verification codes",
                 nameof(DeckSettings.NoticeCodeCopy), s => s.NoticeCodeCopy, (s, v) => s.NoticeCodeCopy = v,
                 descZh: "对所有应用与邮件通知中的验证码提供一键复制按钮（仅本机识别）",
