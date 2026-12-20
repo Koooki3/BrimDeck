@@ -16,6 +16,7 @@ public sealed record UsageMetric(MetricKind Kind, string Label)
     public string Currency { get; init; } = "";
     public string Unit { get; init; } = "";
     public bool Unlimited { get; init; }
+    public DateTimeOffset? Start { get; init; }
     public DateTimeOffset? ResetAt { get; init; }
     public DateTimeOffset? ExpiresAt { get; init; }
     // The amount is a lower bound because the source could not see every record.
@@ -50,9 +51,10 @@ public sealed record UsageMetric(MetricKind Kind, string Label)
     // A count quota's figure: what is used, or with what is left chosen (DeckSettings.QuotaRingRemaining), what is left of the grant,
     // so the number beside a "left" share is not the amount already spent.
     public string CountFigure(bool remaining) => Kind == MetricKind.Count && Total is not null
-        ? $"{(remaining ? CountLeft : Used ?? 0):N0} / {Total:N0}" : "";
+        ? $"{CountAmount(remaining ? CountLeft : Used ?? 0)} / {CountAmount(Total.Value)}" : "";
+    public string CountAmount(decimal value) => Id?.StartsWith("copilot:", StringComparison.Ordinal) == true ? Number(value) : value.ToString("N0");
     public string Description => string.Join("\n", new[] { Kind == MetricKind.Text ? Label : Loc.Label(Label), (ValueText + " " + ValueSuffix).Trim(), Note, ResetText,
-        Total is { } total ? (TotalIsTarget ? Kind == MetricKind.Spend ? Loc.T("目标金额：", "Target: ") : Loc.T("目标余额：", "Target balance: ") : Loc.T("总额：", "Total: ")) + (Kind == MetricKind.Count ? total.ToString("N0") + " " + Loc.Label(Unit) : AmountText(total)) : "",
+        Total is { } total ? (TotalIsTarget ? Kind == MetricKind.Spend ? Loc.T("目标金额：", "Target: ") : Loc.T("目标余额：", "Target balance: ") : Loc.T("总额：", "Total: ")) + (Kind == MetricKind.Count ? CountAmount(total) + " " + Loc.Label(Unit) : AmountText(total)) : "",
         CountText, Unlimited ? Loc.T("无上限", "No limit") : "", ResetAt is { } reset ? Loc.T("重置时间：", "Resets: ") + $"{reset.LocalDateTime:yyyy-MM-dd HH:mm:ss}" : "",
         ExpiresAt is { } expiry ? Loc.T("到期时间：", "Expires: ") + $"{expiry.LocalDateTime:yyyy-MM-dd HH:mm:ss}" : "" }.Where(x => x.Length > 0));
     // A balance or spend counted in a unit rather than money (credits left, with no total to set them against) keeps up to two
@@ -61,8 +63,52 @@ public sealed record UsageMetric(MetricKind Kind, string Label)
     public string AmountText(decimal amount) => Currency.Length == 0 && Unit.Length > 0 ? Number(amount) + " " + Loc.Label(Unit) : Money(amount, Currency);
     private static string Number(decimal amount) => (amount < 0 ? "−" : "") + Math.Abs(amount).ToString("#,0.##", CultureInfo.InvariantCulture);
     public static string Money(decimal amount, string currency) => (amount < 0 ? "−" : "") + (currency switch { "USD" => "$", "CNY" => "¥", "" => "", _ => currency + " " }) + Math.Abs(amount).ToString("N2", CultureInfo.InvariantCulture);
+    // The share of its period that has passed (0 to 1), for a quota whose period is known: a finite used share, a reset time
+    // and either an explicit period start (Start) or a positive period length (Window). Null for non-share kinds, for credits
+    // spent only in certain hours, when Start is not before ResetAt, before the period starts, and once the reset has passed.
+    public double? Pace(DateTimeOffset now)
+    {
+        if (UsedPercent is not { } used || !double.IsFinite(used) || Kind == MetricKind.Text || Hours is not null) return null;
+        if (ResetAt is not { } reset) return null;
+        DateTimeOffset start;
+        if (Start is { } explicitStart)
+        {
+            if (explicitStart >= reset) return null;
+            start = explicitStart;
+        }
+        else if (Window is > 0)
+        {
+            start = reset - TimeSpan.FromMinutes(Window.Value);
+        }
+        else return null;
+        var length = reset - start;
+        var remaining = reset - now;
+        if (remaining <= TimeSpan.Zero || remaining > length) return null;
+        return Math.Clamp((length - remaining) / length, 0, 1);
+    }
+    // Label and value rows for the pace line's tooltip: what is used (or left), when it resets (clock alone today, date and
+    // clock otherwise, followed by the page's countdown), and what an even pace would have used (or left) by now.
+    public static (string Label, string Value)[] PaceRows(double usedPercent, double pace, DateTime resetLocal, DateTime nowLocal, string countdown, bool left)
+    {
+        double clampedUsed = Math.Clamp(double.IsFinite(usedPercent) ? usedPercent : 0, 0, 100);
+        double clampedPace = Math.Clamp(double.IsFinite(pace) ? pace : 0, 0, 1);
+        double shown = left ? 100 - clampedUsed : clampedUsed;
+        double even = (left ? 1 - clampedPace : clampedPace) * 100;
+        string clock = resetLocal.Date == nowLocal.Date
+            ? resetLocal.ToString("HH:mm", CultureInfo.InvariantCulture)
+            : resetLocal.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+        string when = countdown.Length > 0 ? clock + " · " + countdown : clock;
+        return
+        [
+            (left ? Loc.T("剩余", "Left") : Loc.T("已用", "Used"), $"{shown:0.#}%"),
+            (Loc.T("重置时间", "Resets"), when),
+            (Loc.T("匀速进度", "Even pace"), left
+                ? Loc.T($"此时应剩余 {even:0}%", $"{even:0}% left by now")
+                : Loc.T($"此时应已用 {even:0}%", $"{even:0}% used by now")),
+        ];
+    }
     public static UsageMetric FromQuota(Quota quota) => new(MetricKind.Percent, quota.Label)
-    { Id = quota.Label, Percent = quota.UsedPercent, ResetAt = quota.ResetAt, Window = quota.Minutes };
+    { Id = quota.Label, Percent = quota.UsedPercent, Start = quota.Start, ResetAt = quota.ResetAt, Window = quota.Minutes };
 }
 
 public sealed record ProviderResult(List<UsageMetric> Metrics, string Plan, string Scope, Dictionary<string, string> Details, List<string> Warnings)
@@ -77,9 +123,11 @@ public static class MetricParser
 {
     public static ProviderResult Parse(JsonElement root)
     {
-        if (root.ValueKind == JsonValueKind.Array) return ParseText(root);
+        if (root.ValueKind == JsonValueKind.Array) return ParseText(root, "");
+        // The custom format may also come as an object: its items, with the plan shown beside the source's name.
+        if (root.ValueKind == JsonValueKind.Object && root.Get("items").ValueKind == JsonValueKind.Array) return ParseText(root.Get("items"), PlanText(root.Get("plan")));
         // Objects with metrics are the typed format the built-in services still use.
-        if (root.Get("metrics").ValueKind != JsonValueKind.Array) throw new InvalidDataException(Loc.T("fetchUsage 必须返回数组，每一项是一条配额。", "fetchUsage must return an array in which each item is one quota."));
+        if (root.Get("metrics").ValueKind != JsonValueKind.Array) throw new InvalidDataException(Loc.T("fetchUsage 必须返回数组，或带 items 数组的对象；每一项是一条配额。", "fetchUsage must return an array, or an object with an items array; each item is one quota."));
         var metrics = new List<UsageMetric>(); var warnings = new List<string>();
         int index = 0;
         foreach (var item in root.Get("metrics").EnumerateArray())
@@ -98,7 +146,13 @@ public static class MetricParser
         return new(metrics, Short(root.Get("plan").Text()), root.Get("scope").Text(), details, warnings);
     }
     // The custom format: an array whose items are shown as they are, in order, two per page.
-    private static ProviderResult ParseText(JsonElement root)
+    private static string PlanText(JsonElement plan)
+    {
+        if (plan.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return "";
+        if (plan.ValueKind != JsonValueKind.String) throw new InvalidDataException(Loc.T("plan 必须是字符串。", "plan must be a string."));
+        return Short(plan.GetString()!.Trim());
+    }
+    private static ProviderResult ParseText(JsonElement root, string plan)
     {
         if (root.GetArrayLength() == 0) throw new InvalidDataException(Loc.T("返回的数组为空，至少需要一项。", "The returned array is empty; at least one item is needed."));
         var metrics = new List<UsageMetric>(); var warnings = new List<string>();
@@ -111,7 +165,7 @@ public static class MetricParser
             index++;
         }
         if (metrics.Count == 0) throw new InvalidDataException(warnings[0]);
-        return new(metrics, "", "", [], warnings);
+        return new(metrics, plan, "", [], warnings);
     }
     private static UsageMetric ParseTextItem(JsonElement item, int index)
     {
@@ -179,6 +233,6 @@ public static class MetricParser
         if (kind == MetricKind.Count && total == 0) throw new InvalidDataException(Loc.T("total 必须大于 0。", "total must be greater than 0."));
         return new(kind, Short(label)) { Id = item.Get("id").Text() is { Length: > 0 } id ? Short(id) : index.ToString(CultureInfo.InvariantCulture),
             Window = window is { } win ? (int)win : null, Percent = (double?)percent, Amount = amount, Total = total, Used = used,
-            Currency = Short(item.Get("currency").Text()), Unit = Short(item.Get("unit").Text()), Unlimited = Flag("unlimited"), AtLeast = Flag("atLeast"), ResetAt = Date("resetAt"), ExpiresAt = Date("expiresAt") };
+            Currency = Short(item.Get("currency").Text()), Unit = Short(item.Get("unit").Text()), Unlimited = Flag("unlimited"), AtLeast = Flag("atLeast"), Start = Date("startAt"), ResetAt = Date("resetAt"), ExpiresAt = Date("expiresAt") };
     }
 }

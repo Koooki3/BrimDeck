@@ -7,7 +7,7 @@ using BrimDeck.Core;
 
 namespace BrimDeck;
 
-// The scrolling part of the clipboard page's "表情" and "符号" (MainWindow.ShelfPicker.cs): the recent row, then each group under its
+// The scrolling part of the clipboard page's "表情" and "符号" (MainWindow.ShelfPicker.cs): favorites, the recent row, then each group under its
 // heading; or the results of a search, without groups. Emoji and symbols are drawn here, only those in view, each a picture made
 // once (PickerGlyphs) laid in the middle of its cell by its ink. A kaomoji stands on a light chip as wide as its text, a label of
 // its own. The cells are found by where the pointer is: hover, click and right-click are reported to the page.
@@ -23,22 +23,27 @@ internal sealed class PickerSheet : Panel
         public required PickerItem Item { get; init; }
         public bool Recent { get; init; }
         public Rect Box { get; set; } = Rect.Empty;
-        public BrowserLabel? Label { get; init; }
+        public bool Kaomoji => Item.Kind == PickerKind.Kaomoji;
+        public BrowserLabel? Label { get; set; }
     }
 
+    public const string FavoritesId = "favorites";
     public const string RecentId = "recent";
+    private IReadOnlyList<PickerItem> _favorites, _recent;
     private readonly Sizes _sizes;
     private readonly Palette _palette;
     private readonly IReadOnlyList<Section> _sections;
     private readonly IReadOnlyList<PickerItem>? _results;
     private readonly Func<double> _pixels;
     private readonly List<Cell> _cells = [];
+    private readonly List<Cell> _kaomoji = [];
     private readonly List<(string Id, BrowserLabel? Label)> _headings = [];
     private readonly Dictionary<string, double> _headingAt = [];
-    private double _laidWidth = -1, _height, _rule = -1;
+    private double _laidWidth = -1, _height;
+    private readonly List<double> _rules = [];
     private ScrollViewer? _viewer;
 
-    // Where each part starts, in order: the recent row's id, then each group's.
+    // Where each visible group starts, in order.
     public List<(string Id, double Y)> Anchors { get; } = [];
     public event Action? LaidOut;
     public event Action<Cell>? Picked;
@@ -46,39 +51,65 @@ internal sealed class PickerSheet : Panel
     public event Action<Cell?>? Hovered;
     public IReadOnlyList<Cell> Cells => _cells;
 
-    public PickerSheet(Sizes sizes, Palette palette, IReadOnlyList<Section> sections, IReadOnlyList<PickerItem> recent, IReadOnlyList<PickerItem>? results, Func<double> pixels)
+    public PickerSheet(Sizes sizes, Palette palette, IReadOnlyList<Section> sections, IReadOnlyList<PickerItem> favorites,
+        IReadOnlyList<PickerItem> recent, IReadOnlyList<PickerItem>? results, Func<double> pixels)
     {
         _sizes = sizes; _palette = palette; _sections = sections; _results = results; _pixels = pixels;
         Background = Brushes.Transparent;
-        Build(recent);
+        _favorites = favorites; _recent = recent;
+        Build();
         bool hooked = false;
         Loaded += (_, _) =>
         {
             _viewer ??= FindViewer();
             if (hooked || _viewer is null) return;
             hooked = true;
-            _viewer.ScrollChanged += (_, _) => { InvalidateVisual(); Hover(null); };
+            _viewer.ScrollChanged += (_, _) => { ShowKaomoji(); InvalidateVisual(); Hover(null); };
         };
     }
 
-    // The recent row changed (a use, or one taken out of it): the sheet is laid out again with it.
+    public void SetFavorites(IReadOnlyList<PickerItem> favorites)
+    {
+        if (_results is not null) return;
+        // Keep the catalog under the pointer when a favorite row appears or disappears above it.
+        if (_viewer is { VerticalOffset: > 0 } viewer && Anchors.FirstOrDefault(a => a.Id != FavoritesId) is { Id: not null } first
+            && viewer.VerticalOffset >= first.Y)
+        {
+            double offset = viewer.VerticalOffset - first.Y;
+            LaidOut += Restore;
+            void Restore()
+            {
+                LaidOut -= Restore;
+                viewer.ScrollToVerticalOffset(Anchors.First(a => a.Id != FavoritesId).Y + offset);
+            }
+        }
+        _favorites = favorites;
+        Build();
+    }
+
     public void SetRecent(IReadOnlyList<PickerItem> recent)
     {
         if (_results is not null) return;
-        Build(recent);
-        _laidWidth = -1;
-        InvalidateMeasure(); InvalidateVisual();
+        _recent = recent;
+        Build();
     }
 
-    private void Build(IReadOnlyList<PickerItem> recent)
+    private void Build()
     {
-        Children.Clear(); _cells.Clear(); _headings.Clear();
+        _laidWidth = -1;
+        InvalidateMeasure(); InvalidateVisual();
+        Children.Clear(); _cells.Clear(); _kaomoji.Clear(); _headings.Clear();
         _hover = null; _flash = null;
         if (_results is not null) { foreach (var item in _results) _cells.Add(NewCell(item, false)); return; }
-        if (recent.Count > 0)
+        if (_favorites.Count > 0)
+        {
+            AddHeading(FavoritesId, Loc.T("收藏", "Favorites"));
+            foreach (var item in _favorites) _cells.Add(NewCell(item, false));
+        }
+        if (_recent.Count > 0)
         {
             AddHeading(RecentId, Loc.T("最近使用", "Recently used"));
-            foreach (var item in recent) _cells.Add(NewCell(item, true));
+            foreach (var item in _recent) _cells.Add(NewCell(item, true));
         }
         foreach (var section in _sections)
         {
@@ -99,15 +130,36 @@ internal sealed class PickerSheet : Panel
     }
     private Cell NewCell(PickerItem item, bool recent)
     {
-        BrowserLabel? label = null;
-        if (item.Kind == PickerKind.Kaomoji)
+        var cell = new Cell { Item = item, Recent = recent };
+        if (cell.Kaomoji) _kaomoji.Add(cell);
+        return cell;
+    }
+
+    // Flow needs the widths of all the kaomoji, but the visual tree only needs labels near the
+    // viewport. Keep measured widths across switches, never the controls or their parent sheet.
+    private static readonly Dictionary<(FontFamily Font, double Size, double Dpi, string Text), double> KaoWidths = [];
+    internal static double KaomojiWidth(FontFamily font, double size, DpiScale dpi, string text)
+    {
+        var key = (font, size, dpi.PixelsPerDip, text);
+        if (KaoWidths.TryGetValue(key, out double width)) return width;
+        var measure = new TextBlock { Text = text, FontFamily = font, FontSize = size };
+        VisualTreeHelper.SetRootDpi(measure, dpi);
+        measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        if (KaoWidths.Count >= 1024) KaoWidths.Clear();
+        return KaoWidths[key] = Math.Ceiling(measure.DesiredSize.Width) + 16;
+    }
+    private void ShowKaomoji()
+    {
+        double at = _viewer?.VerticalOffset ?? 0;
+        double view = _viewer is { ViewportHeight: > 0 } ? _viewer.ViewportHeight : 400;
+        foreach (var c in _kaomoji)
         {
-            label = new BrowserLabel { Text = item.Text, FontFamily = _palette.Font, FontSize = _sizes.Text, Foreground = new SolidColorBrush(_palette.Primary),
+            if (c.Label is not null || c.Box.IsEmpty || c.Box.Bottom < at - view || c.Box.Top > at + 2 * view) continue;
+            c.Label = new BrowserLabel { Text = c.Item.Text, FontFamily = _palette.Font, FontSize = _sizes.Text, Foreground = new SolidColorBrush(_palette.Primary),
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false,
                 TextTrimming = TextTrimming.CharacterEllipsis, ClipToBounds = true };
-            Children.Add(label);
+            Children.Add(c.Label);
         }
-        return new Cell { Item = item, Recent = recent, Label = label };
     }
 
     // ---- Layout ----
@@ -117,11 +169,12 @@ internal sealed class PickerSheet : Panel
     private void Lay(double width)
     {
         double gw = GridWidth(width), cell = _sizes.Cell;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double KaoWidth(Cell c) => Math.Min(KaomojiWidth(_palette.Font, _sizes.Text, dpi, c.Item.Text), gw);
         int cols = Math.Max(1, (int)Math.Floor(gw / cell));
         double y = 0;
-        Anchors.Clear(); _headingAt.Clear(); _rule = -1;
+        Anchors.Clear(); _headingAt.Clear(); _rules.Clear();
         foreach (var c in _cells) c.Box = Rect.Empty;
-        double KaoWidth(Cell c) { c.Label!.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); return Math.Min(Math.Ceiling(c.Label.DesiredSize.Width) + 16, gw); }
         void Head(string id) { Anchors.Add((id, y)); _headingAt[id] = y; y += _sizes.Head; }
         void Grid(IEnumerable<Cell> cells)
         {
@@ -143,40 +196,46 @@ internal sealed class PickerSheet : Panel
         }
         if (_results is not null)
         {
-            var plain = _cells.Where(c => c.Label is null).ToList();
-            var kaomoji = _cells.Where(c => c.Label is not null).ToList();
+            var plain = _cells.Where(c => !c.Kaomoji).ToList();
             Grid(plain);
-            if (plain.Count > 0 && kaomoji.Count > 0) y += 4;
-            Flow(kaomoji);
+            if (plain.Count > 0 && _kaomoji.Count > 0) y += 4;
+            Flow(_kaomoji);
         }
         else
         {
-            var recent = _cells.Where(c => c.Recent).ToList();
-            if (recent.Count > 0)
+            // Favorites wrap in saved order. Only the recent list is limited to one row.
+            void Mixed(string id, int start, int count)
             {
-                // One row: as many as the width holds; a kaomoji keeps 4 from what is beside it.
-                Head(RecentId);
+                if (count == 0) return;
+                Head(id);
                 double x = 0;
                 Cell? before = null;
-                foreach (var c in recent)
+                for (int i = start; i < start + count; i++)
                 {
-                    bool kaomoji = c.Label is not null;
+                    var c = _cells[i];
+                    bool kaomoji = c.Kaomoji;
                     double w = kaomoji ? KaoWidth(c) : cell;
-                    double gap = kaomoji || before?.Label is not null ? 4 : 0;
-                    if (x + gap + w > gw) break;
+                    double gap = before is not null && (kaomoji || before.Kaomoji) ? 4 : 0;
+                    if (x + gap + w > gw)
+                    {
+                        if (id == RecentId) break;
+                        x = gap = 0;
+                        y += cell;
+                    }
                     x += gap;
                     c.Box = kaomoji ? new Rect(x, y + 3, w, cell - 6) : new Rect(x, y, cell, cell);
                     x += w; before = c;
                 }
                 y += cell + 6;
-                if (_sizes.Head <= 0) { _rule = y - 4; y += 2; }
+                if (_sizes.Head <= 0) { _rules.Add(y - 4); y += 2; }
             }
-            int at = 0;
-            var rest = _cells.Where(c => !c.Recent).ToList();
+            Mixed(FavoritesId, 0, _favorites.Count);
+            Mixed(RecentId, _favorites.Count, _recent.Count);
+            int at = _favorites.Count + _recent.Count;
             for (int s = 0; s < _sections.Count; s++)
             {
                 var section = _sections[s];
-                var cells = rest.Skip(at).Take(section.Items.Count).ToList();
+                var cells = _cells.Skip(at).Take(section.Items.Count);
                 at += section.Items.Count;
                 Head(section.Id);
                 if (section.Items.FirstOrDefault()?.Kind == PickerKind.Kaomoji) Flow(cells); else Grid(cells);
@@ -190,16 +249,16 @@ internal sealed class PickerSheet : Panel
     protected override Size MeasureOverride(Size available)
     {
         double width = double.IsFinite(available.Width) ? available.Width : _sizes.Cell * 10;
-        if (width != _laidWidth) { Lay(Room(width)); _laidWidth = width; Dispatcher.BeginInvoke(() => LaidOut?.Invoke()); }
+        if (width != _laidWidth) { Lay(Room(width)); _laidWidth = width; ShowKaomoji(); Dispatcher.BeginInvoke(() => LaidOut?.Invoke()); }
         foreach (var (_, label) in _headings) label?.Measure(new Size(Math.Max(0, width - 2), _sizes.Head));
-        foreach (var c in _cells) c.Label?.Measure(new Size(Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Width - 8), Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Height)));
+        foreach (var c in _kaomoji) c.Label?.Measure(new Size(Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Width - 8), Math.Max(0, c.Box.IsEmpty ? 0 : c.Box.Height)));
         return new Size(width, _height);
     }
     protected override Size ArrangeOverride(Size final)
     {
         foreach (var (id, label) in _headings)
             if (label is not null && _headingAt.TryGetValue(id, out double y)) label.Arrange(new Rect(2, y, Math.Max(0, final.Width - 2), _sizes.Head));
-        foreach (var c in _cells)
+        foreach (var c in _kaomoji)
             if (c.Label is { } label) label.Arrange(c.Box.IsEmpty ? new Rect(0, 0, 0, 0) : new Rect(c.Box.X + 4, c.Box.Y, Math.Max(0, c.Box.Width - 8), c.Box.Height));
         return final;
     }
@@ -215,17 +274,18 @@ internal sealed class PickerSheet : Panel
         double top = at - 60, bottom = at + view + 60;
         double pixels = _pixels();
         var wanted = new List<PickerGlyphs.Key>();
-        if (_rule >= 0) dc.DrawRectangle(new SolidColorBrush(_palette.Hairline), null, new Rect(2, _rule, Math.Max(0, GridWidth(Room(ActualWidth)) - 2), 1 / pixels));
+        foreach (double rule in _rules)
+            dc.DrawRectangle(new SolidColorBrush(_palette.Hairline), null, new Rect(2, rule, Math.Max(0, GridWidth(Room(ActualWidth)) - 2), 1 / pixels));
         var fill = new SolidColorBrush(_palette.Fill); var hover = new SolidColorBrush(_palette.Hover); var press = new SolidColorBrush(_palette.Press);
         foreach (var c in _cells)
         {
             var box = c.Box;
             if (box.IsEmpty || box.Bottom < top || box.Top > bottom) continue;
             bool lit = c == _hover || c == _held;
-            if (c.Label is not null) dc.DrawRoundedRectangle(fill, null, box, _palette.Corner, _palette.Corner);
+            if (c.Kaomoji) dc.DrawRoundedRectangle(fill, null, box, _palette.Corner, _palette.Corner);
             if (lit || c == _flash) dc.DrawRoundedRectangle(hover, null, box, _palette.Corner, _palette.Corner);
             if (c == _flash) dc.DrawRoundedRectangle(press, null, box, _palette.Corner, _palette.Corner);
-            if (c.Label is not null) continue;
+            if (c.Kaomoji) continue;
             var key = KeyOf(c, pixels);
             if (!PickerGlyphs.TryGet(key, out var made)) { wanted.Add(key); continue; }
             if (made is not { } glyph) continue;
@@ -236,7 +296,7 @@ internal sealed class PickerSheet : Panel
         }
         // Then, made ahead, the screen above and the screen below, for the wheel to find them made.
         foreach (var c in _cells)
-            if (c.Label is null && !c.Box.IsEmpty && c.Box.Bottom >= at - view && c.Box.Top <= at + 2 * view && (c.Box.Bottom < top || c.Box.Top > bottom))
+            if (!c.Kaomoji && !c.Box.IsEmpty && c.Box.Bottom >= at - view && c.Box.Top <= at + 2 * view && (c.Box.Bottom < top || c.Box.Top > bottom))
                 wanted.Add(KeyOf(c, pixels));
         PickerGlyphs.Want(wanted, _made ??= Made);
     }
@@ -278,12 +338,12 @@ internal sealed class PickerSheet : Panel
     }
     private void EndFlash(object? sender, EventArgs e) { _flashTimer?.Stop(); _flash = null; InvalidateVisual(); }
 
-    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Hover(At(e.GetPosition(this))); }
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Hover(At(PixelClip.Position(e, this))); }
     protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); Hover(null); }
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
-        if (At(e.GetPosition(this)) is not { } cell) return;
+        if (At(PixelClip.Position(e, this)) is not { } cell) return;
         e.Handled = true;
         Flash(cell);
         Picked?.Invoke(cell);
@@ -292,7 +352,7 @@ internal sealed class PickerSheet : Panel
     {
         base.OnMouseRightButtonUp(e);
         e.Handled = true;
-        if (At(e.GetPosition(this)) is not { } cell) return;
+        if (At(PixelClip.Position(e, this)) is not { } cell) return;
         Hover(null);
         Menu?.Invoke(cell);
     }

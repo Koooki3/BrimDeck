@@ -63,8 +63,7 @@ internal static partial class BrowserRaster
     {
         SharedRuns.Clear();
         SharedRuns.TrimExcess(0);
-        RunOrder.Clear();
-        RunOrder.TrimExcess();
+        RunLru.Clear();
         _sharedBytes = 0;
     }
 
@@ -72,7 +71,7 @@ internal static partial class BrowserRaster
     internal static object BenchStats() => new { faces = Faces.Count, modes = Modes.Count, sharedRuns = SharedRuns.Count, sharedBytes = _sharedBytes };
 #endif
 
-    private readonly record struct RunKey(PixelGrid Grid, int Width, int Height, Color Ink, Color? Ground);
+    private readonly record struct RunKey(PixelGrid Grid, int Width, int Height, Color Ink, Color? Ground, TextGlow.Map? Glow);
     private static readonly ConditionalWeakTable<WpfRun, Shape> Shapes = new();
 
     // Fresh TextBlocks and FormattedTexts can produce distinct GlyphRuns for exactly the
@@ -108,14 +107,16 @@ internal static partial class BrowserRaster
         }
     }
 
-    private static readonly Dictionary<(Shape, RunKey, double X, double Y), BitmapSource> SharedRuns = [];
-    private static readonly Queue<(Shape, RunKey Key, double X, double Y)> RunOrder = [];
-    private const long RunBudget = 512 * 1024;
+    private readonly record struct SharedRunKey(Shape Shape, RunKey Key, double X, double Y);
+    private static readonly Dictionary<SharedRunKey, (BitmapSource Bitmap, LinkedListNode<SharedRunKey> Node)> SharedRuns = [];
+    private static readonly LinkedList<SharedRunKey> RunLru = [];
+    private const long RunBudget = 1024 * 1024;
+    private const int RunCapacity = 512;
     private static long _sharedBytes;
 
     // Keep WPF's chosen glyphs, advances and baseline. This preserves line breaks, inline objects,
     // fallback, ellipses, bidirectional text and the hit-test positions used by links and selections.
-    internal static void Paint(DrawingContext dc, GlyphRunDrawing drawing, PixelGrid grid, Point origin, Color? ground)
+    internal static void Paint(DrawingContext dc, GlyphRunDrawing drawing, PixelGrid grid, Point origin, Color? ground, TextGlow.Map? glow)
     {
         if (drawing.GlyphRun is not { } run || drawing.ForegroundBrush is not { } brush) return;
         Rect ink = run.ComputeInkBoundingBox();
@@ -128,9 +129,20 @@ internal static partial class BrowserRaster
         var dest = new Rect((left - grid.PhaseX) / grid.X, (top - grid.PhaseY) / grid.Y, w / grid.X, h / grid.Y);
         var solid = brush as SolidColorBrush;
         var color = solid?.Color ?? Colors.White;
-        var key = new RunKey(grid with { PhaseX = PixelGrid.Phase(px), PhaseY = PixelGrid.Phase(py) }, w, h, color, solid is null ? null : ground);
-        var shared = (Shapes.GetValue(run, static glyphs => new Shape(glyphs)), key, Math.Round(px - left, 6), Math.Round(py - top, 6));
-        if (!SharedRuns.TryGetValue(shared, out var bitmap))
+        var key = new RunKey(grid with { PhaseX = PixelGrid.Phase(px), PhaseY = PixelGrid.Phase(py) }, w, h, color,
+            solid is null ? null : ground, solid is null ? null : glow?.InPixels(dest, grid));
+        var shared = new SharedRunKey(Shapes.GetValue(run, static glyphs => new Shape(glyphs)), key, Math.Round(px - left, 6), Math.Round(py - top, 6));
+        BitmapSource bitmap;
+        if (SharedRuns.TryGetValue(shared, out var cached))
+        {
+            bitmap = cached.Bitmap;
+            if (cached.Node != RunLru.First)
+            {
+                RunLru.Remove(cached.Node);
+                RunLru.AddFirst(cached.Node);
+            }
+        }
+        else
         {
             var native = new NativeRun { FontFace = Face(run.GlyphTypeface), FontEmSize = (float)run.FontRenderingEmSize,
                 BidiLevel = run.BidiLevel, IsSideways = run.IsSideways,
@@ -139,18 +151,18 @@ internal static partial class BrowserRaster
             var request = new LayoutRequest("", new TextStyle("", native.FontEmSize, 400));
             var raster = new DirectTextRenderer.RasterKey(request, w, h, grid.X, grid.Y, px - left, py - top, color, default, false, Fonts.Version, false);
             bitmap = RenderMask(raster, color, key.Ground, false, runs => runs.Paint((float)((px - left) / grid.X),
-                (float)((py - top) / grid.Y), Vortice.DCommon.MeasuringMode.Natural, native), preserveAdvances: true);
+                (float)((py - top) / grid.Y), Vortice.DCommon.MeasuringMode.Natural, native), preserveAdvances: true, glow: key.Glow);
             long bytes = (long)w * h * 4;
             if (bytes <= RunBudget)
             {
-                while (_sharedBytes + bytes > RunBudget || RunOrder.Count >= 256)
+                while ((_sharedBytes + bytes > RunBudget || RunLru.Count >= RunCapacity) && RunLru.Last is { } oldest)
                 {
-                    var oldest = RunOrder.Dequeue();
-                    SharedRuns.Remove(oldest);
-                    _sharedBytes -= (long)oldest.Key.Width * oldest.Key.Height * 4;
+                    RunLru.RemoveLast();
+                    if (SharedRuns.Remove(oldest.Value))
+                        _sharedBytes -= (long)oldest.Value.Key.Width * oldest.Value.Key.Height * 4;
                 }
-                SharedRuns.Add(shared, bitmap);
-                RunOrder.Enqueue(shared);
+                var node = RunLru.AddFirst(shared);
+                SharedRuns.Add(shared, (bitmap, node));
                 _sharedBytes += bytes;
             }
         }
@@ -175,6 +187,9 @@ internal static partial class BrowserRaster
 // even when the existing WPF layout and the displayed text still fit exactly.
 internal abstract class RasterTextElement : FrameworkElement
 {
+    protected override Geometry? GetLayoutClip(Size layoutSlotSize) => PixelClip.Take(this, base.GetLayoutClip(layoutSlotSize));
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e) { base.OnPropertyChanged(e); PixelClip.Changed(this, e); }
+
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
@@ -207,9 +222,9 @@ internal static class GlyphPaint
         Copy(dc, source, grid, point, ground, false, brush);
     }
 
-    internal static void Copy(DrawingContext dc, Drawing drawing, PixelGrid grid, Point at, Color? back, bool glyphsOnly, Brush? ink = null)
+    internal static void Copy(DrawingContext dc, Drawing drawing, PixelGrid grid, Point at, Color? back, bool glyphsOnly, Brush? ink = null, TextGlow.Map? glow = null)
     {
-        if (drawing is GlyphRunDrawing glyph) { BrowserRaster.Paint(dc, ink == null ? glyph : new GlyphRunDrawing(ink, glyph.GlyphRun), grid, at, back); return; }
+        if (drawing is GlyphRunDrawing glyph) { BrowserRaster.Paint(dc, ink == null ? glyph : new GlyphRunDrawing(ink, glyph.GlyphRun), grid, at, back, glow); return; }
         if (drawing is DrawingGroup group)
         {
             bool clip = group.ClipGeometry != null;
@@ -220,7 +235,7 @@ internal static class GlyphPaint
             if (clip) dc.PushClip(group.ClipGeometry);
             if (dim) dc.PushOpacity(group.Opacity);
             if (mask) dc.PushOpacityMask(group.OpacityMask);
-            foreach (var child in group.Children) Copy(dc, child, grid, at, back, glyphsOnly, ink);
+            foreach (var child in group.Children) Copy(dc, child, grid, at, back, glyphsOnly, ink, glow);
             if (mask) dc.Pop();
             if (dim) dc.Pop();
             if (clip) dc.Pop();

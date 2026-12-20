@@ -8,6 +8,8 @@ namespace BrimDeck.Core;
 public sealed record LocalEndpoint(int Port, string Scheme, string Token);
 public interface IDesktopSources
 {
+    // Only a running application's data directory. This is never a hook installation target.
+    string? UserDataDirectory(string application) => null;
     ClaudeDesktopState ReadClaudeDesktop(DataLocations locations) => new(false, []);
     GrokBotSignIn ReadGrokBotDesktop(DataLocations locations) => new(false, "");
     string? ReadCursorToken(string database);
@@ -23,15 +25,17 @@ public interface IDesktopSources
     bool AntigravityUnreadable => false;
     // Runs a read-only query against a local SQLite database; null means the database could not be opened or queried.
     IReadOnlyList<string?[]>? QueryDatabase(string database, string sql) => null;
+    // Visit one binary column while each SQLite row is valid. Discard partial results on failure.
+    bool ReadBlobs(string database, string sql, Action<ReadOnlySpan<byte>> visit) => false;
     // Decrypts the base64 of a Windows DPAPI blob of the current user (CodeAgent's sign-in); null when it cannot.
     string? UnprotectUserData(string base64) => null;
     // Runs CodeAgent CLI's `auth status` to renew an expired CodeAgent sign-in kept in home (CodeAgentUsage); true when the file
     // then holds a later expiry than before.
     Task<bool> RenewCodeAgentAsync(string home, CancellationToken cancellation) => Task.FromResult(false);
     // The Xiaomi account signed in to in BrimDeck for Xiaomi MiMo (MiMoUsage.MiMoSession, serialized); null when none is.
-    string? ReadMiMoSession() => null;
+    string? ReadMiMoSession(Guid login) => null;
     // Replaces it with a renewed one.
-    void SaveMiMoSession(string session) { }
+    void SaveMiMoSession(Guid login, string session) { }
     // The sign-in the Qoder desktop app keeps in its data folder (auth.v1.dat, encrypted with the app's os_crypt key), decrypted;
     // null when there is none or it cannot be decrypted.
     string? ReadQoderDesktopSignIn(string folder) => null;
@@ -43,7 +47,7 @@ public interface IDesktopSources
     IReadOnlyList<string?[]>? QueryTraeDatabase(string database, string sql) => null;
     // The Doubao (ProviderId.Doubao) or Dola (ProviderId.Dola) browser sign-in kept in BrimDeck (DoubaoQuotaUsage.Session, serialized);
     // null when none is signed in.
-    string? ReadDoubaoQuotaSession(ProviderId id) => null;
+    string? ReadDoubaoQuotaSession(ProviderId id, Guid login) => null;
 }
 
 // quotaCache is the file that keeps the last Claude quota read online across restarts (ClaudeQuotaCache); null keeps none.
@@ -107,6 +111,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     public TimeSpan AntigravityCliWait { get; init; } = TimeSpan.FromSeconds(3);
     public TimeSpan AntigravityCliTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    private readonly CopilotSessions _copilot = new();
     private readonly DshSessions _dsh = new();
     private readonly KimiSessions _kimi = new();
     // The Kimi Code membership level, read from /me at most every few hours, for the hash of the token it was read with.
@@ -126,6 +131,9 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     private readonly CursorPrices _cursorPrices = new(cursorPriceCache);
     private readonly SemaphoreSlim _gate = new(1);
     private ClaudeQuotaSnapshot? _grokBotRetained;
+    private string? _grokBotProfile;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ProviderId, string> _quotaProfiles = new();
+
     // The last Claude quota read online for each organization the account reads (by organization id, "" when the sign-in does
     // not name one); until this run reads its own, the previous run's (ClaudeQuotaCache), which is read on the first refresh
     // that needs it, off the UI thread, rather than while BrimDeck starts.
@@ -214,9 +222,15 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         await _gate.WaitAsync(cancellation);
         try
         {
-            // Each underlying source is read once, even when several columns reuse it.
+            // Read local statistics once per source and quotas once per distinct sign-in.
             _backgroundCompletion = backgroundCompletion;
             var required = settings.RequiredProviders;
+            // Discard readings left by a refresh that finished after its row was removed or signed out.
+            var loginsInUse = settings.Apps.Where(a => ProviderCatalog.HasLogin(a.QuotaSource)).Select(a => (a.QuotaSource, a.LoginKey)).ToHashSet();
+            foreach (var key in _lastReadings.Keys.Concat(_qianwenParts.Keys))
+                if (ProviderCatalog.HasLogin(key.Item1) && !loginsInUse.Contains(key)) ForgetReading(key);
+            foreach (var login in _mimoRenewFailed.Keys)
+                if (!loginsInUse.Contains((ProviderId.MiMo, login))) _mimoRenewFailed.TryRemove(login, out _);
             _includeWsl = settings.IncludeWsl;
             // The Claude and Grok Bot account APIs are asked only for rows that read online; rows that do not share one local snapshot.
             bool claudeOnline = settings.EnabledApps.Any(app => app.QuotaSource == ProviderId.Claude && app.QuotaOnline);
@@ -250,7 +264,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             // Xiaomi MiMo's linked keys have no records of their own: their statistics are MiMo's.
             if (required.Contains(ProviderId.MiMoLinked)) sources = sources.Append(ProviderId.MiMoLinked);
             // Quota-only built-in sources with browser sign-ins have no local usage records; they are read only for their quota rows.
-            sources = sources.Concat(new[] { ProviderId.Qianwen, ProviderId.QwenCloud, ProviderId.Doubao, ProviderId.Dola }.Where(required.Contains));
+            sources = sources.Concat(new[] { ProviderId.CodeBuddyCn, ProviderId.Qianwen, ProviderId.QwenCloud, ProviderId.Doubao, ProviderId.Dola }.Where(required.Contains));
             using var publisher = progress is not null && !_published ? new SnapshotPublisher(progress, ProgressInterval) : null;
             var finished = new Dictionary<string, ProviderSnapshot>();
             void Finished(string key, ProviderSnapshot snapshot)
@@ -258,7 +272,19 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                 if (publisher is null) return;
                 lock (finished) { finished[key] = snapshot; publisher.Publish([.. finished.Values]); }
             }
-            var tasks = sources.Select(id => FetchAsync(id, usageStart, claudeOnline, deadline.Token, cancellation, snapshot => Finished("source:" + id, snapshot))).ToList();
+            var tasks = new List<Task<ProviderSnapshot>>();
+            foreach (var id in sources)
+            {
+                var logins = ProviderCatalog.HasLogin(id)
+                    ? settings.EnabledApps.Where(app => app.QuotaSource == id).DistinctBy(app => app.LoginKey).ToList() : [];
+                // The first snapshot carries the local usage even if this is only a statistics source.
+                for (int i = 0; i < Math.Max(1, logins.Count); i++)
+                {
+                    var row = logins.ElementAtOrDefault(i);
+                    tasks.Add(FetchAsync(id, usageStart, claudeOnline, deadline.Token, cancellation, row, i == 0,
+                        snapshot => Finished($"source:{id}:{snapshot.LoginKey:N}", snapshot)));
+                }
+            }
             // The sign-ins of custom sources are read on the calling thread before their tasks start; none of that holds up the others.
             var configured = Task.Run(async () =>
             {
@@ -292,11 +318,11 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     // Each source runs on a pool thread from its first line, so its local scan (log files, databases) overlaps the network requests
     // of every other source instead of delaying their start. finished gets the snapshot as soon as the source has one.
     private async Task<ProviderSnapshot> FetchAsync(ProviderId id, DateTime? usageStart, bool claudeOnline, CancellationToken ct, CancellationToken lifetime,
-        Action<ProviderSnapshot>? finished = null)
+        AppEntry? row, bool readUsage, Action<ProviderSnapshot>? finished = null)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         ProviderSnapshot result;
-        try { result = await Task.Run(() => FetchCoreAsync(id, usageStart, claudeOnline, ct, lifetime, finished), CancellationToken.None); }
+        try { result = await Task.Run(() => FetchCoreAsync(id, usageStart, claudeOnline, ct, lifetime, row, readUsage, finished), CancellationToken.None); }
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             bool timedOut = ex is OperationCanceledException;
@@ -306,7 +332,8 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                 StatusLabel = timedOut ? Loc.T("读取超时", "Timed out") : Loc.T("读取失败", "Read failed"),
                 Status = timedOut ? Loc.T("读取超时，稍后重试", "Reading timed out. Retrying later.") : Loc.T("暂时无法读取数据，稍后重试", "The data cannot be read right now. Retrying later.")
             };
-            if (KeepsLastReading(id)) ShowLastReading(result, _clock(), retrying: true);
+            result.LoginKey = row?.LoginKey ?? default;
+            if (KeepsLastReading(id) && (row is not null || !ProviderCatalog.HasLogin(id))) ShowLastReading(result, _clock(), retrying: true);
         }
         if (timer.Elapsed >= SlowProviderLog) System.Diagnostics.Trace.WriteLine($"BrimDeck usage: {id} took {(long)timer.Elapsed.TotalMilliseconds} ms");
         finished?.Invoke(result);
@@ -375,32 +402,49 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         snapshot.UsageNote = (read.LocalAvailable ? read.LocalNote + " · " : "") + result.UsageNote + tail;
     }
 
-    private async Task<ProviderSnapshot> FetchCoreAsync(ProviderId id, DateTime? usageStart, bool claudeOnline, CancellationToken ct, CancellationToken lifetime, Action<ProviderSnapshot>? finished)
+    private async Task<ProviderSnapshot> FetchCoreAsync(ProviderId id, DateTime? usageStart, bool claudeOnline, CancellationToken ct, CancellationToken lifetime, AppEntry? row, bool readUsage, Action<ProviderSnapshot>? finished)
     {
         var now = _clock();
         var start = new DateTimeOffset(usageStart?.Date ?? now.LocalDateTime.Date.AddDays(-29));
-        // Each source has a reader of its own (the reads of one source never overlap, _gate), used before the first asynchronous request.
-        var snapshot = id is ProviderId.Claude or ProviderId.Codex or ProviderId.Pi or ProviderId.CodeAgent or ProviderId.CommandCode or ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.Qoder or ProviderId.QoderCn
+        // Only one task per source reads the shared local history. Additional logins fetch just their quota.
+        var snapshot = readUsage && id is ProviderId.Claude or ProviderId.Codex or ProviderId.Pi or ProviderId.CodeAgent or ProviderId.CommandCode or ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.Qoder or ProviderId.QoderCn
             ? _logs.GetOrAdd(id, _ => new()).Read(id, id switch { ProviderId.Pi => _locations.PiSessions, ProviderId.Codex => _locations.CodexHome, ProviderId.CodeAgent => _locations.CodeAgentHome,
                 ProviderId.CommandCode => _locations.CommandCodeHome, ProviderId.WorkBuddy => _locations.WorkBuddyHome, ProviderId.WorkBuddyAi => _locations.WorkBuddyAiHome,
                 ProviderId.Qoder => _locations.QoderHome, ProviderId.QoderCn => _locations.QoderCnHome, _ => _locations.ClaudeHome },
                 now, start.LocalDateTime) : new ProviderSnapshot(id) { UsageStart = start.LocalDateTime.Date };
+        if (readUsage && id == ProviderId.CodeBuddy)
+            snapshot = _logs.GetOrAdd(id, _ => new()).ReadCodeBuddy(_locations.CodeBuddyHome, _locations.Local, now, start.LocalDateTime);
         var claudeAccount = id == ProviderId.Claude ? ReadClaudeProfile(snapshot) : ("", "");
         var wslRead = _includeWsl && id is ProviderId.Claude or ProviderId.Codex ? StartWsl(snapshot, now, start.LocalDateTime) : null;
-        if (id == ProviderId.ZCode) ZCodeUsage.Read(snapshot, desktop, _locations.ZCodeHome, start, now, _sqliteCache);
+        if (id == ProviderId.ZCode) ZCodeUsage.Read(snapshot, desktop, _locations.ZCodeHome, start, now, _sqliteCache, _locations.ZCodeSessionDatabase);
         if (id == ProviderId.Antigravity) _antigravity.Read(snapshot, desktop, _locations.AntigravityConversations, start, now);
+        if (readUsage && id == ProviderId.Copilot) _copilot.Read(snapshot, _locations.CopilotHome, start, now);
         if (id == ProviderId.Dsh) _dsh.Read(snapshot, _locations.DshHome, start, now);
         if (id == ProviderId.Kimi) _kimi.Read(snapshot, _locations.KimiHome, start, now);
         if (id == ProviderId.OpenCode) OpenCodeUsage.Read(snapshot, desktop, _locations.OpenCodeDatabase, start, now, _sqliteCache);
-        if (id == ProviderId.MiMo) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now, _sqliteCache);
+        if (readUsage && id == ProviderId.MiMo) MiMoUsage.Read(snapshot, desktop, _locations.MiMoDatabase, start, now, _sqliteCache);
         if (id == ProviderId.Hermes) HermesUsage.Read(snapshot, desktop, _locations.HermesRoot, start, now, _sqliteCache);
         if (id is ProviderId.Qoder or ProviderId.QoderCn)
             QoderUsage.ReadTokens(snapshot, desktop, _locations.Roaming, id == ProviderId.QoderCn ? _locations.QoderCnHome : _locations.QoderHome, QoderUsage.For(id), start, now,
                 (QoderSwitch ?? QoderUsage.UserSwitch)(QoderUsage.For(id)), _sqliteCache);
+        string? qwenFolder = null;
         if (id is ProviderId.QwenWorkCn or ProviderId.QwenWork)
-            QwenWorkUsage.ReadTokens(snapshot, desktop, id == ProviderId.QwenWork ? _locations.QwenWorkHome : _locations.QwenWorkCnHome, _locations.Roaming, QwenWorkUsage.For(id), start, now, _sqliteCache);
+        {
+            var edition = QwenWorkUsage.For(id);
+            qwenFolder = desktop.UserDataDirectory(edition.Folder) ?? QwenWorkUsage.DataFolder(_locations.Roaming, edition);
+            UseQuotaProfile(id, qwenFolder);
+            QwenWorkUsage.ReadTokens(snapshot, desktop, id == ProviderId.QwenWork ? _locations.QwenWorkHome : _locations.QwenWorkCnHome, qwenFolder, edition, start, now, _sqliteCache);
+        }
+        IReadOnlyList<string>? traeFolders = null;
         if (id is ProviderId.Trae or ProviderId.TraeCn)
-            TraeUsage.ReadTokens(snapshot, desktop, _locations.Roaming, TraeUsage.For(id), start, now);
+        {
+            var edition = TraeUsage.For(id);
+            traeFolders = TraeUsage.DataFolders(_locations, desktop, edition);
+            UseQuotaProfile(id, string.Join('\0', traeFolders));
+            TraeUsage.ReadTokens(snapshot, desktop, traeFolders, edition, start, now);
+        }
+        if (row is null && ProviderCatalog.HasLogin(id)) return snapshot;
+        snapshot.LoginKey = row?.LoginKey ?? default;
         // Whether reading the quota failed, and whether trying again later can mend it (unlike a refused sign-in).
         bool failed = false, retrying = true;
         try
@@ -413,8 +457,8 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                 case ProviderId.CommandCode:
                     await ReadCommandCodeAsync(snapshot, now, ct);
                     break;
-                case ProviderId.WorkBuddy or ProviderId.WorkBuddyAi:
-                    await ReadWorkBuddyAsync(snapshot, WorkBuddyUsage.For(id), now, ct);
+                case ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.CodeBuddy or ProviderId.CodeBuddyCn:
+                    await ReadWorkBuddyAsync(snapshot, WorkBuddyEdition(id, snapshot.LoginKey), now, ct);
                     break;
                 case ProviderId.Pi:
                     snapshot.UsageNote += Loc.T(" · 费用取自 Pi 记录，非订阅账单", " · Costs recorded by Pi, not subscription charges");
@@ -462,6 +506,9 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                 case ProviderId.ZCode:
                     await ReadZCodeAsync(snapshot, now, ct);
                     break;
+                case ProviderId.Copilot:
+                    await ReadCopilotAsync(snapshot, row!.CopilotAccountId, now, ct);
+                    break;
                 case ProviderId.Dsh:
                     await ReadDshAsync(snapshot, now, ct);
                     break;
@@ -484,13 +531,13 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                     await ReadQoderAsync(snapshot, now, ct, lifetime);
                     break;
                 case ProviderId.Qianwen or ProviderId.QwenCloud:
-                    await ReadQianwenAsync(snapshot, QianwenUsage.For(id), now, ct);
+                    await ReadQianwenAsync(snapshot, QianwenEdition(id, snapshot.LoginKey), now, ct);
                     break;
                 case ProviderId.QwenWorkCn or ProviderId.QwenWork:
-                    await ReadQwenWorkAsync(snapshot, QwenWorkUsage.For(id), now, ct);
+                    await ReadQwenWorkAsync(snapshot, QwenWorkUsage.For(id), qwenFolder!, now, ct);
                     break;
                 case ProviderId.Trae or ProviderId.TraeCn:
-                    await ReadTraeAsync(snapshot, TraeUsage.For(id), now, ct);
+                    await ReadTraeAsync(snapshot, TraeUsage.For(id), traeFolders!, now, ct);
                     break;
                 case ProviderId.Doubao or ProviderId.Dola:
                     await ReadDoubaoQuotaAsync(snapshot, DoubaoQuotaUsage.For(id), now, ct);
@@ -868,7 +915,10 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     private async Task ReadGrokBotAsync(ProviderSnapshot snapshot, DateTimeOffset now, CancellationToken ct)
     {
         GrokBotSignIn signIn;
-        try { signIn = desktop.ReadGrokBotDesktop(_locations); }
+        var folder = GrokBotFolder();
+        if (!string.Equals(folder, _grokBotProfile, StringComparison.OrdinalIgnoreCase)) _grokBotRetained = null;
+        _grokBotProfile = folder;
+        try { signIn = desktop.ReadGrokBotDesktop(_locations with { GrokBotDirectory = folder }); }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or FormatException or
             ArgumentException or System.Security.Cryptography.CryptographicException)
         { signIn = new(true, "", true); }
@@ -901,24 +951,26 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             snapshot.Status = Loc.T("请先登录 Grok Bot 桌面版，然后刷新配额", "Sign in to the Grok Bot desktop app, then refresh the quota.");
             return;
         }
-        if (GrokBotFreshest(now) is { } kept) { RetainGrokBot(snapshot, kept, failure, now); return; }
+        if (GrokBotFreshest(now, folder) is { } kept) { RetainGrokBot(snapshot, kept, failure, now); return; }
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         snapshot.StatusLabel = Loc.T("读取失败", "Read failed");
         snapshot.Status = Loc.T("已发现 Grok Bot 桌面版，暂时无法读取登录信息", "The Grok Bot desktop app was found, but its sign-in cannot be read right now.");
     }
 
     // The desktop app's cached reading, ignored when it claims a time well in the future.
-    private GrokBotReading? ReadGrokBotCache(DateTimeOffset now)
-        => GrokBotUsage.ReadCache(GrokBotUsage.Folder(_locations.Roaming)) is { } reading && reading.ReadAt <= now.AddMinutes(5) ? reading : null;
+    private string GrokBotFolder() => desktop.UserDataDirectory("Grok Bot") ?? _locations.GrokBotDirectory ?? GrokBotUsage.Folder(_locations.Roaming);
+
+    private static GrokBotReading? ReadGrokBotCache(DateTimeOffset now, string folder)
+        => GrokBotUsage.ReadCache(folder) is { } reading && reading.ReadAt <= now.AddMinutes(5) ? reading : null;
     private static string PooledNote => Loc.T("；账户使用企业共享额度，没有单独的使用比例", "; the account uses a pooled enterprise allowance, which has no share of its own");
     private static string GrokBotCacheSource => Loc.T("Grok Bot 桌面版 · 本地缓存", "Grok Bot desktop app · local cache");
     private static string GrokBotCachePlanSource => Loc.T("Grok Bot 桌面版本地缓存", "Grok Bot desktop app local cache");
 
     // A cached reading newer than the last interface reading replaces it; the cache carries its own reset time.
-    private ClaudeQuotaSnapshot? GrokBotFreshest(DateTimeOffset now)
+    private ClaudeQuotaSnapshot? GrokBotFreshest(DateTimeOffset now, string folder)
     {
         var kept = _grokBotRetained;
-        if (ReadGrokBotCache(now) is { ReadAt: { } time } cached && (kept is null || time > kept.Time))
+        if (ReadGrokBotCache(now, folder) is { ReadAt: { } time } cached && (kept is null || time > kept.Time))
             _grokBotRetained = kept = new(time, cached.Plan, cached.Plan.Length > 0 ? GrokBotCachePlanSource : "", GrokBotCacheSource, cached.Quotas, true);
         return kept;
     }
@@ -950,7 +1002,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     {
         var now = _clock();
         var snapshot = new ProviderSnapshot(ProviderId.GrokBot) { Configurations = [ProviderCatalog.LocalQuota], UsageStart = usageStart?.Date ?? now.LocalDateTime.Date.AddDays(-29) };
-        if (ReadGrokBotCache(now) is not { ReadAt: { } readAt } reading)
+        if (ReadGrokBotCache(now, GrokBotFolder()) is not { ReadAt: { } readAt } reading)
         {
             snapshot.StatusLabel = Loc.T("无本地记录", "No local record");
             snapshot.Status = Loc.T("Grok Bot 桌面版尚未在本机记录每周额度", "The Grok Bot desktop app has not recorded a weekly allowance on this PC yet.");
@@ -972,7 +1024,8 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
 
     private async Task ReadCursorAsync(ProviderSnapshot snapshot, DateTimeOffset now, DateTimeOffset start, CancellationToken ct)
     {
-        var token = desktop.ReadCursorToken(_locations.CursorDatabase);
+        var folder = desktop.UserDataDirectory("Cursor") ?? (_locations.EditorAppData is { } root ? Path.Combine(root, "Cursor") : null);
+        var token = desktop.ReadCursorToken(folder is null ? _locations.CursorDatabase : Path.Combine(folder, "User", "globalStorage", "state.vscdb"));
         snapshot.UsageNote = Loc.T("Cursor Token 明细来自账户用量接口，包含其他设备上的用量。", "Cursor token details come from the account usage API and include usage on other devices.");
         if (string.IsNullOrWhiteSpace(token))
         { snapshot.StatusLabel = Loc.T("未连接", "Not connected"); snapshot.Status = Loc.T("请打开 Cursor 并确认已登录", "Open Cursor and make sure you are signed in."); return; }
@@ -1270,7 +1323,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         var metrics = reading.Metrics.Where(m => StillHolds(m, now)).ToList();
         if (metrics.Count == 0) return false;
         snapshot.Quotas = [.. metrics.Where(m => m.Kind == MetricKind.Percent && m.Percent is not null)
-            .Select(m => new Quota(m.Label, m.Percent!.Value, m.ResetAt, m.Window))];
+            .Select(m => new Quota(m.Label, m.Percent!.Value, m.ResetAt, m.Window, m.Start))];
         snapshot.Metrics = metrics;
         snapshot.Plan = reading.Plan;
         snapshot.PlanSource = reading.PlanSource;
@@ -1749,7 +1802,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     // The Xiaomi MiMo Desktop membership (MiMoUsage), read with the MiMo server's cookies for the Xiaomi account signed in to in
     // BrimDeck. Refused cookies are renewed once with the account's longer sign-in (MiMoUsage.RenewAsync) and the reading tried
     // again; a renewal that fails is not tried again for ten minutes, as it needs the user to sign in again.
-    private DateTimeOffset? _mimoRenewFailed;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DateTimeOffset> _mimoRenewFailed = new();
     private async Task ReadMiMoAsync(ProviderSnapshot snapshot, DateTimeOffset now, CancellationToken ct)
     {
         if (snapshot.UsageAvailable) snapshot.UsageNote += Loc.T(" · 桌面版会员请求按公开单价估算，其余费用取自 MiMo 记录",
@@ -1760,15 +1813,15 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             snapshot.Status = Loc.T("小米账号的登录已失效，请在设置中重新登录", "The Xiaomi account sign-in has expired. Sign in again in Settings.");
             ShowLastReading(snapshot, now, retrying: false);
         }
-        var session = MiMoUsage.MiMoSession.Parse(desktop.ReadMiMoSession());
+        var session = MiMoUsage.MiMoSession.Parse(desktop.ReadMiMoSession(snapshot.LoginKey));
         if (session is null)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("未连接", "Not connected");
             snapshot.Status = Loc.T("请在设置中登录小米账号", "Sign in to a Xiaomi account in Settings first.");
             return;
         }
-        ReadingFor(snapshot.Id, session.Account);
+        ReadingFor(snapshot.ReadingKey, session.Account);
         async Task<HttpResponseMessage> Send(string cookie)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, MiMoUsage.SubscriptionAddress);
@@ -1782,11 +1835,11 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
                 response.Dispose();
-                bool waiting = _mimoRenewFailed is { } failed && now >= failed && now - failed < TimeSpan.FromMinutes(10);
-                var renewed = waiting ? null : await MiMoUsage.RenewAsync(session, null, ct, kept => desktop.SaveMiMoSession(kept.Serialize()));
-                if (renewed is null) { if (!waiting) _mimoRenewFailed = now; SignedOut(); return; }
-                _mimoRenewFailed = null;
-                desktop.SaveMiMoSession(renewed.Serialize());
+                bool waiting = _mimoRenewFailed.TryGetValue(snapshot.LoginKey, out var failed) && now >= failed && now - failed < TimeSpan.FromMinutes(10);
+                var renewed = waiting ? null : await MiMoUsage.RenewAsync(session, null, ct, kept => desktop.SaveMiMoSession(snapshot.LoginKey, kept.Serialize()));
+                if (renewed is null) { if (!waiting) _mimoRenewFailed[snapshot.LoginKey] = now; SignedOut(); return; }
+                _mimoRenewFailed.TryRemove(snapshot.LoginKey, out _);
+                desktop.SaveMiMoSession(snapshot.LoginKey, renewed.Serialize());
                 session = renewed;
                 response = await Send(renewed.Cookie);
                 if (response.StatusCode == HttpStatusCode.Unauthorized) { SignedOut(); return; }
@@ -1795,7 +1848,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             response.EnsureSuccessStatusCode();
             // The MiMo server may hand out new cookies with an answer; they replace the kept ones.
             var cookie = MiMoUsage.Merge(session.Cookie, MiMoUsage.SetCookies(response));
-            if (cookie != session.Cookie && cookie.Length > 0) desktop.SaveMiMoSession((session with { Cookie = cookie }).Serialize());
+            if (cookie != session.Cookie && cookie.Length > 0) desktop.SaveMiMoSession(snapshot.LoginKey, (session with { Cookie = cookie }).Serialize());
             using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             var membership = MiMoUsage.ParseSubscription(doc.RootElement);
             snapshot.Scope = "account";
@@ -1803,7 +1856,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
             snapshot.PlanSource = Loc.T("Xiaomi MiMo 账户", "Xiaomi MiMo account");
             if (membership.Weekly is not { } weekly)
             {
-                ForgetReading(snapshot.Id);
+                ForgetReading(snapshot.ReadingKey);
                 snapshot.StatusLabel = Loc.T("未订阅会员", "No membership");
                 snapshot.Status = Loc.T("这个小米账号没有生效中的 Xiaomi MiMo 桌面版会员", "This Xiaomi account has no Xiaomi MiMo desktop membership in force.");
                 return;
@@ -1816,72 +1869,17 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         finally { response.Dispose(); }
     }
 
-    // WorkBuddy's credits (WorkBuddyUsage), read with the sign-in BrimDeck got from the edition's website (ConnectWorkBuddyAsync).
-    // A renewed sign-in is saved at once, as the website may replace the refresh token with it.
-    private async Task ReadWorkBuddyAsync(ProviderSnapshot snapshot, WorkBuddyUsage.Edition edition, DateTimeOffset now, CancellationToken ct)
-    {
-        if (snapshot.UsageAvailable) snapshot.UsageNote += Loc.T(" · 费用按模型公开单价估算，非 WorkBuddy 积分", " · Costs estimated at public model prices, not WorkBuddy credits");
-        if (ReadWorkBuddySession(edition) is not { } session)
-        {
-            ForgetReading(snapshot.Id);
-            snapshot.StatusLabel = Loc.T("未连接", "Not connected"); snapshot.Status = Loc.T("请在设置中登录 WorkBuddy", "Sign in to WorkBuddy in settings");
-            return;
-        }
-        ReadingFor(snapshot.Id, session.Uid);
-        WorkBuddyUsage.Reading reading;
-        try { reading = await WorkBuddyUsage.ReadAsync(_http, edition, session, renewed => secrets?.Write(edition.SessionKey, renewed.Serialize()), ct); }
-        catch (WorkBuddyUsage.RejectedException)
-        {
-            snapshot.StatusLabel = Loc.T("登录已失效", "Sign-in expired");
-            snapshot.Status = Loc.T("WorkBuddy 登录已失效，请在设置中重新登录", "The WorkBuddy sign-in has expired. Sign in again in settings.");
-            ShowLastReading(snapshot, now, retrying: false);
-            return;
-        }
-        if (reading.Metrics.Count == 0) throw new InvalidDataException(Loc.T("WorkBuddy 没有返回积分", "WorkBuddy returned no credits"));
-        snapshot.Metrics = reading.Metrics;
-        snapshot.Plan = reading.Plan;
-        snapshot.PlanSource = ProviderCatalog.Name(edition.Id) + Loc.T(" 账户", " account");
-        snapshot.Scope = "account";
-        Connected(snapshot, snapshot.PlanSource, now);
-        KeepReading(snapshot, session.Uid, now);
-    }
-
-    private WorkBuddyUsage.Session? ReadWorkBuddySession(WorkBuddyUsage.Edition edition)
-    {
-        try { return WorkBuddyUsage.Session.Parse(secrets?.Read(edition.SessionKey) ?? ""); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or FormatException) { return null; }
-    }
-
-    public bool WorkBuddyConnected(ProviderId id) => ReadWorkBuddySession(WorkBuddyUsage.For(id)) is not null;
-
-    // Signs in to WorkBuddy in the browser (WorkBuddyUsage): open receives the website's sign-in page and returns false when it
-    // could not be opened. True once the sign-in is saved; false when the user did not finish within ten minutes.
-    public async Task<bool> ConnectWorkBuddyAsync(ProviderId id, Func<string, bool> open, CancellationToken ct)
-    {
-        if (secrets is null) throw new InvalidOperationException("No secrets store");
-        var edition = WorkBuddyUsage.For(id);
-        var (state, url) = await WorkBuddyUsage.StartLoginAsync(_http, edition, ct);
-        if (!open(url)) throw new InvalidDataException(Loc.T("无法打开默认浏览器", "The default browser could not be opened"));
-        var session = await WorkBuddyUsage.WaitForLoginAsync(_http, edition, state, ct);
-        if (session is null) return false;
-        secrets.Write(edition.SessionKey, session.Serialize());
-        ForgetReading(id);
-        return true;
-    }
-
-    public void DisconnectWorkBuddy(ProviderId id) { secrets?.Delete(WorkBuddyUsage.For(id).SessionKey); ForgetReading(id); }
-
     // Qianwen and QwenCloud (QianwenUsage), read with the sign-in BrimDeck got from the edition's account page (ConnectQianwenAsync).
     private async Task ReadQianwenAsync(ProviderSnapshot snapshot, QianwenUsage.Edition edition, DateTimeOffset now, CancellationToken ct)
     {
         var name = ProviderCatalog.Name(edition.Id);
         if (ReadQianwenSession(edition) is not { } session)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("未连接", "Not connected"); snapshot.Status = Loc.T($"请在设置中登录 {name}", $"Sign in to {name} in settings");
             return;
         }
-        ReadingFor(snapshot.Id, session.Account);
+        ReadingFor(snapshot.ReadingKey, session.Account);
         QianwenUsage.Reading reading;
         try { reading = await QianwenUsage.ReadAsync(_http, edition, session, now, ct); }
         catch (QianwenUsage.RejectedException)
@@ -1894,7 +1892,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         snapshot.Scope = "account";
         snapshot.PlanSource = name + Loc.T(" 账户", " account");
         // A part that could not be read shows its last reading, and its warning says when that was taken.
-        var (metrics, plan, old) = FillQianwenParts(snapshot.Id, session.Account, reading, now);
+        var (metrics, plan, old) = FillQianwenParts(snapshot.ReadingKey, session.Account, reading, now);
         var warnings = reading.Warnings.Select((warning, i) => i < reading.Failed.Count && old.TryGetValue(reading.Failed[i], out var time)
             ? Loc.T($"{warning}，显示 {Clock(time, now)} 读取的数值", $"{warning}; showing the figures read at {Clock(time, now)}") : warning).ToList();
         if (metrics.Count == 0 && reading.Warnings.Count > 0)
@@ -1906,7 +1904,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         }
         if (metrics.Count == 0)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("无额度", "No quota");
             snapshot.Status = Loc.T("这个账户没有生效中的 Token Plan，也没有可读取的余额或扣费", "This account has no Token Plan in force and no balance or charges to read.");
             return;
@@ -1927,9 +1925,8 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
 
     // QwenWork CN and QwenWork (QwenWorkUsage), read with the sign-in the edition's desktop app keeps. The app renews it while it runs;
     // BrimDeck does not.
-    private async Task ReadQwenWorkAsync(ProviderSnapshot snapshot, QwenWorkUsage.Edition edition, DateTimeOffset now, CancellationToken ct)
+    private async Task ReadQwenWorkAsync(ProviderSnapshot snapshot, QwenWorkUsage.Edition edition, string folder, DateTimeOffset now, CancellationToken ct)
     {
-        var folder = QwenWorkUsage.DataFolder(_locations.Roaming, edition);
         var name = ProviderCatalog.Name(edition.Id);
         void Expired()
         {
@@ -1940,14 +1937,14 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         }
         if (QwenWorkUsage.ParseSignIn(desktop.ReadQwenWorkSignIn(folder), edition) is not { } signIn)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("未连接", "Not connected");
             snapshot.Status = Directory.Exists(folder) ? Loc.T(Loc.Joined($"请先在 {name} 中登录"), $"Sign in to {name} first") : Loc.T(Loc.Joined($"未找到 {name}，请先安装并登录"), $"{name} was not found. Install it and sign in first.");
             return;
         }
         if (signIn.Enterprise)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("暂不支持", "Not supported");
             snapshot.Status = Loc.T(Loc.Joined($"暂不支持读取 {name} 企业专属部署的额度"), $"The credits of a dedicated {name} enterprise deployment cannot be read yet.");
             return;
@@ -1990,9 +1987,16 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         KeepReading(snapshot, null, now);
     }
 
+    private void UseQuotaProfile(ProviderId id, string folder)
+    {
+        if (_quotaProfiles.TryGetValue(id, out var previous) && !string.Equals(previous, folder, StringComparison.OrdinalIgnoreCase))
+            ForgetReading((id, default));
+        _quotaProfiles[id] = folder;
+    }
+
     // TRAE (international) and TRAE CN (China), read with the sign-in kept in User\globalStorage\storage.json. The IDE renews
     // the token while it runs; BrimDeck only reads it.
-    private async Task ReadTraeAsync(ProviderSnapshot snapshot, TraeUsage.Edition edition, DateTimeOffset now, CancellationToken ct)
+    private async Task ReadTraeAsync(ProviderSnapshot snapshot, TraeUsage.Edition edition, IReadOnlyList<string> folders, DateTimeOffset now, CancellationToken ct)
     {
         var name = ProviderCatalog.Name(edition.Id);
         void Expired()
@@ -2002,21 +2006,27 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
                 $"The {name} sign-in has expired. Opening {name} renews it; if it stays expired, sign in again in {name}.");
             ShowLastReading(snapshot, now, retrying: false);
         }
-        if (TraeUsage.ReadSignIn(_locations.Roaming, edition) is not { } signIn)
+        if (TraeUsage.ReadSignIn(folders, edition, out var issue) is not { } signIn)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("未连接", "Not connected");
-            bool installed = TraeUsage.DataFolders(_locations.Roaming, edition).Any(Directory.Exists);
-            snapshot.Status = installed ? Loc.T($"请先在 {name} 中登录", $"Sign in to {name} first") : Loc.T($"未找到 {name}，请先安装并登录", $"{name} was not found. Install it and sign in first.");
+            snapshot.Status = issue switch
+            {
+                TraeUsage.SignInIssue.Invalid => Loc.T($"无法解析 {name} 登录信息", $"Could not decode the {name} sign-in."),
+                TraeUsage.SignInIssue.Unreadable => Loc.T($"无法读取 {name} 登录文件", $"Could not read the {name} sign-in file."),
+                TraeUsage.SignInIssue.MissingAccount => Loc.T($"{name} 数据目录中没有登录信息", $"No sign-in in the {name} data folder."),
+                _ => Loc.T($"未找到 {name} 登录文件，请打开 {name} 后同步", $"No {name} sign-in file found. Open {name} and sync again.")
+            };
             return;
         }
         if (signIn.Enterprise)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("暂不支持", "Not supported");
             snapshot.Status = Loc.T($"暂不支持读取 {name} 团队或企业账户的额度", $"The quota of a {name} team or enterprise account cannot be read yet.");
             return;
         }
+        ReadingFor(snapshot.ReadingKey, signIn.AccountId);
         if (signIn.Expired(now)) { Expired(); return; }
         TraeUsage.Reading reading;
         try
@@ -2042,9 +2052,9 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     private async Task ReadDoubaoQuotaAsync(ProviderSnapshot snapshot, DoubaoQuotaUsage.Edition edition, DateTimeOffset now, CancellationToken ct)
     {
         var name = ProviderCatalog.Name(edition.Id);
-        if (DoubaoQuotaUsage.Session.Parse(desktop.ReadDoubaoQuotaSession(edition.Id)) is not { } session)
+        if (DoubaoQuotaUsage.Session.Parse(desktop.ReadDoubaoQuotaSession(edition.Id, snapshot.LoginKey)) is not { } session)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.StatusLabel = Loc.T("未连接", "Not connected");
             snapshot.Status = Loc.T($"请在设置中登录 {name}", $"Sign in to {name} in settings");
             return;
@@ -2062,7 +2072,7 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         snapshot.PlanSource = name + Loc.T(" 账户", " account");
         if (reading.FreeWithoutQuota || reading.Metrics.Count == 0)
         {
-            ForgetReading(snapshot.Id);
+            ForgetReading(snapshot.ReadingKey);
             snapshot.Plan = reading.Plan;
             snapshot.StatusLabel = Loc.T("无额度", "No quota");
             snapshot.Status = Loc.T($"这个 {name} 账户当前没有生效中的订阅或额度包", $"This {name} account has no active subscription or quota package.");
@@ -2075,29 +2085,39 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
     }
 
     // The Volcengine Ark and BytePlus ModelArk sign-in from settings; each row reads its quota with it in ConfiguredProviders.
+    internal static VolcengineArkUsage.Edition VolcengineEdition(ProviderId id, Guid key)
+        => key == Guid.Empty ? VolcengineArkUsage.For(id) : VolcengineArkUsage.For(id) with { SessionKey = key };
+
     private VolcengineArkUsage.Session? ReadVolcengineSession(VolcengineArkUsage.Edition edition)
     {
         try { return VolcengineArkUsage.Session.Parse(secrets?.Read(edition.SessionKey) ?? ""); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or FormatException) { return null; }
     }
 
-    public bool VolcengineConnected(ProviderId id) => ReadVolcengineSession(VolcengineArkUsage.For(id)) is not null;
+    public bool VolcengineConnected(ProviderId id, Guid key = default) => ReadVolcengineSession(VolcengineEdition(id, key)) is not null;
 
     // The sign-in page asks for the device code (its address does not carry it), so showCode receives it before the page opens.
-    public async Task<bool> ConnectVolcengineAsync(ProviderId id, Func<string, bool> open, Action<string> showCode, CancellationToken ct)
+    public async Task<bool> ConnectVolcengineAsync(ProviderId id, Func<string, bool> open, Action<string> showCode, CancellationToken ct, Guid key = default)
     {
         if (secrets is null) throw new InvalidOperationException("No secrets store");
-        var edition = VolcengineArkUsage.For(id);
+        var edition = VolcengineEdition(id, key);
         var login = await VolcengineArkUsage.StartLoginAsync(_http, edition, _clock(), ct);
         if (login.UserCode.Length > 0) showCode(login.UserCode);
         if (!open(login.Url)) throw new InvalidDataException(Loc.T("无法打开默认浏览器", "The default browser could not be opened"));
         var session = await VolcengineArkUsage.WaitForLoginAsync(_http, edition, login, _clock, ct);
         if (session is null) return false;
+        ct.ThrowIfCancellationRequested();
         secrets.Write(edition.SessionKey, session.Serialize());
         return true;
     }
 
-    public void DisconnectVolcengine(ProviderId id) => secrets?.Delete(VolcengineArkUsage.For(id).SessionKey);
+    public void DisconnectVolcengine(ProviderId id, Guid key = default)
+    {
+        if (secrets is not null) lock (secrets) secrets.Delete(VolcengineEdition(id, key).SessionKey);
+    }
+
+    private static QianwenUsage.Edition QianwenEdition(ProviderId id, Guid key)
+        => key == Guid.Empty ? QianwenUsage.For(id) : QianwenUsage.For(id) with { SessionKey = key };
 
     private QianwenUsage.Session? ReadQianwenSession(QianwenUsage.Edition edition)
     {
@@ -2105,31 +2125,39 @@ public sealed partial class UsageService(IDesktopSources desktop, DataLocations?
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or FormatException) { return null; }
     }
 
-    public bool QianwenConnected(ProviderId id) => ReadQianwenSession(QianwenUsage.For(id)) is not null;
+    public bool QianwenConnected(ProviderId id, Guid key = default) => ReadQianwenSession(QianwenEdition(id, key)) is not null;
 
     // Signs in to Qianwen or QwenCloud in the browser (QianwenUsage): open receives the account page and returns false when it could
     // not be opened. True once the sign-in is saved; false when the user did not finish before the request ran out.
-    public async Task<bool> ConnectQianwenAsync(ProviderId id, Func<string, bool> open, CancellationToken ct)
+    public async Task<bool> ConnectQianwenAsync(ProviderId id, Func<string, bool> open, CancellationToken ct, Guid key = default)
     {
         if (secrets is null) throw new InvalidOperationException("No secrets store");
-        var edition = QianwenUsage.For(id);
+        var edition = QianwenEdition(id, key);
         var login = await QianwenUsage.StartLoginAsync(_http, edition, _clock(), ct);
         if (!open(login.Url)) throw new InvalidDataException(Loc.T("无法打开默认浏览器", "The default browser could not be opened"));
         var session = await QianwenUsage.WaitForLoginAsync(_http, edition, login, _clock, ct);
         if (session is null) return false;
+        ct.ThrowIfCancellationRequested();
         secrets.Write(edition.SessionKey, session.Serialize());
-        ForgetReading(id);
+        ForgetReading((id, key));
         return true;
     }
 
-    public void DisconnectQianwen(ProviderId id) { secrets?.Delete(QianwenUsage.For(id).SessionKey); QianwenUsage.ClearConsoleToken(id); ForgetReading(id); }
+    public void DisconnectQianwen(ProviderId id, Guid key = default)
+    {
+        var edition = QianwenEdition(id, key);
+        var session = ReadQianwenSession(edition);
+        secrets?.Delete(edition.SessionKey);
+        if (session is not null) QianwenUsage.ClearConsoleToken(id, session.AccessToken);
+        ForgetReading((id, key));
+    }
 
     // Xiaomi MiMo: the keys Xiaomi MiMo Desktop and MiMo Code linked (MiMoUsage.ReadLinkedKeys), read again on every refresh. A Token
     // Plan key shows the plan quota, a pay-as-you-go key the balances and this month's charges; with both, one column shows them all,
     // the plan first. A refused key is named in the status while the other is still shown.
     private async Task ReadMiMoLinkedAsync(ProviderSnapshot snapshot, DateTimeOffset now, CancellationToken ct)
     {
-        var keys = MiMoUsage.ReadLinkedKeys(_locations.MiMoDatabase, _sqliteCache);
+        var keys = MiMoUsage.ReadLinkedKeys(_locations.MiMoDatabase, _sqliteCache, _locations.MiMoData);
         if (keys.Count == 0)
         {
             snapshot.StatusLabel = Loc.T("未连接", "Not connected");

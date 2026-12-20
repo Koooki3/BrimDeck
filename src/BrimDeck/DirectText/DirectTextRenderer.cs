@@ -29,23 +29,65 @@ internal readonly record struct PixelGrid(double X, double Y, double PhaseX, dou
             if (root is FrameworkElement { Parent: System.Windows.Controls.Primitives.Popup,
                 LayoutTransform.Value.IsIdentity: true, RenderTransform: TranslateTransform { HasAnimatedProperties: true } }) break;
             var placement = VisualTreeHelper.GetTransform(root);
-            if (placement is { HasAnimatedProperties: true })
+            if (IsAnimated(placement))
             {
                 if (retained is { X: > 0 } previous) return previous;
                 animating = true;
             }
-            if (translated)
-            {
-                if (placement != null && !placement.Value.IsIdentity || VisualTreeHelper.GetEffect(root) != null)
-                    translated = false;
-                else location += VisualTreeHelper.GetOffset(root);
-            }
+            if (translated) translated = AddOffset(root, placement, ref location);
             root = parent;
         }
+        return FromRoot(visual, root, VisualTreeHelper.GetDpi(root), dpi, translated, location, animating);
+    }
+
+    // TransformGroup.HasAnimatedProperties stays false while a child ScaleTransform or TranslateTransform animates.
+    // Inspect child transforms recursively so animated ancestor groups never bake scaled-down bitmaps.
+    internal static bool IsAnimated(Transform? transform)
+    {
+        if (transform is null) return false;
+        if (transform.HasAnimatedProperties) return true;
+        if (transform is TransformGroup group)
+        {
+            var children = group.Children;
+            for (int i = 0; i < children.Count; i++)
+                if (IsAnimated(children[i])) return true;
+        }
+        return false;
+    }
+
+    // Whether Of would now give the grid of a moving ancestor, which leaves out the scale of the transforms above the visual.
+    public static bool Animating(Visual visual)
+    {
+        for (Visual root = visual; VisualTreeHelper.GetParent(root) is Visual parent; root = parent)
+        {
+            if (root is FrameworkElement { Parent: System.Windows.Controls.Primitives.Popup,
+                LayoutTransform.Value.IsIdentity: true, RenderTransform: TranslateTransform { HasAnimatedProperties: true } }) return false;
+            if (IsAnimated(VisualTreeHelper.GetTransform(root))) return true;
+        }
+        return false;
+    }
+
+    // A translation (including the identity) and a layout offset add directly in the parent's
+    // coordinates. Keep WPF's full transform for scaling, rotation and effects.
+    internal static bool AddOffset(Visual visual, Transform? transform, ref Vector location)
+    {
+        if (VisualTreeHelper.GetEffect(visual) != null) return false;
+        if (transform != null)
+        {
+            var m = transform.Value;
+            if (m.M11 != 1 || m.M22 != 1 || m.M12 != 0 || m.M21 != 0) return false;
+            location += new Vector(m.OffsetX, m.OffsetY);
+        }
+        location += PixelClip.Offset(visual);
+        return true;
+    }
+
+    internal static PixelGrid FromRoot(Visual visual, Visual root, DpiScale rootDpi, double dpi,
+        bool translated, Vector location, bool animating = false)
+    {
         // Newly realized template children of a detached DPI root can still report 96 DPI.
         // The composition target's device scale is the scale of the root, including in
         // RenderTargetBitmap. A standalone measurement visual can supply its own DPI.
-        var rootDpi = VisualTreeHelper.GetDpi(root);
         if (rootDpi.DpiScaleX == 1 && rootDpi.DpiScaleY == 1 && dpi != 1 && PresentationSource.FromVisual(root) == null)
             rootDpi = new DpiScale(dpi, dpi);
         if (animating) return new PixelGrid(rootDpi.DpiScaleX, rootDpi.DpiScaleY, 0, 0);
@@ -54,7 +96,7 @@ internal readonly record struct PixelGrid(double X, double Y, double PhaseX, dou
         if (translated) return new(rootDpi.DpiScaleX, rootDpi.DpiScaleY,
             Phase(location.X * rootDpi.DpiScaleX), Phase(location.Y * rootDpi.DpiScaleY));
         var matrix = new Matrix(rootDpi.DpiScaleX, 0, 0, rootDpi.DpiScaleY, 0, 0);
-        var transform = visual.TransformToAncestor(root);
+        var transform = PixelClip.ToAncestor(visual, root);
         Point Device(double x, double y) => matrix.Transform(transform.Transform(new Point(x, y)));
         var origin = Device(0, 0);
         double sx = Device(1, 0).X - origin.X, sy = Device(0, 1).Y - origin.Y;
@@ -166,7 +208,7 @@ internal sealed class DirectTextRenderer
         Clear(renderer._formats); renderer._formats.TrimExcess(0);
         Clear(renderer._fallbacks); renderer._fallbacks.TrimExcess(0);
         renderer._rasters.Clear(); renderer._rasters.TrimExcess(0);
-        renderer._rasterOrder.Clear(); renderer._rasterOrder.TrimExcess();
+        renderer._rasterLru.Clear();
         renderer._bytes = 0;
     }
 
@@ -177,7 +219,7 @@ internal sealed class DirectTextRenderer
         if (!Shared.IsValueCreated) return;
         var renderer = Shared.Value;
         renderer._rasters.Clear(); renderer._rasters.TrimExcess(0);
-        renderer._rasterOrder.Clear(); renderer._rasterOrder.TrimExcess();
+        renderer._rasterLru.Clear();
         renderer._bytes = 0;
         Clear(renderer._layouts); renderer._layouts.TrimExcess(0);
         renderer._layoutOrder.Clear(); renderer._layoutOrder.TrimExcess();
@@ -237,26 +279,35 @@ internal sealed class DirectTextRenderer
     internal readonly record struct RasterKey(LayoutRequest Request, int Width, int Height, double ScaleX, double ScaleY,
         double OriginX, double OriginY, Color Color, Color TailColor, bool Aliased, int FontVersion, bool Compact, Color? Background = null);
 
-    private readonly Dictionary<RasterKey, BitmapSource> _rasters = [];
-    private readonly Queue<RasterKey> _rasterOrder = [];
+    private readonly Dictionary<RasterKey, (BitmapSource Image, LinkedListNode<RasterKey> Node)> _rasters = [];
+    private readonly LinkedList<RasterKey> _rasterLru = [];
     private long _bytes;
 
     public BitmapSource Raster(RasterKey key, DirectLayout layout)
     {
-        if (_rasters.TryGetValue(key, out var image)) return image;
-        image = BrowserRaster.Render(key, layout, key.Color, key.Background);
+        if (_rasters.TryGetValue(key, out var cached))
+        {
+            if (cached.Node != _rasterLru.First)
+            {
+                _rasterLru.Remove(cached.Node);
+                _rasterLru.AddFirst(cached.Node);
+            }
+            return cached.Image;
+        }
+        var image = BrowserRaster.Render(key, layout, key.Color, key.Background);
         long bytes = (long)key.Width * key.Height * 4;
-        const long limit = 512 * 1024;
+        const long limit = 1024 * 1024;
+        const int capacity = 512;
         if (bytes <= limit)
         {
-            while (_bytes + bytes > limit || _rasterOrder.Count >= 256)
+            while ((_bytes + bytes > limit || _rasterLru.Count >= capacity) && _rasterLru.Last is { } oldest)
             {
-                var oldest = _rasterOrder.Dequeue();
-                if (_rasters.Remove(oldest)) _bytes -= (long)oldest.Width * oldest.Height * 4;
+                _rasterLru.RemoveLast();
+                if (_rasters.Remove(oldest.Value)) _bytes -= (long)oldest.Value.Width * oldest.Value.Height * 4;
             }
             _bytes += bytes;
-            _rasters.Add(key, image);
-            _rasterOrder.Enqueue(key);
+            var node = _rasterLru.AddFirst(key);
+            _rasters.Add(key, (image, node));
         }
         return image;
     }

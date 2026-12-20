@@ -541,7 +541,12 @@ public partial class MainWindow
         var grid = new Grid { VerticalAlignment = VerticalAlignment.Top };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition());
         double icon = layout.Tier == ShelfTier.Compact ? 32 : 48;
-        var image = new Image { Source = ShelfFiles.Icon(file.Path), Width = icon, Height = icon, VerticalAlignment = VerticalAlignment.Top, Opacity = exists ? 1 : .45, Margin = new Thickness(0, 2, 14, 0) };
+        // Read at the pixels it covers, the panel's scale included, as the tiles' pictures are (LargeSource): the Explorer's icon
+        // (ShelfFiles.Icon) is 32 pixels at 100 %, stretched to 48 and blurred, more so at a panel scale of 150 %. Until it arrives
+        // (FileIconsChanged builds the detail again), and for a file that is gone, the Explorer's icon stands in.
+        int pixels = (int)Math.Ceiling(icon * VisualTreeHelper.GetDpi(this).DpiScaleX * Math.Max(1, _scale));
+        var source = (exists ? ShelfFiles.Large(file.Path, pixels) : null) ?? ShelfFiles.Icon(file.Path);
+        var image = new Image { Source = source, Width = icon, Height = icon, VerticalAlignment = VerticalAlignment.Top, Opacity = exists ? 1 : .45, Margin = new Thickness(0, 2, 14, 0) };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
         grid.Children.Add(image);
         var text = new StackPanel();
@@ -893,26 +898,15 @@ public partial class MainWindow
         return menu;
     }
     // The user's categories, with their counts, when they do not fit beside "全部" and "常用".
-    // pages: "表情" and "符号" first, then a line and the categories (a clipboard header too narrow for them beside "常用").
-    private ContextMenu CategoryListMenu(ShelfSide side, bool all = false, bool pages = false)
+    private ContextMenu CategoryListMenu(ShelfSide side, bool all = false)
     {
         var menu = NewMenu();
         var selected = side == ShelfSide.Clipboard ? _clipTab : _fileTab;
         string Number(Guid id) => (side == ShelfSide.Clipboard ? ShelfData.Clips.Count(c => c.Categories.Contains(id)) : ShelfData.Files.Count(f => f.Categories.Contains(id))).ToString(CultureInfo.InvariantCulture);
-        void Choose(Guid? id)
-        {
-            if (side == ShelfSide.Clipboard) { _clipTab = id; _clipOffset = 0; } else _fileTab = id;
-            _picked.Clear(); RenderShelf();
-        }
+        void Choose(Guid? id) => ChooseShelfTab(side, id);
         // The check column only when one of them is the one shown, so the menu has no empty column at its left.
         var own = ShelfData.OwnCategories(side).ToList();
-        bool chosen = all || own.Any(category => category.Id == selected) || pages && ShelfData.PickerPageOf(selected) is not null;
-        if (pages)
-        {
-            menu.Items.Add(Item(PickerName(PickerPage.Emoji), () => Choose(ShelfData.EmojiPage), check: chosen ? selected == ShelfData.EmojiPage : null));
-            menu.Items.Add(Item(PickerName(PickerPage.Symbols), () => Choose(ShelfData.SymbolPage), check: chosen ? selected == ShelfData.SymbolPage : null));
-            if (own.Count > 0) menu.Items.Add(Separator());
-        }
+        bool chosen = all || own.Any(category => category.Id == selected);
         if (all) menu.Items.Add(Item(Loc.T("全部", "All"), () => Choose(null), check: selected is null));
         foreach (var category in own)
             menu.Items.Add(Item(category.Name, () => Choose(category.Id), hint: Number(category.Id), check: chosen ? selected == category.Id : null, dot: category.Color));

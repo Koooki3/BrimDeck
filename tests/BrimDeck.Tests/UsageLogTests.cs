@@ -23,9 +23,42 @@ internal static class UsageLogTests
         var logs = new LogReader();
         var parsed = logs.Read(ProviderId.Codex, codexRoot, now);
         check("Codex logs deduplicate snapshots/forks across quota-only events, keep disjoint tokens & model, and report malformed lines",
-            parsed.Entries.Count == 2 && parsed.Entries.Sum(x => x.Output) == 40 && parsed.Entries.Sum(x => x.Total) == 270
+            parsed.Entries.Count == 2 && parsed.Entries.Sum(x => x.Output) == 40 && parsed.Entries.Sum(x => x.Total) == 250
             && parsed.Entries.All(x => x.Model == "gpt-6-astra") && !parsed.UsageComplete
             && logs.Read(ProviderId.Codex, codexRoot, now).Entries.Count == 2);
+        // input_tokens 100 holds the 80 cache reads and the 10 cache writes, so 10 are uncached input.
+        check("Codex cache writes come out of input_tokens instead of adding to them",
+            parsed.Entries[0] is { Input: 10, CacheRead: 80, CacheWrite: 10, CacheWriteHour: 0 });
+
+        var tierRoot = Path.Combine(root, "codex-tier"); var tierSessions = Path.Combine(tierRoot, "sessions"); Directory.CreateDirectory(tierSessions);
+        string Tier(string tier) => JsonSerializer.Serialize(new { timestamp = now.AddMinutes(-9), type = "event_msg",
+            payload = new { type = "thread_settings_applied", thread_settings = new { model = "gpt-6-astra", service_tier = tier } } });
+        File.WriteAllLines(Path.Combine(tierSessions, "tier.jsonl"), [context, Event(now.AddMinutes(-8), 120, 100, 80, 20), Tier("priority"),
+            Event(now.AddMinutes(-7), 240, 100, 80, 20), Tier("default"), Event(now.AddMinutes(-6), 360, 100, 80, 20), Tier("fast"), Event(now.AddMinutes(-5), 480, 100, 80, 20)]);
+        check("Codex requests are fast while the thread's service tier is priority or fast",
+            new LogReader().Read(ProviderId.Codex, tierRoot, now).Entries.Select(e => e.Fast).SequenceEqual([false, true, false, true]));
+
+        // Codex compresses older sessions to .jsonl.zst. A session can be found both ways while it is being compressed.
+        var zstRoot = Path.Combine(root, "codex-zst"); var zstSessions = Path.Combine(zstRoot, "sessions", "2026", "12"); Directory.CreateDirectory(zstSessions);
+        static void Compress(string path, IEnumerable<string> lines)
+        {
+            using var compressor = new ZstdSharp.Compressor();
+            File.WriteAllBytes(path, compressor.Wrap(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines) + "\n")).ToArray());
+        }
+        string[] zstLines = [context, Event(now.AddMinutes(-20), 120, 100, 80, 20), Event(now.AddMinutes(-19), 240, 110, 90, 30)];
+        Compress(Path.Combine(zstSessions, "rollout-a.jsonl.zst"), zstLines);
+        File.WriteAllLines(Path.Combine(zstSessions, "rollout-a.jsonl"), zstLines);
+        var zstLogs = new LogReader();
+        var zst = zstLogs.Read(ProviderId.Codex, zstRoot, now);
+        File.Delete(Path.Combine(zstSessions, "rollout-a.jsonl"));
+        Compress(Path.Combine(zstSessions, "rollout-a.jsonl.zst"), [.. zstLines, Event(now.AddMinutes(-18), 360, 100, 80, 40)]);
+        var regrown = zstLogs.Read(ProviderId.Codex, zstRoot, now);
+        File.WriteAllBytes(Path.Combine(zstSessions, "broken.jsonl.zst"), [0x28, 0xB5, 0x2F, 0xFD, 1, 2, 3]);
+        var broken = zstLogs.Read(ProviderId.Codex, zstRoot, now);
+        check("Codex compressed sessions are read, counted once beside their uncompressed copy, and read again from the start when they change",
+            zst.Entries.Count == 2 && zst.Entries.Sum(e => e.Output) == 50 && zst.UsageComplete
+            && regrown.Entries.Count == 3 && regrown.Entries.Sum(e => e.Output) == 90
+            && broken.Entries.Count == 3 && !broken.UsageComplete);
 
         var older = Event(now.AddDays(-45), 90, 30, 10, 5);
         var oldFile = Path.Combine(sessions, "older.jsonl");
@@ -40,12 +73,31 @@ internal static class UsageLogTests
         check("LogReader honors 30-day cutoff, custom earlier dates (including cached files), and invalidates cache on append",
             skippedOld && customOld && reparsedEarlier && logs.Read(ProviderId.Codex, codexRoot, now).Entries.Count == 3);
 
+        var before = logs.Read(ProviderId.Codex, codexRoot, now);
+        File.AppendAllLines(Path.Combine(sessions, "session.jsonl"), [context, quotaOnly]);
+        check("quota-only writes reuse the merged token history", ReferenceEquals(before.Entries, logs.Read(ProviderId.Codex, codexRoot, now).Entries));
+        var recent = Event(now.AddSeconds(-5), 500, 100, 50, 40);
+        File.AppendAllLines(Path.Combine(sessions, "session.jsonl"), [recent]);
+        File.AppendAllLines(Path.Combine(sessions, "fork.jsonl"), [recent, Event(now.AddSeconds(-8), 450, 110, 80, 35)]);
+        var tail = logs.Read(ProviderId.Codex, codexRoot, now);
+        check("merged tail preserves published lists, deduplicates forks and orders concurrent appends",
+            before.Entries.Count == 3 && tail.Entries.Count == 5 && tail.Entries[^2].Output == 35 && tail.Entries[^1].Output == 40);
+        File.AppendAllLines(Path.Combine(sessions, "fork.jsonl"), [second, Event(now.AddSeconds(5), 600, 200, 20, 60)]);
+        check("late duplicates and future records fall back to a complete merge",
+            logs.Read(ProviderId.Codex, codexRoot, now).Entries.Count == 5 && logs.Read(ProviderId.Codex, codexRoot, now.AddSeconds(6)).Entries.Count == 6);
+
         var claudeRoot = Path.Combine(root, "claude"); var projects = Path.Combine(claudeRoot, "projects"); Directory.CreateDirectory(projects);
         string ClaudeEvent(long output) => JsonSerializer.Serialize(new { timestamp = now.AddMinutes(-1), type = "assistant", message = new { id = "same-message", model = "claude-sonnet-4-6", usage = new { input_tokens = 100, cache_read_input_tokens = 200, cache_creation_input_tokens = 30, cache_creation = new { ephemeral_1h_input_tokens = 10 }, output_tokens = output } } });
         File.WriteAllLines(Path.Combine(projects, "session.jsonl"), [ClaudeEvent(10), ClaudeEvent(40)]);
         var claude = logs.Read(ProviderId.Claude, claudeRoot, now);
         check("Claude streamed messages deduplicate to final counts and separate 1h cache writes",
-            claude.Entries.Count == 1 && claude.Entries.Single() is { Total: 370, CacheWrite: 20, CacheWriteHour: 10 });
+            claude.Entries.Count == 1 && claude.Entries.Single() is { Total: 370, CacheWrite: 20, CacheWriteHour: 10, Fast: false });
+        string SpeedEvent(string id, string speed) => JsonSerializer.Serialize(new { timestamp = now.AddMinutes(-2), type = "assistant",
+            message = new { id, model = "claude-opus-5-5", usage = new { input_tokens = 1, output_tokens = 1, speed } } });
+        var speedRoot = Path.Combine(root, "claude-speed"); Directory.CreateDirectory(Path.Combine(speedRoot, "projects"));
+        File.WriteAllLines(Path.Combine(speedRoot, "projects", "session.jsonl"), [SpeedEvent("fast-one", "fast"), SpeedEvent("standard-one", "standard")]);
+        check("Claude records in fast mode are marked fast",
+            new LogReader().Read(ProviderId.Claude, speedRoot, now).Entries.Select(e => (e.Key, e.Fast)).Order().SequenceEqual([("claude:fast-one", true), ("claude:standard-one", false)]));
 
         // Oversized line boundaries: over-limit counted once when complete, non-usage dropped quietly, split "usage" key, exact limit.
         string Padded(string id, int padding) => JsonSerializer.Serialize(new { timestamp = now.AddMinutes(-1), type = "assistant", pad = new string('x', padding),
@@ -65,6 +117,18 @@ internal static class UsageLogTests
             && unfinished.Entries.Count == 2 && unfinished.UsageNote.Contains("1 处记录未能读取")
             && finished.Entries.Count == 3 && finished.Entries.Any(e => e.Key == "claude:last") && finished.UsageNote.Contains("2 处记录未能读取")
             && new LogReader().Read(ProviderId.Claude, longRoot, now).Entries.Any(e => e.Key == "claude:large"));
+
+        // The overflow buffer is shared by files, but only bytes read from this file belong to its line.
+        var otherFile = Path.Combine(longProjects, "other.jsonl");
+        File.WriteAllText(otherFile, Padded("other", 200_000) + "\n" + Padded("pending", 150_000));
+        var shared = new LogReader();
+        var firstPass = shared.Read(ProviderId.Claude, longRoot, now);
+        File.AppendAllText(otherFile, "\n");
+        var secondPass = shared.Read(ProviderId.Claude, longRoot, now);
+        check("Large lines in separate logs keep their own bytes and resume only once at the last newline",
+            firstPass.Entries.Any(e => e.Key == "claude:large") && firstPass.Entries.Any(e => e.Key == "claude:other")
+            && firstPass.Entries.All(e => e.Key != "claude:pending")
+            && secondPass.Entries.Count(e => e.Key == "claude:pending") == 1 && secondPass.UsageComplete);
 
         var quietRoot = Path.Combine(root, "quiet-lines"); Directory.CreateDirectory(Path.Combine(quietRoot, "projects"));
         File.WriteAllLines(Path.Combine(quietRoot, "projects", "session.jsonl"),

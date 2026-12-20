@@ -23,17 +23,56 @@ internal static class MusicVisuals
             "pause" => "M 5,3 H 9 Q 10,3 10,4 V 20 Q 10,21 9,21 H 5 Q 4,21 4,20 V 4 Q 4,3 5,3 Z M 15,3 H 19 Q 20,3 20,4 V 20 Q 20,21 19,21 H 15 Q 14,21 14,20 V 4 Q 14,3 15,3 Z",
             "previous" => "M 3,4 H 5 V 20 H 3 Z M 20,4 Q 21,3.4 21,5 V 19 Q 21,20.6 20,20 L 7,13 Q 5.5,12 7,11 Z",
             "next" => "M 19,4 H 21 V 20 H 19 Z M 4,4 Q 3,3.4 3,5 V 19 Q 3,20.6 4,20 L 17,13 Q 18.5,12 17,11 Z",
+            "translate" => "M 4,7.5 H 15 M 9.5,5 V 7.5 M 13,7.5 Q 11.5,14.25 4.5,17.25 M 6.5,10.5 Q 8,13.5 11,15 M 12.5,21.5 L 17.25,11.5 L 22,21.5 M 14.2,18 H 20.3",
             "shuffle" => "M 3,6 H 6 C 10,6 14,18 18,18 H 21 M 17,14 L 21,18 L 17,22 M 3,18 H 6 C 10,18 14,6 18,6 H 21 M 17,2 L 21,6 L 17,10",
             "repeat" => "M 4,10 V 8 Q 4,5 7,5 H 20 M 16,1 L 20,5 L 16,9 M 20,14 V 16 Q 20,19 17,19 H 4 M 8,15 L 4,19 L 8,23",
             "sequential" => "M 3,5.1 H 16 V 3 L 21,6 L 16,9 V 6.9 H 3 Z M 3,17.1 H 16 V 15 L 21,18 L 16,21 V 18.9 H 3 Z",
+            // Lucide's heart-pulse (ISC License), for NetEase's heart mode.
+            "heartbeat" => "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5 M3.22 13H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27",
             "like" or "liked" => "M 12,20.5 C 12,20.5 3,15 3,8.8 C 3,6 5.2,3.8 7.9,3.8 C 9.6,3.8 11.1,4.7 12,6.1 C 12.9,4.7 14.4,3.8 16.1,3.8 C 18.8,3.8 21,6 21,8.8 C 21,15 12,20.5 12,20.5 Z",
             _ => "M 9,18 V 5.5 L 20,3.3 V 16 M 9,18 A 3,3 0 1 1 3,18 A 3,3 0 1 1 9,18 M 20,16 A 3,3 0 1 1 14,16 A 3,3 0 1 1 20,16"
         };
         bool filled = name is "play" or "pause" or "previous" or "next" or "sequential" or "liked";
         var path = new Path { Data = Geometry.Parse(data), Fill = filled ? brush ?? UI.Brush(Look.Primary) : null,
-            Stroke = filled ? null : brush ?? UI.Brush(Look.Secondary), StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
+            Stroke = filled ? null : brush ?? UI.Brush(Look.Secondary), StrokeThickness = name == "translate" ? 2 : 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
+        // The heart shapes are asymmetric. Centre the painted bounds, including the outline, in the 24-unit canvas.
+        if (name is "like" or "liked" or "heartbeat")
+        {
+            var pen = filled ? null : new Pen(path.Stroke, path.StrokeThickness)
+            {
+                StartLineCap = path.StrokeStartLineCap, EndLineCap = path.StrokeEndLineCap, LineJoin = path.StrokeLineJoin
+            };
+            var bounds = path.Data.GetRenderBounds(pen);
+            Canvas.SetTop(path, 12 - (bounds.Top + bounds.Bottom) / 2);
+        }
         var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);
         return new Viewbox { Width = size, Height = size, Child = canvas };
+    }
+    // Both states draw exactly the same glyph. Keep the cover hue where it stands out from the idle ink.
+    internal static FrameworkElement TranslationIcon(double size, bool on, PanelLook look, Color? accent, Color? glow)
+    {
+        var ink = on ? look.Current["textPrimary"] : look.Current["textSecondary"];
+        if (on && !look.HighContrast)
+        {
+            var tint = accent is { } color ? new ThemeColor(255, color.R, color.G, color.B) : look.Current["accent"].WithAlpha(255);
+            IReadOnlyList<ThemeColor> backgrounds = look.Current.SurfaceStops;
+            // Include an estimate of the cover under the music page's scrim, as well as the plain panel.
+            if (glow is { } wash)
+            {
+                var scrim = look.Current["surface"].WithAlpha(look.Current.IsDark ? (byte)150 : (byte)170);
+                backgrounds = [.. backgrounds, scrim.Over(new ThemeColor(255, wash.R, wash.G, wash.B))];
+            }
+            ink = tint.EnsureContrast(backgrounds, PanelThemes.TextContrast);
+            var idle = look.Current["textSecondary"].Over(look.Current["surface"]);
+            if (ThemeColor.Difference(ink, idle) < .16)
+            {
+                var (hue, saturation, _) = ThemeColor.ToHsl(tint);
+                var stronger = saturation < .08 ? look.Current["textPrimary"].WithAlpha(255)
+                    : ThemeColor.FromHsl(hue, Math.Max(.7, saturation), look.Current.IsDark ? .75 : .32);
+                ink = stronger.EnsureContrast(backgrounds, PanelThemes.StrongTextContrast);
+            }
+        }
+        return Icon("translate", size, UI.Brush(PanelTheme.ToColor(ink)), look);
     }
     // The four speakers, parsed once and frozen: the icon is drawn again whenever the level crosses a third or the look changes.
     private static readonly Geometry[] SpeakerShapes = [.. new[]
@@ -49,7 +88,7 @@ internal static class MusicVisuals
     {
         var path = new Path
         {
-            Data = SpeakerShapes[level <= .001 ? 0 : level < .30 ? 1 : level < .70 ? 2 : 3], Stroke = brush, StrokeThickness = 1.8,
+            Data = SpeakerShapes[level <= .001 ? 0 : level < .30 ? 1 : level < .70 ? 2 : 3], Stroke = brush, StrokeThickness = 2,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round
         };
         var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);
@@ -61,14 +100,16 @@ internal static class MusicVisuals
     {
         var Look = look ?? PanelTheme.Main;
         double corner = Look.Corner(radius);
-        var content = new Grid { Background = UI.Brush(Look.Hex("coverPlaceholder")) };
+        var content = new ClipGrid { Background = UI.Brush(Look.Hex("coverPlaceholder")) };
         bool keepsUnder = under is not null && image is not null && !ReferenceEquals(under, image);
-        if (keepsUnder) content.Children.Add(new Image { Source = under, Stretch = Stretch.UniformToFill });
+        if (keepsUnder) content.Children.Add(new ClipImage { Source = under, Stretch = Stretch.UniformToFill });
         Image? foreground = null;
-        if (image is not null) { foreground = new Image { Source = image, Stretch = Stretch.UniformToFill }; content.Children.Add(foreground); }
+        if (image is not null) { foreground = new ClipImage { Source = image, Stretch = Stretch.UniformToFill }; content.Children.Add(foreground); }
         else content.Children.Add(Icon("music", size * .34, look: Look));
         if (outlined) content.Children.Add(new Rectangle { Stroke = UI.Brush(Look.Hex("coverOutline")), StrokeThickness = 1, RadiusX = corner, RadiusY = corner, Margin = new Thickness(.5), IsHitTestVisible = false });
-        content.Clip = new RectangleGeometry(new Rect(0, 0, size, size), corner, corner);
+        var clip = new RectangleGeometry(new Rect(0, 0, size, size), corner, corner);
+        if (corner == 0) PixelClip.SetWindow(content, clip);
+        else content.Clip = clip;
         var border = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(corner), Child = content };
         if (keepsUnder) border.Tag = foreground;
         return border;
@@ -128,7 +169,7 @@ internal static class MusicVisuals
         }
         catch (Exception) { return UI.Brush(Look.Hex("equalizer")); }
     }
-    // The cover's colours spread into a smooth 64-pixel field for the blurred-cover backdrop (MusicWashField): the cover is
+    // The cover's colours spread into a smooth field for the blurred-cover backdrop (MusicWashField), worked out 64 pixels across: the cover is
     // averaged into 4x4 padded cells, upsampled into a 96x96 padded buffer, and smoothed with a 3-pass separable box blur
     // (equivalent to a Gaussian blur, zero RenderTargetBitmap/BlurEffect overhead, shared across all monitors via FieldCache).
     internal static BitmapSource? CoverField(BitmapSource cover)
@@ -166,12 +207,50 @@ internal static class MusicVisuals
             var cropped = new byte[size * size * 4];
             for (int y = 0; y < size; y++)
                 Buffer.BlockCopy(a, ((y + cell) * padded + cell) * 4, cropped, y * size * 4, size * 4);
-            var field = BitmapSource.Create(size, size, 96, 96, PixelFormats.Bgra32, null, cropped, size * 4);
+            // Four times the size, smoothly, and premultiplied as the panel's pictures are: the backdrop stretches the field over
+            // the panel pixel for pixel from the nearest one (MusicWashSurface), which WPF's software renderer does several times
+            // faster than interpolating. The colours change so slowly across the field that it looks the same.
+            const int times = 4, wide = size * times;
+            var field = BitmapSource.Create(wide, wide, 96, 96, PixelFormats.Pbgra32, null, Enlarged(cropped, size, times), wide * 4);
             field.Freeze();
             FieldCache.AddOrUpdate(cover, new CoverFieldHolder(field));
             return field;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+    // A square BGRA picture enlarged by a whole factor with linear interpolation between pixel centres (the edge pixels are
+    // carried on outwards), premultiplied.
+    internal static byte[] Enlarged(byte[] src, int size, int times)
+    {
+        int wide = size * times;
+        var dst = new byte[wide * wide * 4];
+        Span<int> at = stackalloc int[wide];
+        Span<int> part = stackalloc int[wide];
+        for (int i = 0; i < wide; i++)
+        {
+            // The centre of pixel i in the small picture's coordinates, in 1/256ths.
+            int where = ((2 * i + 1) * 256 / (2 * times)) - 128;
+            where = Math.Clamp(where, 0, (size - 1) * 256);
+            at[i] = Math.Min(where >> 8, size - 2 < 0 ? 0 : size - 2); part[i] = where - (at[i] << 8);
+        }
+        int next = size > 1 ? 1 : 0;
+        for (int y = 0; y < wide; y++)
+        {
+            int row0 = at[y] * size * 4, row1 = (at[y] + next) * size * 4, fy = part[y];
+            for (int x = 0; x < wide; x++)
+            {
+                int a = row0 + at[x] * 4, b = a + next * 4, c = row1 + at[x] * 4, d = c + next * 4, fx = part[x], o = (y * wide + x) * 4;
+                int alpha = 0;
+                for (int ch = 3; ch >= 0; ch--)
+                {
+                    int top = src[a + ch] * (256 - fx) + src[b + ch] * fx, bottom = src[c + ch] * (256 - fx) + src[d + ch] * fx;
+                    int value = (top * (256 - fy) + bottom * fy + 32768) >> 16;
+                    if (ch == 3) { alpha = value; dst[o + 3] = (byte)value; }
+                    else dst[o + ch] = (byte)(alpha == 255 ? value : (value * alpha + 127) / 255);
+                }
+            }
+        }
+        return dst;
     }
     private static void BoxBlurH(byte[] src, byte[] dst, int width, int height, int r)
     {
@@ -276,6 +355,16 @@ internal sealed class MusicEqualizer : FrameworkElement
     private Size _drawnSize;
     private int _next, _count;
     private double _time;
+    // A resize replaces the visual between audio samples. Keep the displayed levels and
+    // the peak history that the next sample needs, without retaining the old visual.
+    internal void ContinueFrom(MusicEqualizer previous)
+    {
+        previous._levels.CopyTo(_levels, 0);
+        previous._history.CopyTo(_history, 0);
+        (_next, _count, _time) = (previous._next, previous._count, previous._time);
+        (Peak, Playing) = (previous.Peak, previous.Playing);
+    }
+
     public void Tick(float peak, bool playing, double seconds = 1d / 30)
     {
         Peak = float.IsFinite(peak) ? Math.Clamp(peak, 0, 1) : 0; Playing = playing;
@@ -337,8 +426,34 @@ internal sealed class MusicEqualizer : FrameworkElement
             return true;
         }
     }
-    protected override void OnRender(DrawingContext dc) { _dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip; Redraw(force: true); dc.DrawDrawing(_drawing); }
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); _dpi = newDpi.PixelsPerDip; _bars = null; InvalidateVisual(); }
+    // The bars stand on device pixels with the panel's scale (UI.PixelsPerDip): by the display's DPI alone they stood on half
+    // pixels at a panel scale of 150 %. Off the collapsed row they are also moved onto the pixels the element begins among
+    // (PixelGrid.Of), taken when layout ends (LayoutUpdated, before the frame is drawn): an element renders inside its parents'
+    // arrange, before their transforms are set. The row keeps its own alignment (CompactLine, RowLayer).
+    private readonly TranslateTransform _shift = new();
+    private bool _placing;
+    protected override void OnRender(DrawingContext dc)
+    {
+        _dpi = UI.PixelsPerDip(this); Redraw(force: true);
+        if (OnRowLine) { dc.DrawDrawing(_drawing); return; }
+        dc.PushTransform(_shift); dc.DrawDrawing(_drawing); dc.Pop();
+        if (!_placing) { _placing = true; LayoutUpdated += PlaceOnPixels; }
+    }
+    private void PlaceOnPixels(object? sender, EventArgs e)
+    {
+        LayoutUpdated -= PlaceOnPixels; _placing = false;
+        if (VisualTreeHelper.GetParent(this) == null || PixelGrid.Animating(this)) return;
+        var grid = PixelGrid.Of(this, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        double x = (Math.Round(grid.PhaseX) - grid.PhaseX) / grid.X, y = (Math.Round(grid.PhaseY) - grid.PhaseY) / grid.Y;
+        if (_shift.X != x) _shift.X = x;
+        if (_shift.Y != y) _shift.Y = y;
+    }
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); _dpi = newDpi.PixelsPerDip * UI.GetScale(this); _bars = null; _layerBars = null; InvalidateVisual(); }
+    public MusicEqualizer()
+    {
+        // Out of the row (it is built anew, or hidden): the layer's bars go with the element.
+        IsVisibleChanged += (_, _) => { if (!IsVisible && _onLayer) { _piece?.Leave(); _onLayer = false; _bars = null; } };
+    }
     // The bars stand on half device pixels (EqualizerLayout): a level that moves none of them draws nothing new, and one that
     // does only moves its own rectangle in the retained drawing.
     private RectangleGeometry[]? _bars;
@@ -348,12 +463,95 @@ internal sealed class MusicEqualizer : FrameworkElement
     // their height: the row's equalizer does, so the bars at rest are level with the rings and the figures beside them.
     public bool OnRowLine { get; init; }
     private double Middle(double height, double dpi) => OnRowLine ? CompactLine.Middle(height, dpi) : double.NaN;
+    // While the row stands still the bars are drawn by the row's layer (RowLayer), and the drawing here is empty: _onLayer.
+    // _layerPixels is the element's box in device pixels as the layer takes it, _layerBars the bars last drawn there.
+    private RowPiece? _piece;
+    private bool _onLayer;
+    private byte[]? _layerPixels;
+    private Rect[]? _layerBars;
+    private Color _layerColor;
+    private bool ToLayer(Size size, int count, double dpi)
+    {
+        bool on = count > 0 && size.Width > 0 && size.Height > 0 && Color is SolidColorBrush
+            && RowLayer.Place(_piece ??= new RowPiece(() => { _onLayer = false; _bars = null; Redraw(); }, _ => { if (_onLayer) PaintLayer(true); }), this, new Rect(size), 0, 0, RowSnap.Cover);
+        if (!on)
+        {
+            // Back to the drawing, which is made again below.
+            if (_onLayer) { _onLayer = false; _bars = null; }
+            return false;
+        }
+        if (!_onLayer)
+        {
+            _onLayer = true; _bars = null; _layerBars = null;
+            using (_drawing.Open()) { }
+        }
+        PaintLayer(false);
+        return true;
+    }
+    // The bars as the drawing has them (rounded rectangles in the bars' color), into the layer; nothing when none has moved.
+    private unsafe void PaintLayer(bool all)
+    {
+        if (_piece is not { On: true } piece || Color is not SolidColorBrush brush) return;
+        var size = RenderSize;
+        int count = Math.Min(Bars, _levels.Length), width = piece.Width, height = piece.Height;
+        double dpi = _dpi > 0 ? _dpi : (_dpi = UI.PixelsPerDip(this)), radius = BarWidth / 2 * dpi;
+        var color = brush.Color;
+        if (_layerBars is null || _layerBars.Length != count) { _layerBars = new Rect[count]; all = true; }
+        if (_layerPixels is null || _layerPixels.Length != width * height * 4) { _layerPixels = new byte[width * height * 4]; all = true; }
+        if (color != _layerColor) { _layerColor = color; all = true; }
+        bool moved = all;
+        for (int i = 0; i < count; i++)
+        {
+            var (x, y, w, h) = EqualizerLayout.Bar(i, Bars, _levels[i], size.Width, size.Height, BarWidth, dpi, Middle(size.Height, dpi));
+            var rect = new Rect(piece.FractionX + x * dpi, piece.FractionY + y * dpi, w * dpi, h * dpi);
+            if (rect != _layerBars[i]) { _layerBars[i] = rect; moved = true; }
+        }
+        if (!moved) return;
+        Array.Clear(_layerPixels);
+        double alpha = color.A * Math.Clamp(brush.Opacity, 0, 1);
+        Span<double> cover = width <= 512 ? stackalloc double[width] : new double[width];
+        foreach (var bar in _layerBars)
+        {
+            if (bar.Width <= 0 || bar.Height <= 0) continue;
+            // A rectangle's corners are no larger than half of it either way (RectangleGeometry).
+            double rx = Math.Min(radius, bar.Width / 2), ry = Math.Min(radius, bar.Height / 2);
+            int top = Math.Max(0, (int)Math.Floor(bar.Top)), bottom = Math.Min(height, (int)Math.Ceiling(bar.Bottom));
+            for (int row = top; row < bottom; row++)
+            {
+                cover.Clear();
+                int first = width, last = -1;
+                // Eight lines through each row of pixels; along a line the cover is exact.
+                for (int k = 0; k < 8; k++)
+                {
+                    double line = row + (k + .5) / 8;
+                    if (line < bar.Top || line >= bar.Bottom) continue;
+                    double dy = line < bar.Top + ry ? bar.Top + ry - line : line > bar.Bottom - ry ? line - (bar.Bottom - ry) : 0;
+                    double inset = dy > 0 && ry > 0 ? rx * (1 - Math.Sqrt(Math.Max(0, 1 - dy / ry * (dy / ry)))) : 0;
+                    double from = bar.Left + inset, to = bar.Right - inset;
+                    int a = Math.Max(0, (int)Math.Floor(from)), b = Math.Min(width, (int)Math.Ceiling(to));
+                    for (int px = a; px < b; px++) cover[px] += Math.Max(0, Math.Min(px + 1, to) - Math.Max(px, from)) / 8;
+                    if (a < first) first = a;
+                    if (b - 1 > last) last = b - 1;
+                }
+                for (int px = first; px <= last; px++)
+                {
+                    int share = (int)(Math.Min(1, cover[px]) * alpha + .5);
+                    if (share <= 0) continue;
+                    int at = (row * width + px) * 4;
+                    _layerPixels[at] = (byte)((color.B * share + 127) / 255); _layerPixels[at + 1] = (byte)((color.G * share + 127) / 255);
+                    _layerPixels[at + 2] = (byte)((color.R * share + 127) / 255); _layerPixels[at + 3] = (byte)share;
+                }
+            }
+        }
+        fixed (byte* from = _layerPixels) piece.Blit((IntPtr)from, width * 4, 0, 0, width, height);
+    }
     private void Redraw(bool force = false)
     {
         var size = RenderSize;
         int count = Math.Min(Bars, _levels.Length);
-        double dpi = _dpi > 0 ? _dpi : (_dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        double dpi = _dpi > 0 ? _dpi : (_dpi = UI.PixelsPerDip(this));
         double radius = BarWidth / 2;
+        if (ToLayer(size, count, dpi)) return;
         bool rebuild = force || _bars is null || size != _drawnSize || !ReferenceEquals(_barsColor, Color);
         if (rebuild)
         {
@@ -419,8 +617,8 @@ internal sealed class MusicMarquee : FrameworkElement
     public MusicMarquee()
     {
         Loaded += (_, _) => UpdateAnimation();
-        Unloaded += (_, _) => { _hovered = false; ResetAnimation(); _karaokeBmp = null; _karaokeMask = null; _karaokePaintedX = double.NaN; };
-        IsVisibleChanged += (_, _) => UpdateAnimation();
+        Unloaded += (_, _) => { _hovered = false; ResetAnimation(); KaraokeOffLayer(); _karaokeBmp = null; _baseBmp = null; _karaokeMask = null; _karaokePaintedX = double.NaN; };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) { KaraokeOffLayer(); _linePicture?.Off(); } UpdateAnimation(); };
         MouseEnter += (_, _) => { _hovered = true; UpdateAnimation(); };
         MouseLeave += (_, _) => { _hovered = false; UpdateAnimation(); };
     }
@@ -456,7 +654,12 @@ internal sealed class MusicMarquee : FrameworkElement
     public bool ScrollAllowed { get; init; } = true;
     // The open page's current lyric may wrap (2–3 rows) instead of scrolling; karaoke still sweeps each character.
     public bool Wrap { get; init; }
-    public int WrapLines { get; init; } = 2;
+    private int _wrapLines = 2;
+    public int WrapLines
+    {
+        get => _wrapLines;
+        set { if (_wrapLines == value) return; _wrapLines = value; ResetText(); }
+    }
     // How much of the width each wrapped row leaves free at its right, from the first row: the row beside the equalizer at the
     // top right of the column layout keeps clear of it, and the rows under it have the whole width.
     private double[]? _rowInsets;
@@ -545,7 +748,7 @@ internal sealed class MusicMarquee : FrameworkElement
     private UIElement Painter => _glyphs ?? (UIElement)this;
     private sealed class Glyphs(MusicMarquee owner) : RasterTextElement
     {
-        protected override void OnRender(DrawingContext dc) => owner.Draw(dc, RenderSize);
+        protected override void OnRender(DrawingContext dc) => owner.Render(dc, RenderSize);
     }
     protected override int VisualChildrenCount => _glyphs is null ? 0 : 1;
     protected override Visual GetVisualChild(int index) => _glyphs ?? throw new ArgumentOutOfRangeException(nameof(index));
@@ -554,10 +757,12 @@ internal sealed class MusicMarquee : FrameworkElement
     // The layout's clip of a title clipped to its bounds and to a slot narrower than it is a CombinedGeometry, which WPF combined
     // afresh whenever the title's bounds were worked out: every frame while it scrolls. Made into one stream geometry as the layout
     // gives it (StreamedGeometry); the clip is the same.
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e) { base.OnPropertyChanged(e); PixelClip.Changed(this, e); }
+
     protected override Geometry? GetLayoutClip(Size layoutSlotSize)
     {
         var clip = base.GetLayoutClip(layoutSlotSize);
-        return clip is CombinedGeometry ? StreamedGeometry.From(clip) : clip;
+        return PixelClip.Take(this, clip is CombinedGeometry ? StreamedGeometry.From(clip) : clip);
     }
     private Brush? _tailInk;
     // The line's words and how far it is sung (Karaoke): the part still to come is drawn faded below the line's color, and the
@@ -602,6 +807,178 @@ internal sealed class MusicMarquee : FrameworkElement
     private double _karaokePaintedX = double.NaN;
     private double _karaokeShiftX = double.NaN, _karaokeLeftOff = double.NaN, _karaokeRightOff = double.NaN;
     private bool CanUseKaraokeBitmap => IsCompactSingleLine && Foreground is SolidColorBrush && (_ink is null || _inkFade);
+    // While the row stands still, the sweep is drawn by the row's layer (RowLayer): _karaokeOnLayer. The line changes hands
+    // without either side drawing anything new at that moment, as two pictures of see-through words lying over each other
+    // for a frame, or neither for a frame, show as a flicker. When the layer takes the line, WPF goes on showing the picture
+    // as it stood then (_baseBmp, which no frame of the sweep changes any more), and the layer draws over it only what the
+    // sweep has added since (Lift): nothing at first. When the layer gives the line up, WPF draws the picture as it stands
+    // now, and the layer's part is cleared once that frame is on the screen (RowLayer.LeavingFrame). Another line, a picture
+    // painted anew or a sweep that goes back is WPF's to show first (_layerRenew), and the layer takes it after.
+    // A line that fits is the bitmap's own rectangle. A line wider than its room (_layerWindow) is the room's rectangle: both
+    // pictures are sampled where the scroll has them, between pixels while it glides as WPF samples the one it draws, and
+    // with the ends faded as the backdrop's fades over the text leave them.
+    // Not for a line whose words still to come are solid (high contrast), which would have to be replaced and not added to,
+    // nor for a line whose faded ends are part of the picture and move with the scroll (_inkFade): WPF draws those.
+    private RowPiece? _karaokePiece;
+    private bool _karaokeOnLayer, _layerWindow, _layerStale, _layerRenew;
+    private byte[]? _layerPixels;
+    // The words (their coverage) the layer's picture was made from.
+    private byte[]? _layerWords;
+    // The picture as it stood when the layer took the line, which WPF draws meanwhile, and where the sweep stood in it.
+    private WriteableBitmap? _baseBmp;
+    private double _baseEdge;
+    // The scroll's values as the cycle gives them: what the pictures and the layer are made from.
+    private double _shiftX, _unshiftX, _leftOff, _rightOff = 1;
+    private void SetScroll(double shift, double unshift, double left, double right)
+    {
+        if (shift != _shiftX || left != _leftOff || right != _rightOff) _layerStale = true;
+        _shiftX = shift; _unshiftX = unshift; _leftOff = left; _rightOff = right;
+        _shift.X = shift; _unshift.X = unshift;
+        _left.Offset = _tailLeft.Offset = left; _right.Offset = _tailRight.Offset = right;
+    }
+    // Whether the layer shows the sweep now; a change either way has this element drawn again (redraw).
+    private bool KaraokeOnLayer(CompactText.KaraokeMask mask, bool redraw)
+    {
+        bool windowed = _fadeWidth > 0;
+        Color lit = InkColor, faded = FadedColor(lit);
+        bool fits = lit.A == 255 && faded.A < 255 && faded.R == lit.R && faded.G == lit.G && faded.B == lit.B && !(windowed && _inkFade)
+            && _karaokeBmp is { } bmp && bmp.PixelWidth == mask.Width && bmp.PixelHeight == mask.Height
+            && (windowed ? _glyphs is not null && _drawWidth > 0 : _shiftX == 0 && (_glyphs is not null || new Rect(_clipSize).Contains(mask.Destination)));
+#if MEM_BENCH
+        if (!fits) RowLayer.Note("MusicMarquee", $"ink {lit.A} faded {faded.A} fade {_fadeWidth:0.#} shift {_shiftX:0.#} glyphs {_glyphs is not null} clip {_clipSize} dest {mask.Destination}");
+#endif
+        bool was = _karaokeOnLayer;
+        if (was && (!fits || _layerRenew || _layerWindow != windowed || !ReferenceEquals(_layerWords, mask.Coverage))) { _karaokePiece?.Leave(); _karaokeOnLayer = false; }
+        _layerWords = mask.Coverage; _layerRenew = false;
+        if (fits) _layerWindow = windowed;
+        bool on = fits && RowLayer.Place(_karaokePiece ??= new RowPiece(KaraokeLost, _ => { if (_karaokeOnLayer) LayerAll(); }), Painter,
+            windowed ? new Rect(0, mask.Destination.Y, _drawWidth, mask.Destination.Height) : mask.Destination, mask.Width, mask.Height, windowed ? RowSnap.Cover : RowSnap.Whole);
+        // The rows of the room's rectangle are the bitmap's rows, or the line is WPF's.
+        if (on && windowed && (_karaokePiece!.Height != mask.Height || _karaokePiece.FractionY > .02)) { _karaokePiece.Cancel(); on = false; }
+        bool kept = on && _karaokeOnLayer;
+        _karaokeOnLayer = on;
+        if (on && !kept) { TakeBase(); LayerAll(); }
+        else if (on && _layerStale) LayerAll();
+        if (on == was && kept == on) return on;
+        if (redraw) Painter.InvalidateVisual();
+        return on;
+    }
+    // The layer gave the sweep up (the row is about to move): WPF draws the line again as it stands now.
+    private void KaraokeLost()
+    {
+        if (!_karaokeOnLayer) return;
+        _karaokeOnLayer = false; Painter.InvalidateVisual();
+    }
+    // The picture is gone from here (no words, another way of drawing, the element out of the row).
+    private void KaraokeOffLayer()
+    {
+        _karaokePiece?.Leave();
+        _karaokeOnLayer = false;
+    }
+    // The picture as it stands is what WPF shows from now on.
+    private unsafe void TakeBase()
+    {
+        if (_karaokeBmp is not { } bmp) return;
+        if (_baseBmp is null || _baseBmp.PixelWidth != bmp.PixelWidth || _baseBmp.PixelHeight != bmp.PixelHeight || _baseBmp.DpiX != bmp.DpiX || _baseBmp.DpiY != bmp.DpiY)
+            _baseBmp = new WriteableBitmap(bmp.PixelWidth, bmp.PixelHeight, bmp.DpiX, bmp.DpiY, PixelFormats.Pbgra32, null);
+        long bytes = (long)bmp.BackBufferStride * bmp.PixelHeight;
+        _baseBmp.Lock();
+        try
+        {
+            Buffer.MemoryCopy((void*)bmp.BackBuffer, (void*)_baseBmp.BackBuffer, bytes, bytes);
+            _baseBmp.AddDirtyRect(new Int32Rect(0, 0, bmp.PixelWidth, bmp.PixelHeight));
+        }
+        finally { _baseBmp.Unlock(); }
+        _baseEdge = _karaokePaintedX;
+    }
+    // Columns x0 to x1 of the lyric's picture changed: what the layer shows of them follows.
+    private void CopyKaraoke(int x0, int x1)
+    {
+        // The whole rectangle is made again once the scroll has moved (Place); until then only where these columns lie in it.
+        if (!_karaokeOnLayer || _layerStale || _karaokePiece is not { On: true } piece || _karaokeMask is not { } mask) return;
+        int whole = _layerWindow ? (int)Math.Floor(mask.OriginLeftPx + _shiftX * mask.ScaleX + piece.FractionX + 1e-4) : 0;
+        LayerColumns(x0 + whole, x1 + whole + (_layerWindow ? 1 : 0));
+    }
+    // The whole of what the sweep has added, to the layer.
+    private void LayerAll()
+    {
+        if (_karaokePiece is not { On: true } piece || _karaokeMask is null || _baseBmp is null) return;
+        _layerStale = false;
+        LayerColumns(0, piece.Width, all: true);
+    }
+    // Columns dx0 to dx1 of the layer's rectangle, from the bitmap where the scroll has it. Between pixels each column is the
+    // two of the bitmap it lies over, by the share of each, which is how WPF draws a picture that is moved by part of a pixel.
+    // The layer takes only what the picture has gained over the one WPF draws underneath (Lift).
+    private unsafe void LayerColumns(int dx0, int dx1, bool all = false)
+    {
+        if (_karaokePiece is not { On: true } piece || _karaokeBmp is not { } bmp || _karaokeMask is not { } mask) return;
+        if (_baseBmp is not { } under || under.PixelWidth != bmp.PixelWidth || under.PixelHeight != bmp.PixelHeight) return;
+        int pw = piece.Width, ph = piece.Height, sw = bmp.PixelWidth, rows = Math.Min(ph, bmp.PixelHeight);
+        if (pw <= 0 || ph <= 0) return;
+        if (_layerPixels is null || _layerPixels.Length != pw * ph * 4) { _layerPixels = new byte[pw * ph * 4]; all = true; }
+        if (all) { dx0 = 0; dx1 = pw; }
+        dx0 = Math.Max(0, dx0); dx1 = Math.Min(pw, dx1);
+        if (dx1 <= dx0) return;
+        double off = _layerWindow ? mask.OriginLeftPx + _shiftX * mask.ScaleX + piece.FractionX : 0;
+        int whole = (int)Math.Floor(off + 1e-4);
+        // The share of the column to the left, in 256ths.
+        int share = Math.Clamp((int)Math.Round((off - whole) * 256), 0, 255);
+        bool fade = _layerWindow && !_inkFade && _fadeWidth > 0;
+        double fw = _fadeWidth, leftEnd = _leftOff * fw, rightStart = _rightOff * fw, invScale = 1 / mask.ScaleX, fraction = piece.FractionX;
+        byte* sung = (byte*)bmp.BackBuffer, come = (byte*)under.BackBuffer;
+        int stride = bmp.BackBufferStride, comeStride = under.BackBufferStride;
+        byte* k = stackalloc byte[4], f = stackalloc byte[4];
+        fixed (byte* pixels = _layerPixels)
+        {
+            for (int dx = dx0; dx < dx1; dx++)
+            {
+                int i1 = dx - whole, i0 = i1 - 1, edge = 256;
+                if (fade)
+                {
+                    double vx = (dx - fraction) * invScale;
+                    double left = vx <= 0 || vx >= fw ? 0 : vx < leftEnd ? vx / leftEnd : vx > rightStart ? (fw - vx) / Math.Max(1e-4, fw - rightStart) : 1;
+                    edge = (int)(left * 256 + .5);
+                }
+                bool in1 = (uint)i1 < (uint)sw, in0 = share > 0 && (uint)i0 < (uint)sw;
+                if (edge == 0 || !in1 && !in0)
+                {
+                    for (int y = 0; y < ph; y++) *(uint*)(pixels + (y * pw + dx) * 4) = 0;
+                    continue;
+                }
+                bool plain = share == 0 && edge == 256;
+                for (int y = 0; y < rows; y++)
+                {
+                    byte* to = pixels + (y * pw + dx) * 4, a = sung + y * stride + i1 * 4, b = come + y * comeStride + i1 * 4;
+                    if (plain) { Lift(a, b, to); continue; }
+                    Sample(a, in1, in0, share, edge, k); Sample(b, in1, in0, share, edge, f);
+                    Lift(k, f, to);
+                }
+                for (int y = rows; y < ph; y++) *(uint*)(pixels + (y * pw + dx) * 4) = 0;
+            }
+            piece.Blit((IntPtr)pixels, pw * 4, dx0, 0, dx1 - dx0, ph);
+        }
+    }
+    // A pixel of a picture moved right by share 256ths of a pixel and dimmed to edge 256ths: at is the pixel it starts in, the
+    // one before it joins by the share.
+    private static unsafe void Sample(byte* at, bool here, bool before, int share, int edge, byte* to)
+    {
+        for (int c = 0; c < 4; c++)
+        {
+            int value = ((here ? at[c] * (256 - share) : 0) + (before ? at[c - 4] * share : 0) + 128) >> 8;
+            to[c] = (byte)(edge == 256 ? value : (value * edge + 128) >> 8);
+        }
+    }
+    // What drawn over the pixel WPF shows gives the pixel as it is now (both with their color already multiplied by how solid
+    // they are): as solid as it takes to cover what the other leaves open, in the color that is missing. Nothing where the
+    // two are the same, which is everywhere the sweep has not passed since the layer took the line.
+    private static unsafe void Lift(byte* sung, byte* come, byte* to)
+    {
+        int ka = sung[3], fa = come[3];
+        if (ka <= fa || fa >= 255) { *(uint*)to = 0; return; }
+        int la = ((ka - fa) * 255 + (255 - fa) / 2) / (255 - fa), keep = 255 - la;
+        for (int c = 0; c < 3; c++) to[c] = (byte)Math.Clamp(sung[c] - (keep * come[c] + 127) / 255, 0, la);
+        to[3] = (byte)la;
+    }
     private RectangleGeometry? _clipRect;
     private Size _clipSize;
     // True once the eased sweep has converged on the latest target (lets KaraokeFrame unhook during interludes/rests).
@@ -629,6 +1006,23 @@ internal sealed class MusicMarquee : FrameworkElement
         double eased = _sweep + (sweep.Sung - _sweep) * (1 - Math.Exp(-dt / tau));
         if (Math.Abs(eased - sweep.Sung) < .002) eased = sweep.Sung;
         if (changed || eased != _sweep) { _sweep = eased; MoveSweep(); }
+    }
+    // A translation has no word times. Follow the fraction actually drawn on the original, after easing,
+    // so pauses, seeks and line changes stay in step without another clock or a second smoothing pass.
+    internal void FollowKaraoke(MusicMarquee original)
+    {
+        if (Visibility != Visibility.Visible || Text.Length == 0) return;
+        var words = original._words;
+        double sung = words is { Count: > 0 } && original.Text.Length > 0
+            ? Math.Clamp(original._sweep / original.Text.Length, 0, 1) * Text.Length : 0;
+        if (!ReferenceEquals(_words, words) || !_sweepReady)
+        {
+            _words = words;
+            _sweep = sung;
+            _sweepReady = true;
+            Painter.InvalidateVisual();
+        }
+        else if (_sweep != sung) { _sweep = sung; MoveSweep(); }
     }
     // Carries the drawn sweep to _sweep: by moving its brush while the same characters (or wrapped row) take it,
     // by drawing the line again otherwise.
@@ -693,17 +1087,25 @@ internal sealed class MusicMarquee : FrameworkElement
         double x = Math.Round((_drawnOrigin + from) * _drawnScale) / _drawnScale;
         if (_karaokeMask is { } mask && _karaokeBmp is not null)
         {
-            PaintKaraokeBand(mask, x, full: false);
+            PaintKaraokeBand(mask, x, full: false, frame: true);
             return;
         }
-        if (_sweepShift.X != x) _sweepShift.X = x;
+        if (_sweepShift.X == x) return;
+        _sweepShift.X = x;
+        // On the layer the line is drawn again there; a line WPF draws goes to the layer once it may.
+        if (PanelLayer && !_layerPaused && _lineDrawing is not null) LinePicture.Show();
     }
 
-    private unsafe void PaintKaraokeBand(CompactText.KaraokeMask mask, double sweepDipX, bool full)
+    // frame: a frame of the sweep, not a draw of this element (which asks the layer itself).
+    private unsafe void PaintKaraokeBand(CompactText.KaraokeMask mask, double sweepDipX, bool full, bool frame = false)
     {
         if (_karaokeBmp is not { } bmp) return;
         double edgePx = sweepDipX * mask.ScaleX - mask.OriginLeftPx;
         double softPx = Math.Max(1.0, SweepSoft * mask.ScaleX);
+        // The layer only adds to the picture WPF shows: one painted anew, or a sweep that went back, is WPF's to show first.
+        if (_karaokeOnLayer && (full || double.IsNaN(_karaokePaintedX) || edgePx < _baseEdge - .5)) _layerRenew = true;
+        // On a frame of the sweep the layer takes the picture, or gives it back.
+        if (frame && !full && !double.IsNaN(_karaokePaintedX)) KaraokeOnLayer(mask, redraw: true);
         if (!full && Math.Abs(edgePx - _karaokePaintedX) < 0.25) return;
         int w = mask.Width, h = mask.Height;
         int x0, x1;
@@ -719,15 +1121,21 @@ internal sealed class MusicMarquee : FrameworkElement
             x1 = Math.Clamp((int)Math.Ceiling(hi), 0, w);
             if (x0 >= x1) { _karaokePaintedX = edgePx; return; }
         }
+        // During a sweep the compositor can still be copying the previous frame. Keep its
+        // painted edge until a successful write so the next pass covers both intervals.
+        if (!PaintKaraokeColumns(bmp, mask, edgePx, softPx, x0, x1, -1, -1, frame))
+        {
+            Painter.InvalidateVisual();
+            return;
+        }
         _karaokePaintedX = edgePx;
-        if (full) { _karaokeShiftX = _shift.X; _karaokeLeftOff = _left.Offset; _karaokeRightOff = _right.Offset; }
-        PaintKaraokeColumns(bmp, mask, edgePx, softPx, x0, x1, -1, -1);
+        if (full) { _karaokeShiftX = _shiftX; _karaokeLeftOff = _leftOff; _karaokeRightOff = _rightOff; }
     }
 
     private void PaintKaraokeScrollEdges(CompactText.KaraokeMask mask)
     {
         if (_karaokeBmp is not { } bmp || !_inkFade || _fadeWidth <= 0 || double.IsNaN(_karaokePaintedX)) return;
-        double shiftX = _shift.X, leftOff = _left.Offset, rightOff = _right.Offset;
+        double shiftX = _shiftX, leftOff = _leftOff, rightOff = _rightOff;
         if (shiftX == _karaokeShiftX && leftOff == _karaokeLeftOff && rightOff == _karaokeRightOff) return;
         int w = mask.Width;
         double softPx = Math.Max(1.0, SweepSoft * mask.ScaleX);
@@ -757,23 +1165,27 @@ internal sealed class MusicMarquee : FrameworkElement
         PaintKaraokeColumns(bmp, mask, _karaokePaintedX, softPx, lx0, lx1, rx0, rx1);
     }
 
-    private unsafe void PaintKaraokeColumns(WriteableBitmap bmp, CompactText.KaraokeMask mask, double edgePx, double softPx, int ax0, int ax1, int bx0, int bx1)
+    private unsafe bool PaintKaraokeColumns(WriteableBitmap bmp, CompactText.KaraokeMask mask, double edgePx, double softPx, int ax0, int ax1, int bx0, int bx1, bool frame = false)
     {
         bool hasA = ax0 >= 0 && ax1 > ax0;
         bool hasB = bx0 >= 0 && bx1 > bx0;
-        if (!hasA && !hasB) return;
+        if (!hasA && !hasB) return true;
         int w = mask.Width, h = mask.Height;
         Color lit = InkColor, faded = FadedColor(lit);
         byte[] cov = mask.Coverage;
         double invSoft = 1.0 / softPx;
         bool edgeFade = _inkFade && _fadeWidth > 0;
-        double fw = _fadeWidth, shiftX = _shift.X, invScaleX = 1.0 / mask.ScaleX, originPx = mask.OriginLeftPx;
-        double leftEnd = _left.Offset * fw, rightStart = _right.Offset * fw;
+        double fw = _fadeWidth, shiftX = _shiftX, invScaleX = 1.0 / mask.ScaleX, originPx = mask.OriginLeftPx;
+        double leftEnd = _leftOff * fw, rightStart = _rightOff * fw;
         double invLeft = leftEnd > 1e-4 ? 1.0 / leftEnd : 0;
         double rightSpan = fw - rightStart;
         double invRight = rightSpan > 1e-4 ? 1.0 / rightSpan : 0;
 
-        bmp.Lock();
+        if (frame)
+        {
+            if (!bmp.TryLock(new Duration(TimeSpan.Zero))) return false;
+        }
+        else bmp.Lock();
         try
         {
             byte* basePtr = (byte*)bmp.BackBuffer;
@@ -824,6 +1236,12 @@ internal sealed class MusicMarquee : FrameworkElement
             if (hasB) PaintRange(bx0, bx1);
         }
         finally { bmp.Unlock(); }
+        if (_karaokeOnLayer && ReferenceEquals(bmp, _karaokeBmp))
+        {
+            if (hasA) CopyKaraoke(ax0, ax1);
+            if (hasB) CopyKaraoke(bx0, bx1);
+        }
+        return true;
     }
     // Whether the part behind the edge is drawn in a brush of its own rather than the sweep's: the line must then be drawn
     // again whenever the edge reaches another character.
@@ -888,10 +1306,26 @@ internal sealed class MusicMarquee : FrameworkElement
     // The left edge of each character of Text in the laid-out line (and the line's end last), from the start of the line. A
     // surrogate pair's halves split its width, as the sweep counts them as two characters. For wrapped lines, also records
     // per-character right edges and visual row spans once per layout so MoveSweep needs no per-frame InvalidateVisual.
+    // Recycled lines and repeat choruses use the exact same highlight geometry. Keep only
+    // numeric results, never a FormattedText with its mutable sweep brush.
+    private readonly record struct EdgeLayout(string Text, string Tail, double Size, double TailSize, FontWeight Weight,
+        int Font, double Dpi, string Culture, bool Wrap, double Width, int Lines, bool Center, string Insets);
+    private readonly Dictionary<EdgeLayout, (double[] Edges, double[]? Rights,
+        (int Start, int End, double MinLeft, double MaxRight)[]? Rows)> _recentEdges = [];
+
     private double[] Edges(FormattedText text)
     {
         if (_edges is { } known && known.Length == Text.Length + 1 && (!Wrap || _wrapRows is not null)) return known;
         int total = Text.Length;
+        var key = new EdgeLayout(Text, Tail, FontSize, TailFontSize, _weight, Fonts.Version, text.PixelsPerDip,
+            CultureInfo.CurrentUICulture.Name, Wrap, _wrapWidth, WrapLines, CenterWhenFits,
+            _rowInsets is null ? "" : string.Join("|", _rowInsets));
+        if (_recentEdges.TryGetValue(key, out var cached))
+        {
+            _charRights = cached.Rights;
+            _wrapRows = cached.Rows;
+            return _edges = cached.Edges;
+        }
         var edges = new double[total + 1];
         var rights = Wrap ? new double[total] : null;
         var rows = Wrap ? new List<(int Start, int End, double MinLeft, double MaxRight)>(Math.Max(1, WrapLines)) : null;
@@ -943,6 +1377,11 @@ internal sealed class MusicMarquee : FrameworkElement
             rows!.Add((rowStart, total, double.IsFinite(rowMin) ? rowMin : 0, double.IsFinite(rowMax) ? rowMax : right));
             _charRights = rights;
             _wrapRows = [.. rows];
+        }
+        if (total <= 512)
+        {
+            if (_recentEdges.Count == 16) _recentEdges.Clear();
+            _recentEdges[key] = (edges, rights, _wrapRows);
         }
         return _edges = edges;
     }
@@ -1030,8 +1469,9 @@ internal sealed class MusicMarquee : FrameworkElement
     {
         _turn?.Stop(); StopGlide();
         _scroll = null; _running = false; _since = double.NaN; _elapsed = 0;
-        _shift.X = 0; _unshift.X = 0; _left.Offset = _tailLeft.Offset = 0; _right.Offset = _tailRight.Offset = 1 - EdgeStop;
+        SetScroll(0, 0, 0, 1 - EdgeStop);
         if (_karaokeMask is { } mask) PaintKaraokeScrollEdges(mask);
+        if (_karaokeOnLayer && _layerStale) LayerAll();
     }
     private void UpdateAnimation()
     {
@@ -1086,9 +1526,9 @@ internal sealed class MusicMarquee : FrameworkElement
 
     private void Place(MarqueeCycle cycle, double at)
     {
-        _shift.X = cycle.Shift(at); _unshift.X = cycle.Unshift(at);
-        _left.Offset = _tailLeft.Offset = cycle.Left(at); _right.Offset = _tailRight.Offset = cycle.Right(at);
+        SetScroll(cycle.Shift(at), cycle.Unshift(at), cycle.Left(at), cycle.Right(at));
         if (_karaokeMask is { } mask) PaintKaraokeScrollEdges(mask);
+        if (_karaokeOnLayer && _layerStale) LayerAll();
     }
 
     private void StartGlide()
@@ -1111,7 +1551,36 @@ internal sealed class MusicMarquee : FrameworkElement
         Place(cycle, cycle.Wrap(At(now)));
         return true;
     }
-    protected override void OnRender(DrawingContext dc) { if (_glyphs is null) Draw(dc, RenderSize); }
+    protected override void OnRender(DrawingContext dc) { if (_glyphs is null) Render(dc, RenderSize); }
+    // The open page's current line (PanelLayer): while the panel stands still the line's picture is drawn by the window's layer
+    // (LayerPicture), and each frame of the sweep draws there what Draw recorded, with the sweep's brush where it now stands;
+    // the window composes no frame for it. The line is recorded each time it is drawn (a new row, a change of size or color),
+    // as Draw does more than draw: it lays the sweep's brushes on the text.
+    public bool PanelLayer { get; init; }
+    private LayerPicture? _linePicture;
+    private bool _layerPaused;
+    // The line moves with no layout (a line change slides and fades it): WPF draws it until it rests again.
+    internal bool LayerPaused
+    {
+        get => _layerPaused;
+        set
+        {
+            if (_layerPaused == value) return;
+            _layerPaused = value;
+            if (value) _linePicture?.Off();
+            else if (PanelLayer && _lineDrawing is not null) LinePicture.Show();
+        }
+    }
+    private DrawingGroup? _lineDrawing;
+    private LayerPicture LinePicture => _linePicture ??= new LayerPicture(Painter, dc => { if (_lineDrawing is { } drawing) dc.DrawDrawing(drawing); });
+    private void Render(DrawingContext dc, Size size)
+    {
+        if (!PanelLayer) { Draw(dc, size); return; }
+        _lineDrawing ??= new DrawingGroup();
+        using (var recorded = _lineDrawing.Open()) Draw(recorded, size);
+        if (!_layerPaused && LinePicture.Show(render: true) && LinePicture.HidesHost) dc.DrawRectangle(Brushes.Transparent, null, new Rect(size));
+        else dc.DrawDrawing(_lineDrawing);
+    }
     // The size comes from the element that draws: the child renders during this element's arrange, before its own size is set.
     private void Draw(DrawingContext dc, Size size)
     {
@@ -1204,11 +1673,14 @@ internal sealed class MusicMarquee : FrameworkElement
                             _karaokeBmp = new WriteableBitmap(ready.Width, ready.Height, 96 * ready.ScaleX, 96 * ready.ScaleY, PixelFormats.Pbgra32, null);
                         double sweepDipX = Math.Round((_drawnOrigin + from) * _drawnScale) / _drawnScale;
                         PaintKaraokeBand(ready, sweepDipX, full: double.IsNaN(_karaokePaintedX));
-                        dc.DrawImage(_karaokeBmp, ready.Destination);
+                        if (!KaraokeOnLayer(ready, redraw: false)) dc.DrawImage(_karaokeBmp, ready.Destination);
+                        else if (_baseBmp is { } shown) dc.DrawImage(shown, ready.Destination);
                     }
+                    else KaraokeOffLayer();
                 }
                 else
                 {
+                    KaraokeOffLayer();
                     _karaokeMask = null;
                     PlaceSweep(from);
                     CompactText.Draw(dc, this, Text, _typeface, FontSize, _ink ?? Foreground, x, middle, scale, KaraokeRuns());
@@ -1216,6 +1688,7 @@ internal sealed class MusicMarquee : FrameworkElement
             }
             else
             {
+                KaraokeOffLayer();
                 _faded = false; _drawnFirst = -1; _drawnRow = -1; _karaokeMask = null; _karaokePaintedX = double.NaN;
                 CompactText.Draw(dc, this, Text, _typeface, FontSize, _ink ?? Foreground, x, middle, scale, null);
             }

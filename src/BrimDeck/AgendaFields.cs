@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using BrimDeck.Core;
 using BrimDeck.Core.Agenda;
@@ -171,10 +172,9 @@ internal static class AgendaDraw
     // content turns brighter (brighten), so the switch reads as one control. The segments are equally wide, or each as wide as its
     // content with gap between them when fit (the notices page's source filter, whose words differ in length).
     //
-    // The fill lies under the segments and is placed on the chosen one once they are laid out. from: the segment chosen before,
-    // when the switch is drawn anew for another choice (the page draws its head again on each choice); the fill then glides from
-    // it to the chosen one, as the panel's page switch does (Soft.Choose, Soft.Follow), unless animate is false.
-    public static Border Segments(PanelLook look, IReadOnlyList<Button> segments, int chosen, int? from, bool animate, bool fit = false, double gap = 0)
+    // Only the moving fill is a sibling. At rest the selected segment owns its background,
+    // so BrowserLabel can composite the text against the real track and selection colours.
+    public static Border Segments(PanelLook look, IReadOnlyList<Button> segments, int chosen, int? from, bool animate, bool fit = false, double gap = 0, bool live = false)
     {
         Panel row = fit ? new StackPanel { Orientation = Orientation.Horizontal } : new UniformGrid { Rows = 1 };
         for (int i = 0; i < segments.Count; i++)
@@ -182,51 +182,107 @@ internal static class AgendaDraw
             if (fit && i > 0) segments[i].Margin = new Thickness(gap, 0, 0, 0);
             row.Children.Add(segments[i]);
         }
-        var shift = new TranslateTransform();
-        var fill = new Border { Background = UI.Brush(look.FillSelected), CornerRadius = new CornerRadius(look.Corner(SegmentRadius)), HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Stretch, RenderTransform = shift, IsHitTestVisible = false, Visibility = Visibility.Hidden };
-        bool placed = false;
-        row.SizeChanged += (_, _) => Place();
-        foreach (var segment in segments) segment.SizeChanged += (_, _) => Place();
-        return new Border { Background = UI.Brush(look.Hex("switchFill")), CornerRadius = new CornerRadius(look.Corner(SegmentRadius + SegmentInset)), Padding = new Thickness(SegmentInset),
-            Child = new Grid { Children = { fill, row } }, VerticalAlignment = VerticalAlignment.Center };
-
-        // When the segments are laid out or change size (their words change with the counts): the fill takes the chosen one's place.
-        void Place()
+        var track = new ClipBorder { Background = UI.Brush(look.Hex("switchFill")), CornerRadius = new CornerRadius(look.Corner(SegmentRadius + SegmentInset)), Padding = new Thickness(SegmentInset),
+            VerticalAlignment = VerticalAlignment.Center };
+        if (chosen < 0 || chosen >= segments.Count || segments[chosen].Content is not Border face)
         {
-            if (chosen < 0 || chosen >= segments.Count || segments[chosen] is not { ActualWidth: > 0 } target) return;
-            double x = target.TranslatePoint(new Point(), row).X;
-            if (placed && Math.Abs(shift.X - x) < .01 && Math.Abs(fill.Width - target.ActualWidth) < .01) return;
-            fill.Width = target.ActualWidth;
-            if (!placed && from is int was && was != chosen && was >= 0 && was < segments.Count && animate)
+            track.Child = row;
+            return track;
+        }
+        var selected = UI.Brush(look.FillSelected);
+        if (!animate || from is not int was || was == chosen || was < 0 || was >= segments.Count)
+        {
+            face.Background = selected;
+            track.Child = live ? new SegmentSlide(row, selected) : row;
+            return track;
+        }
+        var slide = new SegmentSlide(row, selected);
+        track.Child = slide;
+        row.Loaded += Start;
+        return track;
+
+        void Start(object sender, RoutedEventArgs e)
+        {
+            row.Loaded -= Start;
+            slide.Move(segments[was], segments[chosen]);
+        }
+    }
+
+    // A live switch can redirect the same fill while it is moving. Keep the buttons laid out,
+    // and give the selected face its own background again after the last move.
+    internal sealed class SegmentSlide : Grid
+    {
+        private readonly Panel _row;
+        private readonly Brush _selected;
+        private readonly TranslateTransform _shift = new();
+        private readonly ScaleTransform _scale = new();
+        private readonly Border _fill;
+        private int _move;
+
+        public SegmentSlide(Panel row, Brush selected)
+        {
+            _row = row;
+            _selected = selected;
+            _fill = new Border { Background = selected, HorizontalAlignment = HorizontalAlignment.Left,
+                RenderTransform = new TransformGroup { Children = { _scale, _shift } }, IsHitTestVisible = false };
+            Children.Add(row);
+        }
+
+        public void Move(Button source, Button target, Action? landed = null, bool animate = true)
+        {
+            int move = ++_move;
+            var face = (Border)target.Content;
+            ((Border)source.Content).Background = Brushes.Transparent;
+            if (!animate || source.ActualWidth <= 0 || target.ActualWidth <= 0) { Finish(); return; }
+            bool moving = _fill.Parent != null;
+            double from = moving ? _shift.X : source.TranslatePoint(new Point(), _row).X;
+            double width = moving ? _fill.Width * _scale.ScaleX : source.ActualWidth;
+            double x = target.TranslatePoint(new Point(), _row).X;
+            _fill.CornerRadius = face.CornerRadius;
+            _fill.Width = target.ActualWidth;
+            if (!moving) Children.Insert(0, _fill);
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _scale.ScaleX = width / target.ActualWidth;
+            Soft.Glide(_scale, ScaleTransform.ScaleXProperty, 1, true, Soft.Choose);
+            var glide = Soft.Fade(from, x, Soft.Choose, Soft.Follow);
+            glide.FillBehavior = FillBehavior.Stop;
+            glide.Completed += (_, _) => Finish();
+            _shift.X = x;
+            _shift.BeginAnimation(TranslateTransform.XProperty, glide);
+            BrowserLabel.RefreshBackground(_row);
+
+            void Finish()
             {
-                shift.X = segments[was].TranslatePoint(new Point(), row).X;
-                Soft.Glide(shift, TranslateTransform.XProperty, x, true, Soft.Choose);
-                // Segments of their own widths: the fill takes the new width on the way, from the one it leaves.
-                if (fit && segments[was].ActualWidth > 0)
-                {
-                    fill.Width = segments[was].ActualWidth;
-                    Soft.Glide(fill, FrameworkElement.WidthProperty, target.ActualWidth, true, Soft.Choose);
-                }
+                if (move != _move) return;
+                Children.Remove(_fill);
+                face.Background = _selected;
+                BrowserLabel.RefreshBackground(_row);
+                landed?.Invoke();
             }
-            else if (!placed || shift.HasAnimatedProperties == false) shift.X = x;
-            placed = true;
-            fill.Visibility = Visibility.Visible;
         }
     }
 
     public static Button Segment(PanelLook look, FrameworkElement content, string name, bool on, Action click, Action<bool> brighten, double height, Thickness padding)
+        => Segment(look, content, name, () => on, click, brighten, height, padding);
+
+    public static Button Segment(PanelLook look, FrameworkElement content, string name, Func<bool> selected, Action click, Action<bool> brighten, double height, Thickness padding)
     {
         content.HorizontalAlignment = HorizontalAlignment.Center;
         var face = new Border { Height = height, CornerRadius = new CornerRadius(look.Corner(SegmentRadius)), Padding = padding, Child = content, Background = Brushes.Transparent };
-        var button = Bare(face, name, on ? () => { } : click, (over, down) =>
+        var button = Bare(face, name, () => { if (!selected()) click(); }, (over, down) =>
         {
-            if (on) return;
+            if (selected()) return;
             brighten(over);
             face.Opacity = down ? .6 : 1;
         });
-        if (on) button.Cursor = Cursors.Arrow;
+        if (selected()) button.Cursor = Cursors.Arrow;
         return button;
+    }
+
+    internal static void MarkSegment(Button button, bool selected)
+    {
+        button.Cursor = selected ? Cursors.Arrow : Cursors.Hand;
+        AutomationProperties.SetItemStatus(button, selected ? Loc.T("已选中", "Selected") : "");
     }
 
     private const double SegmentRadius = 6, SegmentInset = 2;
@@ -254,7 +310,7 @@ internal static class AgendaFields
         host.SetValue(FrameworkElement.VerticalAlignmentProperty, new TemplateBindingExtension(Control.VerticalContentAlignmentProperty));
         host.SetValue(ScrollViewer.FocusableProperty, false);
         // Under the words, a layer for the selection's band where LetterBox draws it itself.
-        var bands = new FrameworkElementFactory(typeof(Canvas), "Bands");
+        var bands = new FrameworkElementFactory(typeof(ClipCanvas), "Bands");
         bands.SetValue(UIElement.IsHitTestVisibleProperty, false);
         bands.SetValue(UIElement.ClipToBoundsProperty, true);
         var layers = new FrameworkElementFactory(typeof(Grid));

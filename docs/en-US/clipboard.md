@@ -24,6 +24,14 @@ BrimDeck keeps the text and pictures you copy, newest first.
 - **Details**: the whole panel shows the entry in full, with the app it came from, the time, and its length or size; a link can be opened in the browser.
 - **Drag out**: drag the entry into another app.
 
+### Keeping formatting when pasting
+
+If the original copy is still on the Windows clipboard, clicking the entry or choosing “Paste” or “Copy only” leaves it intact. The receiving app can use all the formats the source app provides.
+
+After you copy something else, BrimDeck restores saved formats such as HTML, RTF, Excel BIFF and XML Spreadsheet. Each entry can store up to 16 MiB of additional formats. Formats that exceed the remaining space are skipped. Objects that depend on the source app may no longer work. The receiving app decides how to display the content.
+
+Copying the same text again updates its formatting. Editing the text removes the formatting. “Paste as plain text” leaves the saved formats in history for later use.
+
 ### How long entries are kept
 
 - The history is stored only on this PC, not encrypted.
@@ -47,7 +55,7 @@ A phrase is text you write directly, without copying it first: choose "New phras
 
 ### Emoji and symbols
 
-After Favorites come two pages, Emoji and Symbols, used as the Windows emoji panel (Win + .) is:
+Favorites opens on Saved, which lists your saved clips and phrases. Choose Emoji or Symbols to show group icons on the right. If they do not all fit, roll the mouse wheel over the icons to browse them horizontally. Click an icon to jump to that group.
 
 - **Click**: types the emoji or symbol straight into the window you are typing in; the panel stays open, so you can type several in a row. Typing does not go through the clipboard: what you copied stays there, and nothing is added to the history. With no window to type into, it is copied instead, and "Copied" shows at the right of the column's title. A window run as administrator works as pasting does: the first time, you approve the system's permission prompt.
 - **Recently used**: the top row of each page holds what you used last, up to 30, kept apart for the two pages.
@@ -102,5 +110,5 @@ The optional remove-after-copy/link setting defaults off. When enabled, a moving
 Settings › Clipboard › Notify on the island when copying is on by default. After text or an image is copied, the unified [notices](notices.md) system briefly shows "Copied" with a text summary or image dimensions on the collapsed island as a level-1 (plain) notice; it is not kept in notice history.
 
 - Text longer than the island scrolls automatically; rapid copies update the active notice in place so only the latest shows. The indicator brightens once.
-- Clicking or hovering the notice opens the clipboard page.
+- Clicking the notice opens the clipboard page. Hovering opens the panel according to your usual page settings.
 - Copy notices require clipboard recording, the clipboard page, and island notices enabled, respecting excluded apps, clipboard privacy markers, and BrimDeck's own clipboard writes. File copies are excluded.

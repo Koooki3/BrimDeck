@@ -66,13 +66,24 @@ public sealed partial class SettingsWindow
             Group([.. rows]);
         }
 
+        SectionTitle(Loc.T("邮件正文", "Message body"));
+        Group(NoticeChoice(Loc.T("首选显示方式", "Preferred format"), "MailBodyFormat", S.MailPreferRichText,
+                [(true, Loc.T("富文本", "Rich text")), (false, Loc.T("纯文本", "Plain text"))],
+                value => Change(s => s.MailPreferRichText = value, DeckRefresh.Notices), 200,
+                () => Loc.T("右键点击正文可单独切换这封邮件的显示方式。", "Right-click the message body to change the format for that message.")),
+            Toggle(Loc.T("加载邮件图片", "Load email images"), S.MailLoadImages, value => Change(s => s.MailLoadImages = value, DeckRefresh.Notices),
+                help: Loc.T("富文本中，开启后加载内嵌图片和远程图片，关闭后用“[图片]”标出图片位置。发件人可能通过远程图片得知你打开了邮件。",
+                    "Load inline and remote images in rich text. When off, “[Image]” marks each picture’s location. Remote images may tell the sender you opened the message.")));
+
         // Recognizing codes applies to every notice, not only mail; it sits here, where codes matter most.
         SectionTitle(Loc.T("验证码", "Verification codes"));
-        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value); ShowPage(MailSettingsPage); },
+        var hide = Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value, DeckRefresh.Notices),
+            help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button."));
+        hide.IsEnabled = S.NoticeCodeCopy;
+        Group(Toggle(Loc.T("识别验证码", "Recognize verification codes"), S.NoticeCodeCopy, value => { Change(s => s.NoticeCodeCopy = value, DeckRefresh.Notices); hide.IsEnabled = value; },
                 help: Loc.T("识别邮件和应用通知里的验证码，在岛上和通知页提供“复制验证码”按钮。",
                     "Recognizes a verification code in mail and app notices and offers a \"Copy code\" button on the island and the notices page.")),
-            Toggle(Loc.T("遮住验证码", "Hide verification codes"), S.NoticeCodes, value => Change(s => s.NoticeCodes = value), enabled: S.NoticeCodeCopy,
-                help: Loc.T("用圆点遮住识别到的验证码，只能用按钮复制。", "Hides a recognized code with dots; it can only be copied with the button.")));
+            hide);
 
         // The rows follow their connections, and when mail last came, while the page shows.
         var watcher = new Border();
@@ -275,8 +286,11 @@ public sealed partial class SettingsWindow
         Grid.SetColumn(island, 2); row.Children.Add(island);
         var receive = NoticeToggle(address + " · " + Loc.T("接收", "Receive"), account.Enabled, value =>
         {
-            Change(s => { if (s.MailAccounts.FirstOrDefault(a => a.Id == account.Id) is { } saved) saved.Enabled = value; });
-            ShowPage(MailSettingsPage);
+            Change(s => { if (s.MailAccounts.FirstOrDefault(a => a.Id == account.Id) is { } saved) saved.Enabled = value; }, DeckRefresh.None);
+            island.IsEnabled = value;
+            title.SetResourceReference(TextBlock.ForegroundProperty, value ? "SettingsTextPrimary" : "SettingsTextSecondary");
+            title.FontWeight = value ? FontWeights.SemiBold : FontWeights.Normal;
+            readStatus();
         });
         CenterInColumn(receive);
         Grid.SetColumn(receive, 3); row.Children.Add(receive);
@@ -326,11 +340,13 @@ public sealed partial class SettingsWindow
         foreach (var part in new FrameworkElement[] { new StepLine(dot, state, 6), tailSeparator, tail, lastSeparator, last, againSeparator, again, retrySeparator, retry }) line.Children.Add(part);
         read = () =>
         {
-            var (kind, text, refused) = MailStateLine(account);
+            // The settings' copy, which the switches change: the row's own account is the one read when it was built.
+            var current = S.MailAccounts.FirstOrDefault(a => a.Id == account.Id) ?? account;
+            var (kind, text, refused) = MailStateLine(current);
             state.Text = text;
             state.SetResourceReference(TextBlock.ForegroundProperty, kind == MailDot.Problem ? "SettingsError" : "SettingsTextSecondary");
             // The server's own words, where it gave any, for whoever wants them.
-            state.ToolTip = _app.Mail.Status(account.Id) is { Detail.Length: > 0 } status && account.Enabled ? status.Detail : null;
+            state.ToolTip = _app.Mail.Status(current.Id) is { Detail.Length: > 0 } status && current.Enabled ? status.Detail : null;
             dot.Fill = kind switch { MailDot.Good => UI.Brush(_palette.Positive), MailDot.Problem => UI.Brush(_palette.Negative), _ => Brushes.Transparent };
             dot.Stroke = kind switch { MailDot.Caution => UI.Brush(CautionColor), MailDot.Waiting => UI.Brush(_palette.InputBorder), _ => null };
             dot.StrokeThickness = kind is MailDot.Caution or MailDot.Waiting ? 1.2 : 0;
@@ -441,18 +457,28 @@ public sealed partial class SettingsWindow
         string Read() => shown ? plain.Text : hidden.Password;
         var words = placeholder is null ? null : MailPlaceholder(placeholder);
         void Follow() { if (words is not null) words.Visibility = Read().Length == 0 ? Visibility.Visible : Visibility.Collapsed; }
-        const string Eye = "M 1.8,8 Q 4.5,3.8 8,3.8 Q 11.5,3.8 14.2,8 Q 11.5,12.2 8,12.2 Q 4.5,12.2 1.8,8 Z M 9.9,8 A 1.9,1.9 0 1 1 9.89,8";
-        const string Shut = Eye + " M 2.5,2.5 L 13.5,13.5";
+        // Lucide's eye and eye-off (ISC) on their 24 unit box, drawn at 16 DIP: the pupil is a circle at the box's centre.
+        const string Eye = "M 2.062,12.348 A 1,1 0 0 1 2.062,11.652 A 10.75,10.75 0 0 1 21.938,11.652 A 1,1 0 0 1 21.938,12.348 A 10.75,10.75 0 0 1 2.062,12.348 Z " +
+            "M 15,12 A 3,3 0 1 1 9,12 A 3,3 0 1 1 15,12 Z";
+        const string Shut = "M 10.733,5.076 A 10.744,10.744 0 0 1 21.938,11.651 A 1,1 0 0 1 21.938,12.347 A 10.8,10.8 0 0 1 20.494,14.837 " +
+            "M 14.084,14.158 A 3,3 0 0 1 9.842,9.916 " +
+            "M 17.479,17.499 A 10.75,10.75 0 0 1 2.062,12.348 A 1,1 0 0 1 2.062,11.652 A 10.75,10.75 0 0 1 6.508,6.509 " +
+            "M 2,2 L 22,22";
+        var glyph = new Path { Data = Geometry.Parse(Eye), Width = 24, Height = 24, Stretch = Stretch.None, StrokeThickness = 2,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
+        glyph.SetBinding(Shape.StrokeProperty, new System.Windows.Data.Binding("Foreground")
+        { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) });
+        var icon = new Viewbox { Width = 16, Height = 16, Stretch = Stretch.Uniform, Child = glyph, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         string Show() => Loc.Joined(Loc.T($"显示 {caption}", $"Show {caption.ToLowerInvariant()}"));
         string Hide() => Loc.Joined(Loc.T($"隐藏 {caption}", $"Hide {caption.ToLowerInvariant()}"));
-        var eye = new Button { Style = (Style)FindResource("SettingsGlyphButton"), Width = 28, Height = 28, Margin = new Thickness(4, 0, -6, 0), Content = MailGlyph(Eye, 16, 16, 1.3), ToolTip = Show() };
+        var eye = new Button { Style = (Style)FindResource("SettingsGlyphButton"), Width = 28, Height = 28, Margin = new Thickness(4, 0, -6, 0), Content = icon, ToolTip = Show() };
         AutomationProperties.SetName(eye, Show());
         eye.Click += (_, _) =>
         {
             shown = !shown;
             if (shown) { plain.Text = hidden.Password; plain.Visibility = Visibility.Visible; hidden.Visibility = Visibility.Collapsed; }
             else { hidden.Password = plain.Text; hidden.Visibility = Visibility.Visible; plain.Visibility = Visibility.Collapsed; }
-            ((Path)eye.Content).Data = Geometry.Parse(shown ? Shut : Eye);
+            glyph.Data = Geometry.Parse(shown ? Shut : Eye);
             eye.ToolTip = shown ? Hide() : Show(); AutomationProperties.SetName(eye, (string)eye.ToolTip);
         };
         var content = new Grid();
@@ -479,6 +505,8 @@ public sealed partial class SettingsWindow
     // service's steps and fields. The mailbox is saved once the server has let it in.
     private void ShowMailDialog(MailAccount? existing)
     {
+        // The row holds the account as it was when built; the dialog works on the settings' current copy, so it shows the state now.
+        if (existing is { } account) existing = S.MailAccounts.FirstOrDefault(a => a.Id == account.Id) ?? account;
         var heading = new DockPanel();
         var sync = SyncDialog(existing is null ? Loc.T("添加邮箱", "Add mailbox") : Loc.T("重新连接邮箱", "Connect the mailbox again"), 460, heading);
         var shell = new MailDialogShell(sync.Window, heading, sync.Body);

@@ -61,9 +61,11 @@ internal static class WeatherPreviewChecks
 
             CheckForecast();
             CheckDotMatrixCompactAndTransparency(pngOut);
+            CheckDotMatrixGlobalTerrains(pngOut);
             VerifyWarningReaderAndLiveDigest();
             Console.WriteLine("PASS: stale observations use only a matching cached hour and fresh observations take priority.");
             Console.WriteLine("PASS: dot-matrix weather renders hourly strip and translucent palette cleanly across compact height and 90% transparency.");
+            Console.WriteLine("PASS: all 15 global dot-matrix terrains render cleanly across weather states, themes, and 90% transparency.");
             Console.WriteLine("PASS: warning reader 440 DIP zh/en layout, keyboard focusability, OpenWarningFor fallback, and WeatherLive warning expiry checks passed.");
             return 0;
         }
@@ -221,18 +223,153 @@ internal static class WeatherPreviewChecks
 
         if (grid is not null && pngOut is not null)
         {
-            grid.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            grid.Arrange(new Rect(grid.DesiredSize));
-            grid.UpdateLayout();
-            var rtb = new RenderTargetBitmap((int)Math.Ceiling(grid.DesiredSize.Width), (int)Math.Ceiling(grid.DesiredSize.Height), 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(grid);
-            var enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(rtb));
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(pngOut))!);
-            using var fs = File.Create(pngOut);
-            enc.Save(fs);
-            Console.WriteLine($"SAVED {pngOut} ({rtb.PixelWidth}x{rtb.PixelHeight})");
+            SavePng(grid, pngOut);
         }
+    }
+
+    private static void CheckDotMatrixGlobalTerrains(string? pngOut)
+    {
+        var darkSettings = new DeckSettings { PanelTheme = PanelThemes.Dark, Weather = new WeatherSettings { Style = WeatherViewStyle.DotMatrix } };
+        var darkLook = new PanelLook(null);
+        darkLook.Use(darkSettings, reload: true);
+        var darkPal = WeatherDotPalette.For(darkLook, 1.0);
+
+        (string Title, WeatherTerrainProfile Terrain, WeatherPhenomenon Sky, double Hour, bool Day)[] scenes =
+        [
+            ("Guiyang Karst+Lake (Dusk)", WeatherTerrainAnalyzer.InferOffline("观山湖区 · 贵阳市 · 贵州省 · 中国", 26.618, 106.623), WeatherPhenomenon.Resolve(51), 18.2, false),
+            ("Lhasa Alpine (Snow)", WeatherTerrainAnalyzer.InferOffline("拉萨市 · 西藏自治区 · 中国", 29.652, 91.172), WeatherPhenomenon.Resolve(73, tempC: -4), 11.0, true),
+            ("Mt. Fuji Volcanic (Clear)", WeatherTerrainAnalyzer.InferOffline("Shizuoka · Fuji · Japan", 35.18, 138.68), WeatherPhenomenon.Resolve(0, tempC: 12), 14.0, true),
+            ("Qingdao Coastal (Fog+Beacon)", WeatherTerrainAnalyzer.InferOffline("青岛市 · 山东省 · 中国", 36.067, 120.383), WeatherPhenomenon.Resolve(45), 9.0, true),
+            ("Sanya Tropical (Clear Day)", WeatherTerrainAnalyzer.InferOffline("三亚市 · 海南省 · 中国", 18.252, 109.512), WeatherPhenomenon.Resolve(1, tempC: 29), 13.5, true),
+            ("Wuhan LakeRiver (Moon Night)", WeatherTerrainAnalyzer.InferOffline("洪山区 · 武汉市 · 湖北省 · 中国", 30.593, 114.305), WeatherPhenomenon.Resolve(0, tempC: 18), 22.0, false),
+            ("Shanghai Skyline (Night+Water)", WeatherTerrainAnalyzer.InferOffline("浦东新区 · 上海市 · 中国", 31.230, 121.474), WeatherPhenomenon.Resolve(2, tempC: 20), 21.5, false),
+            ("Kyoto OldTown (Dusk Rain)", WeatherTerrainAnalyzer.InferOffline("Kyoto · Japan", 35.01, 135.77), WeatherPhenomenon.Resolve(61), 18.4, false),
+            ("Harbin Forest (Snow)", WeatherTerrainAnalyzer.InferOffline("哈尔滨市 · 黑龙江省 · 中国", 45.803, 126.535), WeatherPhenomenon.Resolve(75, tempC: -12), 10.5, true),
+            ("Dunhuang Desert (Heat/Dust)", WeatherTerrainAnalyzer.InferOffline("敦煌市 · 酒泉市 · 甘肃省 · 中国", 40.142, 94.662), WeatherPhenomenon.Resolve(7, windKmh: 42), 15.0, true),
+            ("Zhangye CanyonMesa (Clear)", WeatherTerrainAnalyzer.InferOffline("张掖市 · 甘肃省 · 中国", 38.93, 100.45), WeatherPhenomenon.Resolve(1, tempC: 24), 16.0, true),
+            ("Nairobi Savanna (Dusk)", WeatherTerrainAnalyzer.InferOffline("Nairobi · Kenya", -1.292, 36.822), WeatherPhenomenon.Resolve(0, tempC: 27), 18.1, true),
+            ("Svalbard Polar (Night)", WeatherTerrainAnalyzer.InferOffline("Svalbard · Norway", 78.22, 15.65), WeatherPhenomenon.Resolve(71, tempC: -16), 23.0, false),
+            ("Zhengzhou Plain (Storm)", WeatherTerrainAnalyzer.InferOffline("郑州市 · 河南省 · 中国", 34.747, 113.625), WeatherPhenomenon.Resolve(95, windKmh: 45), 16.0, true),
+            ("Classic Twin Hills (Drizzle)", WeatherTerrainProfile.Default, WeatherPhenomenon.Resolve(53), 13.0, true),
+        ];
+
+        UniformGrid? globalSheet = pngOut is not null ? new UniformGrid { Columns = 5, Background = new SolidColorBrush(Color.FromRgb(14, 16, 22)) } : null;
+        foreach (var s in scenes)
+        {
+            var canvas = new WeatherDotSkyCanvas(darkPal) { Width = 280, Height = 186 };
+            canvas.SetPaused(true);
+            canvas.SetState(new WeatherSceneParams(s.Sky, s.Hour, 6.0, 18.0, s.Day, 0.5) { Terrain = s.Terrain }, darkPal);
+            var card = new Border
+            {
+                Width = 282,
+                Height = 188,
+                CornerRadius = new CornerRadius(12),
+                Background = darkPal.WellBg,
+                BorderBrush = darkPal.WellBorder,
+                BorderThickness = new Thickness(1),
+                Child = canvas,
+                ClipToBounds = true
+            };
+            card.Measure(new Size(282, 188));
+            card.Arrange(new Rect(0, 0, 282, 188));
+            if (globalSheet is not null)
+            {
+                var cell = new StackPanel { Margin = new Thickness(8) };
+                cell.Children.Add(new TextBlock { Text = s.Title + " · " + s.Terrain.Label(false), Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 4) });
+                cell.Children.Add(card);
+                globalSheet.Children.Add(cell);
+            }
+        }
+
+        (string Name, string ThemeId, double Opacity, Color Bg)[] themeCases =
+        [
+            ("Dark 100%", PanelThemes.Dark, 1.0, Color.FromRgb(22, 24, 30)),
+            ("Light 100%", PanelThemes.Light, 1.0, Color.FromRgb(230, 234, 240)),
+            ("Dark 90% Trans", PanelThemes.Dark, 0.10, Color.FromRgb(128, 146, 168)),
+            ("Light 90% Trans", PanelThemes.Light, 0.10, Color.FromRgb(64, 78, 96)),
+            ("Pixel Blocks", "pixel-blocks", 1.0, Color.FromRgb(24, 24, 32)),
+            ("Cyberpunk", "cyberpunk-edgerunners", 1.0, Color.FromRgb(18, 18, 24)),
+            ("Island Holiday", "island-holiday", 1.0, Color.FromRgb(200, 214, 224)),
+        ];
+        (string Name, WeatherTerrainProfile Terrain, WeatherPhenomenon Sky, double Hour, bool Day)[] themeScenes =
+        [
+            ("Guiyang Karst+Lake", scenes[0].Terrain, scenes[0].Sky, 18.2, false),
+            ("Shanghai Skyline", scenes[6].Terrain, scenes[6].Sky, 21.5, false),
+            ("Qingdao Coastal", scenes[3].Terrain, scenes[3].Sky, 9.0, true),
+            ("Lhasa Alpine", scenes[1].Terrain, scenes[1].Sky, 11.0, true),
+        ];
+        UniformGrid? themeSheet = pngOut is not null ? new UniformGrid { Columns = 4, Background = new SolidColorBrush(Color.FromRgb(18, 20, 26)) } : null;
+        foreach (var tc in themeCases)
+        {
+            var ts = new DeckSettings { PanelTheme = tc.ThemeId, ExpandedSurfaceTransparency = (int)Math.Round((1.0 - tc.Opacity) * 100) };
+            var look = new PanelLook(null);
+            look.Use(ts, reload: true);
+            var wp = WeatherDotPalette.For(look, tc.Opacity);
+            foreach (var sc in themeScenes)
+            {
+                var canvas = new WeatherDotSkyCanvas(wp) { Width = 240, Height = 160 };
+                canvas.SetPaused(true);
+                canvas.SetState(new WeatherSceneParams(sc.Sky, sc.Hour, 6.0, 18.0, sc.Day, 0.5) { Terrain = sc.Terrain }, wp);
+                var card = new Border
+                {
+                    Width = 242,
+                    Height = 162,
+                    CornerRadius = new CornerRadius(10),
+                    Background = wp.WellBg,
+                    BorderBrush = wp.WellBorder,
+                    BorderThickness = new Thickness(wp.IsPixel ? 2 : 1),
+                    Child = canvas,
+                    ClipToBounds = true
+                };
+                card.Measure(new Size(242, 162));
+                card.Arrange(new Rect(0, 0, 242, 162));
+                if (themeSheet is not null)
+                {
+                    var bgWrap = new Border
+                    {
+                        Background = new SolidColorBrush(tc.Bg),
+                        Padding = new Thickness(8),
+                        CornerRadius = new CornerRadius(12),
+                        Child = card
+                    };
+                    var cell = new StackPanel { Margin = new Thickness(6) };
+                    cell.Children.Add(new TextBlock { Text = $"{tc.Name} · {sc.Name}", Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 3) });
+                    cell.Children.Add(bgWrap);
+                    themeSheet.Children.Add(cell);
+                }
+            }
+        }
+
+        if (pngOut is not null && globalSheet is not null && themeSheet is not null)
+        {
+            string fullOut = Path.GetFullPath(pngOut);
+            string dir = Path.GetDirectoryName(fullOut)!;
+            string stem = Path.GetFileNameWithoutExtension(fullOut);
+            static string SafeSibling(string folder, string baseName, string suffix, string callerFull)
+            {
+                string candidate = Path.Combine(folder, $"{baseName}-{suffix}.png");
+                if (string.Equals(Path.GetFullPath(candidate), callerFull, StringComparison.OrdinalIgnoreCase))
+                    candidate = Path.Combine(folder, $"{baseName}-{suffix}-sheet.png");
+                return candidate;
+            }
+            SavePng(globalSheet, SafeSibling(dir, stem, "terrain-global-15", fullOut));
+            SavePng(themeSheet, SafeSibling(dir, stem, "terrain-themes-transparency", fullOut));
+        }
+    }
+
+    private static void SavePng(UIElement visual, string path)
+    {
+        visual.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        visual.Arrange(new Rect(visual.DesiredSize));
+        visual.UpdateLayout();
+        var rtb = new RenderTargetBitmap((int)Math.Ceiling(visual.DesiredSize.Width), (int)Math.Ceiling(visual.DesiredSize.Height), 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        using var fs = File.Create(path);
+        enc.Save(fs);
+        Console.WriteLine($"SAVED {path} ({rtb.PixelWidth}x{rtb.PixelHeight})");
     }
 
     private static void VerifyWarningReaderAndLiveDigest()

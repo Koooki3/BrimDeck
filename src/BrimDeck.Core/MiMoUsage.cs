@@ -28,8 +28,18 @@ public static class MiMoUsage
     public const string DesktopProvider = "mimo-desktop";
     private static readonly TimeSpan ChinaTime = TimeSpan.FromHours(8);
 
-    public static string Database(string home, string? xdgData) =>
-        Path.Combine(!string.IsNullOrWhiteSpace(xdgData) && Path.IsPathFullyQualified(xdgData) ? xdgData : Path.Combine(home, ".local", "share"), "mimocode", "mimocode.db");
+    internal static string DataFolder(string home, string? xdgData, string? mimoHome) =>
+        DataLocations.AbsolutePath(mimoHome) is { } root ? Path.Combine(root, "data")
+            : Path.Combine(DataLocations.AbsolutePath(xdgData) ?? Path.Combine(home, ".local", "share"), "mimocode");
+
+    internal static string DatabasePath(string data, string? custom)
+    {
+        if (custom == ":memory:") return "";
+        if (!string.IsNullOrWhiteSpace(custom) && DataLocations.AbsolutePath(Path.Combine(data, custom)) is { } path) return path;
+        return Path.Combine(data, "mimocode.db");
+    }
+
+    public static string Database(string home, string? xdgData) => DatabasePath(DataFolder(home, xdgData, null), null);
 
     // What BrimDeck keeps of a sign-in (encrypted, IDesktopSources.ReadMiMoSession): Cookie is the Cookie header for the MiMo server,
     // and Account the one for account.xiaomi.com, which holds the Xiaomi account's longer sign-in (passToken, userId, cUserId) next
@@ -234,9 +244,9 @@ public static class MiMoUsage
 
     public static IReadOnlyList<LinkedKey> ReadLinkedKeys(string database) => ReadLinkedKeys(database, null);
 
-    internal static IReadOnlyList<LinkedKey> ReadLinkedKeys(string database, SqliteUsageCache? cache)
+    internal static IReadOnlyList<LinkedKey> ReadLinkedKeys(string database, SqliteUsageCache? cache, string? data = null)
     {
-        var path = Path.Combine(Path.GetDirectoryName(database) ?? "", "auth.json");
+        var path = Path.Combine(data ?? Path.GetDirectoryName(database) ?? "", "auth.json");
         var stamp = cache is not null ? SqliteUsageCache.ReadFileStamp(path) : null;
         var slot = "mimo:linked:" + path;
         if (cache is not null && stamp is { } s && cache.TryGet(slot, s, out IReadOnlyList<LinkedKey> cached)) return cached;
@@ -281,7 +291,7 @@ public static class MiMoUsage
         var spent = root.Get("data").Items().Where(day => day.Get("currency").Text().Equals(currency, StringComparison.OrdinalIgnoreCase))
             .Sum(day => Money(day.Get("consumed_amount")) ?? 0);
         var month = new DateTimeOffset(now.UtcDateTime.Year, now.UtcDateTime.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        return new(MetricKind.Spend, "本月扣费") { Id = "month", Amount = spent, Currency = currency, ResetAt = month.AddMonths(1) };
+        return new(MetricKind.Spend, "本月扣费") { Id = "month", Amount = spent, Currency = currency, Start = month, ResetAt = month.AddMonths(1) };
     }
 
     public static string UsageQuery(DateTimeOffset now) => $"start_date={now.UtcDateTime:yyyy-MM}-01&end_date={now.UtcDateTime:yyyy-MM-dd}";
@@ -294,7 +304,8 @@ public static class MiMoUsage
         var quota = root.Get("quota");
         if (Money(quota.Get("total_credits")) is not { } total || total <= 0 || Money(quota.Get("used_credits")) is not { } used) throw new InvalidDataException();
         var plan = string.Join(" ", code.Split(['-', '_', ' '], StringSplitOptions.RemoveEmptyEntries).Select(word => char.ToUpperInvariant(word[0]) + word[1..]));
-        return (plan, new(MetricKind.Count, "套餐额度") { Id = "token-plan", Total = total, Used = used, Unit = "Credits", ResetAt = root.Get("period").Get("end_at").Date() });
+        var period = root.Get("period");
+        return (plan, new(MetricKind.Count, "套餐额度") { Id = "token-plan", Total = total, Used = used, Unit = "Credits", Start = period.Get("start_at").Date(), ResetAt = period.Get("end_at").Date() });
     }
 
     private static decimal? Money(JsonElement value) =>

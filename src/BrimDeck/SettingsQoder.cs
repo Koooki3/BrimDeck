@@ -30,10 +30,9 @@ public sealed partial class SettingsWindow
         var caption = TextLine(title, 12, TextSecondary);
         var heading = new HelpHeading(caption, SmallHelp(title, () => help)) { Margin = new Thickness(16, 0, 16, 0), MinWidth = 52, VerticalAlignment = VerticalAlignment.Center };
         line.Children.Add(heading);
-        var dot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 1, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-        var state = TextLine("", 12.5, TextPrimary); state.VerticalAlignment = VerticalAlignment.Center;
-        var shown = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-        shown.Children.Add(dot); shown.Children.Add(state);
+        var dot = new Ellipse { Width = 7, Height = 7 };
+        var state = TextLine("", 12.5, TextPrimary);
+        var shown = new MarkedLine(dot, state, 6) { Margin = new Thickness(0, 0, 12, 0) };
         Grid.SetColumn(shown, 1); line.Children.Add(shown);
         var toggle = ActionButton("", () => { }); toggle.Style = (Style)FindResource("SettingsOutlineButton"); toggle.Height = 34; toggle.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetAutomationId(toggle, "qoder-tokens-" + (edition.China ? "cn" : "global"));
@@ -100,4 +99,25 @@ public sealed partial class SettingsWindow
         Grid.SetColumn(lines, 1); Grid.SetColumnSpan(lines, 6); grid.Children.Add(lines);
         return grid;
     }
+
+    // Turning on the notices of Qoder or Qoder CN (TurnAgents, when its hooks go from off to on) also switches on its token counts,
+    // which the speed of its CLI and desktop app is read from (QoderSpeed). Turning the notices off leaves the switch alone: the token
+    // statistics use it too. Hooks only brought up to date leave it alone as well, so a switch the user turned off stays off.
+    internal Action<IReadOnlyList<string>> SwitchOnQoderTokens = harnesses =>
+    {
+        var variables = harnesses.Select(id => QoderUsage.TokenSwitch(id == "qoder-cn" ? QoderUsage.China : QoderUsage.Global)).Distinct().ToList();
+        _ = Task.Run(() =>
+        {
+            foreach (var variable in variables)
+            {
+                try
+                {
+                    // Setting a user variable tells every top-level window about it, which can take a moment.
+                    if (!QoderUsage.SwitchOn(Environment.GetEnvironmentVariable(variable, EnvironmentVariableTarget.User)))
+                        Environment.SetEnvironmentVariable(variable, "1", EnvironmentVariableTarget.User);
+                }
+                catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or ArgumentException) { }
+            }
+        });
+    };
 }

@@ -32,6 +32,7 @@ public partial class MainWindow
         double width = CompactRings.ActualWidth, height = CompactRings.ActualHeight;
         if (!(width > 1) || !(height > 1) || PresentationSource.FromVisual(CompactRings) is null) return null;
         double dpi = VisualTreeHelper.GetDpi(CompactRings).DpiScaleX;
+        RowLayerBack(RowFadeMs);
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(width * dpi), (int)Math.Ceiling(height * dpi), 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
         bitmap.Render(CompactRings);
         bitmap.Freeze();
@@ -40,14 +41,15 @@ public partial class MainWindow
     }
 
     // The row is built: the picture of the old one dissolves over it.
-    private void RowFadeRun(Image? ghost)
+    private void RowFadeRun(FrameworkElement? ghost)
     {
         if (ghost is null) return;
+        ghost.IsHitTestVisible = false;
         Compact.Children.Add(ghost);
         var length = TimeSpan.FromMilliseconds(RowFadeMs);
         var leave = new DoubleAnimation(1, 0, length) { EasingFunction = Soft.Out };
         leave.Completed += (_, _) => Compact.Children.Remove(ghost);
         ghost.BeginAnimation(OpacityProperty, leave);
-        CompactRings.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, length) { EasingFunction = Soft.Out, FillBehavior = FillBehavior.Stop });
+        CompactRings.BeginAnimation(OpacityProperty, new OpacityFade(0, 1, length) { EasingFunction = Soft.Out, FillBehavior = FillBehavior.Stop });
     }
 }

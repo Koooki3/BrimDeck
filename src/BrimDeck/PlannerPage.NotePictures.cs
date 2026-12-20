@@ -25,7 +25,8 @@ internal sealed partial class PlannerPage
         if (width > areaWidth) { width = areaWidth; height = width / view.Aspect; }
         // Too narrow to see at the area's height: as wide as the area, scrolled.
         if (width < areaWidth / 2) { width = areaWidth; height = width / view.Aspect; }
-        double scale = Math.Max(VisualTreeHelper.GetDpi(_noteHost).DpiScaleX, 0.5);
+        // The device pixels per DIP, the panel's scale included: by the display's alone the picture was stretched at 150 %.
+        double scale = Math.Max(UI.PixelsPerDip(_noteHost), 0.5);
         var shown = AgendaPictures.Show(bytes, (int)Math.Ceiling(Math.Max(width, height) * scale));
         var face = new Border
         {
@@ -57,7 +58,7 @@ internal sealed partial class PlannerPage
         var time = TimeSpan.FromSeconds(0.18);
         grow.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.55, 1, time) { EasingFunction = ease });
         grow.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.55, 1, time) { EasingFunction = ease });
-        full.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, time) { EasingFunction = ease });
+        full.BeginAnimation(OpacityProperty, new OpacityFade(0, 1, time) { EasingFunction = ease });
     }
 
     private void ClosePicture()

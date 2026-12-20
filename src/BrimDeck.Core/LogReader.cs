@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace BrimDeck.Core;
 
-public sealed class LogReader
+public sealed partial class LogReader
 {
     // Session logs only grow at the end. Each file remembers where its last complete line ended, together with the
     // Codex parser's running state, so a refresh parses only the lines written since. A shorter or rewritten file,
@@ -21,6 +21,8 @@ public sealed class LogReader
         public DateTimeOffset? QuotaTime;
         public int Errors;
         public string Model = "unknown", LastTotal = "";
+        // Codex: whether the thread's latest settings asked for fast mode.
+        public bool Fast;
     }
     // Claude, CodeAgent and Codex read different folders; each keeps only the files its latest read visited.
     private readonly Dictionary<ProviderId, Dictionary<string, CacheItem>> _caches = [];
@@ -41,6 +43,12 @@ public sealed class LogReader
 
     // roots are data folders of the same tool; place names where they are, for the note shown with the statistics.
     public ProviderSnapshot Read(ProviderId id, IReadOnlyList<string> roots, DateTimeOffset now, DateTime? startDate = null, string? place = null)
+        => ReadLogs(id, roots, now, startDate, place, null);
+
+    internal ProviderSnapshot ReadCodeBuddy(string home, string local, DateTimeOffset now, DateTime? startDate = null)
+        => ReadLogs(ProviderId.CodeBuddy, [home], now, startDate, null, Path.Combine(local, "CodeBuddyExtension", "Data"));
+
+    private ProviderSnapshot ReadLogs(ProviderId id, IReadOnlyList<string> roots, DateTimeOffset now, DateTime? startDate, string? place, string? craftData)
     {
         var result = new ProviderSnapshot(id);
         var cutoff = new DateTimeOffset(startDate?.Date ?? now.LocalDateTime.Date.AddDays(-29));
@@ -49,7 +57,9 @@ public sealed class LogReader
         if (!_caches.TryGetValue(id, out var cache)) _caches[id] = cache = new(StringComparer.OrdinalIgnoreCase);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool changed = !_merged.TryGetValue(id, out var merged) || merged.Cutoff != cutoff || merged.Next <= now;
+        List<TokenEntry>? appended = null;
         int count = 0, errors = 0;
+        var scratch = new AppendedLines.Scratch();
         JsonElement latestQuota = default;
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         foreach (var folder in roots.SelectMany(dataRoot => folders.Select(name => Path.Combine(dataRoot, name))))
@@ -57,23 +67,81 @@ public sealed class LogReader
             if (!Directory.Exists(folder)) continue;
             result.UsageAvailable = true;
             // The enumeration already carries each file's size and time, so no file is asked for them again.
-            foreach (var info in new DirectoryInfo(folder).EnumerateFiles("*.jsonl", options))
+            // Codex compresses older sessions to .jsonl.zst; their records count as those of any other session.
+            var files = id == ProviderId.Codex
+                ? new DirectoryInfo(folder).EnumerateFiles("*.jsonl*", options).Where(f => f.Name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || IsCompressed(f.Name))
+                : new DirectoryInfo(folder).EnumerateFiles("*.jsonl", options);
+            foreach (var info in files)
             {
                 string file = info.FullName;
                 try
                 {
                     if (info.LastWriteTimeUtc < cutoff.UtcDateTime) continue;
                     visited.Add(file);
-                    if (!cache.TryGetValue(file, out var cached) || cutoff < cached.Cutoff || info.Length < cached.Length ||
-                        info.Length == cached.Length && info.LastWriteTimeUtc != cached.Modified)
+                    bool known = cache.TryGetValue(file, out var cached);
+                    // A compressed file cannot be read from where its last read ended, so any change reads it again from its start.
+                    if (cached is null || cutoff < cached.Cutoff || info.Length < cached.Length ||
+                        info.Length == cached.Length && info.LastWriteTimeUtc != cached.Modified ||
+                        IsCompressed(file) && info.Length != cached.Length)
+                    {
+                        changed |= known;
                         cache[file] = cached = new CacheItem(cutoff);
+                    }
                     else if (cached.Cutoff < cutoff) { cached.Entries.RemoveAll(entry => entry.Time < cutoff); cached.Cutoff = cutoff; }
-                    if (info.Length != cached.Length || info.LastWriteTimeUtc != cached.Modified) { Parse(file, id, cached, info); changed = true; }
+                    if (info.Length != cached.Length || info.LastWriteTimeUtc != cached.Modified)
+                    {
+                        int start = cached.Entries.Count;
+                        var last = start == 0 ? null : cached.Entries[^1];
+                        Parse(file, id, cached, info, scratch);
+                        // A tool output or quota-only event changes the file, but not its token history.
+                        // A streaming reply can replace the last entry in place.
+                        if (last is not null && !ReferenceEquals(last, cached.Entries[start - 1])) changed = true;
+                        if (!changed && cached.Entries.Count > start)
+                        {
+                            // Codex keys include the timestamp. Strictly newer records cannot replace
+                            // older keys, so merge just the tail. Forks and out-of-order writes take
+                            // the full deduplication path below, as do providers with untimed keys.
+                            if (id != ProviderId.Codex) changed = true;
+                            else for (int i = start; i < cached.Entries.Count; i++)
+                            {
+                                var entry = cached.Entries[i];
+                                if (entry.Total <= 0 || entry.Time < cutoff) continue;
+                                if (entry.Time > now || merged.Entries.Count > 0 && entry.Time <= merged.Entries[^1].Time)
+                                { changed = true; break; }
+                                (appended ??= []).Add(entry);
+                            }
+                        }
+                    }
                     count++; errors += cached.Errors;
                     if (cached.QuotaTime is { } time && (result.QuotaTime is null || time > result.QuotaTime))
                     { result.QuotaTime = time; latestQuota = cached.Quota; }
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors++; changed |= cache.Remove(file); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ZstdSharp.ZstdException) { errors++; changed |= cache.Remove(file); }
+            }
+        }
+        if (craftData is not null && Path.IsPathFullyQualified(craftData) && Directory.Exists(craftData))
+        {
+            foreach (var info in CraftIndexes(craftData))
+            {
+                result.UsageAvailable = true;
+                if (info.LastWriteTimeUtc < cutoff.UtcDateTime) continue;
+                string file = info.FullName;
+                visited.Add(file);
+                if (!cache.TryGetValue(file, out var cached) || cached.Length != info.Length ||
+                    cached.Modified != info.LastWriteTimeUtc || cutoff < cached.Cutoff)
+                {
+                    // Craft rewrites the index, including earlier requests. Replace the cached
+                    // entries together and retry a partially written index at the next refresh.
+                    try
+                    {
+                        cached = new CacheItem(cutoff) { Length = info.Length, Modified = info.LastWriteTimeUtc };
+                        ReadCraftIndex(file, cached);
+                        cache[file] = cached;
+                        changed = true;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { errors++; }
+                }
+                count++;
             }
         }
         foreach (var gone in cache.Keys.Where(file => !visited.Contains(file)).ToList()) { cache.Remove(gone); changed = true; }
@@ -91,6 +159,17 @@ public sealed class LogReader
                 }
             _merged[id] = merged = (cutoff, next, entries.Values.OrderBy(x => x.Time).ToList());
         }
+        else if (appended is not null)
+        {
+            // Published lists belong to the previous snapshots. Never extend them in place.
+            var tail = new Dictionary<string, TokenEntry>();
+            foreach (var entry in appended)
+                if (!tail.TryGetValue(entry.Key, out var old) || entry.Total >= old.Total) tail[entry.Key] = entry;
+            var entries = new List<TokenEntry>(merged.Entries.Count + tail.Count);
+            entries.AddRange(merged.Entries);
+            entries.AddRange(tail.Values.OrderBy(entry => entry.Time));
+            _merged[id] = merged = (cutoff, merged.Next, entries);
+        }
         result.Entries = merged.Entries;
         var where = place ?? Loc.T("本机", "This PC");
         result.UsageNote = result.UsageAvailable ? Loc.T($"{where} {cutoff.LocalDateTime:yyyy-MM-dd} 起 · {count} 个记录文件", $"{where} since {cutoff.LocalDateTime:yyyy-MM-dd} · " + Loc.Count(count, "record file", "record files"))
@@ -107,29 +186,35 @@ public sealed class LogReader
         return result;
     }
 
+    private static bool IsCompressed(string file) => file.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase);
+
     // Reads the complete lines after the remembered offset (AppendedLines). Of the lines over the limit, only one that held
     // usage counts as unreadable; others, such as a large tool result or an attached file, are dropped quietly.
-    private void Parse(string file, ProviderId id, CacheItem item, FileInfo info)
+    private void Parse(string file, ProviderId id, CacheItem item, FileInfo info, AppendedLines.Scratch scratch)
     {
         var keys = KeysFor(id);
-        using var stream = SharedFile.Open(file);
-        AppendedLines.Read(stream, ref item.Offset, Chunk, _maxLine, keys, line => ParseLine(line, id, item, keys), () => item.Errors++);
+        using var raw = SharedFile.Open(file);
+        using var stream = IsCompressed(file) ? new ZstdSharp.DecompressionStream(raw) : (Stream)raw;
+        AppendedLines.Read(stream, ref item.Offset, Chunk, _maxLine, keys, line => ParseLine(line, id, item, keys), () => item.Errors++, scratch);
         item.Length = info.Length; item.Modified = info.LastWriteTimeUtc;
-        if (item.Entries.Capacity > item.Entries.Count + 16) item.Entries.TrimExcess();
+        // Trimming to the exact count doubles and then shrinks a long session's entire
+        // backing array again on its very next append. Leave a small amount of headroom.
+        if (item.Entries.Capacity > item.Entries.Count + 64)
+            item.Entries.Capacity = item.Entries.Count + 32;
     }
 
     // ParseLine reads only lines with one of the provider's own keys so unrelated large lines (e.g. Codex tool outputs mentioning "usage")
     // skip JSON parsing completely.
     // WorkBuddy's replies carry "rawUsage", usually with its own "usage" as well. Qoder names the model chosen for a request only on
     // the prompt that starts it ("businessModelKey").
-    private static readonly byte[][] CodexKeys = ["\"token_count\""u8.ToArray(), "\"turn_context\""u8.ToArray()];
+    private static readonly byte[][] CodexKeys = ["\"token_count\""u8.ToArray(), "\"turn_context\""u8.ToArray(), "\"thread_settings_applied\""u8.ToArray()];
     private static readonly byte[][] WorkBuddyKeys = ["\"rawUsage\""u8.ToArray(), "\"usage\""u8.ToArray()];
     private static readonly byte[][] QoderKeys = ["\"usage\""u8.ToArray(), "\"businessModelKey\""u8.ToArray()];
     private static readonly byte[][] UsageOnlyKeys = ["\"usage\""u8.ToArray()];
     private static byte[][] KeysFor(ProviderId id) => id switch
     {
         ProviderId.Codex => CodexKeys,
-        ProviderId.WorkBuddy or ProviderId.WorkBuddyAi => WorkBuddyKeys,
+        ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.CodeBuddy => WorkBuddyKeys,
         ProviderId.Qoder or ProviderId.QoderCn => QoderKeys,
         _ => UsageOnlyKeys
     };
@@ -192,9 +277,14 @@ public sealed class LogReader
     // (prompt_tokens_details.cached_tokens, also given as prompt_cache_hit_tokens) and writes (cache_creation_input_tokens), and
     // completion_tokens includes the reasoning. providerData.usage is WorkBuddy's own summary of the same counts, used when rawUsage is
     // missing. The credits WorkBuddy records are not dollars, so the cost is left to the model price table.
-    private static void ParseWorkBuddy(JsonElement obj, DateTimeOffset? time, CacheItem item, string prefix)
+    private static void ParseWorkBuddy(JsonElement obj, DateTimeOffset? time, CacheItem item, ProviderId id)
     {
-        if (obj.Get("type").Text() != "message" || obj.Get("role").Text() != "assistant" || time is null || time < item.Cutoff) return;
+        if (time is null || time < item.Cutoff) return;
+        // CodeBuddy records each tool invocation's own model step, separate from the final reply.
+        var type = obj.Get("type").Text();
+        if (!(type == "message" && obj.Get("role").Text() == "assistant") &&
+            !(id == ProviderId.CodeBuddy && type == "function_call")) return;
+        var prefix = id switch { ProviderId.CodeBuddy => "cb:", ProviderId.WorkBuddyAi => "wbai:", _ => "wb:" };
         var data = obj.Get("providerData");
         var raw = data.Get("rawUsage");
         long input, read, write, output;
@@ -280,14 +370,18 @@ public sealed class LogReader
             {
                 ParseCommandCode(obj, time, item);
             }
-            else if (id is ProviderId.WorkBuddy or ProviderId.WorkBuddyAi)
+            else if (id is ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.CodeBuddy)
             {
-                ParseWorkBuddy(obj, time, item, id == ProviderId.WorkBuddyAi ? "wbai:" : "wb:");
+                ParseWorkBuddy(obj, time, item, id);
             }
             else if (id == ProviderId.Codex)
             {
                 var payload = obj.Get("payload");
                 if (type == "turn_context") { item.Model = string.Intern(payload.Get("model").Text()); return; }
+                // Fast mode is the service tier of the thread's settings, which hold until the next change; "fast" is an older
+                // name of "priority". Ultrafast has no price on OpenRouter and stays at the standard price.
+                if (payload.Get("type").Text() == "thread_settings_applied")
+                { item.Fast = payload.Get("thread_settings").Get("service_tier").Text() is "priority" or "fast"; return; }
                 if (type != "event_msg" || payload.Get("type").Text() != "token_count" || time is null) return;
                 var limits = payload.Get("rate_limits");
                 if (limits.ValueKind == JsonValueKind.Object && (limits.Get("limit_id").Text() is "" or "codex") && (item.QuotaTime is null || time >= item.QuotaTime))
@@ -302,14 +396,16 @@ public sealed class LogReader
                 }
                 var usage = usageInfo.Get("last_token_usage");
                 if (usage.ValueKind != JsonValueKind.Object || time < item.Cutoff) return;
+                // input_tokens includes both the cache reads and the cache writes; only the rest is billed as uncached input
+                // (developers.openai.com/api/docs/guides/prompt-caching, read 2026-12-18).
                 long input = usage.Get("input_tokens").Count(), cached = Math.Min(input, usage.Get("cached_input_tokens").Count());
-                var write = usage.Get("cache_write_input_tokens").Count();
+                var write = Math.Min(input - cached, usage.Get("cache_write_input_tokens").Count());
                 var output = usage.Get("output_tokens").Count();
                 // Timestamp + cumulative counters deduplicate history copied into a fork. The counters are kept as a digest of their
                 // text: the same text gives the same key in every copy, at a tenth of the size.
                 Span<byte> digest = stackalloc byte[32];
                 HashCodexUsage(identity.Length > 0 ? JsonMarshal.GetRawUtf8Value(cumulative) : default, JsonMarshal.GetRawUtf8Value(usage), digest);
-                Add(item, new($"codex:{time:O}:{Convert.ToHexString(digest[..16])}", time.Value, item.Model, input - cached, cached, write, 0, output));
+                Add(item, new($"codex:{time:O}:{Convert.ToHexString(digest[..16])}", time.Value, item.Model, input - cached - write, cached, write, 0, output) { Fast = item.Fast });
             }
             else if (id is ProviderId.Qoder or ProviderId.QoderCn)
             {
@@ -342,7 +438,7 @@ public sealed class LogReader
                 if (key.Length == 0) key = obj.Get("uuid").Text();
                 if (key.Length == 0) key = $"{time:O}:{usage.GetRawText()}";
                 Add(item, new((id == ProviderId.CodeAgent ? "cac:" : "claude:") + key, time.Value, string.Intern(message.Get("model").Text()), usage.Get("input_tokens").Count(),
-                    usage.Get("cache_read_input_tokens").Count(), creation - hour, hour, usage.Get("output_tokens").Count()));
+                    usage.Get("cache_read_input_tokens").Count(), creation - hour, hour, usage.Get("output_tokens").Count()) { Fast = usage.Get("speed").Text() == "fast" });
             }
         }
         catch (JsonException) { item.Errors++; }
@@ -456,17 +552,18 @@ public static class QuotaParser
         var plan = root.Get("planUsage");
         if (plan.ValueKind != JsonValueKind.Object) plan = root.Get("individualUsage").Get("plan");
         var reset = root.Get("billingCycleEnd").Date();
+        var start = root.Get("billingCycleStart").Date();
         var result = new List<Quota>();
         if (unified)
         {
             if (plan.Get("totalPercentUsed").Number() is not { } used) return result;
-            int? minutes = root.Get("billingCycleStart").Date() is { } begin && reset is { } end && end > begin ? (int)Math.Round((end - begin).TotalMinutes) : null;
-            result.Add(new(minutes == 10080 ? "每周额度" : "账期额度", Math.Clamp(used, 0, 100), reset, minutes));
+            int? minutes = start is { } begin && reset is { } end && end > begin ? (int)Math.Round((end - begin).TotalMinutes) : null;
+            result.Add(new(minutes == 10080 ? "每周额度" : "账期额度", Math.Clamp(used, 0, 100), reset, minutes, start));
             return result;
         }
         foreach (var (key, label) in new[] { ("autoPercentUsed", "Cursor 模型"), ("apiPercentUsed", "其他模型") })
-            if (plan.Get(key).Number() is { } percent) result.Add(new(label, Math.Clamp(percent, 0, 100), reset));
-        if (result.Count == 0 && plan.Get("totalPercentUsed").Number() is { } total) result.Add(new("账期额度", Math.Clamp(total, 0, 100), reset));
+            if (plan.Get(key).Number() is { } percent) result.Add(new(label, Math.Clamp(percent, 0, 100), reset, Start: start));
+        if (result.Count == 0 && plan.Get("totalPercentUsed").Number() is { } total) result.Add(new("账期额度", Math.Clamp(total, 0, 100), reset, Start: start));
         return result;
     }
     // GetSandUsageStatus reports one weekly figure for the Grok Bot / Cursor account: how much of the included
@@ -475,7 +572,9 @@ public static class QuotaParser
     public static Quota? SandUsage(JsonElement root)
     {
         if (root.Get("usagePercent").Number() is not { } percent) return null;
-        return new("Grok Bot", Math.Clamp(percent, 0, 100), root.Get("nextResetTimestampUtc").Date());
+        var reset = root.Get("nextResetTimestampUtc").Date();
+        // Weekly, but the period's length stays out of Minutes: it would move the row ahead of the plan's quotas and rename it in the rings.
+        return new("Grok Bot", Math.Clamp(percent, 0, 100), reset, Start: reset?.AddDays(-7));
     }
     public static List<Quota> AntigravityCli(string? report)
     {

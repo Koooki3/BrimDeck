@@ -19,15 +19,25 @@ public sealed class CompactShadowView : FrameworkElement
     private Color _color = Colors.Black;
     private CornerRadius _corners = new(0, 0, 12, 12);
     private bool _occludeInterior = true;
+    private bool _shapeAnimating;
+    private Slices? _lastSlices;
+    private (double Dpi, double Blur, double Depth, Color Color, double Opacity) _lastStyle;
 
-    private sealed record SliceKey(int HPx, int TlQ, int TrQ, int BlQ, int BrQ, int ShQ, int BlurQ, int DepthQ, uint Argb);
+    private readonly record struct SliceKey(double Dpi, int HPx, int TlQ, int TrQ, int BlQ, int BrQ, int ShQ, int BlurQ, int DepthQ, uint Argb);
     private sealed record Slices(
         bool NineSlice,
         BitmapSource Left, BitmapSource Mid, BitmapSource? MidTop, BitmapSource? MidBottom, BitmapSource Right,
         BitmapSource? TL, BitmapSource? T, BitmapSource? TR, BitmapSource? L, BitmapSource? C, BitmapSource? R, BitmapSource? BL, BitmapSource? B, BitmapSource? BR,
         double PadDip, double DepthDip, double LeftDip, double RightDip, double TotalHDip, double TopDip, double BotDip,
-        double MidTopHDip, double MidBottomYDip, double MidBottomHDip);
-    private static readonly Dictionary<SliceKey, Slices> Cache = [];
+        double MidTopHDip, double MidBottomYDip, double MidBottomHDip)
+    {
+        // SliceVisualLayer retains its drawing by identity. Width changes only move its caps.
+        public ReboundSlices.Slice3? Rebound;
+    }
+    private const int CacheCapacity = 48;
+    private static readonly Dictionary<SliceKey, (Slices Value, LinkedListNode<SliceKey> Node)> Cache = [];
+    private static readonly LinkedList<SliceKey> CacheLru = [];
+    internal static int SliceBuilds { get; private set; }
 
     public double ShadowReach => _shadowOpacity > 0 ? _blur + _depth : 0;
 
@@ -63,11 +73,14 @@ public sealed class CompactShadowView : FrameworkElement
         InvalidateVisual();
     }
 
-    internal void SyncShape(CornerRadius corners, double shoulder)
+    internal void SyncShape(CornerRadius corners, double shoulder, bool animating = false)
     {
-        if (_corners == corners && _shoulder == shoulder) return;
+        if (_corners == corners && _shoulder == shoulder && _shapeAnimating == animating) return;
         _corners = corners;
         _shoulder = shoulder;
+        _shapeAnimating = animating;
+        // Skip invalidating when the host is fully transparent (expanded panel): Opacity watcher invalidates once visible again.
+        if (VisualTreeHelper.GetParent(this) is UIElement host && host.Opacity <= 0.001) return;
         InvalidateVisual();
     }
 
@@ -83,7 +96,7 @@ public sealed class CompactShadowView : FrameworkElement
         if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
         var slices = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
         if (slices is null) return;
-        DrawSlices(dc, slices, x, y, w, h, _occludeInterior);
+        DrawSlices(dc, dc, slices, x, y, w, h, _occludeInterior);
     }
 
     internal ReboundSlices.Slice3? TryGetReboundSlice(double h, double dpi, out double depthDip, out bool occludeInterior)
@@ -95,26 +108,87 @@ public sealed class CompactShadowView : FrameworkElement
         var s = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
         if (s is null || s.NineSlice) return null;
         depthDip = s.DepthDip;
-        return new ReboundSlices.Slice3(
+        return s.Rebound ??= new ReboundSlices.Slice3(
             s.Left, s.Mid, s.MidTop, s.MidBottom, s.Right,
             s.PadDip, s.PadDip, s.LeftDip, s.RightDip, s.TotalHDip,
             s.MidTopHDip, s.MidBottomYDip, s.MidBottomHDip);
     }
 
-    internal static void ClearCache() => Cache.Clear();
+    internal static void ClearCache() { Cache.Clear(); CacheLru.Clear(); }
+
+    private static Slices? TryGetCached(SliceKey key)
+    {
+        if (!Cache.TryGetValue(key, out var entry)) return null;
+        if (entry.Node != CacheLru.First)
+        {
+            CacheLru.Remove(entry.Node);
+            CacheLru.AddFirst(entry.Node);
+        }
+        return entry.Value;
+    }
+
+    private static Slices StoreCached(SliceKey key, Slices value)
+    {
+        if (Cache.TryGetValue(key, out var existing))
+        {
+            CacheLru.Remove(existing.Node);
+            CacheLru.AddFirst(existing.Node);
+            Cache[key] = (value, existing.Node);
+            return value;
+        }
+        while (Cache.Count >= CacheCapacity && CacheLru.Last is { } oldest)
+        {
+            Cache.Remove(oldest.Value);
+            CacheLru.RemoveLast();
+        }
+        var node = CacheLru.AddFirst(key);
+        Cache[key] = (value, node);
+        return value;
+    }
+
+    // The stretched slices (the long run between the two ends) lie in a visual of their own that copies the nearest pixel.
+    // They are the same in every column and lie on the display's own rows, so the picture is the same as with WPF's two-way
+    // interpolation, which is the slowest way a picture is drawn in software: every frame in which the island changes its
+    // width draws the whole run again, and with a song of short lines that interpolation was a quarter of the render
+    // thread's work (2026-12-10). The ends keep the interpolation: they move by fractions of a pixel while the width changes.
+    private readonly DrawingVisual _run = new();
+    public CompactShadowView()
+    {
+        RenderOptions.SetBitmapScalingMode(_run, BitmapScalingMode.NearestNeighbor);
+        AddVisualChild(_run);
+    }
+    protected override int VisualChildrenCount => 1;
+    protected override Visual GetVisualChild(int index) => index == 0 ? _run : throw new ArgumentOutOfRangeException(nameof(index));
 
     protected override void OnRender(DrawingContext dc)
     {
+        using var run = _run.RenderOpen();
         double w = ActualWidth, h = ActualHeight;
         if (w <= 2 || h <= 2 || _shadowOpacity <= 0.001) return;
+        var host = VisualTreeHelper.GetParent(this) as UIElement;
+        if (host is not null && host.Opacity <= 0.001) return;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         if (!(dpi > 0) || !double.IsFinite(dpi)) dpi = 1;
-        var slices = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
+        bool animating = _shapeAnimating || host is not null && DependencyPropertyHelper.GetValueSource(host, UIElement.OpacityProperty).IsAnimated;
+        var style = (dpi, _blur, _depth, _color, _shadowOpacity);
+        Slices? slices;
+        if (animating && _lastSlices is not null && _lastStyle == style)
+        {
+            // During expand/collapse transitions, never run 3-pass Gaussian blur on every intermediate height/corner frame:
+            // use an exact cached slice if present, otherwise reuse the previous resting/9-slice halo scaled smoothly to (w, h).
+            slices = TryGetCachedFor(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi) ?? _lastSlices;
+        }
+        else
+        {
+            slices = GetSlices(h, _corners, _shoulder, _blur, _depth, _color, _shadowOpacity, dpi);
+            if (slices is not null) { _lastSlices = slices; _lastStyle = style; }
+        }
         if (slices is null) return;
-        DrawSlices(dc, slices, 0, 0, w, h, _occludeInterior);
+        DrawSlices(dc, run, slices, 0, 0, w, h, _occludeInterior);
     }
 
-    private static void DrawSlices(DrawingContext dc, Slices slices, double ox, double oy, double w, double h, bool occludeInterior)
+    // run: where the stretched middle slices go (the nearest-pixel visual for the island's own shadow; dc elsewhere).
+    private static void DrawSlices(DrawingContext dc, DrawingContext run, Slices slices, double ox, double oy, double w, double h, bool occludeInterior)
     {
         double y = oy - slices.PadDip + slices.DepthDip;
         double leftW = slices.LeftDip, rightW = slices.RightDip;
@@ -131,20 +205,21 @@ public sealed class CompactShadowView : FrameworkElement
             double drawT = midH > 0 ? topH : totalH * 0.5;
             double drawB = midH > 0 ? botH : totalH - drawT;
             dc.DrawImage(slices.TL!, new Rect(x0, y, drawL, drawT));
-            if (midW > 0) dc.DrawImage(slices.T!, new Rect(x0 + drawL, y, midW, drawT));
+            if (midW > 0) run.DrawImage(slices.T!, new Rect(x0 + drawL, y, midW, drawT));
             dc.DrawImage(slices.TR!, new Rect(x0 + drawL + midW, y, drawR, drawT));
             if (midH > 0)
             {
                 dc.DrawImage(slices.L!, new Rect(x0, y + drawT, drawL, midH));
-                if (midW > 0 && !occludeInterior) dc.DrawImage(slices.C!, new Rect(x0 + drawL, y + drawT, midW, midH));
+                if (midW > 0 && !occludeInterior) run.DrawImage(slices.C!, new Rect(x0 + drawL, y + drawT, midW, midH));
                 dc.DrawImage(slices.R!, new Rect(x0 + drawL + midW, y + drawT, drawR, midH));
             }
             dc.DrawImage(slices.BL!, new Rect(x0, y + drawT + midH, drawL, drawB));
-            if (midW > 0) dc.DrawImage(slices.B!, new Rect(x0 + drawL, y + drawT + midH, midW, drawB));
+            if (midW > 0) run.DrawImage(slices.B!, new Rect(x0 + drawL, y + drawT + midH, midW, drawB));
             dc.DrawImage(slices.BR!, new Rect(x0 + drawL + midW, y + drawT + midH, drawR, drawB));
             return;
         }
-        double fixedH = slices.TotalHDip;
+        double fixedH = Math.Abs(slices.TotalHDip - (h + 2 * slices.PadDip)) > 0.5 ? h + 2 * slices.PadDip : slices.TotalHDip;
+        bool stretchedH = fixedH != slices.TotalHDip;
         double xStart = ox - slices.PadDip;
         if (leftW + rightW >= totalW)
         {
@@ -158,49 +233,63 @@ public sealed class CompactShadowView : FrameworkElement
         dc.DrawImage(slices.Left, new Rect(xStart, y, leftW, fixedH));
         if (midSpan > 0)
         {
-            if (occludeInterior && (slices.MidTop is not null || slices.MidBottom is not null))
+            if (occludeInterior && !stretchedH && (slices.MidTop is not null || slices.MidBottom is not null))
             {
-                if (slices.MidTop is not null) dc.DrawImage(slices.MidTop, new Rect(midX, y, midSpan, slices.MidTopHDip));
-                if (slices.MidBottom is not null) dc.DrawImage(slices.MidBottom, new Rect(midX, y + slices.MidBottomYDip, midSpan, slices.MidBottomHDip));
+                if (slices.MidTop is not null) run.DrawImage(slices.MidTop, new Rect(midX, y, midSpan, slices.MidTopHDip));
+                if (slices.MidBottom is not null) run.DrawImage(slices.MidBottom, new Rect(midX, y + slices.MidBottomYDip, midSpan, slices.MidBottomHDip));
             }
             else
             {
-                dc.DrawImage(slices.Mid, new Rect(midX, y, midSpan, fixedH));
+                run.DrawImage(slices.Mid, new Rect(midX, y, midSpan, fixedH));
             }
         }
         dc.DrawImage(slices.Right, new Rect(midX + midSpan, y, rightW, fixedH));
     }
 
+    private static bool TryMakeKey(double hDip, CornerRadius corners, double shoulderDip, double blurDip, double depthDip, Color color, double opacity, double dpi,
+        out SliceKey key, out int hPx, out int depthQ, out int tlQ, out int trQ, out int blQ, out int brQ, out int shQ, out byte effA, out int radius, out int pad, out double inset, out int capShape, out bool nineSlice)
+    {
+        hPx = Math.Max(2, (int)Math.Round(hDip * dpi));
+        int blurQ = Math.Max(0, (int)Math.Round(blurDip * dpi));
+        depthQ = (int)Math.Round(depthDip * dpi);
+        tlQ = Math.Max(0, (int)Math.Round(corners.TopLeft * dpi));
+        trQ = Math.Max(0, (int)Math.Round(corners.TopRight * dpi));
+        blQ = Math.Max(0, (int)Math.Round(corners.BottomLeft * dpi));
+        brQ = Math.Max(0, (int)Math.Round(corners.BottomRight * dpi));
+        shQ = Math.Max(0, (int)Math.Round(shoulderDip * dpi));
+        effA = (byte)Math.Clamp(Math.Round(color.A * opacity), 0, 255);
+        if (effA == 0)
+        {
+            key = default; radius = pad = capShape = 0; inset = 0; nineSlice = false;
+            return false;
+        }
+        uint argb = ((uint)effA << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+        double sigma = blurQ / 3.0;
+        radius = Math.Max(0, (int)Math.Round((Math.Sqrt(4.0 * sigma * sigma + 1.0) - 1.0) * 0.5));
+        pad = radius * 3 + 2;
+        inset = Math.Max(1.0, dpi);
+        double sideCurve = Math.Max(Math.Max(blQ, brQ), shQ > 0 ? 0 : Math.Max(tlQ, trQ));
+        capShape = Math.Max(4, (int)Math.Ceiling(shQ + sideCurve + inset + 2));
+        nineSlice = hPx > capShape * 2 + 4;
+        int keyH = nineSlice ? -1 : hPx;
+        key = new SliceKey(dpi, keyH, tlQ, trQ, blQ, brQ, shQ, blurQ, depthQ, argb);
+        return true;
+    }
+
+    private static Slices? TryGetCachedFor(double hDip, CornerRadius corners, double shoulderDip, double blurDip, double depthDip, Color color, double opacity, double dpi)
+    {
+        if (!TryMakeKey(hDip, corners, shoulderDip, blurDip, depthDip, color, opacity, dpi, out var key, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _))
+            return null;
+        return TryGetCached(key);
+    }
+
     private static Slices? GetSlices(double hDip, CornerRadius corners, double shoulderDip, double blurDip, double depthDip, Color color, double opacity, double dpi)
     {
-        int hPx = Math.Max(2, (int)Math.Round(hDip * dpi));
-        int blurQ = Math.Max(0, (int)Math.Round(blurDip * dpi));
-        int depthQ = (int)Math.Round(depthDip * dpi);
-        int tlQ = Math.Max(0, (int)Math.Round(corners.TopLeft * dpi));
-        int trQ = Math.Max(0, (int)Math.Round(corners.TopRight * dpi));
-        int blQ = Math.Max(0, (int)Math.Round(corners.BottomLeft * dpi));
-        int brQ = Math.Max(0, (int)Math.Round(corners.BottomRight * dpi));
-        int shQ = Math.Max(0, (int)Math.Round(shoulderDip * dpi));
-        byte effA = (byte)Math.Clamp(Math.Round(color.A * opacity), 0, 255);
-        if (effA == 0) return null;
-        uint argb = ((uint)effA << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
-        // 3-pass separable box blur approximating WPF DropShadowEffect's Gaussian (sigma ~ blur/3).
-        double sigma = blurQ / 3.0;
-        int radius = Math.Max(0, (int)Math.Round((Math.Sqrt(4.0 * sigma * sigma + 1.0) - 1.0) * 0.5));
-        int pad = radius * 3 + 2;
-        double inset = Math.Max(1.0, dpi);
-        // Each cap must hold every curve of its side. With shoulders the side edge stands at x = shoulder and the bottom corner
-        // curves from there, so the curves reach shoulder + corner; a cap of only the larger of the two let the middle span, which
-        // leaves out the shadow under an opaque island, start inside the bottom corner and cut a notch out of its shadow.
-        double sideCurve = Math.Max(Math.Max(blQ, brQ), shQ > 0 ? 0 : Math.Max(tlQ, trQ));
-        int capShape = Math.Max(4, (int)Math.Ceiling(shQ + sideCurve + inset + 2));
-        // For tall surfaces (expanded panel and expand/collapse animations), use a height-independent 9-slice
-        // so height animations never re-blur on the UI thread. Collapsed bars (hPx <= 2*capShape+4) use exact 3-slice.
-        bool nineSlice = hPx > capShape * 2 + 4;
-        int keyH = nineSlice ? -1 : hPx;
-        var key = new SliceKey(keyH, tlQ, trQ, blQ, brQ, shQ, blurQ, depthQ, argb);
-        if (Cache.TryGetValue(key, out var cached)) return cached;
-        if (Cache.Count >= 32) Cache.Clear();
+        if (!TryMakeKey(hDip, corners, shoulderDip, blurDip, depthDip, color, opacity, dpi,
+            out var key, out int hPx, out int depthQ, out int tlQ, out int trQ, out int blQ, out int brQ, out int shQ, out byte effA, out int radius, out int pad, out double inset, out int capShape, out bool nineSlice))
+            return null;
+        if (TryGetCached(key) is { } cached) return cached;
+        SliceBuilds++;
 
         int capTotal = capShape + pad;
         int sampleW = capTotal * 2 + 4;
@@ -287,7 +376,7 @@ public sealed class CompactShadowView : FrameworkElement
             var br = Slice(sampleW - capTotal, capTotal, sampleH - capTotal, capTotal);
             var made9 = new Slices(true, tl, c, null, null, tr, tl, t, tr, l, c, r, bl, b, br,
                 pad / dpi, depthQ / dpi, capTotal / dpi, capTotal / dpi, sampleH / dpi, capTotal / dpi, capTotal / dpi, 0, 0, 0);
-            return Cache[key] = made9;
+            return StoreCached(key, made9);
         }
 
         var leftBmp = Slice(0, capTotal);
@@ -302,7 +391,7 @@ public sealed class CompactShadowView : FrameworkElement
         var made = new Slices(false, leftBmp, midBmp, midTop, midBot, rightBmp, null, null, null, null, null, null, null, null, null,
             pad / dpi, depthQ / dpi, capTotal / dpi, capTotal / dpi, sampleH / dpi, 0, 0,
             topHole / dpi, botHole / dpi, (sampleH - botHole) / dpi);
-        return Cache[key] = made;
+        return StoreCached(key, made);
     }
 
     private static void BlurH(byte[] src, byte[] dst, int w, int h, int r)
@@ -343,20 +432,40 @@ public partial class MainWindow
         var corners = DependencyPropertyDescriptor.FromProperty(Border.CornerRadiusProperty, typeof(IslandBorder));
         var shoulders = DependencyPropertyDescriptor.FromProperty(IslandBorder.ShoulderRadiusProperty, typeof(IslandBorder));
         var surfOp = DependencyPropertyDescriptor.FromProperty(IslandBorder.SurfaceOpacityProperty, typeof(IslandBorder));
+        var shadowOp = DependencyPropertyDescriptor.FromProperty(UIElement.OpacityProperty, typeof(Grid));
+        bool shadowWasHidden = ShadowHost.Opacity <= 0.001;
+        bool shadowWasAnimated = false;
         void ShapeChanged(object? sender, EventArgs e)
         {
-            IslandShadow.SyncShape(Island.CornerRadius, Island.ShoulderRadius);
+            bool animating = DependencyPropertyHelper.GetValueSource(Island, Border.CornerRadiusProperty).IsAnimated
+                || DependencyPropertyHelper.GetValueSource(Island, IslandBorder.ShoulderRadiusProperty).IsAnimated
+                || DependencyPropertyHelper.GetValueSource(Island, FrameworkElement.HeightProperty).IsAnimated;
+            IslandShadow.SyncShape(Island.CornerRadius, Island.ShoulderRadius, animating);
             IslandShadow.SetOpaqueInterior(Island.SurfaceOpacity >= 1 && Island.Background is SolidColorBrush b && b.Color.A == 255 && b.Opacity >= 1);
+        }
+        void ShadowOpacityChanged(object? sender, EventArgs e)
+        {
+            bool hidden = ShadowHost.Opacity <= 0.001;
+            bool animated = DependencyPropertyHelper.GetValueSource(ShadowHost, UIElement.OpacityProperty).IsAnimated;
+            if ((shadowWasHidden && !hidden) || (shadowWasAnimated && !animated && !hidden))
+            {
+                ShapeChanged(null, EventArgs.Empty);
+                IslandShadow.InvalidateVisual();
+            }
+            shadowWasHidden = hidden;
+            shadowWasAnimated = animated;
         }
         corners.AddValueChanged(Island, ShapeChanged);
         shoulders.AddValueChanged(Island, ShapeChanged);
         surfOp.AddValueChanged(Island, ShapeChanged);
+        shadowOp.AddValueChanged(ShadowHost, ShadowOpacityChanged);
         ShapeChanged(null, EventArgs.Empty);
         Closed += (_, _) =>
         {
             corners.RemoveValueChanged(Island, ShapeChanged);
             shoulders.RemoveValueChanged(Island, ShapeChanged);
             surfOp.RemoveValueChanged(Island, ShapeChanged);
+            shadowOp.RemoveValueChanged(ShadowHost, ShadowOpacityChanged);
         };
     }
 

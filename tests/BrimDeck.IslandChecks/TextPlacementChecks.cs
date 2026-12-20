@@ -1,8 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BrimDeck;
+using BrimDeck.Native;
 
 // A text drawn by DirectWrite (CompactRaster) is rasterized at its device-pixel phase. When an ancestor moves it without laying it
 // out again, WPF does not redraw it; TextPlacement notices the move after the layout pass and asks for a redraw. One listener per
@@ -28,7 +30,7 @@ internal static class TextPlacementChecks
         var window = new Window
         {
             Width = 200, Height = 100, Content = new Grid { Children = { mover } }, ShowInTaskbar = false, ShowActivated = false,
-            WindowStyle = WindowStyle.None, Left = -20000, Top = -20000,
+            WindowStyle = WindowStyle.None, AllowsTransparency = true, ResizeMode = ResizeMode.NoResize, Left = -20000, Top = -20000,
         };
         int failures = 0;
         void Check(string what, bool ok)
@@ -65,9 +67,288 @@ internal static class TextPlacementChecks
             mover.Visibility = Visibility.Visible;
             Settle();
             Check("a hidden text moved to a new phase is drawn again once shown", probe.Renders > renders);
+
+            var shift = new TranslateTransform();
+            mover.RenderTransform = shift;
+            Settle();
+            renders = probe.Renders;
+            shift.X = .5 / dpi;
+            Settle();
+            Check("translation without layout updates the pixel phase", probe.Renders > renders);
+            renders = probe.Renders;
+            mover.Margin = new Thickness(10 + 3.25 / dpi, 10, 0, 0);
+            Settle();
+            Check("layout and translation agree on the phase after a whole pixel move", probe.Renders == renders);
+            var scale = new ScaleTransform(1.25, 1.25);
+            mover.RenderTransform = scale;
+            Settle();
+            renders = probe.Renders;
+            scale.ScaleX = 1.5;
+            Settle();
+            Check("a replacement scale transform still changes the text grid", probe.Renders > renders);
+
+            CheckHostSize(window, Check);
+            CheckBackdrops(window, Check);
+            CheckEdges(window, Check);
+            CheckGlow(window, Check);
+            CheckMonitorClearType(window, Check);
         }
         finally { window.Close(); }
         return failures == 0 ? 0 : 1;
+    }
+
+    private static void CheckHostSize(Window window, Action<string, bool> check)
+    {
+        var source = (HwndSource)PresentationSource.FromVisual(window);
+        var dpi = VisualTreeHelper.GetDpi(window);
+        double left = window.Left, top = window.Top, width = window.Width, height = window.Height;
+        int sizes = 0;
+        IntPtr CountSize(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (message == 0x0005) sizes++; // WM_SIZE
+            return IntPtr.Zero;
+        }
+        void Resize(double w, double h)
+        {
+            sizes = 0;
+            bool resized = WindowsHost.TryResizePanel(window, w, h);
+            Settle();
+            check("a two-axis resize sends one WM_SIZE and preserves the panel origin",
+                resized && sizes == 1 && window.Left == left && window.Top == top);
+            check("WPF picks up both host dimensions at the window DPI",
+                Math.Abs(window.Width - w) * dpi.DpiScaleX <= .501 && Math.Abs(window.Height - h) * dpi.DpiScaleY <= .501);
+        }
+        source.AddHook(CountSize);
+        try { Resize(363, 207); Resize(width, height); }
+        finally { source.RemoveHook(CountSize); }
+    }
+
+    private static void CheckBackdrops(Window window, Action<string, bool> check)
+    {
+        var look = PanelTheme.Main;
+        var mail = AgendaDraw.Label("邮箱", 12, look.Primary);
+        var apps = AgendaDraw.Label("应用", 12, look.Secondary);
+        Button Segment(InkCentredText label, bool on) =>
+            AgendaDraw.Segment(look, label, label.Text.Text, on, () => { }, _ => { }, 24, new Thickness(8, 0, 8, 0));
+        var track = AgendaDraw.Segments(look, [Segment(apps, false), Segment(mail, true)], 1, null, false, fit: true);
+        track.HorizontalAlignment = HorizontalAlignment.Right;
+        track.VerticalAlignment = VerticalAlignment.Top;
+        var glow = new Border { Width = 30, Height = 52, Background = Brushes.Blue, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var page = new Grid { Children = { glow, new Border { Background = Brushes.Gray, Margin = new Thickness(0, 60, 0, 0) } } };
+        var root = new Grid { Background = Brushes.Black, Children = { new Grid { Children = { page } }, track } };
+        window.Content = root;
+        Settle();
+        var selected = TextSurface.Behind(mail.Text);
+        check("the chosen and idle labels see distinct solid backgrounds above a two-column page",
+            selected.HasValue && TextSurface.Behind(apps.Text) is { } other && selected != other);
+        glow.HorizontalAlignment = HorizontalAlignment.Right;
+        Settle();
+        check("real overlapping artwork still uses grayscale", TextSurface.Behind(mail.Text) == null);
+        glow.Visibility = Visibility.Collapsed;
+        root.Opacity = .7;
+        Settle();
+        check("a translucent switch stays grayscale", TextSurface.Behind(mail.Text) == null);
+
+        var list = new ViewportStack { Margin = new Thickness(0, 0, 0, 24) };
+        for (int i = 0; i < 6; i++)
+        {
+            var words = new NoticeRowTexts();
+            words.Children.Add(UI.Fixed("排查问题原因", 12.5, NoticeLines.RowTitleLine, look.Primary, FontWeights.SemiBold));
+            words.Children.Add(UI.Fixed("刚刚", 11, NoticeLines.RowTitleLine, look.Tertiary));
+            words.Children.Add(UI.Fixed("运行中", 12, NoticeLines.RowPreviewLine, look.Secondary));
+            list.Children.Add(new Border { Child = words, Padding = new Thickness(7) });
+        }
+        var scroll = new ScrollViewer { Content = list, Height = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+        NoticeFade.Rows(scroll, list, 24);
+        window.Content = new Border { Background = Brushes.Black, Child = scroll };
+        Settle();
+        bool Solid(int index) => ((NoticeRowTexts)((Border)list.Children[index]).Child).Children.Cast<Visual>().All(label => TextSurface.Behind(label) != null);
+        check("the bottom fade leaves the title, time and preview above it on a solid background", Solid(0) && !Solid(1));
+        scroll.ScrollToVerticalOffset(50);
+        Settle();
+        check("scrolling a faded row up restores its backdrop", Solid(1) && !Solid(2));
+        scroll.ScrollToEnd();
+        Settle();
+        check("the last row is clear at the end of the list", Solid(5) && list.Children.Cast<UIElement>().All(row => row.OpacityMask == null));
+    }
+
+    private static void CheckEdges(Window window, Action<string, bool> check)
+    {
+        var hover = new Border { Background = Brushes.Blue, Opacity = 0 };
+        var label = new BrowserLabel { Text = "小时", FontSize = 11 };
+        var button = new Grid { Background = Brushes.Black, Children = { hover, label } };
+        window.Content = button;
+        Settle();
+        check("an invisible hover layer does not obscure the theme color", TextSurface.Behind(label) == Colors.Black);
+        hover.Opacity = .5;
+        check("a visible overlay still uses grayscale", TextSurface.Behind(label) == null);
+
+        var rows = new StackPanel();
+        for (int i = 0; i < 8; i++)
+            rows.Children.Add(new BrowserLabel { Text = "19:30", FontSize = 11, Height = 20 });
+        var scroll = new ScrollViewer { Content = rows, Height = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+        NoticeFade.Foot(scroll, 24);
+        window.Content = new Border { Background = Brushes.Black, Child = scroll };
+        Settle();
+        bool Solid(int row) => TextSurface.Behind(rows.Children[row]) == Colors.Black;
+        check("only the rows crossing the viewer fade use grayscale", Solid(0) && Solid(2) && !Solid(3) && !Solid(4));
+        scroll.ScrollToVerticalOffset(40);
+        Settle();
+        check("a scrolled label regains its solid backdrop above the fade", Solid(3) && Solid(4) && !Solid(5));
+        scroll.ScrollToEnd();
+        Settle();
+        check("the final row regains its backdrop when the viewer mask clears", Solid(7));
+        scroll.OpacityMask = Brushes.Gray;
+        check("an unrecognized mask is never assumed opaque", !Solid(7));
+
+        var columns = new StackPanel { Orientation = Orientation.Horizontal };
+        for (int i = 0; i < 6; i++) columns.Children.Add(new BrowserLabel { Text = "文件", Width = 40 });
+        var across = new ScrollViewer { Width = 200, Content = columns, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var mask = new LinearGradientBrush(new GradientStopCollection
+        {
+            new(Colors.Transparent, 0), new(Colors.Black, .08), new(Colors.Black, .9), new(Colors.Transparent, 1)
+        }, new Point(), new Point(1, 0));
+        across.OpacityMask = mask;
+        window.Content = new Border { Background = Brushes.Black, Child = across };
+        Settle();
+        bool Clear(int i) => TextSurface.Behind(columns.Children[i]) == Colors.Black;
+        check("horizontal fades protect both edges while keeping the middle clear", !Clear(0) && Clear(2) && !Clear(4));
+        mask.RelativeTransform = new TranslateTransform(.5, 0);
+        check("a transformed gradient is not a plain edge fade", !Clear(2));
+    }
+
+    private static void CheckGlow(Window window, Action<string, bool> check)
+    {
+        var glow = new TextGlow(new Rect(-20, -10, 160, 100), Color.FromArgb(64, 255, 0, 0), [(0, 1), (1, 0)]);
+        var label = new BrowserLabel { Text = "今天", FontSize = 15, Margin = new Thickness(10, 10, 0, 0) };
+        var root = new Grid { Background = Brushes.Black, Children = { glow, label } };
+        window.Content = root;
+        Settle();
+        var ground = TextSurface.ForLabel(label, null, out var map);
+        check("the glow is sampled in label coordinates over the real base", ground == Colors.Black && map != null &&
+            map.At(50, 30, Colors.Black).R == 64 && map.At(90, 30, Colors.Black).R == 32 && map.At(140, 30, Colors.Black).R == 0);
+        check("a renderer without gradient support still declines the glow", TextSurface.Behind(label) == null);
+        // Text over a glow is drawn for the place it has in the glow, so only once the layout rests: new and moving text in
+        // grayscale (or with the bitmap it has), and a glow in a new color has the text over it drawn again.
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var late = new BrowserLabel { Text = "明天", FontSize = 15 };
+        // Moved by what holds it, as a row is by its list: a label given another margin is laid out and drawn again itself.
+        var holder = new Border { Margin = new Thickness(10, 40, 0, 0), Child = late };
+        root.Children.Add(holder);
+        Settle();
+        bool gray = late.IsPainted && !late.OnGround && late.OverGlow == null;
+        bool measured = started.ElapsedMilliseconds < 90;
+        check("new text over a glow is drawn in grayscale while the layout is not at rest" + (measured ? "" : " (not measured: the machine was too slow)"),
+            !measured || gray);
+        Rest();
+        check("text over a glow is drawn for the glow once the layout rests", late.OnGround && late.OverGlow is { Bounds.Y: -50 } &&
+            label.OnGround && label.OverGlow is { Bounds.Y: -20 });
+        started.Restart();
+        holder.Margin = new Thickness(10, 60, 0, 0);
+        Settle();
+        // Either the bitmap it had (nothing asked it to draw again) or grayscale (it was laid out again), not the glow at this place.
+        bool kept = late.IsPainted && late.OverGlow is null or { Bounds.Y: -50 };
+        measured = started.ElapsedMilliseconds < 90;
+        check("text that moves over a glow is not drawn for the glow at each place on the way" + (measured ? "" : " (not measured: the machine was too slow)"), !measured || kept);
+        Rest();
+        check("and is drawn for its new place once the layout rests", late.OnGround && late.OverGlow is { Bounds.Y: -70 });
+        glow.Paint(Color.FromArgb(64, 0, 0, 255), [(0, 1), (1, 0)]);
+        BrowserLabel.Resettle(root);
+        Rest();
+        check("a glow in another color has the text over it drawn again", late.OverGlow is { Glow.Tint.B: 255 } && label.OverGlow is { Glow.Tint.B: 255 });
+        root.Children.Remove(holder);
+        Settle();
+
+        // Words side by side: ink that reaches less than half a pixel into the next box is not artwork behind it.
+        var first = new BrowserLabel { Text = "合计", FontSize = 15 };
+        var second = new BrowserLabel { Text = "本轮", FontSize = 15 };
+        var side = new Canvas { Children = { first, second } };
+        window.Content = new Border { Background = Brushes.Black, Child = side };
+        Canvas.SetLeft(second, 200);
+        Rest();
+        double edge = first.TextBounds is { } ink ? ink.Right : double.NaN;
+        Canvas.SetLeft(second, edge - .3);
+        Settle();
+        bool touching = TextSurface.Behind(second) == Colors.Black;
+        Canvas.SetLeft(second, edge - 3);
+        Settle();
+        check("words whose ink only touches the next box leave it on its ground, words over it do not",
+            !double.IsNaN(edge) && touching && TextSurface.Behind(second) == null);
+        window.Content = root;
+        Settle();
+        root.Opacity = .7;
+        check("a transparent window or panel cannot use the glow as an opaque backdrop",
+            TextSurface.ForLabel(label, null, out var faded) == null && faded == null);
+        root.Opacity = 1;
+        root.Children.Insert(1, new Border { Background = Brushes.Blue });
+        Settle();
+        check("artwork above the glow still prevents LCD compositing", TextSurface.ForLabel(label, null, out var art) == null && art == null);
+    }
+
+    private sealed class MonitorTextProbe : RasterTextElement
+    {
+        public Color? SeenGround;
+        public PixelGrid? SeenGrid;
+        public bool DefaultScopeKeepsState;
+        protected override void OnRender(DrawingContext dc)
+        {
+            double ppd = MonitorDraw.PixelsPerDip(this);
+            using var on = MonitorDraw.On(this, ppd);
+            SeenGround = MonitorDraw.CurrentGround;
+            SeenGrid = MonitorDraw.CurrentGrid;
+            using (default(MonitorDraw.GridScope)) { }
+            DefaultScopeKeepsState = MonitorDraw.CurrentGround == SeenGround && MonitorDraw.CurrentGrid == SeenGrid;
+            var text = MonitorDraw.Text("网络 CPU", 12, "#FFFFFF", ppd, strong: true);
+            MonitorDraw.BaselineKept(dc, text, 6, 16);
+        }
+    }
+
+    private static void CheckMonitorClearType(Window window, Action<string, bool> check)
+    {
+        var probe = new MonitorTextProbe { Width = 120, Height = 28, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var root = new Border { Background = Brushes.Black, Child = probe };
+        TextClarity.SetClearType(root, true);
+        window.Content = root;
+        Settle();
+        double dpi = VisualTreeHelper.GetDpi(probe).PixelsPerDip;
+        int w = (int)Math.Ceiling(120 * dpi), h = (int)Math.Ceiling(28 * dpi);
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+        image.Render(root);
+        var pixels = new byte[w * h * 4];
+        image.CopyPixels(pixels, w * 4, 0);
+        int subpixel = 0, lit = 0;
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] > 0 || pixels[i + 1] > 0 || pixels[i + 2] > 0) lit++;
+            if (pixels[i] != pixels[i + 1] || pixels[i + 1] != pixels[i + 2]) subpixel++;
+        }
+        check($"MonitorDraw.On captures opaque ground ({probe.SeenGround}), default GridScope preserves state ({probe.DefaultScopeKeepsState}), grid ({probe.SeenGrid}), lit ({lit}), and BaselineKept renders ClearType subpixels ({subpixel})",
+            probe.SeenGround == Colors.Black && probe.SeenGrid is not null && probe.DefaultScopeKeepsState && lit > 0 && subpixel > 0);
+
+        TextOptions.SetTextRenderingMode(root, TextRenderingMode.Grayscale);
+        probe.InvalidateVisual();
+        Settle();
+        image.Clear();
+        image.Render(root);
+        image.CopyPixels(pixels, w * 4, 0);
+        int graySubpixel = 0;
+        for (int i = 0; i < pixels.Length; i += 4)
+            if (pixels[i] != pixels[i + 1] || pixels[i + 1] != pixels[i + 2]) graySubpixel++;
+        check("MonitorDraw falls back to grayscale without ClearType subpixels on translucent surfaces",
+            probe.SeenGround == null && graySubpixel == 0);
+        TextOptions.SetTextRenderingMode(root, TextRenderingMode.Auto);
+    }
+
+    // Long enough for the settled layout's timer (BrowserLabel.SettledLayout: 100 ms without a layout change).
+    private static void Rest()
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+        Settle();
     }
 
     private static void Settle()

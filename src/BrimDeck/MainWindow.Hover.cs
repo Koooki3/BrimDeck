@@ -30,12 +30,35 @@ public partial class MainWindow
         return (zone.Top, zone.Height, zone.Left, zone.Width);
     }
 
+    // Lays the HoverExtension strip across and decides whether it takes clicks, for LayoutExpansion (which then sets its height
+    // and offset) and for a pass-through change made without a layout (ClickThroughChanged). Collapsed, it covers the box above
+    // (Stage coordinates; HoverZone starts at the island's left edge). Open, it stretches across the island and shrinks to
+    // nothing, as the NaN box asks. Returns the box and whether the strip stretches.
+    private ((double Top, double Height, double Left, double Width) Box, bool Stretch) PlaceHoverStrip(bool expanded, bool indicator)
+    {
+        var box = HoverExtensionBox(expanded);
+        bool stretch = double.IsNaN(box.Left) || double.IsNaN(box.Width);
+        HoverExtension.HorizontalAlignment = stretch ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        HoverExtension.Width = stretch ? double.NaN : Math.Max(0, box.Width);
+        // Collapsed, hovering is detected by polling the cursor (TrackPointer), so the strip is not drawn: its nearly transparent
+        // pixels would still catch clicks for this layered window (Windows only lets clicks through fully transparent pixels).
+        // The indicator that a click opens (ClickToExpand) is the exception: it is a few pixels thick and stands off the screen's
+        // edge, so the strip takes the clicks around it, up to the edge, where the pointer pushed against the edge lands.
+        bool strip = expanded || indicator && Settings.ClickToExpand && !_preview && !ClickThrough;
+        HoverExtension.IsHitTestVisible = strip;
+        HoverExtension.Visibility = strip ? Visibility.Visible : Visibility.Hidden;
+        return (box, stretch);
+    }
+
+    // A capsule docked at the bottom bridges to the frame's edge (MainWindow.Edge.cs).
+    internal DipRect CompactHoverZone => CollapsedHover.Zone(Collapsed.Style, Collapsed.Surface,
+        Collapsed.Style == CompactStyle.Capsule && _frame.Edge != ScreenEdge.Top ? 0 : WorkDip.Y);
+
     // The collapsed shape is relative to the monitor's top-left corner. Stage starts at the window's corner, which Place puts
     // at the top of the monitor and _windowOffset DIPs to the right of its left edge; the island is drawn with the same offset.
     private Rect HoverZoneOnStage()
     {
-        // A capsule docked with the bottom bridges to the line it is docked with (MainWindow.Edge.cs), the frame's edge.
-        var zone = CollapsedHover.Zone(Collapsed.Style, Collapsed.Surface, Collapsed.Style == CompactStyle.Capsule && _frame.Edge != ScreenEdge.Top ? 0 : WorkDip.Y);
+        var zone = CompactHoverZone;
         // The indicator's unread dot is part of it for the pointer (MainWindow.LineDot.cs).
         double dot = Math.Max(0, LineDotReach - CollapsedHover.LinePadX);
         return new Rect(zone.X - _windowOffset, zone.Y, Math.Max(0, zone.Width + dot), Math.Max(0, zone.Height));
@@ -119,7 +142,7 @@ public partial class MainWindow
             {
                 if (!element.IsVisible || element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
                 Rect box;
-                try { box = element.TransformToAncestor(Stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)); }
+                try { box = PixelClip.ToAncestor(element, Stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)); }
                 catch (InvalidOperationException) { continue; }
                 double start = Math.Max(box.Left, surface.Left), end = Math.Min(box.Right, surface.Right);
                 if (end > start) found.Add((element, (HoverPart)element.Tag, start, end));
@@ -168,7 +191,7 @@ public partial class MainWindow
         {
             if (!Equals(element.GetValue(CompactPartOfProperty), part) || !element.IsVisible || element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
             Rect box;
-            try { box = element.TransformToAncestor(Stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)); }
+            try { box = PixelClip.ToAncestor(element, Stage).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)); }
             catch (InvalidOperationException) { continue; }
             box.Offset(_windowOffset, 0);
             if (VisualTreeHelper.GetParent(element) is Grid row && ReferenceEquals(VisualTreeHelper.GetParent(row), CompactRings)) box = new Rect(box.X, surface.Y, box.Width, surface.Height);
@@ -246,7 +269,7 @@ public partial class MainWindow
         foreach (var group in groups)
         {
             var box = Rect.Empty;
-            try { foreach (var element in group) box.Union(element.TransformToAncestor(IslandContent).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight))); }
+            try { foreach (var element in group) box.Union(PixelClip.ToAncestor(element, IslandContent).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight))); }
             catch (InvalidOperationException) { continue; }
             if (box.IsEmpty) continue;
             var frame = CompactColumnMode
@@ -307,9 +330,10 @@ public partial class MainWindow
         }
         _hoverFrameAt.Clear(); _hoverFrameAt.AddRange(frames);
         if (_hoverFrameShown) return;
-        _hoverFrameShown = true;
+        _hoverFrameShown = true; RowLayer.Check(this);
         _hoverFrames.Visibility = Visibility.Visible;
-        if (Animates) _hoverFrames.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = HoverEaseOut }, HandoffBehavior.SnapshotAndReplace);
+        RefreshIslandClip();
+        if (Animates) _hoverFrames.BeginAnimation(OpacityProperty, new OpacityFade(1, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = HoverEaseOut }, HandoffBehavior.SnapshotAndReplace);
         else SetImmediate(_hoverFrames, OpacityProperty, 1d);
     }
 
@@ -318,7 +342,7 @@ public partial class MainWindow
     {
         if (!_hoverFrameShown || _hoverFrames is not { } frames) return;
         _hoverFrameShown = false; _hoverFrameAt.Clear();
-        void Gone() { foreach (UIElement border in frames.Children) border.Visibility = Visibility.Collapsed; frames.Visibility = Visibility.Hidden; }
+        void Gone() { foreach (UIElement border in frames.Children) border.Visibility = Visibility.Collapsed; frames.Visibility = Visibility.Hidden; RefreshIslandClip(); }
         if (!Animates) { SetImmediate(frames, OpacityProperty, 0d); Gone(); return; }
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(HoverFrameFade)) { EasingFunction = HoverEaseIn };
         fade.Completed += (_, _) => { if (!_hoverFrameShown) Gone(); };

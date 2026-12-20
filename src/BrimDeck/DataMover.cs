@@ -15,36 +15,55 @@ internal static class DataMover
     public const string Switch = "--move-data";
     private static string MutexName => "Local\\BrimDeck.Moving." + Environment.UserName;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
+    private static string ResultPath => Path.Combine(DataHome.Default, DataHome.MoveResultFile);
+
+    private static void WriteResult(DataMoveResult result)
+    {
+        string path = ResultPath;
+        File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(result, Json));
+        File.Move(path + ".tmp", path, true);
+    }
 
     // A move is under way: BrimDeck does not open meanwhile.
-    public static bool Running
+    public static bool StartupBlocked(out Exception? error)
     {
-        get
+        error = null;
+        try
         {
-            try { if (Mutex.TryOpenExisting(MutexName, out var mutex)) { mutex.Dispose(); return true; } }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return true; }
-            return false;
+            if (!Mutex.TryOpenExisting(MutexName, out var mutex)) return false;
+            mutex.Dispose();
+            return true;
         }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { error = ex; return true; }
     }
 
     // Writes the request and starts the move; the caller exits BrimDeck once this returns true.
     public static bool Start(DataMoveRequest request)
     {
+        string path = Path.Combine(DataHome.Default, DataHome.MoveRequestFile);
         try
         {
             Directory.CreateDirectory(DataHome.Default);
-            File.WriteAllText(Path.Combine(DataHome.Default, DataHome.MoveRequestFile), JsonSerializer.Serialize(request with { Pid = Environment.ProcessId }, Json));
-            File.Delete(Path.Combine(DataHome.Default, DataHome.MoveResultFile));
-            Process.Start(new ProcessStartInfo(Environment.ProcessPath!, Switch) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory })?.Dispose();
+            File.WriteAllText(path, JsonSerializer.Serialize(request with { Pid = Environment.ProcessId }, Json));
+            // Until the helper finishes, the saved location is the commit point. A crash on
+            // either side of the switch must never replay the copy or delete either folder.
+            WriteResult(DataMoveJob.Failed(request, "interrupted", ""));
+            using var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, Switch) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory });
+            if (process is null) throw new IOException();
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            try { File.Delete(path); File.Delete(ResultPath); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+            return false;
+        }
     }
 
     // The result of the last move, taken once: the file goes as it is read.
     public static DataMoveResult? TakeResult()
     {
-        string path = Path.Combine(DataHome.Default, DataHome.MoveResultFile);
+        string path = ResultPath;
         try
         {
             if (!File.Exists(path)) return null;
@@ -52,19 +71,18 @@ internal static class DataMover
             File.Delete(path);
             return result;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { try { File.Delete(path); } catch (Exception) { } return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
     // The move's own process (Program): returns its exit code.
     public static int Run()
     {
-        // While this mutex exists BrimDeck does not open (Running); it is closed before BrimDeck is opened again.
+        // While this mutex exists BrimDeck does not open (StartupBlocked).
         var mutex = new Mutex(true, MutexName, out bool first);
         if (!first) { mutex.Dispose(); return 1; }
         DataMoveResult? result = null;
         try
         {
-            DataHome.Load();
             string requestPath = Path.Combine(DataHome.Default, DataHome.MoveRequestFile);
             DataMoveRequest? request;
             try { request = JsonSerializer.Deserialize<DataMoveRequest>(File.ReadAllText(requestPath), Json); File.Delete(requestPath); }
@@ -80,19 +98,25 @@ internal static class DataMover
                 window.Show();
                 Task.Run(() => DataMoveJob.Run(request, window, Native.DiskSpace.FreeFor, WaitForExit, stop.Token)).ContinueWith(task =>
                 {
-                    result = task.IsCompletedSuccessfully ? task.Result : DataMoveJob.Failed(request, DataMove.Other, "", task.Exception?.GetBaseException().Message ?? "");
+                    // An unexpected failure can happen after the switch. Keep the interruption
+                    // notice instead of claiming the original folder is still in use.
+                    result = task.IsCompletedSuccessfully ? task.Result : null;
                     app.Dispatcher.BeginInvoke(() => { window.Close(); app.Shutdown(); });
                 }, TaskScheduler.Default);
             };
             app.Run();
-            try { File.WriteAllText(Path.Combine(DataHome.Default, DataHome.MoveResultFile), JsonSerializer.Serialize(result, Json)); }
+            try { if (result is not null) WriteResult(result); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             return result?.Ok == true ? 0 : 1;
         }
         finally
         {
             mutex.ReleaseMutex(); mutex.Dispose();
-            Reopen();
+            if (result?.Reason == "busy")
+                MessageBox.Show(Loc.T("BrimDeck 在 60 秒内未能退出，迁移已停止。数据仍在原位置。请等待原进程退出后重新打开 BrimDeck。",
+                    "BrimDeck did not exit within 60 seconds. The move stopped and your data is still in its original folder. Reopen BrimDeck after the previous process exits."),
+                    "BrimDeck", MessageBoxButton.OK, MessageBoxImage.Warning);
+            else Reopen();
         }
     }
 

@@ -13,12 +13,20 @@ internal sealed class TextPlacement
     // goes over the texts and passes over those not shown; a text that is shown again looks at once, since showing what was
     // hidden starts no layout pass.
     [ThreadStatic] private static Watch? _watch;
+#if MEM_BENCH
+    internal static long Passes;
+    internal static readonly Dictionary<string, int> Asked = [];
+    internal static string TakePasses() { string text = $"passes {Passes} asked " + string.Join("; ", Asked.OrderByDescending(p => p.Value).Take(6).Select(p => $"{p.Key} x{p.Value}")); Passes = 0; Asked.Clear(); return text; }
+#endif
 
     private sealed class Watch
     {
         // Not in any tree: LayoutUpdated is raised on all of the dispatcher's subscribers.
         private readonly UIElement _hook = new();
         private readonly HashSet<TextPlacement> _placements = [];
+        // A layout pass can cover several windows on different monitors. Read each root's
+        // scale once, and keep neither the scale nor the window alive across passes.
+        private readonly Dictionary<Visual, DpiScale> _scales = new(ReferenceEqualityComparer.Instance);
         private TextPlacement[] _pass = [];
         private bool _changed;
         internal Watch() => _hook.LayoutUpdated += (_, _) => Pass();
@@ -26,14 +34,27 @@ internal sealed class TextPlacement
         internal void Remove(TextPlacement placement) => _changed |= _placements.Remove(placement);
         private void Pass()
         {
+#if MEM_BENCH
+            Passes++;
+#endif
             if (_changed) { _pass = [.. _placements]; _changed = false; }
-            foreach (var placement in _pass) placement.LayoutChanged();
+            try
+            {
+                foreach (var placement in _pass) placement.LayoutChanged(_scales);
+            }
+            finally { _scales.Clear(); }
         }
     }
 
     private readonly FrameworkElement _element;
     private readonly List<Transform> _transforms = [];
     private PixelGrid? _last;
+    // The grid the element was last asked to draw again for. An element whose drawing does not take the grid (MusicMarquee: its
+    // child draws the text, so drawing the element again changes nothing; any element with nothing to draw at the time) was asked
+    // again after every layout pass, and each asking started one more pass: about 1800 layout passes for one opening or closing
+    // of the panel while the collapsed row showed a title (2026-12-11). Asked once for a grid; a later draw takes the grid of
+    // its own time (At), so nothing is missed.
+    private PixelGrid? _asked;
     private bool _watched;
 
     internal TextPlacement(FrameworkElement element)
@@ -47,6 +68,7 @@ internal sealed class TextPlacement
             foreach (var transform in _transforms) transform.Changed -= TransformChanged;
             _transforms.Clear();
             _last = null;
+            _asked = null;
         };
         if (element.IsLoaded) Attach();
     }
@@ -54,8 +76,7 @@ internal sealed class TextPlacement
     private void Attach()
     {
         if (!_watched) { (_watch ??= new Watch()).Add(this); _watched = true; }
-        Track();
-        Check();
+        Track(null);
         _element.InvalidateVisual();
     }
 
@@ -63,31 +84,72 @@ internal sealed class TextPlacement
     {
         var grid = PixelGrid.Of(_element, dpi, _last);
         _last = grid;
+        _asked = null;
         return grid;
     }
 
-    private void LayoutChanged()
+    private void LayoutChanged(Dictionary<Visual, DpiScale>? scales = null)
     {
         if (!_element.IsVisible) return;
-        Track();
-        Check();
+        Track(scales);
     }
 
-    private void Track()
+    // Collect the offsets on the walk that already finds the transforms to subscribe to.
+    // During a scale animation keep the existing bitmap, but still update the subscriptions.
+    private void Track(Dictionary<Visual, DpiScale>? scales)
     {
         int index = 0;
-        for (Visual? visual = _element; visual != null; visual = VisualTreeHelper.GetParent(visual) as Visual)
+        Vector location = default;
+        bool translated = true, animated = false;
+        Visual root = _element;
+        while (true)
         {
-            if (VisualTreeHelper.GetTransform(visual) is not { IsFrozen: false } transform) continue;
-            if (index == _transforms.Count || _transforms[index] != transform)
+            var transform = VisualTreeHelper.GetTransform(root);
+            if (transform is { IsFrozen: false })
             {
-                DropAfter(index);
-                _transforms.Add(transform);
-                transform.Changed += TransformChanged;
+                WatchTransform(transform, ref index, ref animated);
             }
-            index++;
+            if (VisualTreeHelper.GetParent(root) is not Visual parent) break;
+            if (translated && !animated && _last.HasValue) translated = PixelGrid.AddOffset(root, transform, ref location);
+            root = parent;
         }
         DropAfter(index);
+        if (animated || _last is not { } last) return;
+        if (scales == null || !scales.TryGetValue(root, out var scale))
+        {
+            scale = VisualTreeHelper.GetDpi(root);
+            if (scales != null) scales[root] = scale;
+        }
+        // Asked once for a grid, as Check does: an element that draws without taking the grid (a collapsed lyric whose sweep the
+        // row's layer draws shows a picture made before) was asked again after every pass, and each asking started one more
+        // pass, with the UI thread wholly busy for seconds after the panel closed (2026-12-14).
+        var now = PixelGrid.FromRoot(_element, root, scale, last.X, translated, location);
+        if (last == now || _asked == now) return;
+        _asked = now;
+#if MEM_BENCH
+        string key = _element.GetType().Name + $" {last.PhaseX:0.###},{last.PhaseY:0.###}->{now.PhaseX:0.###},{now.PhaseY:0.###}";
+        Asked[key] = Asked.GetValueOrDefault(key) + 1;
+#endif
+        _element.InvalidateVisual();
+    }
+
+    private void WatchTransform(Transform transform, ref int index, ref bool animated)
+    {
+        if (transform.IsFrozen) return;
+        if (index == _transforms.Count || _transforms[index] != transform)
+        {
+            DropAfter(index);
+            _transforms.Add(transform);
+            transform.Changed += TransformChanged;
+        }
+        index++;
+        animated |= transform.HasAnimatedProperties;
+        if (transform is TransformGroup group)
+        {
+            var children = group.Children;
+            for (int i = 0; i < children.Count; i++)
+                WatchTransform(children[i], ref index, ref animated);
+        }
     }
 
     private void DropAfter(int index)
@@ -101,14 +163,17 @@ internal sealed class TextPlacement
 
     private void TransformChanged(object? sender, EventArgs e)
     {
-        if (sender is Transform { HasAnimatedProperties: false } && _element.IsVisible) Check();
+        if (sender is Transform transform && !PixelGrid.IsAnimated(transform) && _element.IsVisible) Check();
     }
 
     private void Check()
     {
         if (_last is not { } last) return;
-        foreach (var transform in _transforms) if (transform.HasAnimatedProperties) return;
+        foreach (var transform in _transforms) if (PixelGrid.IsAnimated(transform)) return;
         // The scale the last draw used: the grid takes the root's own DPI and needs this one only for a root not on screen.
-        if (last != PixelGrid.Of(_element, last.X)) _element.InvalidateVisual();
+        var now = PixelGrid.Of(_element, last.X);
+        if (last == now || _asked == now) return;
+        _asked = now;
+        _element.InvalidateVisual();
     }
 }
