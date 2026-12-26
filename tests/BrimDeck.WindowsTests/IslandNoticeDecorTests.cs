@@ -19,9 +19,9 @@ internal static class IslandNoticeDecorTests
     }
 
     // The island at a scale, laid out as IslandNotice does: the plate PlateSize tall at the scale, the words between the insets the
-    // collapsed shape has (CollapsedLimits: 30 for the notch, 16 for the capsule, at the scale of its 32 DIP base height).
+    // collapsed shape has (CollapsedLimits: NotchInset for the notch, CapsuleInset for the capsule, at the scale of its 32 DIP base height).
     private static (Size Size, CornerRadius Corners, double Shoulder, Rect Words) Notch(double scale, double width = 238, double height = 32)
-        => Island(scale, width, height, new CornerRadius(0, 0, 12 * scale, 12 * scale), 16 * scale, CollapsedLimits.NotchInset * scale);
+        => Island(scale, width, height, new CornerRadius(0, 0, CollapsedLimits.NotchCorner * scale, CollapsedLimits.NotchCorner * scale), CollapsedLimits.NotchShoulder * scale, CollapsedLimits.NotchInset * scale);
 
     private static (Size Size, CornerRadius Corners, double Shoulder, Rect Words) Capsule(double scale, double width = 196, double height = 32)
         => Island(scale, width, height, new CornerRadius(height * scale / 2), 0, CollapsedLimits.CapsuleInset * scale);
