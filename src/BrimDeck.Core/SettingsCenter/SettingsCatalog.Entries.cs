@@ -52,6 +52,12 @@ public static partial class SettingsCatalog
                 isModified: s => !string.Equals(Loc.Normalize(s.Language), DefaultSettings.Language, StringComparison.OrdinalIgnoreCase),
                 reset: (s, def) => s.Language = def.Language),
 
+            Prop("general.appearance.timeZone", PageGeneral, "时区", "Time zone",
+                nameof(DeckSettings.TimeZone), s => s.TimeZone, (s, v) => s.TimeZone = v,
+                kind: SettingControlKind.Choice,
+                descZh: "选择跟随系统或为时钟、日程、用量统计和节日指定时区", descEn: "Follow the system or choose a time zone for the clock, planner, usage and holidays",
+                kwZh: ["时区", "时间", "UTC", "GMT", "时钟时区", "跨时区"], kwEn: ["time zone", "timezone", "utc", "gmt", "clock"]),
+
             Prop("general.appearance.scale", PageGeneral, "面板缩放", "Panel scale",
                 nameof(DeckSettings.PanelScale), s => s.PanelScale, (s, v) => s.PanelScale = v,
                 kind: SettingControlKind.Choice,
@@ -185,6 +191,12 @@ public static partial class SettingsCatalog
                 kwZh: ["全屏例外", "应用规则", "游戏白名单", "浏览器"], kwEn: ["exceptions", "per-app", "rules", "whitelist"],
                 resetPolicy: ResetPolicy.UserDataNeverReset,
                 isModified: s => s.FullscreenRules.Count > 0),
+
+            Prop("general.window.pixelShift", PageGeneral, "像素位移（防 OLED 烧屏）", "Pixel shift (OLED burn-in protection)",
+                nameof(DeckSettings.PixelShift), s => s.PixelShift, (s, v) => s.PixelShift = v,
+                level: SettingLevel.Advanced,
+                descZh: "收起的面板每 2 分钟移动 1 个像素，降低 OLED 烧屏风险", descEn: "Move the collapsed panel by 1 pixel every 2 minutes to lower the risk of OLED burn-in",
+                kwZh: ["像素位移", "烧屏", "OLED", "防烧屏", "护屏"], kwEn: ["pixel shift", "oled", "burn-in", "screen protection"]),
 
             Prop("general.compat.clickThrough", PageGeneral, "鼠标穿透", "Mouse pass-through",
                 nameof(DeckSettings.ClickThrough), s => s.ClickThrough, (s, v) => s.ClickThrough = v,
@@ -684,6 +696,15 @@ public static partial class SettingsCatalog
                 resetPolicy: ResetPolicy.PageConfirmOnly,
                 isModified: s => s.NeteaseAutoFullControl || s.NeteaseFullControl || s.CloudyFullControl || s.KugouFullControl || s.AppleMusicFullControl || s.BodianFullControl),
 
+            GroupEntry("music.players.lyricTiming", PageMusicPlayers, "歌词时间偏移与其他播放器", "Lyrics timing offset & other players",
+                [nameof(DeckSettings.PlayerLyricLeads), nameof(DeckSettings.LyricPlayers)],
+                kind: SettingControlKind.Composite, level: SettingLevel.Advanced,
+                descZh: "按播放器提前或延后歌词时间，并添加未列出的播放器", descEn: "Shift lyrics earlier or later per player and add unlisted players",
+                kwZh: ["歌词时间", "歌词提前", "歌词延后", "歌词偏移", "歌词同步", "其他播放器", "添加播放器"],
+                kwEn: ["lyrics timing", "lyric offset", "lead", "delay", "other players", "add player"],
+                isModified: s => s.PlayerLyricLeads.Count > 0 || s.LyricPlayers.Any(p => Math.Abs(p.Lead) > 0.001),
+                reset: (s, _) => { s.PlayerLyricLeads = []; s.LyricPlayers = [.. s.LyricPlayers.Select(p => p with { Lead = 0 })]; }),
+
             GroupEntry("music.localLyrics.folders", PageLocalLyrics, "本地歌词文件夹", "Local lyric folders",
                 [], kind: SettingControlKind.List, backing: BackingKind.SystemAction, scope: SettingScope.System,
                 descZh: "添加本地歌词与音频目录，优先读取 .lrc/.krc/.qrc/.ttml 及 MP3/FLAC/M4A 内嵌歌词",
@@ -824,6 +845,10 @@ public static partial class SettingsCatalog
                 kwZh: ["排除应用", "密码管理器", "隐私", "常用短语", "分类规则"], kwEn: ["exclude", "password manager", "phrases", "categories"],
                 resetPolicy: ResetPolicy.UserDataNeverReset, isModified: s => s.ClipboardExcluded.Count > 0),
 
+            Prop("shelf.transfer.fileExtensions", PageTransfer, "显示文件扩展名", "Show file extensions",
+                nameof(DeckSettings.ShelfFileExtensions), s => s.ShelfFileExtensions, (s, v) => s.ShelfFileExtensions = v,
+                descZh: "在文件中转列表中显示文件后缀名", descEn: "Show file name extensions in the file transfer list",
+                kwZh: ["扩展名", "后缀名", "文件名", "文件中转"], kwEn: ["file extensions", "suffix", "filename", "file transfer"]),
             Prop("shelf.transfer.dragOut", PageTransfer, "文件拖出方式（复制/移动）", "File drag-out mode (Copy / Move)",
                 nameof(DeckSettings.TransferDragOut), s => s.TransferDragOut, (s, v) => s.TransferDragOut = v,
                 kind: SettingControlKind.Choice, kwZh: ["文件中转", "拖出", "复制", "移动"], kwEn: ["file transfer", "drag out", "copy", "move"]),
@@ -851,21 +876,29 @@ public static partial class SettingsCatalog
                 isModified: s => s.NoticeStaySeconds != DefaultSettings.NoticeStaySeconds || s.NoticeSoundVolume != DefaultSettings.NoticeSoundVolume
                     || !ValuesEqual(s.NoticeStyles, DefaultSettings.NoticeStyles),
                 reset: (s, def) => { s.NoticeStyles = def.NoticeStyles.Copy(); s.NoticeStaySeconds = def.NoticeStaySeconds; s.NoticeSoundVolume = def.NoticeSoundVolume; }),
-            GroupEntry("notices.general.strip", PageNoticesGeneral, "收起栏通知展示与悬停停留", "Collapsed notice strip & hover stay",
+            GroupEntry("notices.general.strip", PageNoticesGeneral, "收起栏通知展示、打开与悬停停留", "Collapsed notice strip, opening & hover stay",
                 [
                     nameof(DeckSettings.NoticeStripIcons), nameof(DeckSettings.NoticeStripSummary), nameof(DeckSettings.NoticeLineDot),
-                    nameof(DeckSettings.NoticeStripAgents), nameof(DeckSettings.NoticeAgentsMerged), nameof(DeckSettings.NoticeHoverStays)
+                    nameof(DeckSettings.NoticeStripAgents), nameof(DeckSettings.NoticeAgentsMerged), nameof(DeckSettings.NoticeOpensPage),
+                    nameof(DeckSettings.NoticeHoverStays)
                 ], kind: SettingControlKind.Composite, level: SettingLevel.Advanced,
-                kwZh: ["未读圆点", "指示条圆点", "通知摘要", "收起通知", "悬停停留"], kwEn: ["notice strip", "unread", "dot", "summary", "hover stay"],
+                kwZh: ["未读圆点", "指示条圆点", "通知摘要", "收起通知", "打开通知页", "悬停停留"], kwEn: ["notice strip", "unread", "dot", "summary", "open notices page", "hover stay"],
                 isModified: s => s.NoticeStripIcons != DefaultSettings.NoticeStripIcons || s.NoticeStripSummary != DefaultSettings.NoticeStripSummary
                     || s.NoticeLineDot != DefaultSettings.NoticeLineDot
                     || s.NoticeStripAgents != DefaultSettings.NoticeStripAgents || s.NoticeAgentsMerged != DefaultSettings.NoticeAgentsMerged
+                    || s.NoticeOpensPage != DefaultSettings.NoticeOpensPage
                     || s.NoticeHoverStays != DefaultSettings.NoticeHoverStays,
                 reset: (s, def) =>
                 {
                     s.NoticeStripIcons = def.NoticeStripIcons; s.NoticeStripSummary = def.NoticeStripSummary; s.NoticeLineDot = def.NoticeLineDot;
-                    s.NoticeStripAgents = def.NoticeStripAgents; s.NoticeAgentsMerged = def.NoticeAgentsMerged; s.NoticeHoverStays = def.NoticeHoverStays;
+                    s.NoticeStripAgents = def.NoticeStripAgents; s.NoticeAgentsMerged = def.NoticeAgentsMerged; s.NoticeOpensPage = def.NoticeOpensPage;
+                    s.NoticeHoverStays = def.NoticeHoverStays;
                 }),
+            Prop("notices.general.layout", PageNoticesGeneral, "通知页列表位置（左侧 / 右侧）", "Notices page list position (Left / Right)",
+                nameof(DeckSettings.NoticeListLeft), s => s.NoticeListLeft, (s, v) => s.NoticeListLeft = v,
+                kind: SettingControlKind.Choice,
+                descZh: "选择展开通知页的列表显示在左侧还是右侧", descEn: "Place the notices list on the left or right side of the expanded page",
+                kwZh: ["通知列表位置", "左侧", "右侧", "通知布局"], kwEn: ["list position", "left", "right", "notices layout"]),
             GroupEntry("notices.general.popup", PageNoticesGeneral, "指示条或隐藏时弹出通知", "Pop up notices on the indicator or when hidden",
                 [
                     nameof(DeckSettings.NoticePopupsEnabled), nameof(DeckSettings.NoticePopupsIncludePlain),
@@ -928,6 +961,14 @@ public static partial class SettingsCatalog
                 descEn: "Customize light, ripple, and sound for Agent start, done, approval, and question moments",
                 kwZh: ["Agent样式", "审批铃声", "完成提醒"], kwEn: ["agent style", "approval sound"],
                 resetPolicy: ResetPolicy.PageConfirmOnly, isModified: s => s.AgentStyles.Count > 1 || s.AgentStyleOf.Count > 0),
+            GroupEntry("notices.agents.figures", PageAgents, "Agent 会话用量布局与显示项", "Agent session figures layout & items",
+                [nameof(DeckSettings.AgentFiguresTable), nameof(DeckSettings.AgentFiguresShown)],
+                kind: SettingControlKind.Composite,
+                descZh: "配置通知页中 Agent 会话的表格/分格布局及显示的 Token、速度、上下文与耗时等项目",
+                descEn: "Configure table or cells layout and which token, speed, context, and duration figures show for agent sessions",
+                kwZh: ["会话用量", "输出速度", "Token", "表格", "分格", "Agent速度"], kwEn: ["session figures", "agent speed", "tokens", "table", "cells"],
+                isModified: s => s.AgentFiguresTable != DefaultSettings.AgentFiguresTable || !SequenceEquals(s.AgentFiguresShown, DefaultSettings.AgentFiguresShown),
+                reset: (s, def) => { s.AgentFiguresTable = def.AgentFiguresTable; s.AgentFiguresShown = [.. def.AgentFiguresShown]; }),
 
             GroupEntry("notices.mail.accounts", PageMail, "已连接邮箱账号（IMAP / Microsoft OAuth）", "Connected mailboxes",
                 [nameof(DeckSettings.MailAccounts)], kind: SettingControlKind.List, sensitive: true,
@@ -1011,25 +1052,36 @@ public static partial class SettingsCatalog
                 isModified: s => !string.Equals(s.Weather.Source, DefaultSettings.Weather.Source, StringComparison.OrdinalIgnoreCase),
                 reset: (s, def) => s.Weather.Source = def.Weather.Source),
 
-            GroupEntry("agenda.planner.options", PageAgenda, "日程与待办规则（周起始、时长、提醒与结转）", "Events & to-dos rules",
+            GroupEntry("agenda.planner.holidays", PageAgenda, "节日显示与国家/地区", "Holidays & countries/regions",
+                [nameof(DeckSettings.AgendaHolidays), nameof(DeckSettings.AgendaHolidayRegions)],
+                kind: SettingControlKind.Composite,
+                descZh: "在月历和计划页中显示所选国家或地区的法定节假日", descEn: "Show public holidays for the chosen countries or regions in the planner",
+                kwZh: ["节日", "节假日", "假期", "法定假日", "国家", "地区"], kwEn: ["holidays", "festivals", "countries", "regions"],
+                isModified: s => s.AgendaHolidays != DefaultSettings.AgendaHolidays || !SequenceEquals(s.AgendaHolidayRegions, DefaultSettings.AgendaHolidayRegions),
+                reset: (s, def) => { s.AgendaHolidays = def.AgendaHolidays; s.AgendaHolidayRegions = [.. def.AgendaHolidayRegions]; }),
+            GroupEntry("agenda.planner.options", PageAgenda, "日程与待办规则（历法、周起始、时长、提醒与结转）", "Events & to-dos rules (calendars, week start & reminders)",
                 [
-                    nameof(DeckSettings.AgendaWeekStart), nameof(DeckSettings.AgendaEventMinutes),
+                    nameof(DeckSettings.AgendaWeekStart), nameof(DeckSettings.AgendaMainCalendar), nameof(DeckSettings.AgendaSecondCalendar),
+                    nameof(DeckSettings.AgendaEventMinutes),
                     nameof(DeckSettings.AgendaRemindTimed), nameof(DeckSettings.AgendaRemindAllDay),
                     nameof(DeckSettings.AgendaSnoozeMinutes), nameof(DeckSettings.AgendaRemindOthers),
                     nameof(DeckSettings.AgendaLeftTodos), nameof(DeckSettings.AgendaDoneTodos),
                     nameof(DeckSettings.AgendaFromNotices)
                 ], kind: SettingControlKind.Composite,
-                descZh: "配置月历周起始日、默认日程时长、提前提醒与推迟时间、其他日历提醒、过期/已完成待办处理及从通知建日程",
-                descEn: "Configure week start, default event length, reminders, other calendars, snooze, to-do rollover, and notice capture",
-                kwZh: ["日程", "待办", "日历", "提醒", "推迟", "周一开始", "计划", "其他日历"], kwEn: ["agenda", "calendar", "todo", "reminder", "snooze"],
-                isModified: s => s.AgendaWeekStart != DefaultSettings.AgendaWeekStart || s.AgendaEventMinutes != DefaultSettings.AgendaEventMinutes
+                descZh: "配置月历历法（农历/副历）、周起始日、默认日程时长、提前提醒与推迟时间、其他日历提醒、过期/已完成待办处理及从通知建日程",
+                descEn: "Configure calendars, week start, default event length, reminders, other calendars, snooze, to-do rollover, and notice capture",
+                kwZh: ["日程", "待办", "日历", "历法", "农历", "阴历", "提醒", "推迟", "周一开始", "计划", "其他日历"], kwEn: ["agenda", "calendar", "lunar", "todo", "reminder", "snooze"],
+                isModified: s => s.AgendaWeekStart != DefaultSettings.AgendaWeekStart
+                    || s.AgendaMainCalendar != DefaultSettings.AgendaMainCalendar || s.AgendaSecondCalendar != DefaultSettings.AgendaSecondCalendar
+                    || s.AgendaEventMinutes != DefaultSettings.AgendaEventMinutes
                     || s.AgendaRemindTimed != DefaultSettings.AgendaRemindTimed || s.AgendaRemindAllDay != DefaultSettings.AgendaRemindAllDay
                     || s.AgendaSnoozeMinutes != DefaultSettings.AgendaSnoozeMinutes || s.AgendaRemindOthers != DefaultSettings.AgendaRemindOthers
                     || s.AgendaLeftTodos != DefaultSettings.AgendaLeftTodos
                     || s.AgendaDoneTodos != DefaultSettings.AgendaDoneTodos || s.AgendaFromNotices != DefaultSettings.AgendaFromNotices,
                 reset: (s, def) =>
                 {
-                    s.AgendaWeekStart = def.AgendaWeekStart; s.AgendaEventMinutes = def.AgendaEventMinutes;
+                    s.AgendaWeekStart = def.AgendaWeekStart; s.AgendaMainCalendar = def.AgendaMainCalendar; s.AgendaSecondCalendar = def.AgendaSecondCalendar;
+                    s.AgendaEventMinutes = def.AgendaEventMinutes;
                     s.AgendaRemindTimed = def.AgendaRemindTimed; s.AgendaRemindAllDay = def.AgendaRemindAllDay;
                     s.AgendaSnoozeMinutes = def.AgendaSnoozeMinutes; s.AgendaRemindOthers = def.AgendaRemindOthers;
                     s.AgendaLeftTodos = def.AgendaLeftTodos;
