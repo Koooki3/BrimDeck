@@ -12,7 +12,7 @@ public enum DeviceKind { Mouse, Keyboard, Headphones, Earbuds, Controller, Pen, 
 
 // Where a reading comes from, roughly from the most to the least exact. A device seen by more than one source keeps the
 // reading of the first in this order that has a percentage (DeviceRoster.Merge).
-public enum DeviceSource { PhoneLink, Logitech, Razer, SteelSeries, HyperX, Sony, Apple, EncoDeck, Gatt, Gaming, Hid, Bluetooth }
+public enum DeviceSource { PhoneLink, Logitech, Razer, SteelSeries, HyperX, Sony, Apple, Broadcast, Link, EncoDeck, Gatt, Gaming, Hid, Bluetooth }
 
 // The parts of earbuds that report their own charge.
 public enum BatteryPart { Left, Right, Case }
@@ -38,6 +38,18 @@ public sealed record DeviceBattery(string Key, string Name, DeviceKind Kind, Dev
     public bool Earlier { get; init; }
     // The lowest of the parts with a reading (the earbuds, not the case), or the device's own.
     public int? Lowest => Parts.Where(part => part.Part != BatteryPart.Case && part.Percent is not null).Select(part => part.Percent).Min() ?? Percent;
+    // This device as earbuds read part by part: its level the lowest bud's (its own when no bud has one), charging when every
+    // bud with a level charges.
+    public DeviceBattery WithParts(IReadOnlyList<PartBattery> parts, DeviceSource source)
+    {
+        var buds = parts.Where(part => part.Part != BatteryPart.Case && part.Percent is not null).ToList();
+        return this with
+        {
+            Source = source, Parts = parts,
+            Percent = buds.Count > 0 ? buds.Min(part => part.Percent) : Percent,
+            Charging = buds.Count > 0 && buds.All(part => part.Charging),
+        };
+    }
     public bool Same(DeviceBattery other) => Key == other.Key && Name == other.Name && Kind == other.Kind && Source == other.Source && Percent == other.Percent
         && Charging == other.Charging && Accuracy == other.Accuracy && Asleep == other.Asleep && Earlier == other.Earlier && Parts.SequenceEqual(other.Parts);
 }
@@ -76,7 +88,8 @@ public static class DeviceLists
     public static IEnumerable<string> ReadOff(IReadOnlyList<DeviceChoice> choices)
         => choices.Where(choice => !choice.Read && !string.IsNullOrEmpty(choice.Hardware)).Select(choice => choice.Hardware!).Distinct(StringComparer.OrdinalIgnoreCase);
     // The sources whose readers send to or listen on the device's USB collections, which the read switch stops; the others
-    // (Windows' Bluetooth and controller levels) have no switch, and their choices keep no hardware.
+    // (Windows' Bluetooth and controller levels) have no switch, and their choices keep no hardware. Earbuds whose control
+    // channel is read (BudsLinks.Readable) have one too, keyed by their address whichever source reads them now.
     public static bool ReadSwitchable(DeviceSource source)
         => source is DeviceSource.Hid or DeviceSource.Logitech or DeviceSource.Razer or DeviceSource.SteelSeries or DeviceSource.HyperX or DeviceSource.Sony;
     // The read switch is the hardware's: every choice of that hardware takes it (two keys of one device, such as the one it
@@ -112,7 +125,8 @@ public static class DeviceLists
                 : string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
         static bool CanTake(DeviceChoice choice, DeviceBattery device)
             => choice.Read || string.IsNullOrEmpty(choice.Hardware)
-                || ReadSwitchable(device.Source) && string.Equals(choice.Hardware, device.Hardware, StringComparison.OrdinalIgnoreCase);
+                || ReadSwitchable(device.Source) && string.Equals(choice.Hardware, device.Hardware, StringComparison.OrdinalIgnoreCase)
+                || BudsLinks.Readable(device) && string.Equals(choice.Hardware, BudsLinks.SwitchKey(device), StringComparison.OrdinalIgnoreCase);
 
         var pairs = new List<(int ChoiceIndex, int DeviceIndex)>();
         var takenChoices = new HashSet<int>();
@@ -177,6 +191,7 @@ public static class DeviceLists
             updated.Name = device.Name;
             if (device.Kind != DeviceKind.Other) updated.Kind = device.Kind;
             if (ReadSwitchable(device.Source)) updated.Hardware = device.Hardware ?? updated.Hardware;
+            else if (BudsLinks.Readable(device)) updated.Hardware = BudsLinks.SwitchKey(device);
             else { updated.Hardware = null; updated.Read = true; }
         }
         return [.. result.DistinctBy(choice => choice.Key, StringComparer.Ordinal)];
@@ -195,18 +210,29 @@ public static class DeviceLists
             .Select(entry => Find(choices, entry.device.Key)?.Label is { Length: > 0 } label ? entry.device with { Name = label } : entry.device)];
     }
 
-    // The devices the page shows.
-    public static List<DeviceBattery> Expanded(IReadOnlyList<DeviceBattery> all, IReadOnlyList<DeviceChoice> choices)
+    // The devices the page shows. stopped: whether reading a device's hardware was stopped for misbehaving (DeviceReadBook).
+    public static List<DeviceBattery> Expanded(IReadOnlyList<DeviceBattery> all, IReadOnlyList<DeviceChoice> choices, Func<string, bool>? stopped = null)
     {
         choices = Adopt(all, choices) ?? choices;
-        return [.. OrderedAdopted(all, choices).Where(device => Find(choices, device.Key)?.Expanded ?? true)];
+        var off = ReadOff(choices).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return [.. OrderedAdopted(all, choices).Where(device => (Find(choices, device.Key)?.Expanded ?? true) && !Unread(device, off, stopped))];
     }
 
     // The devices the collapsed row shows, in the list's order.
-    public static List<DeviceBattery> Collapsed(IReadOnlyList<DeviceBattery> all, IReadOnlyList<DeviceChoice> choices)
+    public static List<DeviceBattery> Collapsed(IReadOnlyList<DeviceBattery> all, IReadOnlyList<DeviceChoice> choices, Func<string, bool>? stopped = null)
     {
         choices = Adopt(all, choices) ?? choices;
-        return [.. OrderedAdopted(all, choices).Where(device => Find(choices, device.Key)?.Collapsed ?? true)];
+        var off = ReadOff(choices).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return [.. OrderedAdopted(all, choices).Where(device => (Find(choices, device.Key)?.Collapsed ?? true) && !Unread(device, off, stopped))];
+    }
+
+    // A device that is not read (its reading turned off, or stopped for misbehaving) and has no level from another source: the
+    // settings still list it, but neither the page nor the collapsed row shows it or keeps a place for it, whatever its switches.
+    private static bool Unread(DeviceBattery device, HashSet<string> off, Func<string, bool>? stopped)
+    {
+        if (device.Percent is not null || device.Parts.Any(part => part.Percent is not null)) return false;
+        string? key = ReadSwitchable(device.Source) ? device.Hardware : BudsLinks.Readable(device) ? BudsLinks.SwitchKey(device) : null;
+        return key is not null && (off.Contains(key) || stopped?.Invoke(key) == true);
     }
 
     // The list as the user changed it: every device read now and every one remembered, in this order, with the names and kinds
@@ -223,6 +249,7 @@ public static class DeviceLists
             {
                 choice.Name = device.Name; choice.Kind = device.Kind;
                 if (ReadSwitchable(device.Source)) choice.Hardware = device.Hardware ?? choice.Hardware;
+                else if (BudsLinks.Readable(device)) choice.Hardware = BudsLinks.SwitchKey(device);
                 else { choice.Hardware = null; choice.Read = true; }
             }
             return choice;
@@ -321,7 +348,7 @@ public static partial class Devices
         DeviceSource.Logitech => Loc.T("罗技接收器", "Logitech receiver"), DeviceSource.Razer => "Razer", DeviceSource.SteelSeries => "SteelSeries",
         DeviceSource.HyperX => "HyperX", DeviceSource.Sony => "PlayStation", DeviceSource.Gatt => Loc.T("蓝牙电池服务", "Bluetooth battery service"),
         DeviceSource.Gaming => Loc.T("游戏控制器", "Game controller"), DeviceSource.Hid => Loc.T("HID 电量", "HID battery"), DeviceSource.Apple => Loc.T("Apple 广播", "Apple broadcast"),
-        DeviceSource.EncoDeck => "EncoDeck",
+        DeviceSource.Broadcast => Loc.T("耳机广播", "Earbuds broadcast"), DeviceSource.Link => Loc.T("耳机控制通道", "Earbuds control channel"), DeviceSource.EncoDeck => "EncoDeck",
         _ => Loc.T("蓝牙", "Bluetooth")
     };
 
@@ -516,7 +543,7 @@ public sealed class DeviceRoster
         var result = new List<DeviceBattery>();
         foreach (var group in list.Select((device, i) => (device, i)).GroupBy(entry => Find(entry.i), entry => entry.device))
         {
-            var ranked = group.OrderBy(device => device.Percent is null && device.Parts.Count == 0 ? 1 : 0).ThenBy(device => (int)device.Source).ToList();
+            var ranked = group.OrderBy(device => device.Percent is null && device.Parts.Count == 0 ? 1 : 0).ThenBy(Rank).ToList();
             var best = ranked[0];
             // A device with a Bluetooth address keeps "bt:<address>" as its key, whichever source reads it and whether or not the
             // Bluetooth source lists it now, so a device switched off in the settings stays off.
@@ -530,6 +557,11 @@ public sealed class DeviceRoster
         result.Sort(Devices.Order);
         return result;
     }
+
+    // A source's place, the first the most exact. A controller's step from Windows.Gaming.Input comes after every other source: a
+    // controller on Bluetooth has a finer level in Windows' own (GamepadBattery).
+    private static int Rank(DeviceBattery device)
+        => device is { Source: DeviceSource.Gaming, Accuracy: BatteryAccuracy.Steps } ? int.MaxValue : (int)device.Source;
 
     // What shows while the devices are read again, until every source has listed what is connected: the readings now, and for a
     // device without one yet its reading from the last time, marked Earlier. Once listed, only the readings now show, so a

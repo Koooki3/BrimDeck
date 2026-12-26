@@ -3,7 +3,6 @@ using System.IO;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using BrimDeck.Core;
 
@@ -19,26 +18,30 @@ public sealed class DoubaoQuotaAccount(string folder)
     private readonly object _gate = new();
     public event Action<ProviderId>? Changed;
 
-    private string FilePath(ProviderId id) => Path.Combine(folder, DoubaoQuotaUsage.For(id).SessionFile);
-
-    public bool SignedIn(ProviderId id) => File.Exists(FilePath(id));
-
-    public string? Read(ProviderId id)
+    private string FilePath(ProviderId id, Guid login)
     {
-        var path = FilePath(id);
+        var file = DoubaoQuotaUsage.For(id).SessionFile;
+        return Path.Combine(folder, login == Guid.Empty ? file : $"{Path.GetFileNameWithoutExtension(file)}-{login:N}.dat");
+    }
+
+    public bool SignedIn(ProviderId id, Guid login) => File.Exists(FilePath(id, login));
+
+    public string? Read(ProviderId id, Guid login)
+    {
+        var path = FilePath(id, login);
         lock (_gate) return ProtectedFile.ReadText(path);
     }
 
-    public void Save(ProviderId id, string session)
+    public void Save(ProviderId id, Guid login, string session)
     {
-        var path = FilePath(id);
+        var path = FilePath(id, login);
         lock (_gate) ProtectedFile.WriteText(path, session);
         Changed?.Invoke(id);
     }
 
-    public void SignOut(ProviderId id)
+    public void SignOut(ProviderId id, Guid login)
     {
-        var path = FilePath(id);
+        var path = FilePath(id, login);
         lock (_gate) { try { File.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         Changed?.Invoke(id);
     }
@@ -47,15 +50,16 @@ public sealed class DoubaoQuotaAccount(string folder)
     public sealed class SignInException(string message) : Exception(message);
 
     // Opens the edition's sign-in page and waits up to ten minutes for a sign-in the server accepts; the session is saved.
-    // Closing the browser window ends the wait.
-    public async Task SignInAsync(ProviderId id, CancellationToken cancellation)
+    // If the user closes the window between polls, check the session the browser saved on exit.
+    public async Task SignInAsync(ProviderId id, Guid login, CancellationToken cancellation)
     {
         var edition = DoubaoQuotaUsage.For(id);
         var browser = MiMoAccount.FindBrowser() ?? throw new SignInException(Loc.T("未找到 Chrome 或 Edge，无法打开登录页", "Chrome or Edge was not found, so the sign-in page cannot be opened."));
         var profiles = Path.Combine(folder, "doubao-sign-in");
         // A profile an earlier sign-in could not delete (its browser still held it) goes now; each sign-in uses a new one.
         if (Directory.Exists(profiles))
-            foreach (var stale in Directory.GetDirectories(profiles)) _ = Task.Run(() => Delete(stale));
+            foreach (var stale in Directory.GetDirectories(profiles))
+                if (Directory.GetCreationTimeUtc(stale) < DateTime.UtcNow.AddHours(-1)) _ = Task.Run(() => Delete(stale));
         var profile = Path.Combine(profiles, Convert.ToHexString(RandomNumberGenerator.GetBytes(8)));
         Directory.CreateDirectory(profile);
         // Google refuses to sign in to a browser that can be debugged ("This browser or app may not be secure"), and Dola offers
@@ -73,8 +77,10 @@ public sealed class DoubaoQuotaAccount(string folder)
             process = Process.Start(start) ?? throw new SignInException(Loc.T("无法打开登录页", "The sign-in page cannot be opened."));
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(TimeSpan.FromMinutes(10));
-            var session = afterClose ? await ReadClosedAsync(process, browser, profile, edition, deadline.Token) : await WaitAsync(process, profile, edition, deadline.Token);
-            Save(edition.Id, session.Serialize());
+            var session = afterClose ? null : await WaitAsync(process, profile, edition, deadline.Token);
+            session ??= await ReadClosedAsync(process, browser, profile, edition, deadline.Token);
+            cancellation.ThrowIfCancellationRequested();
+            Save(edition.Id, login, session.Serialize());
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         { throw new SignInException(Loc.T("登录等待超时，请重新登录", "Signing in took too long. Sign in again.")); }
@@ -87,7 +93,7 @@ public sealed class DoubaoQuotaAccount(string folder)
     }
 
     // The browser and its crash reporter leave the folder locked for a while after they end.
-    private static async Task Delete(string profile)
+    internal static async Task Delete(string profile)
     {
         for (int attempt = 0; attempt < 60; attempt++)
         {
@@ -96,23 +102,47 @@ public sealed class DoubaoQuotaAccount(string folder)
         }
     }
 
-    // The address the browser started with remote debugging writes to its profile.
-    private static async Task<Uri> DebuggerAsync(Process process, string profile, CancellationToken deadline)
+    private static Uri? Endpoint(string profile)
     {
-        var waitPort = Stopwatch.StartNew();
-        while (true)
+        const string prefix = "/devtools/browser/";
+        try
         {
-            if (process.HasExited) throw new SignInException(Loc.T("登录窗口已关闭", "The sign-in window was closed."));
-            if (waitPort.Elapsed > TimeSpan.FromSeconds(30)) throw new SignInException(Loc.T("无法连接登录窗口，请关闭浏览器窗口后重试", "The sign-in window cannot be reached. Close the browser window and try again."));
-            try
-            {
-                var lines = File.ReadAllLines(Path.Combine(profile, "DevToolsActivePort"));
-                if (lines.Length >= 2 && int.TryParse(lines[0], out var port) && port > 0 && lines[1].StartsWith("/devtools/browser/", StringComparison.Ordinal))
-                    return new Uri($"ws://127.0.0.1:{port}{lines[1]}");
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            await Task.Delay(300, deadline);
+            var lines = File.ReadAllLines(Path.Combine(profile, "DevToolsActivePort"));
+            if (lines.Length >= 2 && int.TryParse(lines[0], out var port) && port is > 0 and <= 65535
+                && lines[1].StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParseExact(lines[1][prefix.Length..], "D", out _))
+                return new Uri($"ws://127.0.0.1:{port}{lines[1]}");
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    // Chromium can hand the window to another process and exit. Follow the endpoint in this sign-in's
+    // random profile, including when a restart replaces the port file or leaves the previous address behind.
+    internal static async Task<ClientWebSocket?> ConnectAsync(string profile, TimeSpan timeout, CancellationToken deadline)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(deadline);
+        wait.CancelAfter(timeout);
+        try
+        {
+            while (true)
+            {
+                wait.Token.ThrowIfCancellationRequested();
+                if (Endpoint(profile) is { } socket)
+                {
+                    var client = new ClientWebSocket();
+                    client.Options.Proxy = null;
+                    try
+                    {
+                        await client.ConnectAsync(socket, wait.Token);
+                        return client;
+                    }
+                    catch (WebSocketException) { client.Dispose(); }
+                    catch { client.Dispose(); throw; }
+                }
+                await Task.Delay(300, wait.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { return null; }
     }
 
     // Waits for the sign-in window to be closed, then opens the profile again without a window and with remote debugging to
@@ -129,16 +159,19 @@ public sealed class DoubaoQuotaAccount(string folder)
         using var reader = Process.Start(start) ?? throw new SignInException(Loc.T("无法读取登录", "The sign-in cannot be read."));
         try
         {
-            var socket = await DebuggerAsync(reader, profile, deadline);
-            using var client = new ClientWebSocket();
-            await client.ConnectAsync(socket, deadline);
+            using var client = await ConnectAsync(profile, TimeSpan.FromSeconds(30), deadline)
+                ?? throw new SignInException(Loc.T("无法读取登录", "The sign-in cannot be read."));
             using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
             var all = (await CallAsync(client, 1, "Storage.getCookies", deadline)).Get("cookies");
             var cookies = ExtractCookies(all, edition);
             var session = new DoubaoQuotaUsage.Session(cookies);
             if (DoubaoQuotaUsage.Session.HasAuthCookie(cookies))
                 return await AcceptedAsync(http, edition, session, deadline) ? session
-                    : throw new SignInException(Loc.T("读取到了 Dola 登录，但 Dola 不接受它，请重新登录", "A Dola sign-in was found, but Dola does not accept it. Sign in again."));
+                    : throw new SignInException(edition.China
+                        ? Loc.T("已读取豆包登录信息，但未能验证配额，请稍后重试", "Doubao sign-in found, but the quota could not be verified. Try again later.")
+                        : Loc.T("读取到了 Dola 登录，但 Dola 不接受它，请重新登录", "A Dola sign-in was found, but Dola does not accept it. Sign in again."));
+            if (edition.China)
+                throw new SignInException(Loc.T("未检测到豆包登录，请在浏览器中完成登录后再关闭窗口", "No Doubao sign-in found. Finish signing in before closing the window."));
             // Only the names say which step did not finish: a Google account signed in to, or Dola's own sign-in.
             bool google = all.Items().Any(c => c.Get("domain").Text().EndsWith("google.com", StringComparison.OrdinalIgnoreCase)
                 && c.Get("name").Text() is "SID" or "__Secure-1PSID" or "__Secure-3PSID");
@@ -152,24 +185,47 @@ public sealed class DoubaoQuotaAccount(string folder)
         }
     }
 
-    private static async Task<DoubaoQuotaUsage.Session> WaitAsync(Process process, string profile, DoubaoQuotaUsage.Edition edition, CancellationToken deadline)
+    private static async Task<DoubaoQuotaUsage.Session?> WaitAsync(Process process, string profile, DoubaoQuotaUsage.Edition edition, CancellationToken deadline)
     {
-        var socket = await DebuggerAsync(process, profile, deadline);
-        using var client = new ClientWebSocket();
-        await client.ConnectAsync(socket, deadline);
         using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
         string tried = "";
-        for (int id = 1; ; id++)
+        long retryAt = 0;
+        var timeout = TimeSpan.FromSeconds(30);
+        while (true)
         {
-            await Task.Delay(1000, deadline);
-            if (process.HasExited) throw new SignInException(Loc.T("登录窗口已关闭，未保存登录", "The sign-in window was closed before signing in."));
-            var cookies = ExtractCookies((await CallAsync(client, id, "Storage.getCookies", deadline)).Get("cookies"), edition);
-            if (!DoubaoQuotaUsage.Session.HasAuthCookie(cookies)) continue;
-            var session = new DoubaoQuotaUsage.Session(cookies);
-            var header = session.CookieHeader();
-            if (header.Length == 0 || header == tried) continue;
-            tried = header;
-            if (await AcceptedAsync(http, edition, session, deadline)) return session;
+            using var client = await ConnectAsync(profile, timeout, deadline);
+            // A browser that stops accepting connections may still be showing the sign-in page.
+            // Let the user finish and close it, then read its stored session in ReadClosedAsync.
+            if (client is null) return null;
+            try
+            {
+                for (int id = 1; ; id++)
+                {
+                    await Task.Delay(1000, deadline);
+                    var cookies = ExtractCookies((await CallAsync(client, id, "Storage.getCookies", deadline)).Get("cookies"), edition);
+                    if (!DoubaoQuotaUsage.Session.HasAuthCookie(cookies)) continue;
+                    var session = new DoubaoQuotaUsage.Session(cookies);
+                    var header = session.CookieHeader();
+                    if (header.Length == 0 || (header == tried && Environment.TickCount64 < retryAt)) continue;
+                    if (await AcceptedAsync(http, edition, session, deadline)) return session;
+                    tried = header;
+                    retryAt = Environment.TickCount64 + 10_000;
+                }
+            }
+            catch (WebSocketException) when (!deadline.IsCancellationRequested)
+            {
+                timeout = TimeSpan.FromSeconds(4);
+            }
+            finally
+            {
+                // On handoff, the original process cannot close the isolated window for us.
+                if (process.HasExited && client.State == WebSocketState.Open)
+                {
+                    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try { await client.SendAsync("""{"id":0,"method":"Browser.close"}"""u8.ToArray(), WebSocketMessageType.Text, true, stop.Token); }
+                    catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or InvalidOperationException) { }
+                }
+            }
         }
     }
 
@@ -204,9 +260,10 @@ public sealed class DoubaoQuotaAccount(string folder)
         }
         catch (Exception ex) when (ex is DoubaoQuotaUsage.RejectedException or HttpRequestException or JsonException or InvalidDataException)
         { return false; }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return false; }
     }
 
-    private static async Task<JsonElement> CallAsync(ClientWebSocket client, int id, string method, CancellationToken cancellation)
+    internal static async Task<JsonElement> CallAsync(ClientWebSocket client, int id, string method, CancellationToken cancellation)
     {
         var command = JsonSerializer.SerializeToUtf8Bytes(new { id, method });
         await client.SendAsync(command, WebSocketMessageType.Text, true, cancellation);
@@ -218,7 +275,7 @@ public sealed class DoubaoQuotaAccount(string folder)
             do
             {
                 result = await client.ReceiveAsync(buffer, cancellation);
-                if (result.MessageType == WebSocketMessageType.Close) throw new SignInException(Loc.T("登录窗口已关闭", "The sign-in window was closed."));
+                if (result.MessageType == WebSocketMessageType.Close) throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely);
                 message.Write(buffer, 0, result.Count);
                 if (message.Length > 8 * 1024 * 1024) throw new SignInException(Loc.T("无法读取登录结果", "The sign-in cannot be read."));
             } while (!result.EndOfMessage);

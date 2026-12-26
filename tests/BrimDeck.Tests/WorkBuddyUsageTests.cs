@@ -98,7 +98,7 @@ static class WorkBuddyUsageTests
             store.Write(WorkBuddyUsage.CodeBuddyCn.SessionKey, new WorkBuddyUsage.Session("t", "", "user", "www.codebuddy.cn") { Accounts = [new("user", "", "")] }.Serialize());
             var cnSettings = new DeckSettings { Apps = [new AppEntry { QuotaSource = ProviderId.CodeBuddyCn, UsageSource = ProviderId.CodeBuddy }] };
             cnSettings.Normalize();
-            using var service = new UsageService(new Desktop(), new DataLocations("", "", "", "", ""), http, () => DateTimeOffset.Now, store);
+            using var service = new UsageService(new Desktop(), new DataLocations("", "", "", "", ""), http, () => DateTimeOffset.Now, store) { SignInPause = (_, _) => Task.CompletedTask };
             var read = await service.RefreshAsync(cnSettings);
             check("CodeBuddy CN quota is read on refresh though it has no statistics of its own",
                 read.SingleOrDefault(s => s.Id == ProviderId.CodeBuddyCn) is { LiveQuota: true } cn && cn.Metrics[0] is { Total: 500, Used: 80 });
@@ -178,7 +178,7 @@ static class WorkBuddyUsageTests
             return (HttpStatusCode.OK, path.EndsWith("summary") ? TrialSummary : """{"code":0,"data":{"Accounts":[]}}""");
         }));
         store.Write(cn.SessionKey, new WorkBuddyUsage.Session("old", "r", "u", "www.workbuddy.cn").Serialize());
-        using var service = new UsageService(new Desktop(), new DataLocations("", "", "", "", "") { WorkBuddyHome = Path.Combine(root, "workbuddy-home") }, http, () => now, store);
+        using var service = new UsageService(new Desktop(), new DataLocations("", "", "", "", "") { WorkBuddyHome = Path.Combine(root, "workbuddy-home") }, http, () => now, store) { SignInPause = (_, _) => Task.CompletedTask };
         async Task<ProviderSnapshot> Read() => (await service.RefreshAsync(settings)).Single(s => s.Id == cn.Id);
         var first = await Read();
         var columns = DashboardUsage.Columns(settings, [first]);
@@ -204,9 +204,20 @@ static class WorkBuddyUsageTests
             partial.AccountQuotas[1] is { IsStale: true, Metrics.Count: 2 } && renewals == 1);
         enterpriseOnly = true;
         unavailable = false;
+        var otherRow = new AppEntry { Id = cn.Id, LoginRevision = Guid.NewGuid() };
+        bool otherConnected = await service.ConnectWorkBuddyAsync(cn.Id, _ => true, CancellationToken.None, otherRow.LoginKey);
+        var otherSettings = new DeckSettings { Apps = [otherRow] };
+        var otherReading = (await service.RefreshAsync(otherSettings)).Single();
+        check("WorkBuddy a second row can sign in to a separate enterprise without replacing the upgraded grant",
+            otherConnected && otherReading.AccountQuotas.Single().LiveQuota
+            && WorkBuddyUsage.Sessions(store.Read(cn.SessionKey)).Single().AccessToken == "new"
+            && WorkBuddyUsage.Sessions(store.Read(otherRow.LoginKey)).Single().AccessToken == "separate");
+        service.DisconnectWorkBuddy(cn.Id, otherRow.LoginKey);
+        check("WorkBuddy disconnecting the second row only removes its own grant",
+            service.WorkBuddyConnected(cn.Id) && !service.WorkBuddyConnected(cn.Id, otherRow.LoginKey));
         var connected = await service.ConnectWorkBuddyAsync(cn.Id, _ => true, CancellationToken.None);
         var appended = await Read();
-        check("WorkBuddy keeps one sign-in: a new one replaces the previous account and its columns",
+        check("WorkBuddy a new sign-in replaces the previous account and its columns within a single login",
             connected && appended.AccountQuotas.Single() is { LiveQuota: true, IsStale: false }
             && WorkBuddyUsage.Sessions(store.Read(cn.SessionKey)).Single().AccessToken == "separate"
             && !store.Read(cn.SessionKey).TrimStart().StartsWith('['));
@@ -214,7 +225,7 @@ static class WorkBuddyUsageTests
         check("WorkBuddy reads only the latest of the sign-ins an earlier version kept",
             WorkBuddyUsage.Sessions(System.Text.Json.JsonSerializer.Serialize(saved)).Single().AccessToken == "latest");
         service.DisconnectWorkBuddy(cn.Id);
-        var enterprise = await WorkBuddyUsage.WaitForLoginAsync(http, cn, "s", CancellationToken.None, TimeSpan.Zero);
+        var enterprise = await WorkBuddyUsage.WaitForLoginAsync(http, cn, "s", CancellationToken.None, (_, _) => Task.CompletedTask);
         store.Write(cn.SessionKey, enterprise!.Serialize());
         unavailable = true;
         var denied = await Read();
@@ -228,6 +239,7 @@ static class WorkBuddyUsageTests
     private static async Task CheckReadingAndInternationalAsync(DateTimeOffset now, Action<string, bool> check)
     {
         var cst = now.ToOffset(TimeSpan.FromHours(8));
+        string StartOf(int days) => cst.AddDays(days).ToString("yyyy-MM-dd") + " 00:00:00";
         string End(int days) => cst.AddDays(days).ToString("yyyy-MM-dd") + " 23:59:59";
         long Valid(int days) => cst.AddDays(days).ToUnixTimeMilliseconds();
         using var handler = new Site(request =>
@@ -245,7 +257,7 @@ static class WorkBuddyUsageTests
             return path switch
             {
                 "/billing/meter/get-user-resource-summary" => (HttpStatusCode.OK, TrialSummary),
-                "/billing/meter/get-user-resource-free-packages" => (HttpStatusCode.OK, "{\"code\":0,\"data\":{\"Accounts\":[{\"PackageCode\":\"TCACA_code_008_cfWoLwvjU4\",\"CycleEndTime\":\"" + End(17) + "\",\"DeductionEndTime\":" + Valid(3000) + "}]}}"),
+                "/billing/meter/get-user-resource-free-packages" => (HttpStatusCode.OK, "{\"code\":0,\"data\":{\"Accounts\":[{\"PackageCode\":\"TCACA_code_008_cfWoLwvjU4\",\"CycleStartTime\":\"" + StartOf(-12) + "\",\"CycleEndTime\":\"" + End(17) + "\",\"DeductionEndTime\":" + Valid(3000) + "},{\"PackageCode\":\"TCACA_code_008_cfWoLwvjU4\",\"CycleStartTime\":\"" + StartOf(18) + "\",\"CycleEndTime\":\"" + End(47) + "\",\"DeductionEndTime\":" + Valid(3000) + "}]}}"),
                 "/billing/meter/get-user-resource-paid-packages" => (HttpStatusCode.OK, "{\"code\":0,\"data\":{\"Accounts\":[{\"PackageCode\":\"TCACA_code_009_0XmEQc2xOf\",\"CycleEndTime\":\"" + End(3) + "\",\"DeductionEndTime\":" + Valid(-2) + "},{\"PackageCode\":\"TCACA_code_009_0XmEQc2xOf\",\"CycleEndTime\":\"" + End(3) + "\",\"DeductionEndTime\":" + Valid(40) + "}]}}"),
                 _ => (HttpStatusCode.NotFound, "{}")
             };
@@ -274,8 +286,10 @@ static class WorkBuddyUsageTests
         await WorkBuddyUsage.StartLoginAsync(signInHttp, WorkBuddyUsage.China, CancellationToken.None);
         check("WorkBuddy renews 401 tokens, computes CST reset/pack expiry, rejects 401/403 only, and handles International cli login & package mapping",
             saved is { AccessToken: "new-token", RefreshToken: "new-refresh" }
-            && reading.Metrics.Single(m => m.Label == "套餐积分").ResetAt is { } at && at.Offset == TimeSpan.FromHours(8) && at.ToString("yyyy-MM-dd HH:mm:ss") == cst.AddDays(18).ToString("yyyy-MM-dd") + " 00:00:00"
-            && reading.Metrics.Single(m => m.Label == "购买积分") is { ResetAt: null } packs && packs.ExpiresAt == DateTimeOffset.FromUnixTimeMilliseconds(Valid(40))
+            && reading.Metrics.Single(m => m.Label == "套餐积分") is { ResetAt: { } at, Start: { } wbStart }
+            && at.Offset == TimeSpan.FromHours(8) && at.ToString("yyyy-MM-dd HH:mm:ss") == cst.AddDays(18).ToString("yyyy-MM-dd") + " 00:00:00"
+            && wbStart.Offset == TimeSpan.FromHours(8) && wbStart.ToString("yyyy-MM-dd HH:mm:ss") == StartOf(-12)
+            && reading.Metrics.Single(m => m.Label == "购买积分") is { ResetAt: null, Start: null } packs && packs.ExpiresAt == DateTimeOffset.FromUnixTimeMilliseconds(Valid(40))
             && await Renewal("bad-refresh") == "rejected" && await Renewal("forbidden-refresh") == "rejected" && await Renewal("bad-request-refresh") == "failed 400"
             && started.SequenceEqual(["www.workbuddy.ai/v2/plugin/auth/state?platform=cli", "www.workbuddy.cn/v2/plugin/auth/state?platform=brimdeck"])
             && intlReading.Metrics.Single(m => m.Label == "套餐积分") is { Total: 100, Used: 40, ResetAt: not null }
@@ -296,7 +310,7 @@ static class WorkBuddyUsageTests
         void SignIn(string uid) => secrets.Write(WorkBuddyUsage.China.SessionKey, new WorkBuddyUsage.Session("token", "refresh", uid, "www.workbuddy.cn").Serialize());
         SignIn("uid-1");
         var settings = new DeckSettings { Apps = [new AppEntry { QuotaSource = ProviderId.WorkBuddy }] }; settings.Normalize();
-        using var service = new UsageService(new Desktop(), new DataLocations("", "", "", "", "") { WorkBuddyHome = Path.Combine(root, "no-workbuddy") }, http, () => clock, secrets);
+        using var service = new UsageService(new Desktop(), new DataLocations("", "", "", "", "") { WorkBuddyHome = Path.Combine(root, "no-workbuddy") }, http, () => clock, secrets) { SignInPause = (_, _) => Task.CompletedTask };
         async Task<ProviderSnapshot> Read() => (await service.RefreshAsync(settings)).Single(s => s.Id == ProviderId.WorkBuddy);
 
         var live = await Read();
@@ -307,7 +321,7 @@ static class WorkBuddyUsageTests
         SignIn("uid-2"); mode = "down"; var otherAcct = await Read();
         SignIn("uid-1"); mode = "ok"; await Read(); service.DisconnectWorkBuddy(ProviderId.WorkBuddy);
         SignIn("uid-1"); mode = "down"; var afterSignOut = await Read();
-        using var next = new UsageService(new Desktop(), new DataLocations("", "", "", "", "") { WorkBuddyHome = Path.Combine(root, "no-workbuddy") }, http, () => clock, secrets);
+        using var next = new UsageService(new Desktop(), new DataLocations("", "", "", "", "") { WorkBuddyHome = Path.Combine(root, "no-workbuddy") }, http, () => clock, secrets) { SignInPause = (_, _) => Task.CompletedTask };
         next.RestoreLastReadings([new ProviderSnapshot(ProviderId.WorkBuddy) { Metrics = live.Metrics, Plan = "体验版", QuotaTime = start, LastSeenAt = start, IsStale = true }]);
         var restored = (await next.RefreshAsync(settings)).Single(s => s.Id == ProviderId.WorkBuddy);
         check("WorkBuddy keeps stale reading on 503/401/restart, expires >24h, and clears on account switch or disconnect",

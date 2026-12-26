@@ -396,8 +396,8 @@ public sealed partial class AntigravityUsage
         }
         snapshot.Entries = _mergedEntries;
         snapshot.UsageComplete = failed == 0;
-        snapshot.UsageNote = Loc.T($"本机 Antigravity 与 Antigravity CLI {start.LocalDateTime:yyyy-MM-dd} 起 · {count} 个会话",
-            $"Local Antigravity and Antigravity CLI since {start.LocalDateTime:yyyy-MM-dd} · " + Loc.Count(count, "session", "sessions"));
+        snapshot.UsageNote = Loc.T($"本机 Antigravity 与 Antigravity CLI {start.Wall():yyyy-MM-dd} 起 · {count} 个会话",
+            $"Local Antigravity and Antigravity CLI since {start.Wall():yyyy-MM-dd} · " + Loc.Count(count, "session", "sessions"));
         if (failed > 0) snapshot.UsageNote += Loc.T($" · {failed} 个会话暂时无法读取", " · " + Loc.Count(failed, "session", "sessions") + " cannot be read right now");
     }
 
@@ -436,7 +436,7 @@ public sealed partial class AntigravityUsage
             ReadUsageStats(usage, out var modelEnum, out var input, out var output, out var cacheWrite, out var cacheRead, out var idSpan);
             if (idSpan.IsEmpty) return;
             DateTimeOffset time;
-            try { time = DateTimeOffset.FromUnixTimeSeconds((long)unix).ToLocalTime(); }
+            try { time = DateTimeOffset.FromUnixTimeSeconds((long)unix).Here(); }
             catch (ArgumentOutOfRangeException) { return; }
             var id = Encoding.UTF8.GetString(idSpan);
             // A step without a generation record of its own (a checkpoint that condenses the conversation) is named by the
@@ -462,12 +462,15 @@ public sealed partial class AntigravityUsage
     // "gemini-flash-worker-agy"); its display name says which model ran, and that model prices it:
     //   "Gemini 4 Hydrogen (Orchestrator)" → "gemini-4-hydrogen";
     //   "Orchestrator (Carbon)" → "carbon", the family alone, which Pricing reads as the newest Gemini of that name.
-    // Other records keep their response model as the price name. No model is listed here, so a new model needs no change.
+    // A normal display name can omit the version ("Gemini Carbon (High)" for "gemini-4-carbon").
+    // Keep the response ID for pricing unless it only describes the role.
     private static ModelName? Name(string response, string display)
     {
         display = display.Trim();
         if (display.Length == 0) return response.Length > 0 ? new(response, null) : null;
         var price = response.Length > 0 && response != display ? response : null;
+        if (price is not null && !price.EndsWith("-orchestrator", StringComparison.OrdinalIgnoreCase)
+            && !price.EndsWith("-worker-agy", StringComparison.OrdinalIgnoreCase)) return new(display, price);
         if (ParenNameRegex().Match(display) is { Success: true } named)
         {
             string outer = named.Groups["outer"].Value.Trim(), inner = named.Groups["inner"].Value.Trim();
@@ -480,7 +483,7 @@ public sealed partial class AntigravityUsage
     private static string Slug(string name) => WhitespaceRegex().Replace(name.Trim().ToLowerInvariant(), "-");
 
     // Zero-allocation single-pass protobuf readers over ReadOnlySpan<byte>; malformed input ends scanning instead of throwing.
-    private static bool TryNextField(ReadOnlySpan<byte> data, ref int i, out int number, out int wire, out ulong varint, out int byteStart, out int byteLen)
+    internal static bool TryNextField(ReadOnlySpan<byte> data, ref int i, out int number, out int wire, out ulong varint, out int byteStart, out int byteLen)
     {
         number = 0; wire = 0; varint = 0; byteStart = 0; byteLen = 0;
         if (i >= data.Length || !TryVarint(data, ref i, out var key)) return false;
@@ -497,7 +500,7 @@ public sealed partial class AntigravityUsage
         }
     }
 
-    private static ReadOnlySpan<byte> ReadLengthDelimited(ReadOnlySpan<byte> data, int target)
+    internal static ReadOnlySpan<byte> ReadLengthDelimited(ReadOnlySpan<byte> data, int target)
     {
         int i = 0;
         while (TryNextField(data, ref i, out int number, out int wire, out _, out int start, out int len))
@@ -577,7 +580,7 @@ public sealed partial class AntigravityUsage
         }
     }
 
-    private static bool TryVarint(ReadOnlySpan<byte> data, ref int i, out ulong value)
+    internal static bool TryVarint(ReadOnlySpan<byte> data, ref int i, out ulong value)
     {
         value = 0;
         for (int shift = 0; shift < 64 && i < data.Length; shift += 7)

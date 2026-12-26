@@ -26,6 +26,8 @@ internal static class Program
             if (args is ["--only", "frames"]) { FrameRateChecks.Run(Check); return Finish(); }
             if (args is ["--only", "ringletter", ..]) { RingLetterChecks.Run(Check, args.Length > 2 ? args[2] : null); return Finish(); }
             if (args is ["--only", "audio"]) { AudioMeterChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "quiet"]) { QuietWindowChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "restore"]) { NoticeChatRestoreWindowsTests.Run(Check); return Finish(); }
             if (args is ["--only", "appicon"]) { AppIconChecks.Run(Check); return Finish(); }
             if (args is ["--only", "drawn"]) { DrawnAutomationTests.Run(Check); return Finish(); }
             if (args is ["--only", "paste"]) { PasteInputChecks.Run(Check); return Finish(); }
@@ -33,6 +35,7 @@ internal static class Program
             if (args is ["--only", "settings"]) { SettingsFocusTests.Run(Check); BrimDeck.MainWindow.CheckPageCapsuleFit(Check); return Finish(); }
             if (args is ["--only", "maximize"]) { SettingsMaximizeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "popup"]) { PopupGhostChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "popupfade"]) { PopupFadeChecks.Run(Check); return Finish(); }
             if (args is ["--only", "clarity"]) { TextClarityChecks.Run(Check); return Finish(); }
             if (args is ["--only", "themecards"]) { ThemeCardChecks.Run(Check); return Finish(); }
             if (args is ["--only", "glass"]) { SurfaceGlassChecks.Run(Check); GlassChecks.Run(Check); AcrylicProbeChecks.Run(Check); return Finish(); }
@@ -52,6 +55,7 @@ internal static class Program
             if (args is ["--only", "mirror"]) { TaskbarMirrorChecks.Run(Check); return Finish(); }
             if (args is ["--only", "secrets"]) { ProviderSecretsChecks.Run(Check); return Finish(); }
             if (args is ["--only", "pipes"]) { PipeOwnerChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "sensorguard"]) { SensorGuardChecks.Run(Check); return Finish(); }
             if (args is ["--only", "pixels"]) { PicturePixelsChecks.Run(Check); return Finish(); }
             if (args is ["--only", "handover"]) { HandoverScaleChecks.Run(Check); return Finish(); }
             if (args is ["--only", "capsule"])
@@ -63,6 +67,7 @@ internal static class Program
             }
             if (args is ["--only", "wraprow"]) { AgendaWrapRowTests.Run(Check); return Finish(); }
             if (args is ["--only", "letterbox"]) { LetterBoxChecks.Run(Check); return Finish(); }
+            if (args is ["--only", "smooth"]) { SmoothBorderChecks.Run(Check); return Finish(); }
             // Starts cmd.exe through the shell (hidden) to write a file in the given folder; not part of the full run.
             if (args is ["--only", "shelllaunch", var folder]) { ShellLaunchChecks.Run(Check, folder); return Finish(); }
             if (args is ["--only", "profiles"]) { CheckProfiles(); return Finish(); }
@@ -74,6 +79,9 @@ internal static class Program
             if (hosted) Console.WriteLine("EXCLUDED on a hosted runner: window capture (not yet known to work on a virtual display).");
             else CaptureChecks.Run(Check);
             CheckSettledClip();
+            CheckSliceSides();
+            CheckGradualCorners();
+            SmoothBorderChecks.Run(Check);
             CheckStreamedGeometry();
             CheckDockedTopRim();
             CheckPageToolTips();
@@ -82,6 +90,7 @@ internal static class Program
             AppIconChecks.Run(Check);
             NoticeFlashWatchTests.Run(Check);
             NoticeChatRestoreWindowsTests.Run(Check);
+            QuietWindowChecks.Run(Check);
             var bannerRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BrimDeck-WindowsTests-" + Guid.NewGuid().ToString("N"));
             try { NoticeBannerRegistryTests.Run(bannerRoot, Check); }
             finally { if (System.IO.Directory.Exists(bannerRoot)) System.IO.Directory.Delete(bannerRoot, true); }
@@ -106,6 +115,7 @@ internal static class Program
             EdgeRingChecks.Run(Check);
             HandoverScaleChecks.Run(Check);
             TextClarityChecks.Run(Check);
+            PopupFadeChecks.Run(Check);
             PanelKeyboardTests.Run(Check);
             BrimDeck.MainWindow.CheckPageCapsule(Check);
             BrimDeck.MainWindow.CheckPageCapsuleFit(Check);
@@ -146,6 +156,7 @@ internal static class Program
         NoticeProtectionTests.Run(Check);
         NoticeFlashWatchTests.Run(Check);
         NoticeChatRestoreWindowsTests.Run(Check);
+        QuietWindowChecks.Run(Check);
         var bannerRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BrimDeck-WindowsTests-" + Guid.NewGuid().ToString("N"));
         try { NoticeBannerRegistryTests.Run(bannerRoot, Check); }
         finally { if (System.IO.Directory.Exists(bannerRoot)) System.IO.Directory.Delete(bannerRoot, true); }
@@ -271,7 +282,7 @@ internal static class Program
     // past the rounded outline it shows with the rounded clip, at the notch's shoulders or the capsule's ends.
     private static void CheckSettledClip()
     {
-        foreach (var (name, corners, shoulder) in new[] { ("notch", new CornerRadius(0, 0, 12, 12), 16d), ("capsule", new CornerRadius(18), 0d) })
+        foreach (var (name, corners, shoulder) in new[] { ("notch", new CornerRadius(0, 0, 12, 12), BrimDeck.Core.CollapsedLimits.NotchShoulder), ("capsule", new CornerRadius(18), 0d) })
             foreach (double scale in new[] { 1d, 1.5 })
             {
                 byte[] Draw(bool settled)
@@ -294,6 +305,56 @@ internal static class Program
                 Check($"the {name} at rest draws nothing past its rounded outline at {scale * 100:0}% ({outside} faint edge pixels, strongest alpha {strongest})",
                     strongest <= 64 && outside <= 16);
             }
+    }
+
+    // The notch's lower corners and the open panel's leave their sides gradually (CornerCurve): the outline lies within the one with
+    // quarter circles and takes a little off it. A capsule has no straight side to take from, so its ends stay half circles.
+    private static void CheckGradualCorners()
+    {
+        foreach (var (name, w, h, corners, shoulder, gradual) in new[]
+        {
+            ("notch", 238d, 32d, new CornerRadius(0, 0, 12, 12), BrimDeck.Core.CollapsedLimits.NotchShoulder, true), ("docked panel", 600d, 300d, new CornerRadius(0, 0, 24, 24), 0d, true),
+            ("floating panel", 600d, 300d, new CornerRadius(24), 0d, true), ("capsule", 238d, 32d, new CornerRadius(16), 0d, false)
+        })
+        {
+            const System.Windows.Media.ToleranceType exact = System.Windows.Media.ToleranceType.Absolute;
+            // The notch below its shoulders, which are drawn differently with quarter circles.
+            System.Windows.Media.Geometry Corners(bool quarterCircles) => System.Windows.Media.Geometry.Combine(
+                BrimDeck.IslandBorder.BuildOutline(w, h, shoulder, corners, quarterCircles: quarterCircles),
+                new System.Windows.Media.RectangleGeometry(new Rect(0, shoulder, w, h - shoulder)), System.Windows.Media.GeometryCombineMode.Intersect, null, .001, exact);
+            var outline = Corners(false);
+            var round = Corners(true);
+            double outside = System.Windows.Media.Geometry.Combine(outline, round, System.Windows.Media.GeometryCombineMode.Exclude, null, .001, exact).GetArea(.001, exact);
+            double taken = round.GetArea(.001, exact) - outline.GetArea(.001, exact);
+            bool open = !BrimDeck.IslandBorder.BuildOutline(w, h, shoulder, corners, openTop: true).IsEmpty();
+            Check($"the {name}'s corners are {(gradual ? "gradual" : "half circles")} (takes {taken:0.00} square DIPs, {outside:0.000} outside)",
+                open && outside < .05 && (gradual ? taken > .5 : Math.Abs(taken) < .01));
+        }
+    }
+
+    // A notice's picture of the notch (ReboundSlices) has its sides where the island draws them, also at a scale at which the
+    // shoulders are not whole pixels: half a pixel off, whole columns differed by 128 of 255. The rest is antialiasing.
+    private static void CheckSliceSides()
+    {
+        foreach (double scale in new[] { 1, 1.1875, 1.75 })
+        {
+            const double shoulder = BrimDeck.Core.CollapsedLimits.NotchShoulder;
+            var corners = new CornerRadius(0, 0, 12, 12);
+            int width = (int)(300 * scale), height = (int)Math.Round(32 * scale);
+            var black = System.Windows.Media.Brushes.Black;
+            var slice = BrimDeck.ReboundSlices.TryGetBody(BrimDeck.Core.Notices.IslandForm.Notch, 32, shoulder, corners, scale, 0, 0, System.Windows.Media.Colors.Black, null, black, 1, 1)!;
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var dc = visual.RenderOpen()) dc.DrawGeometry(black, null, BrimDeck.IslandBorder.BuildOutline(300, height / scale, shoulder, corners));
+            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 96 * scale, 96 * scale, System.Windows.Media.PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            byte[] drawn = new byte[width * height * 4], sliced = new byte[slice.Left.PixelWidth * height * 4];
+            bitmap.CopyPixels(drawn, width * 4, 0); slice.Left.CopyPixels(sliced, slice.Left.PixelWidth * 4, 0);
+            int most = 0;
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < slice.Left.PixelWidth; x++)
+                    most = Math.Max(most, Math.Abs(drawn[(y * width + x) * 4 + 3] - sliced[(y * slice.Left.PixelWidth + x) * 4 + 3]));
+            Check($"a notice's notch has its sides where the island's are at {scale * 100:0.##}% (at most {most} of 255 apart)", most <= 80);
+        }
     }
 
     // A surface docked flush to a screen edge (the notch and an expanded panel whose top corners are square) must omit the rim
@@ -330,7 +391,7 @@ internal static class Program
             string pct = $"{scale * 100:0}%";
             foreach (bool settled in new[] { false, true })
             {
-                var (px, pw, ph) = Draw(238, 32, new CornerRadius(0, 0, 12, 12), 16, scale, settled);
+                var (px, pw, ph) = Draw(238, 32, new CornerRadius(0, 0, 12, 12), BrimDeck.Core.CollapsedLimits.NotchShoulder, scale, settled);
                 var top0 = At(px, pw, pw / 2, 0);
                 var top1 = At(px, pw, pw / 2, 1);
                 var bottom = At(px, pw, pw / 2, ph - 1);
@@ -352,7 +413,7 @@ internal static class Program
             }
 
             {
-                var (px, pw, ph) = Draw(238, 32, new CornerRadius(0, 0, 12, 12), 16, scale, false, pixel: 2, rimWidth: 2, bevel: System.Windows.Media.Brushes.Gray);
+                var (px, pw, ph) = Draw(238, 32, new CornerRadius(0, 0, 12, 12), BrimDeck.Core.CollapsedLimits.NotchShoulder, scale, false, pixel: 2, rimWidth: 2, bevel: System.Windows.Media.Brushes.Gray);
                 var top0 = At(px, pw, pw / 2, 0);
                 var bottom = At(px, pw, pw / 2, ph - 1);
                 Check($"pixel-theme docked notch omits top bevel while keeping bottom bevel at {pct}",
@@ -361,7 +422,7 @@ internal static class Program
 
             foreach (bool settled in new[] { false, true })
             {
-                var (px, pw, ph) = Draw(238, 32, new CornerRadius(0, 0, 12, 12), 16, scale, settled, pixel: 2, rimWidth: 2, bevel: null);
+                var (px, pw, ph) = Draw(238, 32, new CornerRadius(0, 0, 12, 12), BrimDeck.Core.CollapsedLimits.NotchShoulder, scale, settled, pixel: 2, rimWidth: 2, bevel: null);
                 var top0 = At(px, pw, pw / 2, 0);
                 var bottom = At(px, pw, pw / 2, ph - 1);
                 Check($"pixel-theme docked notch without bevel ({(settled ? "settled" : "animated")}) omits top rim at {pct}",

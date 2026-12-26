@@ -14,9 +14,11 @@ internal static partial class AgentHookTests
     public static void Run(Action<string, bool> check)
     {
         Commands(check);
+        GrokBuild(check);
         Plans(check);
         Replies(check);
         Wire(check);
+        SessionProject(check);
         Sessions(check);
         Settings(check);
         Watched(check);
@@ -29,6 +31,52 @@ internal static partial class AgentHookTests
             AgentHarnesses.All.All(tool =>
                 tool.Rows.Count(row => row.Approvals == AgentAnswer.Choice) == (tool.HoldsApprovals ? 1 : 0)
                 && tool.Rows.Count(row => row.Questions == AgentAnswer.Choice) == (tool.HoldsQuestions ? 1 : 0)));
+    }
+
+    private static void GrokBuild(Action<string, bool> check)
+    {
+        var tool = AgentHarnesses.Find("cursor")!;
+        var sessions = new AgentSessions();
+        sessions.Restore([new("cursor", "Cursor", "s1", AgentState.Done, "project", "", "", T0, T0)], T0, TimeSpan.FromDays(1));
+        check("Grok Build keeps existing hook and account keys, custom names and the separate Grok Bot source",
+            tool.Name == "Grok Build" && AgentHookFormats.DefaultName("cursor") == tool.Name
+            && sessions.Find("cursor", "s1")?.Name == tool.Name && Loc.Label("Cursor 模型").StartsWith(tool.Name, StringComparison.Ordinal)
+            && ProcessAncestry.DisplayName("cursor") == tool.Name && ProviderCatalog.Name(ProviderId.Cursor) == tool.Name
+            && ProviderCatalog.Key(ProviderId.Cursor) == "cursor" && ProviderCatalog.UsageName(ProviderId.Cursor) == tool.Name
+            && new AppEntry { QuotaSource = ProviderId.Cursor, DisplayName = "Work" }.Name == "Work"
+            && ProviderCatalog.Name(ProviderId.GrokBot) == "Grok Bot");
+
+        var home = Directory.CreateTempSubdirectory("brimdeck-grok-").FullName;
+        try
+        {
+            var paths = new AgentPaths(home, home, home, name => name == "GROK_HOME" ? Path.Combine(home, "cli") : null);
+            string brim = Path.Combine(home, "my tools", "brim.exe");
+            string hooks = Path.Combine(home, "cli", "hooks", "brimdeck.json");
+            string exe = Path.Combine(home, "cli", "bin", "grok.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+            File.WriteAllText(exe, "");
+            check("Grok CLI alone is detected", AgentHarnesses.Detected(tool, paths, File.Exists));
+            Directory.CreateDirectory(Path.GetDirectoryName(tool.SettingsFile(paths))!);
+            File.WriteAllText(tool.SettingsFile(paths), AgentHarnesses.Installed(tool, null, brim)!);
+            check("The existing editor switch also manages the native Grok CLI hooks",
+                AgentHookFiles.State(tool, paths, brim) == HookState.Outdated && AgentHookFiles.Install(tool, paths, brim) == null
+                && AgentHookFiles.State(tool, paths, brim) == HookState.Installed
+                && JsonNode.Parse(File.ReadAllText(hooks))!["hooks"]!["Stop"]![0]!["hooks"]![0] is JsonObject stop
+                && (string?)stop["command"] == brim && (string?)stop["args"]![1] == "cursor" && !stop.ContainsKey("async")
+                && AgentHookFiles.Uninstall(tool, paths) == null && !File.Exists(hooks)
+                && AgentHookFiles.State(tool, paths, brim) == HookState.Missing);
+        }
+        finally { Directory.Delete(home, recursive: true); }
+
+        AgentHookPlan Event(string evt, string reason = "", string format = "cursor") => AgentHook.Plan(format, format, tool.Name,
+            Input($$"""{"hookEventName":"{{evt}}","sessionId":"g1","cwd":"/work/sub","workspaceRoot":"/work","prompt":"hello","reason":"{{reason}}"}"""), true);
+        check("Grok CLI reports the project once and distinguishes completion, failure, cancellation and shutdown",
+            Event("user_prompt_submit").Report is { Context: "work", Title: "hello", State: "working" }
+            && Event("user_prompt_submit", format: "claude").Report is null
+            && Event("stop", "end_turn").Notice?.Category == "success"
+            && Event("stop_failure").Notice?.Category == "error"
+            && Event("stop_cancelled") is { Report.State: "idle", Notice: null }
+            && Event("stop", "channel_closed") is { Report: null, Notice: null });
     }
 
     // BRIMDECK_HOOK_BRIM, for development: the hooks run the brim.exe it names in place of the one beside BrimDeck.
@@ -196,6 +244,7 @@ internal static partial class AgentHookTests
             && dsh.SettingsFile(new AgentPaths(@"C:\Users\me", "", "", name => name == "DSH_HOME" ? @"D:\dsh" : null)) == @"D:\dsh\brimdeck.mjs"
             && plugin.Contains("[\"hook\", \"claude\", \"--name\", \"DeepSeek Harness\", \"--id\", \"dsh\"]", StringComparison.Ordinal)
             && plugin.Contains("const BRIM = " + JsonSerializer.Serialize(brim), StringComparison.Ordinal)
+            && plugin.Contains("const reportSpeed = false", StringComparison.Ordinal)
             && AgentHarnesses.State(dsh, plugin, brim) == HookState.Installed && AgentHarnesses.State(dsh, plugin, @"D:\B\brim.exe") == HookState.Outdated
             && AgentHook.ApprovalHolds(AgentHookFormats.Claude, "dsh") && dsh.HoldsApprovals && dsh.HoldsQuestions);
         check("DeepSeek Harness: its row is added after the user's rows, replaces an empty list, and comes out whole",
@@ -328,6 +377,8 @@ internal static partial class AgentHookTests
             && Claude("""{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"fix\nthe build"}""").Report is { State: "working", Title: "fix the build" }
             && stop is { Report: { State: "done", Body: "All tests pass.", Context: "app" }, Notice: { Category: "success", ReplaceId: "agent-done:claude:s1" }, Ask: null }
             && Claude("""{"hook_event_name":"StopFailure","session_id":"s","error":"rate_limit","last_assistant_message":"Rate limit"}""") is { Report.State: "failed", Notice: { Category: "error", Body: "Rate limit" } }
+            // A compaction that failed beside the session's turn: neither a failed turn nor a notice.
+            && Claude("""{"hook_event_name":"StopFailure","session_id":"s","agent_id":"a07d8a710a9dd021d","error":"server_error","last_assistant_message":"API Error"}""") is { Report: null, Notice: null }
             && Claude("""{"hook_event_name":"Notification","session_id":"s","notification_type":"idle_prompt"}""").Report?.State == "idle"
             && Claude("""{"hook_event_name":"Notification","session_id":"s","notification_type":"permission_prompt"}""").Report is null
             && Claude("""{"hook_event_name":"SessionEnd","session_id":"s1"}""").Report?.State == "ended"
@@ -495,6 +546,32 @@ internal static partial class AgentHookTests
             && Antigravity("""{"hookEventName":"PreToolUse","conversationId":"c1","toolCall":{"args":{"CommandLine":"ls"},"name":"run_command"}}""") is { Report: null, Notice: null, Quiet: null }
             && Antigravity("""{"hookEventName":"PostInvocation","conversationId":"c1"}""") is { Report: null, Ask: null, Quiet: "{}" }
             && Antigravity("""{"x":1}""").Quiet == "{}" && AgentHook.Quiet(AgentHookFormats.Claude, "stop") is null);
+
+        var sessions = new AgentSessions();
+        AgentSession Current() => sessions.Find("antigravity", "c1")!;
+        var prompt = Antigravity("""{"hookEventName":"PreInvocation","conversationId":"c1","lastUserInput":"fix it","invocationNum":0}""").Report!;
+        var again = Antigravity("""{"hookEventName":"PreInvocation","conversationId":"c1","lastUserInput":"fix it","invocationNum":2}""").Report!;
+        sessions.Apply(start.Report!, T0);
+        sessions.Apply(prompt, T0.AddSeconds(1));
+        string id = Current().Turns.Single().Id!;
+        var speed = new AgentSpeed(10, 0, 0, 200, 2000, 1);
+        sessions.Apply(AgentSessions.SpeedReport(Current(), id, speed), T0.AddSeconds(3));
+        sessions.Apply(asking.Report!, T0.AddSeconds(4));
+        sessions.Apply(again, T0.AddSeconds(5));
+        check("Antigravity: answering a question resumes the same prompt, timer and speed",
+            Current() is { State: AgentState.Working, Prompt: "fix it", PendingAskCount: 0, Turns: [var resumed] }
+            && resumed.Id == id && resumed.Speed == speed && Current().Since == T0.AddSeconds(1));
+        sessions.Apply(Antigravity("""{"hookEventName":"Stop","conversationId":"c1","fullyIdle":false}""").Report!, T0.AddSeconds(6));
+        for (int i = 0; i < 70; i++) sessions.Apply(again, T0.AddSeconds(7 + i));
+        sessions.Apply(done.Report!, T0.AddSeconds(80));
+        check("Antigravity: model calls across a continuation count as one turn and retain late speed samples",
+            Current().Turns is [{ End: AgentTurnEnd.Done } turn] && turn.Id == id && turn.StartedAt == T0.AddSeconds(1)
+            && sessions.Speed(AgentSessions.SpeedReport(Current(), id, new AgentSpeed(20, 0, 0, 500, 5000, 2))) == TurnSpeedResult.Changed);
+        sessions.Apply(prompt, T0.AddSeconds(81));
+        check("Antigravity: sending identical words after Stop starts a new turn with its own speed",
+            Current().Turns is [{ Speed.Output: 500 }, { Speed: null } next] && next.Id != id);
+        sessions.Apply(Antigravity("""{"hookEventName":"PreInvocation","conversationId":"c1","lastUserInput":"change it"}""").Report!, T0.AddSeconds(82));
+        check("Antigravity: different input while busy starts a new turn", Current().Turns is [_, _, { Prompt: "change it" }]);
     }
 
     private static void Settings(Action<string, bool> check)

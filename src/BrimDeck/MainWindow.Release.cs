@@ -28,9 +28,9 @@ public partial class MainWindow
                 case DeckPage.Music:
                     ReleaseVolume();
                     _musicControls = null; _musicFullControl = null; _musicSmtcHint = null; _musicControlButtons.Clear();
-                    _musicVolume = null;
+                    _musicVolume = null; _musicTranslation = null;
                     _musicSeek = null; _musicElapsed = null; _musicDuration = null; _musicEqualizer = null; _musicTitle = null; _musicMessage = null; _musicInfo = null;
-                    _lyricCurrent = null; _lyricNext = null; _lyricBefore.Clear(); _lyricAfter.Clear(); _lyricView = null; _lyricStack = null; _lyricLeaving = null;
+                    _lyricCurrent = null; _lyricTranslation = null; _lyricNext = null; _lyricBefore.Clear(); _lyricAfter.Clear(); _lyricView = null; _lyricStack = null; _lyricLeaving = null;
                     _lyricRest = null; _lyricShift = null; _lyricCurrShift = null; _lyricRestShift = null; _lyricMeetsBars = null;
                     _musicSplitInfo = null; _musicSplitLyrics = null; _musicSplitGrip = null; _musicSplitTitles = null;
                     _musicRenderKey = ""; _musicSong = null; _musicForm = ""; _musicCoverShown = null; _coverFadeAt = 0; _coverFadeUnder = null; _musicHadLyrics = false;
@@ -48,7 +48,7 @@ public partial class MainWindow
                 case DeckPage.Clipboard:
                     held |= _shelfBuilt is not null;
                     ClearShelfRows();
-                    ShelfToolbar.Children.Clear(); _deck = null; _shelfBuiltFront = null; _searchBox = null; _editBox = null;
+                    ShelfToolbar.Children.Clear(); _deck = null; _shelfBuiltFront = null; _shelfSearch = null; _shelfReceive = null; _editBox = null;
                     if (_shelfNotice is { } shelfNotice)
                     {
                         _shelfNoticeTimer?.Stop(); _shelfNoticeTimer = null; _shelfNotice = null;
@@ -70,7 +70,7 @@ public partial class MainWindow
                     _pageListed.Clear(); _rowsFocus = null; _pageKey = ""; _noticeLayout = default;
                     _sessionNotices.Clear(); _sessionPlaces.Clear(); _sessionsUnread.Clear(); _conversations.Clear();
                     _agendaReads.Clear(); _agendaAdded = null; _stripChip = null;
-                    NoticeToolbar.Children.Clear(); _noticeSearchHost = null; _noticeSearchBox = null; _noticeSearchHint = null; _noticeSearchClear = null; _noticeFilter = null; _noticeFilterKey = "";
+                    NoticeToolbar.Children.Clear(); _noticeSearch = null; _noticeFilter = null; _noticeFilterKey = "";
                     ReleaseNoticeFilterMeasurements();
                     ReleaseNoticePageState();
                     break;

@@ -76,7 +76,6 @@ internal static class CompactRaster
     }
 
     private static readonly ConditionalWeakTable<Visual, Images> Owners = new();
-    internal static long BitmapBytes(Visual owner) => Owners.TryGetValue(owner, out var images) ? images.Bytes : 0;
     internal static void Release(Visual owner) { if (Owners.TryGetValue(owner, out var images)) images.Clear(); }
     private static Images For(Visual owner) => Owners.GetValue(owner, visual =>
     {
@@ -147,17 +146,19 @@ internal static class CompactRaster
     }
 
     internal static double Draw(DrawingContext dc, Visual owner, LayoutRequest request, InkKind kind, Brush brush,
-        double x, double middle, PixelGrid grid, IReadOnlyList<(int Start, int Length, Brush Brush)>? ranges)
+        double x, double middle, PixelGrid grid, IReadOnlyList<(int Start, int Length, Brush Brush)>? ranges, bool level = false)
     {
         bool aliased = TextOptions.GetTextRenderingMode(owner) == TextRenderingMode.Aliased
             || (owner is not FrameworkElement && VisualTreeHelper.GetParent(owner) is DependencyObject parent && TextOptions.GetTextRenderingMode(parent) == TextRenderingMode.Aliased);
-        double baseline = CompactText.Place(request, kind, grid, x, middle, aliased);
+        // level: the baseline as for a text starting on a whole pixel, wherever this one starts (CompactText.DrawCentered).
+        double baseline = CompactText.Place(request, kind, grid, level ? -grid.PhaseX / grid.X : x, middle, aliased);
         var layout = DirectTextRenderer.Current.Layout(request);
         var solid = ranges is null ? brush as SolidColorBrush : null;
         var image = TextImage.At(layout, request, grid, x, baseline - layout.Baseline, solid?.Color ?? Colors.White, aliased, compact: true);
         var images = For(owner);
         if (solid != null) image = image with { Key = image.Key with { Background = images.Background(dc, owner) } };
         var slot = images.Get(dc, image, layout);
+        if (owner is CompactWords words) words.RecordDrawn(image.Destination);
         if (solid != null)
         {
             dc.PushOpacity(solid.Opacity);

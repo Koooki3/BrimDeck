@@ -26,6 +26,9 @@ public partial class MainWindow
     private DateTimeOffset _agentSince;
     private string _agentElapsedPattern = "";
     private DispatcherTimer? _agentClock;
+    // The time the sessions' rings are at, kept while the icons are built again (CompactStacks.MotionCycle).
+    private CompactStacks.RowCycles? _rowCycles;
+    private CompactStacks.RowCycles RowCycles => _rowCycles ??= new(() => RowPictured);
 
     private IReadOnlyList<AgentSession> AgentStripContent()
         => _app.Agents is { } agents && Settings.ShowsAgents(EffectiveStyle) ? agents.Active : [];
@@ -51,8 +54,8 @@ public partial class MainWindow
     // is built; closing it builds the row (RefreshCompactCounts).
     private void AgentStripChanged()
     {
-        if (_expanded || _islandCovered) return;
-        if (AgentStripKey(AgentStripContent()) != _agentStripShown) RenderCompact();
+        if (_expanded) return;
+        if (AgentStripKey(AgentStripContent()) != _agentStripShown) RequestCompact(attentionOnly: true);
     }
 
     internal static string AgentStateName(AgentState state) => state switch
@@ -81,7 +84,7 @@ public partial class MainWindow
         double s = CompactMusicLayout.SafeScale(scale), dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // Every session's icon shows its own state: three working sessions turn three rings.
         IReadOnlyList<AgentSession> shown = single ? [stack.Front] : stack.Shown;
-        var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates), CompactStacks.RingPad(s)))], s);
+        var stacked = CompactStacks.Stack([.. shown.Select(session => (CompactStacks.State(AgentIcon(session, s), session.State, s, Look, Animates, RowCycles), CompactStacks.RingPad(s)))], s);
         CompactWords? text = null;
         string? reserve = null;
         bool waits = stack.Label is AgentLabel.Approval or AgentLabel.Question or AgentLabel.Waiting;
@@ -124,7 +127,7 @@ public partial class MainWindow
             {
                 if (_agentElapsed is not { } shown || _expanded) { StopAgentClock(); return; }
                 var time = DateTimeOffset.UtcNow - _agentSince;
-                if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RenderCompact(); return; }
+                if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RequestCompact(attentionOnly: true); return; }
                 shown.SetTextInPlace(AgentStacks.Elapsed(time));
             };
         }
@@ -139,7 +142,7 @@ public partial class MainWindow
     {
         if (_agentElapsed is not { } shown || _expanded || !SurfaceOnScreen) { StopAgentClock(); return; }
         var time = DateTimeOffset.UtcNow - _agentSince;
-        if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RenderCompact(); return; }
+        if (AgentStacks.ElapsedPattern(time) != _agentElapsedPattern) { RequestCompact(attentionOnly: true); return; }
         shown.Text = AgentStacks.Elapsed(time);
         StartAgentClock();
     }
@@ -164,6 +167,7 @@ public partial class MainWindow
             "claude" => ProviderId.Claude, "codex" => ProviderId.Codex, "cursor" => ProviderId.Cursor, "antigravity" => ProviderId.Antigravity, "codeagent" => ProviderId.CodeAgent,
             "qoder" => ProviderId.Qoder, "qoder-cn" => ProviderId.QoderCn, "codebuddy" => ProviderId.CodeBuddy, "workbuddy" => ProviderId.WorkBuddy, "workbuddy-ai" => ProviderId.WorkBuddyAi, "zcode" => ProviderId.ZCode,
             "opencode" => ProviderId.OpenCode, "kimi" => ProviderId.Kimi, "commandcode" => ProviderId.CommandCode, "mimo" => ProviderId.MiMo, "trae" => ProviderId.Trae, "trae-cn" => ProviderId.TraeCn,
+            "copilot" => ProviderId.Copilot,
             "dsh" => ProviderId.Dsh,
             _ => (ProviderId?)null
         };

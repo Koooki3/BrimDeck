@@ -111,13 +111,44 @@ public static class Hidpp
         => (product == G535 ? usagePage == 0x000C && usage == 0x0001 : UsagePages.Is(usagePage, 0xFF43) && usage == 0x0202)
             && inputLength >= LongLength && outputIds.Contains(Long);
 
+    // Every HID++ collection, as Logitech G HUB and Logi Options+ take one: their shared devio Win32Device::open (strings in
+    // lghub_agent.exe and logioptionsplus_agent.exe) opens a Logitech collection only on a vendor-defined usage page
+    // (NonVendorUsagePage), with a HID++ usage (NotHidppUsageCode) and HID++ report ids of matching sizes. The pages differ by
+    // generation: receivers and cabled devices put the pair on 0xFF00 (usage 0x0001 short, 0x0002 long), the G headsets one
+    // collection on 0xFF43 usage 0x0202 (the G535 on its consumer collection, HeadsetCollection), the later G keyboards the long
+    // one on 0xFF43 usage 0x0602 (OpenRGB; GPL, facts only), and the PRO X3 SUPERSTRIKE's receiver (046D:C54F) and cable (C0A9)
+    // the long one alone on 0xFF43 usage 0x0302 (ldkv/battery-notify, MIT, measured on Windows; logitech-mouse-battery-tray-icon,
+    // GPL, facts only). Taken here: usage low byte 0x02 for the long one, which sends and takes report 0x11 of 20 bytes; 0x01 for
+    // a short one, report 0x10 of 7 bytes; each report declared both ways. A short one goes with the long one of its page and
+    // usage high byte. Logitech's other vendor collections (Centurion's 0xFFA0 with report 0x50 or 0x51, the ASTRO A50's 0xFF32
+    // usage 0x74 with report 0x02, the G321's 0xFF00 usage 0x0212 with report 0x24, the very long 0x12 ones, webcams and
+    // microphones) have neither shape.
+    private static bool Carries(HidShape s, byte id, int length)
+        => s.InputIds.Contains(id) && s.OutputIds.Contains(id) && s.InputLength >= length && s.OutputLength >= length;
+    public static bool LongCollection(HidShape s) => s.Vendor == Vendor && Carries(s, Long, LongLength)
+        && (HeadsetCollection(s.Product, s.UsagePage, s.Usage, s.InputLength, s.OutputIds) || UsagePages.Vendor(s.UsagePage) && (s.Usage & 0xFF) == 0x02);
+    public static bool ShortCollection(HidShape s) => s.Vendor == Vendor && UsagePages.Vendor(s.UsagePage) && (s.Usage & 0xFF) == 0x01 && Carries(s, Short, ShortLength);
+    // A long collection that takes the short reports too (a G headset's one collection): sent HID++ 1.0 register reads.
+    public static bool CarriesShort(HidShape s) => Carries(s, Short, ShortLength);
+    // The pair whose receiver has its wireless notices turned on (HidppEvents): only the 0xFF00 one this was measured on.
+    public static bool NoticePair(HidShape longOne, HidShape? shortOne)
+        => longOne.UsagePage == 0xFF00 && longOne.Usage == 0x0002 && shortOne is { UsagePage: 0xFF00, Usage: 0x0001 };
+    public static bool Pair(HidShape longOne, HidShape shortOne) => shortOne.UsagePage == longOne.UsagePage && shortOne.Usage >> 8 == longOne.Usage >> 8;
+    // The order a device's long collections are tried in when it has more than one: 0xFF00 first, then the G535's consumer
+    // collection, then any other vendor page.
+    public static int LongRank(int usagePage) => UsagePages.Is(usagePage, 0xFF00) ? 0 : usagePage == 0x000C ? 1 : 2;
+    // Whether a long collection is a receiver's (devices 1 to 6) rather than its own device's (0xFF). A G headset's dongle carries
+    // its headset alone, whatever its name says.
+    public static bool ReceiverCollection(HidShape s)
+        => HeadsetName(s.Product) is null && !HeadsetCollection(s.Product, s.UsagePage, s.Usage, s.InputLength, s.OutputIds) && IsReceiver(s.Product, s.Name);
+
     // The name a G headset is shown under when it reports none (myfinder-device-battery's logitech.py, after HeadsetControl's
-    // device list); null for any other product.
+    // device list; G735 0x0AD8 from Logitech G HUB's plaintext devices_0010.json); null for any other product.
     public static string? HeadsetName(int product) => product switch
     {
         0x0A66 => "Logitech G533", 0x0AC4 => "Logitech G535", 0x0A5C => "Logitech G633", 0x0A89 => "Logitech G635", 0x0A5B => "Logitech G933",
-        0x0A87 => "Logitech G935", 0x0AB5 or 0x0AFE or 0x0B1F => "Logitech G733", 0x0AA7 => "Logitech G PRO", 0x0AAA or 0x0ABA => "Logitech G PRO X",
-        0x0AFB or 0x0AFC => "Logitech G PRO X 2", _ => null
+        0x0A87 => "Logitech G935", 0x0AB5 or 0x0AFE or 0x0B1F => "Logitech G733", 0x0AD8 => "Logitech G735",
+        0x0AA7 => "Logitech G PRO", 0x0AAA or 0x0ABA => "Logitech G PRO X", 0x0AFB or 0x0AFC => "Logitech G PRO X 2", _ => null
     };
 
     // A receiver (Unifying, Bolt, Lightspeed, Nano) holds devices 1 to 6; a device on a cable or its own dongle is 0xFF.
@@ -162,19 +193,21 @@ public static class Hidpp
         return 0;
     }
 
-    // The battery replies as myfinder-device-battery's logitech.py reads them (after Solaar; AGPL, facts only). Each is null when
-    // it carries no valid level, and the next battery feature the device has is asked instead.
-    // A 0x1004 and 0x1000 status at 1 to 4 (charging, almost full, full, charging slowly) is on the charger: a full battery still
-    // on it counts as charging.
+    // The battery replies as the Linux driver (hid-logitech-hidpp.c; GPL, facts only) and myfinder-device-battery's logitech.py
+    // read them. Each is null when it carries no valid level, and the next battery feature the device has is asked instead.
+    // 0x1004 Unified Battery status: 0 discharging, 1 charging, 2 slow charging, 3 full on charger, 4 charging error (not charging;
+    // Linux hid-logitech-hidpp.c hidpp20_unifiedbattery_map_status). 0x1000 Battery Status: 1 charging, 2 almost full, 3 full on
+    // charger, 4 slow charging, 5..7 errors. A full battery still on the charger counts as charging.
+    private static bool UnifiedOnCharger(byte status) => status is >= 1 and <= 3;
     private static bool OnCharger(byte status) => status is >= 1 and <= 4;
 
     // 0x1004 function 1: the state of charge 1 to 100; at 0, the level flags give an approximate step (8 full 90 %, 4 good 50 %,
     // 2 low 20 %, 1 critical 5 %); any other byte is no reading. Byte 2 is the status.
     public static BatteryRead? Unified(byte[] status)
     {
-        if (status[0] is > 0 and <= 100) return new(status[0], OnCharger(status[2]));
+        if (status[0] is > 0 and <= 100) return new(status[0], UnifiedOnCharger(status[2]));
         int? step = status[0] == 0 ? status[1] switch { 8 => 90, 4 => 50, 2 => 20, 1 => 5, _ => null } : null;
-        return step is { } percent ? new(percent, OnCharger(status[2]), BatteryAccuracy.Steps) : null;
+        return step is { } percent ? new(percent, UnifiedOnCharger(status[2]), BatteryAccuracy.Steps) : null;
     }
 
     // 0x1000 function 0: the level 1 to 100 (any other byte is no reading) and the status in byte 2. At status 3 (charge
@@ -275,6 +308,26 @@ public static class Razer
     // Scaled as Razer's own web configurator (synapse.razer.com) scales a mouse's level: Math.floor(raw / 255 * 100) (the Viper
     // V4 Pro's page; only its two screen-device classes round).
     public static int Percent(byte raw) => raw * 100 / 255;
+
+    // The mice that run on a replaceable AA or AAA cell, as Synapse 4's modules mark them (isExternalBatt): the receiver's id, then
+    // the mouse's own on Bluetooth. The mouse guesses its level from a cell it does not know, so Synapse shows no figure beside
+    // the battery there, only a picture in steps of ten. The level is shown the same way (#644), whichever link it came by.
+    public static readonly IReadOnlySet<int> ReplaceableCell = new HashSet<int>
+    {
+        0x0083, 0x0082, // Basilisk X HyperSpeed
+        0x0094, 0x0095, 0x00E0, 0x00E1, // Orochi V2, and its 2026 receiver
+        0x009A, 0x009B, // Pro Click Mini
+        0x009C, 0x009D, // DeathAdder V2 X HyperSpeed
+        0x00B4, 0x00B5, // Naga V2 HyperSpeed
+        0x00B8, // Viper V3 HyperSpeed, which has no Bluetooth
+        0x00B9, 0x00BA, // Basilisk V3 X HyperSpeed
+    };
+    private static readonly HashSet<string> ReplaceableCellHardware = [.. ReplaceableCell.Select(product => Devices.Hardware(Vendor, product))];
+    // The level to show for a device ("VVVV:PPPP") that gave this percentage: of the mice above the ten it is in, below ten as it
+    // is, so a mouse still running never shows 0; of any other device as it is.
+    public static BatteryRead Level(string? hardware, int percent)
+        => hardware is null || !ReplaceableCellHardware.Contains(hardware) ? new(percent)
+            : new(percent < 10 ? percent : percent / 10 * 10, Accuracy: BatteryAccuracy.Steps);
 
     // The catalog: the transaction id each model answers to, the interface to use, and how long to wait between the request and
     // the reply (microseconds). Values from razer-battery-report's catalog (derived from openrazer). The charging state (0x84) is
@@ -536,10 +589,11 @@ public static class Dongles
     // atkctl documents: the ATK A9 Ultra (373B:1119 and 373B:111A, usage page 0xFF04, sent as feature report 8). Compx's own
     // vendor id 0x3554 and the page 0xFF02 (the VXE R1 and VGN F1 receivers) are not in atkctl, are not tested by us on those
     // receivers, and are NOT sent to: the same command byte could mean something else in another firmware.
-    public static byte[] CompxRequest(byte command)
+    public static byte[] CompxRequest(byte command, params byte[] data)
     {
         var frame = new byte[17];
         frame[0] = 0x08; frame[1] = command;
+        data.CopyTo(frame, 2);
         int sum = 0; for (int i = 0; i < 16; i++) sum += frame[i];
         frame[16] = (byte)(0x55 - sum);
         return frame;
@@ -825,16 +879,27 @@ public static class Dongles
     // from MousePower) and endgame_we.py (Endgame Gear XM2we 3367:1961, okms/xm2we-linux's protocol). Data: the reply's 2
     // is 0 for data (1 an empty acknowledgement), as the DAREU and Endgame sources check; Status: also its 3 and 4 zero and its
     // 5 the data length 1 to 10, which the Endgame source alone checks. iRocks's source checks neither, so neither is asked of it.
-    public sealed record CompxSplitModel(int Vendor, int Product, string Name, bool Online, bool Status, int Receiver = -1, bool Data = false);
+    // 25A7:FA7C and its mice on their cable, 25A7:FA7B (#651): Areson's ids, shared by several brands (AJAZZ AJ199, Fallen
+    // Pantera Pro, Lamzu Atlantis V2, Fantech Helios Go XD5, VGN F1), all with the level as a percentage. K-X-L-U/aj199-control
+    // (MIT) captured both on an AJ199: 09 04 00 00 00 02 55 00 .. F1 (85 %, receiver) and .. 02 5F 01 .. (95 %, cable, charging).
+    // Command 0x03 is not asked: a32fred/ajazz-linux (MIT) got no answer to it from the receiver. Shared: the product string
+    // names no model, so the mouse is asked its own (CompxIdentityRequest). Not measured by us.
+    public sealed record CompxSplitModel(int Vendor, int Product, string Name, bool Online, bool Status, int Receiver = -1, bool Data = false, bool Shared = false);
     public static readonly IReadOnlyList<CompxSplitModel> CompxSplit =
     [
         new(0x14A5, 0xC009, "iRocks M31R", Online: true, Status: false), new(0x14A5, 0xC010, "iRocks M31R", Online: false, Status: false, Receiver: 0xC009),
         new(0x260D, 0x1074, "DAREU A950", Online: false, Status: false, Data: true), new(0x260D, 0x1084, "DAREU", Online: false, Status: false, Data: true),
         new(EndgameVendor, 0x1961, "Endgame Gear XM2we", Online: false, Status: true, Data: true),
+        new(AresonVendor, AresonReceiver, "2.4G mouse", Online: false, Status: true, Data: true, Shared: true),
+        new(AresonVendor, AresonCable, "2.4G mouse", Online: false, Status: true, Data: true, Shared: true),
     ];
+    public const int AresonVendor = 0x25A7, AresonReceiver = 0xFA7C, AresonCable = 0xFA7B;
     public static CompxSplitModel? CompxSplitFind(int vendor, int product) => CompxSplit.FirstOrDefault(model => model.Vendor == vendor && model.Product == product);
     public static bool CompxSplitCommand(int usagePage, int usage, int featureLength) => UsagePages.Is(usagePage, 0xFF02) && usage == 0x0002 && featureLength >= 17;
     public static bool CompxSplitReply(int usagePage, int usage, int inputLength) => UsagePages.Is(usagePage, 0xFF01) && usage == 0x0000 && inputLength >= 17;
+    // On a shared id the two collections must also declare the reports themselves, 08 and 09, as the AJ199's do.
+    public static bool CompxSplitDeclared(CompxSplitModel model, IReadOnlySet<byte> featureIds, IReadOnlySet<byte> inputIds)
+        => !model.Shared || featureIds.Contains(0x08) && inputIds.Contains(0x09);
     private static bool CompxSplitFrame(byte[] r, byte command)
     {
         if (r.Length < 17 || r[0] is not (0x08 or 0x09) || r[1] != command) return false;
@@ -851,6 +916,32 @@ public static class Dongles
     }
     // The answer to 0x03: whether the mouse is online; null for another report.
     public static bool? CompxSplitOnline(byte[] r) => CompxSplitFrame(r, 0x03) && r[2] == 0 ? r[6] == 1 : null;
+    // Command 0x01, which the vendors' drivers send at start to tell the mouse: four bytes of any value at 6 to 9, answered with
+    // four computed from them and then the maker's and the model's number at 10 and 11. The AJ199 answered 40 01 on the receiver
+    // and the cable (aj199-control), the Fallen Pantera Pro 2A 02 (OpenMouse-Project/mouse-protocol's pull request 320; facts
+    // only). "" for another mouse; null for another report.
+    public static byte[] CompxIdentityRequest() => CompxRequest(0x01, 0x00, 0x00, 0x00, 0x08, 0x4A, 0x2E, 0x45, 0x35);
+    public static string? CompxIdentity(byte[] r) => !CompxSplitFrame(r, 0x01) || r[0] != 0x09 || r[2] != 0 || r[5] != 0x08 ? null
+        : (r[10], r[11]) switch
+        {
+            (0x40, 0x01) => Aj199Name,
+            (0x2A, 0x02) => PanteraProName,
+            _ => ""
+        };
+    private const string Aj199Name = "AJAZZ AJ199", PanteraProName = "Fallen Pantera Pro";
+    // The receiver still answers while its mouse is on the cable (a user's two entries, s0ng1v/Octans #35), so its entry is left
+    // out then. Different brands' mice share both ids: not when the two names, once a mouse gave one, are not the same.
+    private static bool AresonShadowed(DeviceBattery device, IEnumerable<DeviceBattery> devices)
+    {
+        static bool Named(DeviceBattery mouse) => mouse.Name is Aj199Name or PanteraProName;
+        return device.Hardware == Devices.Hardware(AresonVendor, AresonReceiver)
+            && devices.Any(other => other.Hardware == Devices.Hardware(AresonVendor, AresonCable) && !other.Asleep && other.Percent is not null
+                && (other.Name == device.Name || !Named(other) && !Named(device)));
+    }
+    // The AK966 on its cable: its receiver says the keyboard is away (AjazzDevices). Other keyboards share the receiver's id.
+    private static bool Ak966Shadowed(DeviceBattery device, IEnumerable<DeviceBattery> devices)
+        => device.Asleep && device.Hardware == Devices.Hardware(AjazzDevices.EvisionVendor, AjazzDevices.Ak966Receiver) && AjazzDevices.IsAk966(device.Name)
+            && devices.Any(other => other.Hardware == Devices.Hardware(AjazzDevices.EvisionVendor, AjazzDevices.Ak966Cable) && !other.Asleep && other.Percent is not null);
 
     // ----- The YZW 2.4 GHz keyboard receiver -----
 
@@ -1553,6 +1644,7 @@ public static class Dongles
     public static bool Shadowed(DeviceBattery device, IEnumerable<DeviceBattery> devices)
     {
         if (device.Hardware is not { } hardware) return false;
+        if (AresonShadowed(device, devices) || Ak966Shadowed(device, devices)) return true;
         if (device.Asleep && Twins.Any(twin => twin.Receiver == hardware && devices.Any(other => !other.Asleep && other.Percent is not null && other.Hardware == twin.Cable)))
             return true;
         if (CableWins.Any(twin => twin.Receiver == hardware && devices.Any(other => !other.Asleep && other.Percent is not null && other.Hardware == twin.Cable)))
@@ -1827,7 +1919,8 @@ public static class Dongles
         if (vendor == Epos.Vendor && Epos.SerialProducts.Any(p => p.Product == product))
             return usagePage == 0x000C && usage == 0x0001 ? Protocol.EposSerial : null;
         if (CompxVerified.Contains((vendor, product, usagePage))) return Protocol.Compx;
-        if (vendor == VgnVendor && usagePage == 0xFF1C && product == 0x5088) return Protocol.Vgn;
+        // The AJAZZ AK966 on the same receiver id takes a request of its own (AjazzDevices).
+        if (vendor == VgnVendor && usagePage == 0xFF1C && product == 0x5088) return AjazzDevices.IsAk966(productName) ? null : Protocol.Vgn;
         // ATK's keyboards on the same page, answered with VGN's frame (AtkKeyboards): the measured Z87 Pro and the receivers ATK
         // HUB lists, and only their keyboard collection.
         if (vendor == AtkVendor && AtkKeyboard(product) is not null) return usagePage == 0xFF1C && usage == 0x0092 && outputLength >= 64 ? Protocol.Vgn : null;

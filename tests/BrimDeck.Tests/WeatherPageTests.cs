@@ -18,6 +18,34 @@ static class WeatherPageTests
         finally { Loc.Use(language); }
         Settings(check);
         Alerted(check);
+        Curve(check);
+    }
+
+    // The hourly curve: straight and flat stretches stay so, a rise is steepest in its middle, and a jump next to a level stretch
+    // does not swing the line past it.
+    private static void Curve(Action<string, bool> check)
+    {
+        static bool Near(double[] slopes, params double[] expected) => slopes.Length == expected.Length && slopes.Zip(expected).All(pair => Math.Abs(pair.First - pair.Second) < 1e-9);
+        check("The curve's slopes: a straight line keeps its own, unevenly spaced too; none for a single point or no points",
+            Near(WeatherCurve.Slopes([(0, 0), (1, 2), (4, 8), (5, 10)]), 2, 2, 2, 2) && Near(WeatherCurve.Slopes([(0, 0), (2, 1)]), .5, .5)
+            && Near(WeatherCurve.Slopes([(0, 5)]), 0) && WeatherCurve.Slopes([]).Length == 0);
+        // The spline of (0,0) (1,1) (2,0): slopes 1.5, 0 and -1.5, by the natural spline's equations.
+        var peak = WeatherCurve.Slopes([(0, 0), (1, 1), (2, 0)]);
+        var step = WeatherCurve.Slopes([(0, 9), (1, 9), (2, 13), (3, 13)]);
+        var low = WeatherCurve.Slopes([(0, 4), (1, 0), (2, 1), (3, 5)]);
+        check("The curve's slopes: the natural spline's at a peak, level beside a level stretch, held back at an uneven low",
+            Near(peak, 1.5, 0, -1.5) && Near(step, 0, 0, 0, 0) && Math.Abs(low[1]) <= 1.5 && low[2] is > 0 and <= 3);
+        // 2026-12-22, 12:00 to 21:00: the bend (second derivative) just before and just after each hour, 16:00 beside the almost equal 15:00 too.
+        double[] day = [12.49, 13.42, 13.53, 14.63, 14.58, 14.89, 14.86, 13.99, 13.13, 13.17];
+        var even = WeatherCurve.Slopes([.. day.Select((value, i) => ((double)i, value))], 1);
+        var held = WeatherCurve.Slopes([(0, 9), (1, 9), (2, 13), (3, 13)], .5);
+        check("With a lean the line bends evenly through almost equal hours, and beside a large step stays within the lean",
+            Enumerable.Range(1, day.Length - 2).All(i => Math.Abs(2 * even[i - 1] + 4 * even[i] - 6 * (day[i] - day[i - 1]) - (6 * (day[i + 1] - day[i]) - 4 * even[i] - 2 * even[i + 1])) < 1e-9)
+            && held.All(slope => Math.Abs(slope) <= .5));
+        check("The tip's temperature is the source's own to two decimals at most, without a negative zero",
+            WeatherText.Exact(14.58, TemperatureUnit.Celsius) == "14.58°C" && WeatherText.Exact(14, TemperatureUnit.Celsius) == "14°C"
+            && WeatherText.Exact(-.004, TemperatureUnit.Celsius) == "0°C" && WeatherText.Exact(14.58, TemperatureUnit.Fahrenheit) == "58.24°F"
+            && WeatherText.Exact(null, TemperatureUnit.Celsius) is null && WeatherText.Exact(double.NaN, TemperatureUnit.Celsius) is null);
     }
 
     private static readonly DateTimeOffset Now = new(2026, 11, 25, 14, 20, 0, TimeSpan.FromHours(8));
@@ -77,6 +105,22 @@ static class WeatherPageTests
             && new[] { .1, .625, .63, 1.9, 1.91 }.Select(amount => RainLevels.Of(abroad, amount)).SequenceEqual([0, 0, 1, 1, 2])
             && WeatherSummary.Outlook(dry, Now) is { Any: false } && WeatherSummary.Outlook(Snapshot(), Now) is null
             && WeatherSummary.Outlook(ongoing, Now) is { Raining: true, StopsIn: 15 });
+
+        // The rain alert's list text by the clock: 14:20 now, rain from 14:45 to 15:45, its heaviest five minutes 0.6 mm (大雨 in
+        // China's 5-minute grades, 0.5 to 0.99); the end left out where the minutes do not see it; snow and sleet without a grade.
+        var spell = Snapshot(); spell.Minutes = Minutes(i => i >= 5 && i < 17 ? i == 9 ? .6 : .2 : 0);
+        var endless = Snapshot(); endless.Minutes = Minutes(i => i >= 5 ? .2 : 0);
+        string? Body(WeatherSnapshot s, bool china) => WeatherSummary.Outlook(s, Now) is { } rain ? WeatherSummary.RainAlertBody(rain, Now, china) : null;
+        string snow = WeatherSummary.RainAlertBody(new RainOutlook([0, 0, .3, .3], 10, null, true), Now, true);
+        string sleet = WeatherSummary.RainAlertBody(new RainOutlook([0, 0, .3, 0], 10, 15, false, Sleet: true), Now, true);
+        check("Rain alert body: start and end by the clock, heaviest grade until the end, snow and sleet ungraded",
+            Body(spell, true) == "预计 14:45 开始下雨，15:45 前后停，最大为大雨" && Body(spell, false) == "预计 14:45 开始下雨，15:45 前后停，最大为中雨"
+            && Body(endless, true) == "预计 14:45 开始下雨，最大为小雨" && snow == "预计 14:30 开始下雪" && sleet == "预计 14:30 开始下雨夹雪，14:35 前后停"
+            // By the nearest five minutes: 14:22 plus 25 is 14:47, said as 14:45.
+            && WeatherSummary.RainAlertBody(new RainOutlook([0, 0, 0, 0, 0, .1, .1], 25, null, false), Now.AddMinutes(2), true) == "预计 14:45 开始下雨，最大为小雨");
+        check("Weather notice place: Chinese from the larger level without a separator, other names from the smaller with commas, two levels at most",
+            City.NoticePlaceOf("五常街道 · 余杭区 · 杭州市 · 浙江省 · 中国") == "余杭区五常街道" && City.NoticePlaceOf("武汉市 · 湖北省 · 中国") == "湖北省武汉市"
+            && City.NoticePlaceOf("北京市") == "北京市" && City.NoticePlaceOf("Brooklyn · New York · United States") == "Brooklyn, New York" && City.NoticePlaceOf("") == "");
     }
 
     private static void Text(Action<string, bool> check)

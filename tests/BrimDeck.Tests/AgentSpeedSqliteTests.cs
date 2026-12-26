@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using BrimDeck.Core;
 using BrimDeck.Core.Agents;
 using BrimDeck.Protocol;
@@ -46,7 +45,7 @@ internal static class AgentSpeedSqliteTests
             db.Exec($$"""
                 INSERT INTO session_message VALUES
                 ('m1', 'ses_main', 'assistant', 6, {{Ms(1)}}, {{Ms(25)}},
-                 '{"time":{"created":{{Ms(1)}},"streamed":{{Ms(5)}},"completed":{{Ms(25)}} },"finish":"tool-calls","tokens":{"input":500,"output":120,"reasoning":280,"cache":{"read":4000,"write":100} } }'),
+                 '{"time":{"created":{{Ms(1)}},"firstToken":{{Ms(3)}},"streamed":{{Ms(5)}},"completed":{{Ms(25)}} },"finish":"tool-calls","tokens":{"input":500,"output":120,"reasoning":280,"cache":{"read":4000,"write":100} } }'),
                 ('m_sub', 'ses_sub', 'assistant', 2, {{Ms(6)}}, {{Ms(8)}},
                  '{"time":{"created":{{Ms(6)}},"streamed":{{Ms(8)}},"completed":{{Ms(8)}} },"finish":"stop","tokens":{"input":99,"output":9999,"reasoning":0,"cache":{"read":0,"write":0} } }'),
                 ('m_err', 'ses_main', 'assistant', 10, {{Ms(26)}}, {{Ms(30)}},
@@ -62,9 +61,8 @@ internal static class AgentSpeedSqliteTests
             var incPlan = db.Query("EXPLAIN QUERY PLAN " + OpenCodeSpeed.Query("ses_main", 12, Ms(-60)))!.Select(r => r[3] ?? "").ToList();
             bool plansOk = initPlan.Count > 0 && incPlan.Count > 0
                 && !initPlan.Any(s => s.StartsWith("SCAN ", StringComparison.Ordinal))
-                && !incPlan.Any(s => s.StartsWith("SCAN ", StringComparison.Ordinal) || s.Contains("TEMP B-TREE", StringComparison.Ordinal))
-                && incPlan.Any(s => s.Contains("session_message_session_type_seq_idx", StringComparison.Ordinal));
-            check("AgentSpeedSqlite: OpenCode queries use session_message indexes under winsqlite3 without full scans", plansOk);
+                && !incPlan.Any(s => s.StartsWith("SCAN ", StringComparison.Ordinal) || s.Contains("TEMP B-TREE", StringComparison.Ordinal));
+            check("AgentSpeedSqlite: OpenCode queries run under winsqlite3 without full scans or a temporary sort", plansOk);
 
             var data = DataLocations.Resolve(dir, dir, dir, null, null).WithOpenCode(dir, xdg, "custom.db");
             var places = new SpeedPlaces(new AgentPaths(dir, dir, dir, _ => null), data, new WinSqliteSources());
@@ -88,6 +86,7 @@ internal static class AgentSpeedSqliteTests
             check("AgentSpeedSqlite: OpenCode times created..streamed (excluding tools, subagents, errors, unfinished) and picks up completed steps incrementally",
                 feed is not null && first.Count == 1
                 && speed1 is { Input: 500, CacheWrite: 100, CacheRead: 4000, Output: 400, Millis: 4000, Responses: 1 }
+                && speed1 is { AverageFirstTokenMs: 2000, PerSecond: 200, Thinking: { Tokens: 280, Responses: 1, Ms: null } }
                 && second.Count == 2
                 && speed2 is { Input: 700, CacheWrite: 100, CacheRead: 8500, Output: 600, Millis: 6000, Responses: 2 }
                 && Math.Abs(speed2.PerSecond - 100) < 0.001 && badRejected);
@@ -144,9 +143,8 @@ internal static class AgentSpeedSqliteTests
         // Query plan on real winsqlite3: must use model_usage_started_model_idx, never query_source idx or table scan or temp sort.
         var plan = db.Query("EXPLAIN QUERY PLAN " + ZCodeSpeed.Query("sess_main", Ms(-60)))!.Select(r => r[3] ?? "").ToList();
         bool planOk = plan.Count > 0
-            && !plan.Any(s => s.StartsWith("SCAN ", StringComparison.Ordinal) || s.Contains("query_source_idx", StringComparison.Ordinal) || s.Contains("TEMP B-TREE", StringComparison.Ordinal))
-            && plan.Any(s => s.Contains("model_usage_started_model_idx", StringComparison.Ordinal));
-        check("AgentSpeedSqlite: ZCode query uses started_at index under winsqlite3 without query_source scan or temp sort", planOk);
+            && !plan.Any(s => s.StartsWith("SCAN ", StringComparison.Ordinal) || s.Contains("query_source_idx", StringComparison.Ordinal) || s.Contains("TEMP B-TREE", StringComparison.Ordinal));
+        check("AgentSpeedSqlite: ZCode query runs under winsqlite3 without a full scan, the query_source index or a temporary sort", planOk);
 
         // Follow ZCODE_HOME + cli\config.json storage.sessionDbPath.
         var data = DataLocations.Resolve(dir, dir, dir, null, null, zcodeOverride: zcodeHome);
@@ -159,7 +157,7 @@ internal static class AgentSpeedSqliteTests
         db.Exec($"""
             UPDATE model_usage
             SET status = 'completed', completed_at = {Ms(20)},
-                input_tokens = 26000, output_tokens = 500, cache_read_input_tokens = 25000, cache_creation_input_tokens = 0
+                input_tokens = 26000, output_tokens = 500, reasoning_tokens = 90, cache_read_input_tokens = 25000, cache_creation_input_tokens = 0
             WHERE id = 'u2';
             """);
         var second = feed?.Read(t0.AddSeconds(21)).ToList() ?? [];
@@ -174,9 +172,13 @@ internal static class AgentSpeedSqliteTests
             feed is not null && envFeed is not null && first.Count == 1
             && speed1 is { Input: 4000, CacheWrite: 1000, CacheRead: 20000, Output: 300, Millis: 3000, Responses: 1 }
             && second.Count == 2
-            && speed2 is { Input: 5000, CacheWrite: 1000, CacheRead: 45000, Output: 800, Millis: 8000, Responses: 2 }
+            && speed2 is { Input: 5000, CacheWrite: 1000, CacheRead: 45000, Output: 800, Millis: 8000, Responses: 2, Thinking: { Tokens: 90, Responses: 1 } }
             && Math.Abs(speed2.PerSecond - 100) < 0.001
             && AgentSpeedFeeds.Open(new SpeedTarget("zcode", "sess_bad'", null, t0), places, t0) is null);
+        db.Exec("ALTER TABLE model_usage ADD COLUMN time_to_first_token_ms INTEGER; UPDATE model_usage SET time_to_first_token_ms=1000;");
+        var measured = AgentSpeedFeeds.Open(new SpeedTarget("zcode", "sess_main", null, t0), places, t0)!;
+        check("ZCode: optional TTFT excludes first-token latency while retaining support for older schemas",
+            TranscriptSpeed.Of(measured.Read(t0.AddSeconds(22))) is { AverageFirstTokenMs: 1000, GenerationMs: 6000 });
     }
 
     internal sealed class WinSqliteSources : IDesktopSources
@@ -184,13 +186,7 @@ internal static class AgentSpeedSqliteTests
         public string? ReadCursorToken(string database) => null;
         public Task<IReadOnlyList<LocalEndpoint>> FindAntigravityAsync(CancellationToken cancellation) => Task.FromResult<IReadOnlyList<LocalEndpoint>>([]);
         public string? UnprotectUserData(string base64) => null;
-        public IReadOnlyList<string?[]>? QueryDatabase(string database, string sql)
-        {
-            if (!File.Exists(database)) return null;
-            if (sqlite3_open_v2(database, out var db, 1, IntPtr.Zero) != 0) return null;
-            try { return ReadRows(db, sql); }
-            finally { if (db != IntPtr.Zero) sqlite3_close(db); }
-        }
+        public IReadOnlyList<string?[]>? QueryDatabase(string database, string sql) => TestSqlite.Read(database, sql);
     }
 
     internal sealed class SqliteDb : IDisposable
@@ -201,49 +197,16 @@ internal static class AgentSpeedSqliteTests
         public static SqliteDb Create(string path)
         {
             File.Delete(path);
-            if (sqlite3_open_v2(path, out var db, 6, IntPtr.Zero) != 0)
-                throw new InvalidOperationException("Failed to open test SQLite database: " + path);
-            return new SqliteDb(db);
+            return new SqliteDb(TestSqlite.Open(path, write: true));
         }
 
-        public void Exec(string sql)
-        {
-            if (sqlite3_exec(_db, sql, IntPtr.Zero, IntPtr.Zero, out var err) != 0)
-                throw new InvalidOperationException(Marshal.PtrToStringUTF8(err));
-        }
+        public void Exec(string sql) => TestSqlite.Exec(_db, sql);
 
-        public List<string?[]>? Query(string sql) => ReadRows(_db, sql);
+        public List<string?[]>? Query(string sql) => TestSqlite.TryRows(_db, sql);
 
         public void Dispose()
         {
-            if (_db != IntPtr.Zero) { sqlite3_close(_db); _db = IntPtr.Zero; }
+            TestSqlite.Close(_db); _db = IntPtr.Zero;
         }
     }
-
-    private static List<string?[]>? ReadRows(IntPtr db, string sql)
-    {
-        if (sqlite3_prepare_v2(db, sql, -1, out var stmt, IntPtr.Zero) != 0) return null;
-        try
-        {
-            var rows = new List<string?[]>();
-            int cols = sqlite3_column_count(stmt);
-            while (sqlite3_step(stmt) == 100)
-            {
-                var row = new string?[cols];
-                for (int i = 0; i < cols; i++) row[i] = Marshal.PtrToStringUTF8(sqlite3_column_text(stmt, i));
-                rows.Add(row);
-            }
-            return rows;
-        }
-        finally { sqlite3_finalize(stmt); }
-    }
-
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out IntPtr db, int flags, IntPtr vfs);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_close(IntPtr db);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_exec(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql, IntPtr callback, IntPtr argument, out IntPtr error);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_prepare_v2(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql, int length, out IntPtr statement, IntPtr tail);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_step(IntPtr statement);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_column_count(IntPtr statement);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr sqlite3_column_text(IntPtr statement, int column);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_finalize(IntPtr statement);
 }

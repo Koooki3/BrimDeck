@@ -12,44 +12,92 @@ namespace BrimDeck;
 
 internal static partial class BrowserRaster
 {
-    // Uri equality ignores the fragment. WPF uses that fragment for the face
-    // index in a TTC (e.g. Microsoft YaHei and Microsoft YaHei UI).
-    private static readonly Dictionary<(string, StyleSimulations), IDWriteFontFace> Faces = [];
+    private static readonly Dictionary<FaceId, IDWriteFontFace> Faces = [];
     private static IDWriteInMemoryFontFileLoader? _loader;
 
-    internal static unsafe IDWriteFontFace Face(GlyphTypeface type)
+    // What tells one of WPF's faces from another. The file is not enough: every weight and optical size of a variable font
+    // (Segoe UI Variable has Small, Text and Display in five weights each) is an instance in one file under one face index, and
+    // GlyphTypeface.Equals compares only the file and the simulations. Uri equality ignores the fragment, which WPF uses for
+    // the face index in a TTC (e.g. Microsoft YaHei and Microsoft YaHei UI), so the file is kept as text.
+    private sealed record FaceId(string File, StyleSimulations Simulations, int Weight, int Stretch, Vortice.DirectWrite.FontStyle Style, string Family)
     {
-        var key = (type.FontUri.AbsoluteUri, type.StyleSimulations);
-        if (Faces.TryGetValue(key, out var known)) return known;
+        // WPF builds the names anew on every call. Read them once for each GlyphTypeface.
+        private static readonly ConditionalWeakTable<GlyphTypeface, FaceId> Known = new();
+        private static readonly System.Globalization.CultureInfo English = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+
+        internal static FaceId Of(GlyphTypeface type) => Known.GetValue(type, static face =>
+        {
+            // The Win32 family names the optical size too ("Segoe UI Variable Display Semibold"); FamilyNames leaves it out.
+            var names = face.Win32FamilyNames;
+            if (!names.TryGetValue(English, out var family)) family = names.Values.FirstOrDefault() ?? "";
+            return new(face.FontUri.AbsoluteUri, face.StyleSimulations, face.Weight.ToOpenTypeWeight(), face.Stretch.ToOpenTypeStretch(),
+                face.Style == FontStyles.Normal ? Vortice.DirectWrite.FontStyle.Normal : face.Style == FontStyles.Italic ? Vortice.DirectWrite.FontStyle.Italic
+                : Vortice.DirectWrite.FontStyle.Oblique, family);
+        });
+    }
+
+    internal static IDWriteFontFace Face(GlyphTypeface type)
+    {
+        var id = FaceId.Of(type);
+        if (Faces.TryGetValue(id, out var known)) return known;
         uint.TryParse(type.FontUri.Fragment.TrimStart('#'), out uint index);
         var simulations = (FontSimulations)(int)type.StyleSimulations;
+        using var file = FontFile(type);
         IDWriteFontFace face;
-        if (type.FontUri.IsFile)
+        using (var reference = Write.CreateFontFaceReference(file, index, simulations)) face = reference.CreateFontFace();
+        // The file and index alone open a variable font at its default instance.
+        if (IsVariable(face) && Instance(file, index, id) is { } instance)
         {
-            using var reference = Write.CreateFontFaceReference(type.FontUri.LocalPath, null, index, simulations);
-            face = reference.CreateFontFace();
-        }
-        else
-        {
-            // Clock faces embedded as WPF pack resources have no filesystem path.
-            using var stream = type.GetFontStream();
-            using var copy = new MemoryStream();
-            stream.CopyTo(copy);
-            using var factory = Write.QueryInterface<IDWriteFactory5>();
-            if (_loader is null)
-            {
-                _loader = factory.CreateInMemoryFontFileLoader();
-                factory.RegisterFontFileLoader(_loader);
-            }
-            fixed (byte* bytes = copy.GetBuffer())
-            {
-                using var file = _loader.CreateInMemoryFontFileReference(factory, (nint)bytes, (uint)copy.Length, null);
-                using var reference = Write.CreateFontFaceReference(file, index, simulations);
-                face = reference.CreateFontFace();
-            }
+            face.Dispose();
+            face = instance;
         }
         if (Faces.Count >= 128) ClearFaces();
-        return Faces[key] = face;
+        return Faces[id] = face;
+    }
+
+    private static unsafe IDWriteFontFile FontFile(GlyphTypeface type)
+    {
+        if (type.FontUri.IsFile) return Write.CreateFontFileReference(type.FontUri.LocalPath, null);
+        // Clock faces embedded as WPF pack resources have no filesystem path.
+        using var stream = type.GetFontStream();
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        using var factory = Write.QueryInterface<IDWriteFactory5>();
+        if (_loader is null)
+        {
+            _loader = factory.CreateInMemoryFontFileLoader();
+            factory.RegisterFontFileLoader(_loader);
+        }
+        fixed (byte* bytes = copy.GetBuffer())
+            return _loader.CreateInMemoryFontFileReference(factory, (nint)bytes, (uint)copy.Length, null);
+    }
+
+    private static bool IsVariable(IDWriteFontFace face)
+    {
+        using var variable = face.QueryInterfaceOrNull<IDWriteFontFace5>();
+        return variable is not null && variable.HasVariations();
+    }
+
+    // The named instance of a variable font that WPF laid the text out with, looked up in the font's own file, so that it is
+    // found for a font that is not installed too. Null where the file names no such instance.
+    private static IDWriteFontFace? Instance(IDWriteFontFile file, uint index, FaceId id)
+    {
+        using var factory = Write.QueryInterface<IDWriteFactory5>();
+        using var builder = factory.CreateFontSetBuilder();
+        builder.AddFontFile(file);
+        using var instances = builder.CreateFontSet();
+        // A Win32 family has at most a regular, a bold and their italics.
+        using var family = instances.GetMatchingFonts([new FontProperty { PropertyId = FontPropertyId.Win32FamilyName, PropertyValue = id.Family, LocaleName = "" }], 1);
+        for (uint i = 0; i < family.FontCount; i++)
+        {
+            using var reference = family.GetFontFaceReference(i);
+            if (reference.FontFaceIndex != index) continue;
+            // With the simulations applied, DirectWrite reports a simulated bold or slant as WPF does.
+            var face = reference.CreateFontFaceWithSimulations((FontSimulations)(int)id.Simulations);
+            if ((int)face.Weight == id.Weight && (int)face.Stretch == id.Stretch && face.Style == id.Style) return face;
+            face.Dispose();
+        }
+        return null;
     }
 
     internal static void ClearFaces()
@@ -62,14 +110,10 @@ internal static partial class BrowserRaster
     internal static void ClearRunImages()
     {
         SharedRuns.Clear();
-        SharedRuns.TrimExcess(0);
-        RunOrder.Clear();
-        RunOrder.TrimExcess();
-        _sharedBytes = 0;
     }
 
 #if MEM_BENCH
-    internal static object BenchStats() => new { faces = Faces.Count, modes = Modes.Count, sharedRuns = SharedRuns.Count, sharedBytes = _sharedBytes };
+    internal static object BenchStats() => new { faces = Faces.Count, modes = Modes.Count, sharedRuns = SharedRuns.Count, sharedBytes = SharedRuns.Bytes };
 #endif
 
     private readonly record struct RunKey(PixelGrid Grid, int Width, int Height, Color Ink, Color? Ground, TextGlow.Map? Glow);
@@ -80,12 +124,13 @@ internal static partial class BrowserRaster
     private sealed class Shape(WpfRun run) : IEquatable<Shape>
     {
         private readonly WpfRun _run = run;
+        private readonly FaceId _face = FaceId.Of(run.GlyphTypeface);
         private readonly int _hash = Hash(run);
 
         private static int Hash(WpfRun value)
         {
             var hash = new HashCode();
-            hash.Add(value.GlyphTypeface.FontUri.AbsoluteUri);
+            hash.Add(FaceId.Of(value.GlyphTypeface));
             hash.Add(value.FontRenderingEmSize);
             foreach (var index in value.GlyphIndices) hash.Add(index);
             return hash.ToHashCode();
@@ -98,8 +143,7 @@ internal static partial class BrowserRaster
             if (ReferenceEquals(this, other)) return true;
             if (other == null || other._hash != _hash) return false;
             var b = other._run;
-            return _run.GlyphTypeface.FontUri.AbsoluteUri == b.GlyphTypeface.FontUri.AbsoluteUri &&
-                _run.GlyphTypeface.StyleSimulations == b.GlyphTypeface.StyleSimulations &&
+            return _face == other._face &&
                 _run.FontRenderingEmSize == b.FontRenderingEmSize && _run.BidiLevel == b.BidiLevel &&
                 _run.IsSideways == b.IsSideways && _run.GlyphIndices.SequenceEqual(b.GlyphIndices) &&
                 _run.AdvanceWidths.SequenceEqual(b.AdvanceWidths) &&
@@ -108,10 +152,8 @@ internal static partial class BrowserRaster
         }
     }
 
-    private static readonly Dictionary<(Shape, RunKey, double X, double Y), BitmapSource> SharedRuns = [];
-    private static readonly Queue<(Shape, RunKey Key, double X, double Y)> RunOrder = [];
-    private const long RunBudget = 512 * 1024;
-    private static long _sharedBytes;
+    private readonly record struct SharedRunKey(Shape Shape, RunKey Key, double X, double Y);
+    private static readonly LruCache<SharedRunKey, BitmapSource> SharedRuns = new(capacity: 512, budget: 1024 * 1024);
 
     // Keep WPF's chosen glyphs, advances and baseline. This preserves line breaks, inline objects,
     // fallback, ellipses, bidirectional text and the hit-test positions used by links and selections.
@@ -130,8 +172,9 @@ internal static partial class BrowserRaster
         var color = solid?.Color ?? Colors.White;
         var key = new RunKey(grid with { PhaseX = PixelGrid.Phase(px), PhaseY = PixelGrid.Phase(py) }, w, h, color,
             solid is null ? null : ground, solid is null ? null : glow?.InPixels(dest, grid));
-        var shared = (Shapes.GetValue(run, static glyphs => new Shape(glyphs)), key, Math.Round(px - left, 6), Math.Round(py - top, 6));
-        if (!SharedRuns.TryGetValue(shared, out var bitmap))
+        var shared = new SharedRunKey(Shapes.GetValue(run, static glyphs => new Shape(glyphs)), key, Math.Round(px - left, 6), Math.Round(py - top, 6));
+        BitmapSource bitmap;
+        if (!SharedRuns.TryGetValue(shared, out bitmap))
         {
             var native = new NativeRun { FontFace = Face(run.GlyphTypeface), FontEmSize = (float)run.FontRenderingEmSize,
                 BidiLevel = run.BidiLevel, IsSideways = run.IsSideways,
@@ -141,19 +184,7 @@ internal static partial class BrowserRaster
             var raster = new DirectTextRenderer.RasterKey(request, w, h, grid.X, grid.Y, px - left, py - top, color, default, false, Fonts.Version, false);
             bitmap = RenderMask(raster, color, key.Ground, false, runs => runs.Paint((float)((px - left) / grid.X),
                 (float)((py - top) / grid.Y), Vortice.DCommon.MeasuringMode.Natural, native), preserveAdvances: true, glow: key.Glow);
-            long bytes = (long)w * h * 4;
-            if (bytes <= RunBudget)
-            {
-                while (_sharedBytes + bytes > RunBudget || RunOrder.Count >= 256)
-                {
-                    var oldest = RunOrder.Dequeue();
-                    SharedRuns.Remove(oldest);
-                    _sharedBytes -= (long)oldest.Key.Width * oldest.Key.Height * 4;
-                }
-                SharedRuns.Add(shared, bitmap);
-                RunOrder.Enqueue(shared);
-                _sharedBytes += bytes;
-            }
+            SharedRuns.Add(shared, bitmap, (long)w * h * 4);
         }
         if (solid is null)
         {
@@ -176,6 +207,9 @@ internal static partial class BrowserRaster
 // even when the existing WPF layout and the displayed text still fit exactly.
 internal abstract class RasterTextElement : FrameworkElement
 {
+    protected override Geometry? GetLayoutClip(Size layoutSlotSize) => PixelClip.Take(this, base.GetLayoutClip(layoutSlotSize));
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e) { base.OnPropertyChanged(e); PixelClip.Changed(this, e); }
+
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);

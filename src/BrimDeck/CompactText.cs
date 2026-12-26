@@ -25,9 +25,10 @@ internal static class CompactText
     public const double Tolerance = .52;
 
     // What was drawn, for the check of the row's line (tests/BrimDeck.IslandChecks, "line"): the visual that drew it, the piece,
-    // the line it was centred on and its ink's height (of its kind's sample), in the visual's own coordinates. Face is null for
+    // the line it was centred on and its ink's height (of its kind's sample), in the visual's own coordinates. Level: a label
+    // (DrawCentered). Face is null for
     // glyphs a part draws itself (the clock's dot, pixel and segment digits). Set only while the check runs.
-    internal readonly record struct Piece(Visual Owner, string Text, Typeface? Face, double Size, InkKind Kind, double Middle, double Left, double Width, bool Outline, double Ink);
+    internal readonly record struct Piece(Visual Owner, string Text, Typeface? Face, double Size, InkKind Kind, double Middle, double Left, double Width, bool Outline, double Ink, bool Level = false);
     internal static Action<Piece>? Drawn;
     // A part that draws its text itself (the clock) says what it drew, as Draw does.
     internal static void Record(Piece piece) => Drawn?.Invoke(piece);
@@ -270,6 +271,21 @@ internal static class CompactText
         return x - start;
     }
 
+    // Draws a label of one piece (a dial's letter, a drive's, an engine's name) with its ink's middle at center across: a glyph's own
+    // sides are not equally wide. Labels stand side by side, each starting on another part of a pixel, and the row their baseline takes
+    // can depend on that (CompactRaster.Rise), so all of them take the one of a text that starts on a whole pixel, and of capitals: "3D" stands beside "DEC".
+    public static void DrawCentered(DrawingContext drawing, Visual owner, string text, Typeface face, double size, Brush brush, double center, double middle, double dpi)
+    {
+        KeepFresh();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var request = CompactRaster.Request(text, face, size);
+        var layout = DirectTextRenderer.Current.Layout(request);
+        double x = center - (layout.Metrics.LayoutWidth + layout.Overhang.Right - layout.Overhang.Left) / 2;
+        const InkKind kind = InkKind.Letters;
+        double width = CompactRaster.Draw(drawing, owner, request, kind, brush, x, middle, CompactRaster.Grid(owner, Scale(dpi)), null, level: true);
+        if (Drawn is { } record) record(new Piece(owner, text, face, size, kind, middle, x, width, false, InkHeight(face, size, kind), Level: true));
+    }
+
     // The brushes of a piece's characters, from offset in the words, as ranges of one brush each.
     private static List<(int Start, int Length, Brush Brush)> Ranges(int length, int offset, Brush brush, IReadOnlyList<(int Start, int Length, Brush Brush)> runs)
     {
@@ -398,16 +414,26 @@ internal static class CompactText
 
 // A line of words in the collapsed row, drawn by CompactText: each piece's middle on the element's midline (CompactLine.Middle of
 // its height), or on Middle when given. Runs of their own size, weight or color follow one another (Add).
-internal sealed class CompactWords : RasterTextElement
+internal sealed class CompactWords : RasterTextElement, IDrawnBounds
 {
     private readonly List<Run> _runs = [];
     private sealed record Run(string Text, double Size, FontWeight Weight, Brush Brush, FontFamily? Font);
+    private Rect _drawnBounds = Rect.Empty;
+    private bool _hasDrawnBounds;
+    public Rect? DrawnBounds => _hasDrawnBounds ? _drawnBounds : null;
+    internal void RecordDrawn(Rect rect)
+    {
+        if (rect.IsEmpty) return;
+        if (_drawnBounds.IsEmpty) _drawnBounds = rect;
+        else _drawnBounds.Union(rect);
+    }
 
     public CompactWords(string text, double size, string color, FontWeight? weight = null, FontFamily? font = null) => Add(text, size, color, weight, font);
 
     public CompactWords Add(string text, double size, string color, FontWeight? weight = null, FontFamily? font = null)
     {
         _runs.Add(new Run(text, size, weight ?? FontWeights.Normal, UI.Brush(color), font));
+        _hasDrawnBounds = false;
         InvalidateMeasure(); InvalidateVisual();
         return this;
     }
@@ -416,7 +442,7 @@ internal sealed class CompactWords : RasterTextElement
     public string Text
     {
         get => string.Concat(_runs.Select(run => run.Text));
-        set { if (_runs.Count == 0 || _runs[0].Text == value) return; _runs[0] = _runs[0] with { Text = value }; InvalidateMeasure(); InvalidateVisual(); }
+        set { if (_runs.Count == 0 || _runs[0].Text == value) return; _runs[0] = _runs[0] with { Text = value }; _hasDrawnBounds = false; InvalidateMeasure(); InvalidateVisual(); }
     }
 
     // Updates the first run's text inside a pre-reserved box without triggering a full-window layout pass (Measure/LayoutUpdated).
@@ -424,6 +450,7 @@ internal sealed class CompactWords : RasterTextElement
     {
         if (_runs.Count == 0 || _runs[0].Text == value) return;
         _runs[0] = _runs[0] with { Text = value };
+        _hasDrawnBounds = false;
         InvalidateVisual();
     }
     public double FontSize => _runs.Count > 0 ? _runs.Max(run => run.Size) : 0;
@@ -468,6 +495,7 @@ internal sealed class CompactWords : RasterTextElement
             if (CompactText.Width(Cut(mid), face, run.Size, dpi) <= width) low = mid; else high = mid - 1;
         }
         _runs[index] = run with { Text = low <= 0 ? "" : Cut(low) };
+        _hasDrawnBounds = false;
         InvalidateMeasure(); InvalidateVisual();
     }
 
@@ -476,7 +504,10 @@ internal sealed class CompactWords : RasterTextElement
 
     protected override void OnRender(DrawingContext drawing)
     {
+        _drawnBounds = Rect.Empty;
+        _hasDrawnBounds = false;
         double dpi = Dpi, middle = Middle ?? (ExactMiddle ? RenderSize.Height / 2 : CompactLine.Middle(RenderSize.Height, dpi)), x = 0;
         foreach (var run in _runs) x += CompactText.Draw(drawing, this, run.Text, Face(run), run.Size, run.Brush, x, middle, dpi);
+        _hasDrawnBounds = true;
     }
 }

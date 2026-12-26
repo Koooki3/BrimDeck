@@ -20,6 +20,7 @@ public sealed class ZCodeSpeed : ISpeedFeed
 
     private readonly string _database, _session;
     private readonly IDesktopSources _desktop;
+    private bool _hasModel, _hasTiming, _hasThinking;
     private long _sinceMs;
     private readonly List<(string Id, TimedResponse Response)> _responses = [];
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
@@ -43,14 +44,21 @@ public sealed class ZCodeSpeed : ISpeedFeed
         var hasTable = places.Desktop.QueryDatabase(database,
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'model_usage' LIMIT 1");
         if (hasTable is not { Count: > 0 }) return null;
-        return new ZCodeSpeed(database, target.Session, places.Desktop, target.TurnStarted - Lead);
+        var columns = places.Desktop.QueryDatabase(database, "SELECT name FROM pragma_table_info('model_usage') WHERE name IN ('model_id','time_to_first_token_ms','reasoning_tokens')");
+        return new ZCodeSpeed(database, target.Session, places.Desktop, target.TurnStarted - Lead)
+        {
+            _hasModel = columns?.Any(row => row is ["model_id"]) == true,
+            _hasTiming = columns?.Any(row => row is ["time_to_first_token_ms"]) == true,
+            _hasThinking = columns?.Any(row => row is ["reasoning_tokens"]) == true
+        };
     }
 
-    internal static string Query(string session, long sinceMs)
+    internal static string Query(string session, long sinceMs, bool hasModel = false, bool hasTiming = false, bool hasThinking = false)
     {
         var culture = CultureInfo.InvariantCulture;
         return "SELECT id, status, started_at, completed_at, "
-            + "input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens "
+            + "input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens " + (hasModel ? ", model_id " : ", NULL ")
+            + (hasTiming ? ", time_to_first_token_ms " : ", NULL ") + (hasThinking ? ", reasoning_tokens " : "")
             + "FROM model_usage "
             + $"WHERE started_at >= {sinceMs.ToString(culture)} AND +session_id = '{session}' AND +query_source = 'main_turn' "
             + "ORDER BY started_at LIMIT " + PageSize.ToString(culture);
@@ -60,7 +68,7 @@ public sealed class ZCodeSpeed : ISpeedFeed
     {
         for (int page = 0; page < MaxPages; page++)
         {
-            var rows = _desktop.QueryDatabase(_database, Query(_session, _sinceMs));
+            var rows = _desktop.QueryDatabase(_database, Query(_session, _sinceMs, _hasModel, _hasTiming, _hasThinking));
             if (rows is not { Count: > 0 }) break;
             long nextSince = _sinceMs;
             bool blocked = false;
@@ -91,7 +99,14 @@ public sealed class ZCodeSpeed : ISpeedFeed
                 long cacheRead = Math.Min(totalInput, Tokens(row[6]));
                 long cacheWrite = Math.Min(totalInput - cacheRead, Tokens(row[5]));
                 long input = totalInput - cacheRead - cacheWrite;
-                Keep(row[0]!, new TimedResponse(start, end, input, cacheWrite, cacheRead, Tokens(row[7])));
+                Keep(row[0]!, new TimedResponse(start, end, input, cacheWrite, cacheRead, Tokens(row[7]))
+                {
+                    Model = row.ElementAtOrDefault(8),
+                    ThinkingTokens = row.ElementAtOrDefault(10) is null ? null : Tokens(row[10]),
+                    NoCacheWrite = row[5] is null, NoCacheRead = row[6] is null,
+                    Timing = long.TryParse(row.ElementAtOrDefault(9), CultureInfo.InvariantCulture, out long first)
+                        ? AgentTiming.From(first, elapsed) : null
+                });
             }
             bool advanced = nextSince > _sinceMs;
             if (advanced) _sinceMs = nextSince;
@@ -111,8 +126,7 @@ public sealed class ZCodeSpeed : ISpeedFeed
         }
     }
 
-    private static bool ValidSession(string session)
-        => session.Length is > 0 and <= 128 && session.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+    private static bool ValidSession(string session) => SessionIds.IsSafe(session);
 
     private static long Tokens(string? text)
         => long.TryParse(text, CultureInfo.InvariantCulture, out long value) ? Math.Clamp(value, 0, MaxTokens) : 0;

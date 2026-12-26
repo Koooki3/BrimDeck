@@ -22,7 +22,11 @@ internal sealed class PickerSheet : Panel
     {
         public required PickerItem Item { get; init; }
         public bool Recent { get; init; }
-        public Rect Box { get; set; } = Rect.Empty;
+        public Rect Box { get => _box; set { _box = value; _shape = null; } }
+        private Rect _box = Rect.Empty;
+        // The cell's outline, kept with it, as the whole sheet is drawn again each time the pointer comes to another cell.
+        public Geometry Shape(double corner) => _shape ??= SmoothCorners.Outline(Box, corner, keep: false);
+        private Geometry? _shape;
         public bool Kaomoji => Item.Kind == PickerKind.Kaomoji;
         public BrowserLabel? Label { get; set; }
     }
@@ -282,9 +286,9 @@ internal sealed class PickerSheet : Panel
             var box = c.Box;
             if (box.IsEmpty || box.Bottom < top || box.Top > bottom) continue;
             bool lit = c == _hover || c == _held;
-            if (c.Kaomoji) dc.DrawRoundedRectangle(fill, null, box, _palette.Corner, _palette.Corner);
-            if (lit || c == _flash) dc.DrawRoundedRectangle(hover, null, box, _palette.Corner, _palette.Corner);
-            if (c == _flash) dc.DrawRoundedRectangle(press, null, box, _palette.Corner, _palette.Corner);
+            if (c.Kaomoji) dc.DrawGeometry(fill, null, c.Shape(_palette.Corner));
+            if (lit || c == _flash) dc.DrawGeometry(hover, null, c.Shape(_palette.Corner));
+            if (c == _flash) dc.DrawGeometry(press, null, c.Shape(_palette.Corner));
             if (c.Kaomoji) continue;
             var key = KeyOf(c, pixels);
             if (!PickerGlyphs.TryGet(key, out var made)) { wanted.Add(key); continue; }
@@ -338,12 +342,12 @@ internal sealed class PickerSheet : Panel
     }
     private void EndFlash(object? sender, EventArgs e) { _flashTimer?.Stop(); _flash = null; InvalidateVisual(); }
 
-    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Hover(At(e.GetPosition(this))); }
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Hover(At(PixelClip.Position(e, this))); }
     protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); Hover(null); }
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
-        if (At(e.GetPosition(this)) is not { } cell) return;
+        if (At(PixelClip.Position(e, this)) is not { } cell) return;
         e.Handled = true;
         Flash(cell);
         Picked?.Invoke(cell);
@@ -352,7 +356,7 @@ internal sealed class PickerSheet : Panel
     {
         base.OnMouseRightButtonUp(e);
         e.Handled = true;
-        if (At(e.GetPosition(this)) is not { } cell) return;
+        if (At(PixelClip.Position(e, this)) is not { } cell) return;
         Hover(null);
         Menu?.Invoke(cell);
     }

@@ -22,7 +22,7 @@ internal static class UI
     // Draws element at scale (none at 1), as the expanded panel and its menus are.
     public static void Scale(FrameworkElement element, double scale)
     {
-        element.LayoutTransform = scale == 1 ? Transform.Identity : new ScaleTransform(scale, scale);
+        PixelClip.SetLayout(element, scale == 1 ? Transform.Identity : new ScaleTransform(scale, scale));
         SetScale(element, scale);
     }
     // The families of the interface's text are Fonts' (the one place that names a font, and where the user's own font goes in).
@@ -64,7 +64,6 @@ internal static class UI
         });
     }
     internal static void ClearStaticCaches() { Brushes.Clear(); ColorBrushes.Clear(); }
-    public static string ColorFor(ProviderId id) => PanelTheme.DefaultAppColor(id);
     public static TextBlock Text(string text, double size = 13, string color = "#E6E8EF", FontWeight? weight = null)
         => new BrowserLabel() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
     public static TextBlock Line(string text, double size = 13, string color = "#E6E6E9", FontWeight? weight = null)
@@ -202,7 +201,7 @@ internal static class UI
         if (!cost.HasValue && cost.Unpriced > 0) return pricing.LastError ?? Loc.T("未匹配到完整价格", "Prices could not be matched for every record");
         var lines = new List<string>();
         if (cost.IsEstimate && pricing.UpdatedAt is { } time)
-            lines.Add(Loc.T($"价格更新 {time.LocalDateTime:MM-dd HH:mm}", $"Prices updated {time.LocalDateTime:MM-dd HH:mm}") +
+            lines.Add(Loc.T($"价格更新 {time.Wall():MM-dd HH:mm}", $"Prices updated {time.Wall():MM-dd HH:mm}") +
                 (pricing.IsStale || pricing.LastError is not null ? Loc.T(" · 缓存", " · cached") : ""));
         if (cost.Fitted > 0) lines.Add(Loc.T($"{cost.Fitted} 条记录的费用按每周已用金额分摊", Loc.Count(cost.Fitted, "record shares", "records share") + " the weekly amount used"));
         if (cost.Unpriced > 0) lines.Add(Loc.T($"{cost.Unpriced} 条记录未计价", Loc.Count(cost.Unpriced, "record has", "records have") + " no price"));

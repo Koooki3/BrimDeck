@@ -23,6 +23,8 @@ using BrimDeck.Core.Agenda;
 //     row cannot say how much of the row the stroke covers to subpixel precision. Half a pixel off either way, as ink an odd number
 //     of rows tall is on a line on a pixel's edge, it stands above the line, not below (CompactRaster.Higher), the clock's too.
 //   - A mark set in CompactMark has the middle of its box on the row's midline.
+//   - The power reading's bolt of the pixel theme, whose squares keep to whole device pixels, stands clear of the figure after it, with
+//     its middle on the midline (PixelBolt).
 //   - The pixel clock, whose blocks keep to whole device pixels, may stand half a pixel off: an odd number of rows cannot be
 //     centred on a line on a pixel's edge (Excepted). Then it stands above the line, as the text does.
 // Nothing is shown and no settings are read. With a folder given, each row is also saved enlarged with the midline drawn in.
@@ -32,8 +34,17 @@ internal static class CompactLineChecks
     // How far a middle may lie from its line, in device pixels (CompactText.Tolerance), and how far a line from the midline.
     private const double Allowed = CompactText.Tolerance, Placed = .01;
 
-    public static int Run(string? folder)
+    // share: of the combinations of language, display scale and bar size, only every Of-th, from the Index-th on. The pull
+    // request checks run the shares side by side, one process each (.github/workflows/ci.yml); (0, 1) is all of them.
+    public static int Run(string? folder, (int Index, int Of) share = default)
     {
+        if (share == default) share = (0, 1);
+        if (share.Of < 1 || share.Index < 0 || share.Index >= share.Of)
+        {
+            Console.WriteLine($"FAIL: --share {share.Index}/{share.Of} names no share: the first number runs from 0 to the second less one");
+            return 1;
+        }
+        int combination = 0;
         // The clock's own fonts are read through pack URIs, which an Application registers.
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var main = new Window();
@@ -54,6 +65,7 @@ internal static class CompactLineChecks
             foreach (double dpi in new[] { 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3 })
                 foreach (double scale in new[] { 1, .875, 1.125, 1.25, 1.5 })
                 {
+                    if (combination++ % share.Of != share.Index) continue;
                     Loc.Use(language);
                     // The rings and the letters in them read the scale from the main window.
                     VisualTreeHelper.SetRootDpi(main, new DpiScale(dpi, dpi));
@@ -141,6 +153,7 @@ internal static class CompactLineChecks
                 }
         }
         finally { CompactText.Drawn = null; Loc.Use(Loc.Chinese); main.Close(); }
+        if (share.Index == 0) failures.AddRange(PixelBolt(folder));
         foreach (var failure in failures.Take(Environment.GetEnvironmentVariable("BRIMDECK_LINE_ALL") is null ? 60 : int.MaxValue)) Console.WriteLine("FAIL " + failure);
         if (failures.Count > 60) Console.WriteLine($"... and {failures.Count - 60} more");
         Console.WriteLine($"{inkPieces} text ink measurements: >0.1 px {aboveTenth}, >0.2 px {aboveFifth}, >0.25 px {aboveQuarter}; about half a pixel above {halfAbove}, below {halfBelow}; {pixelBlocks} pixel-clock measurements counted separately");
@@ -152,11 +165,69 @@ internal static class CompactLineChecks
         return failures.Count == 0 ? 0 : 1;
     }
 
+    public static int RunBolt(string? folder)
+    {
+        _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        Motion.Enabled = false;
+        if (folder is not null) Directory.CreateDirectory(folder);
+        var failures = PixelBolt(folder);
+        foreach (var failure in failures) Console.WriteLine("FAIL " + failure);
+        Console.WriteLine(failures.Count == 0 ? "PASS: the pixel theme's power bolt stands on the midline, clear of the figure" : $"{failures.Count} pixel bolt checks failed");
+        return failures.Count == 0 ? 0 : 1;
+    }
+
+    // The power reading in the pixel theme, at every scale and size: the first run of inked columns is the bolt and the next one the
+    // figure, at least 2 DIP after it. The bolt begins within the part, where it would be cut off, and its middle is the midline.
+    // The figure begins with a 4, whose ink starts at once: a 1 would leave room of its own. 187.5 %: a scale between the usual ones,
+    // at which the bolt at 1.25 came out wider than its room.
+    private static List<string> PixelBolt(string? folder)
+    {
+        var failures = new List<string>();
+        PanelTheme.Main.Use(new DeckSettings { PanelTheme = PanelThemes.PixelBlocks });
+        try
+        {
+            var colors = MonitorThemeColors.Strip(new DeckSettings(), PanelTheme.Main);
+            var snapshot = new MonitorSnapshot(DateTimeOffset.Now, 2, Reading<CpuSample>.Unavailable("check"), Reading<MemorySample>.Unavailable("check"),
+                Reading<NetworkSample>.Unavailable("check"), Reading<GpuSample>.Unavailable("check"), Reading<ProcessList>.Unavailable("check"))
+                { Power = new PowerSample(403, PowerOrigin.Measured, PowerSource.Battery, []) };
+            foreach (double dpi in new[] { 1, 1.25, 1.5, 1.75, 1.875, 2, 2.25, 2.5, 3 })
+            {
+                foreach (double scale in new[] { 1, .875, 1.125, 1.25, 1.5 })
+                {
+                    double row = CompactMusicLayout.Calculate(2000, scale, true, 1, true, 0, 0, true, ring: QuotaRing.Single).RowHeight;
+                    var strip = new MonitorStrip([new CompactReading { Item = CompactMonitorItems.Power }], colors, scale, false, new StripPresence(), dpi);
+                    strip.Update(snapshot, false);
+                    strip.Width = strip.PreferredWidth;
+                    var (_, pixels, width, height) = Render(strip, row, dpi);
+                    if (folder is not null) Save([(pixels, width, height)], (int)Math.Round(CompactLine.Middle(row, dpi) * dpi), Path.Combine(folder, $"bolt-{dpi * 100:0}-x{scale}.png"));
+                    bool Inked(int x) => Enumerable.Range(0, height).Any(y => pixels[(y * width + x) * 4 + 3] > 5);
+                    int first = Enumerable.Range(0, width).FirstOrDefault(Inked, width), end = first;
+                    while (end < width && Inked(end)) end++;
+                    int next = end;
+                    while (next < width && !Inked(next)) next++;
+                    int left = (int)Math.Round(2 * dpi);
+                    string at = $"{dpi * 100:0}% x{scale} pixel bolt";
+                    if (first >= width) { failures.Add($"{at}: nothing drawn"); continue; }
+                    if (next >= width) { failures.Add($"{at}: no figure after the bolt"); continue; }
+                    // The whole bolt: an even number of rows, and the drawings' 7 columns to 12 rows or 5 to 8.
+                    int tall = Enumerable.Range(0, height).Count(y => Enumerable.Range(first, end - first).Any(x => pixels[(y * width + x) * 4 + 3] > 5)), wide = end - first;
+                    if (wide * 12 != tall * 7 && wide * 8 != tall * 5) failures.Add($"{at}: {wide} by {tall} px, not a whole bolt");
+                    if (first < left) failures.Add($"{at}: begins {left - first} px before the part, where it is cut off");
+                    if (next - end < 2 * dpi) failures.Add($"{at}: ends {next - end} px before the figure, less than 2 DIP");
+                    double off = Centre(pixels, width, height, first, end - 1, 0, height - 1) - CompactLine.Middle(row, dpi) * dpi;
+                    if (Math.Abs(off) > .1) failures.Add($"{at}: its middle lies {off:+0.00;-0.00} px off the midline");
+                }
+            }
+        }
+        finally { PanelTheme.Main.Use(new DeckSettings { PanelTheme = PanelThemes.Dark }); }
+        return failures;
+    }
+
     // The pixel clock draws its blocks on whole device pixels, seven blocks tall: an odd number of pixels tall where its block is,
     // so its middle lies half a pixel off a midline between two pixels; centred exactly, every block's edges would be blurred.
     private static bool Excepted(string name) => name.StartsWith("clock Pixel", StringComparison.Ordinal);
     // The parts that show words: all but the marks alone (the planner's last level shows its marks with a dot).
-    private static bool Texted(string name) => name is not ("Columns" or "quota" or "equalizer") && !name.EndsWith("as a dial alone", StringComparison.Ordinal)
+    private static bool Texted(string name) => name is not ("Columns" or "quota" or "equalizer")
         && !name.EndsWith($"level {AgendaStripView.Levels - 1}", StringComparison.Ordinal);
 
     private static IEnumerable<FrameworkElement> Tree(DependencyObject root)
@@ -201,7 +272,9 @@ internal static class CompactLineChecks
                 {
                     double left = piece.Owner.TransformToAncestor(host).Transform(new Point(piece.Left, piece.Middle)).X;
                     double x = (Math.Ceiling(4 * dpi) + PixelGrid.Phase(left * dpi)) / dpi;
-                    advance = CompactText.Draw(dc, visual, sample, face, size, Brushes.White, x, middle, dpi);
+                    // A label's baseline does not follow its phase (CompactText.DrawCentered).
+                    advance = piece.Level ? CompactRaster.Draw(dc, visual, CompactRaster.Request(sample, face, size), kind, Brushes.White, x, middle, CompactRaster.Grid(visual, dpi), null, level: true)
+                        : CompactText.Draw(dc, visual, sample, face, size, Brushes.White, x, middle, dpi);
                 }
             }
             int width = (int)Math.Ceiling((advance + 8) * dpi), height = (int)Math.Ceiling((middle + 2 * size) * dpi);
@@ -250,7 +323,8 @@ internal static class CompactLineChecks
             SolidState = true, Temperature = new DiskTemperature("check", 41), Activity = new DiskActivity(.23, 12_400_000, 3_100_000)
         };
         var snapshot = new MonitorSnapshot(DateTimeOffset.Now, 2, new CpuSample([core, core with { Id = 1 }], 3000d) { Temperature = 63 }, new MemorySample(100, 81, 10, 100),
-            new NetworkSample(118_000, 181_000) { DownTotalBytes = 3.4e9, UpTotalBytes = 2.1e8 }, new GpuSample(.5, 4_000_000_000UL) { Temperature = 58, DedicatedTotal = 8_000_000_000 },
+            new NetworkSample(118_000, 181_000) { DownTotalBytes = 3.4e9, UpTotalBytes = 2.1e8 }, new GpuSample(.5, 4_000_000_000UL)
+                { Temperature = 58, DedicatedTotal = 8_000_000_000, Engines = [.. new[] { "3D", "Compute", "Copy", "VideoDecode", "VideoEncode", "VideoProcessing" }.Select(kind => new GpuEngine(kind, 1))] },
             Reading<ProcessList>.Unavailable("check"))
         {
             Storage = [drive],
@@ -269,6 +343,8 @@ internal static class CompactLineChecks
         {
             if (item is CompactMonitorItems.None or CompactMonitorItems.All or CompactMonitorItems.Temperature or CompactMonitorItems.Battery) continue;
             yield return ($"{item}", Strip(new CompactReading { Item = item }));
+            if (item == CompactMonitorItems.Engines)
+                yield return ($"{item}, every kind", Strip(new CompactReading { Item = item, Sources = ["3D", "Compute", "Copy", "VideoDecode", "VideoEncode", "VideoProcessing", "LegacyOverlay", "Security", "VR"] }));
             if (!CompactFigures.Has(item)) continue;
             var every = CompactFigures.Offered(item).ToList();
             yield return ($"{item} with every figure", Strip(new CompactReading { Item = item, Figures = every }));
@@ -304,6 +380,12 @@ internal static class CompactLineChecks
         yield return ("notice summary 2", CompactStacks.Row(Stack(), new CompactWords("产品群", size, look.Primary, FontWeights.SemiBold).Add("  ", size, look.Primary).Add("小林：下午三点的会改到四点", size, look.Secondary), s, dpi));
         yield return ("notice summary 3", CompactStacks.Row(Stack(), new CompactWords("李四", size, look.Primary, FontWeights.SemiBold).Add("  ", size, look.Primary).Add("好，七点见", size, look.Secondary).Add("  3", size, look.Primary, FontWeights.SemiBold), s, dpi));
         yield return ("agents", CompactStacks.Row(Stack(), CompactStacks.Words("3 个运行中", s, look.Secondary).Add("  18", CompactMusicLayout.Half(11.5 * s), look.Primary, FontWeights.SemiBold), s, dpi));
+        // On a notch at a side edge (MainWindow.CompactColumnNotices, ColumnWrap): an agent's words and the newest notice's words,
+        // each wrapped in lines of their own.
+        int columnLine = 0;
+        foreach (var (said, weight, ink) in new[] { ("3 个运行中", FontWeights.SemiBold, look.Primary), ("产品群：下午三点的会改到四点 Dinner at 7pm", FontWeights.Normal, look.Secondary) })
+            foreach (var line in CompactColumnText.Wrap(said, size, weight, ink, 48 * s, 3, CompactMusicLayout.Whole(16 * s)))
+                yield return ($"notice column line {columnLine++}", line);
         yield return ("files", CompactStacks.Tray(18, scale, dpi, look));
         // The title, in Chinese, Latin letters and figures.
         yield return ("title", new MusicMarquee { Text = "晴天 Jay 2003", Width = 120 * scale, Height = layout.TextHeight, FontSize = layout.TextFont, Middle = CompactLine.Middle(layout.TextHeight, dpi) });
@@ -346,6 +428,11 @@ internal static class CompactLineChecks
         yield return ("weather", plainWeather);
         yield return ("weather with warning dot", warnedWeather);
         yield return ("weather with place and condition", Weather(new WeatherSettings { CompactCity = true, CompactCondition = true }));
+        // On a notch at a side edge: the icon and the temperature, then the condition and the place, each a line of its own.
+        int weatherLine = 0;
+        foreach (var line in CompactWeatherBadge.Column("Southampton", 13, 12, 61, true, new WeatherSettings { CompactCity = true, CompactCondition = true }, scale, 120 * scale,
+            look.Primary, look.Secondary, new WeatherInks(look), dpi, look))
+            yield return ($"weather column line {weatherLine++}", line);
         // Every clock style, 24 and 12 hours, with and without seconds; then each place of the date, in digits and in words.
         var time = new DateTime(2026, 12, 2, 21, 44, 38);
         ClockFace Clock(ClockStyle style, bool h24, bool seconds, ClockDate? date)

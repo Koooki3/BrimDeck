@@ -9,16 +9,17 @@ public static class ProviderCatalog
 {
     public static readonly ProviderId[] BuiltIns = [ProviderId.Claude, ProviderId.Codex, ProviderId.Antigravity, ProviderId.Cursor];
     // Sources read automatically from local applications; only the first four are added to new settings by default.
-    public static readonly ProviderId[] AutomaticSources = [.. BuiltIns, ProviderId.GrokBot, ProviderId.ZCode, ProviderId.Dsh, ProviderId.Kimi, ProviderId.OpenCode, ProviderId.CodeAgent, ProviderId.CommandCode, ProviderId.WorkBuddy, ProviderId.WorkBuddyAi, ProviderId.CodeBuddy, ProviderId.CodeBuddyCn, ProviderId.MiMo, ProviderId.MiMoLinked, ProviderId.Qoder, ProviderId.QoderCn, ProviderId.QwenWorkCn, ProviderId.QwenWork, ProviderId.Trae, ProviderId.TraeCn, ProviderId.Qianwen, ProviderId.QwenCloud, ProviderId.Doubao, ProviderId.Dola];
+    public static readonly ProviderId[] AutomaticSources = [.. BuiltIns, ProviderId.GrokBot, ProviderId.ZCode, ProviderId.Dsh, ProviderId.Copilot, ProviderId.Kimi, ProviderId.OpenCode, ProviderId.CodeAgent, ProviderId.CommandCode, ProviderId.WorkBuddy, ProviderId.WorkBuddyAi, ProviderId.CodeBuddy, ProviderId.CodeBuddyCn, ProviderId.MiMo, ProviderId.MiMoLinked, ProviderId.Qoder, ProviderId.QoderCn, ProviderId.QwenWorkCn, ProviderId.QwenWork, ProviderId.Trae, ProviderId.TraeCn, ProviderId.Qianwen, ProviderId.QwenCloud, ProviderId.Doubao, ProviderId.Dola, ProviderId.Muse];
     // Sources that need a browser sign-in in settings are read automatically after it, so the menu lists them with the automatic sources.
     public static readonly ProviderId[] Sources = [.. AutomaticSources, ProviderId.GlmChina, ProviderId.GlmGlobal, ProviderId.MiMoApi, ProviderId.MiMoTokenPlan, ProviderId.DeepSeek, ProviderId.KimiApi, ProviderId.KimiPlatform, ProviderId.OpenCodeGo, ProviderId.CommandCodeApi, ProviderId.OpenRouter, ProviderId.NewApi, ProviderId.Sub2Api, ProviderId.VolcengineArk, ProviderId.BytePlusArk, ProviderId.Custom];
     // Grok Bot is quota-only; Pi and Hermes are usage-only and must never appear in the quota-source menu. Qoder's statistics are its IDE's.
-    public static readonly ProviderId[] UsageSources = [.. BuiltIns, ProviderId.ZCode, ProviderId.Dsh, ProviderId.Kimi, ProviderId.OpenCode, ProviderId.Pi, ProviderId.Hermes, ProviderId.CodeAgent, ProviderId.CommandCode, ProviderId.WorkBuddy, ProviderId.WorkBuddyAi, ProviderId.CodeBuddy, ProviderId.MiMo, ProviderId.Qoder, ProviderId.QoderCn, ProviderId.QwenWorkCn, ProviderId.QwenWork, ProviderId.Trae, ProviderId.TraeCn];
+    public static readonly ProviderId[] UsageSources = [.. BuiltIns, ProviderId.ZCode, ProviderId.Dsh, ProviderId.Copilot, ProviderId.Kimi, ProviderId.OpenCode, ProviderId.Pi, ProviderId.Hermes, ProviderId.CodeAgent, ProviderId.CommandCode, ProviderId.WorkBuddy, ProviderId.WorkBuddyAi, ProviderId.CodeBuddy, ProviderId.MiMo, ProviderId.Qoder, ProviderId.QoderCn, ProviderId.QwenWorkCn, ProviderId.QwenWork, ProviderId.Trae, ProviderId.TraeCn];
     public static bool IsBuiltIn(ProviderId id) => AutomaticSources.Contains(id);
     public static bool IsUsageSource(ProviderId id) => UsageSources.Contains(id);
     // Which clients a statistics source covers; each reads the local records all of its clients share.
     public static string UsageTip(ProviderId id) => id switch
     {
+        ProviderId.Copilot => Loc.T("Copilot 桌面版、CLI 和 VS Code 在本机记录的模型请求", "Model requests recorded locally by the Copilot app, CLI and VS Code"),
         ProviderId.Pi => Loc.T("Pi 本机会话（所有提供商）", "Local Pi sessions (all providers)"),
         ProviderId.Hermes => Loc.T("Hermes Agent CLI + 桌面版（所有 profile）", "Hermes Agent CLI + desktop app (all profiles)"),
         ProviderId.CodeAgent => Loc.T("CodeAgent CLI 本机会话", "Local CodeAgent CLI sessions"),
@@ -34,7 +35,7 @@ public static class ProviderCatalog
         ProviderId.OpenCode => Loc.T("OpenCode CLI + 桌面版", "OpenCode CLI + desktop app"),
         ProviderId.CommandCode => Loc.T("Command Code CLI + 桌面版", "Command Code CLI + desktop app"),
         ProviderId.MiMo => Loc.T("MiMo Code CLI + Xiaomi MiMo 桌面版", "MiMo Code CLI + Xiaomi MiMo desktop app"),
-        ProviderId.Cursor => Loc.T("Cursor 账户用量，包含其他设备", "Cursor account usage, including other devices"),
+        ProviderId.Cursor => Loc.T("Grok Build 桌面版登录账户的用量，包含同一账户的 CLI 和其他设备", "Usage for the account signed in to Grok Build desktop, including the CLI and other devices on that account"),
         ProviderId.Qoder or ProviderId.QoderCn => Loc.T($"{Name(id)} IDE、CLI 与桌面版本机会话", $"Local {Name(id)} IDE, CLI and desktop app sessions"),
         ProviderId.QwenWorkCn or ProviderId.QwenWork => Loc.T(Loc.Joined($"{Name(id)} 桌面版本机会话"), $"Local {Name(id)} desktop app sessions"),
         ProviderId.Trae or ProviderId.TraeCn => Loc.T($"{Name(id)} 本机会话", $"Local {Name(id)} sessions"),
@@ -44,10 +45,13 @@ public static class ProviderCatalog
     // and can optionally fall back to the CLI in Settings when neither is running.
     public static string QuotaDescription(ProviderId id) => id switch
     {
+        ProviderId.Copilot => Loc.T("自动读取 Copilot 桌面版、Copilot CLI 或本机配额快照，也可通过 Copilot 登录", "Read from the Copilot app, Copilot CLI or a local quota snapshot, or sign in through Copilot"),
         ProviderId.Antigravity => Loc.T("读取正在运行的 Antigravity 桌面版或 IDE，关闭后显示上次读数；两者都未运行时，可在设置中开启“通过 CLI 读取”",
             "Read from the running Antigravity desktop app or IDE, showing the last reading after it closes; while neither runs, \"Read via CLI\" can be turned on in Settings"),
         ProviderId.Dsh => Loc.T("DeepSeek Harness 桌面版或本地 Web 版登录的 DeepSeek 账户余额；未登录账户时使用其中保存的 API 密钥",
             "The balance of the DeepSeek account that the DeepSeek Harness desktop app or local web app signed in with; without a signed-in account, the API key saved there is used"),
+        ProviderId.Cursor => Loc.T("读取 Grok Build 桌面版登录账户的额度，CLI 使用同一账户时共享额度",
+            "Reads the quota of the account signed in to Grok Build desktop. The CLI shares this quota when signed in to the same account."),
         ProviderId.GrokBot => Loc.T("只显示 Grok Bot 桌面版登录账户的每周额度",
             "Only the weekly allowance of the account signed in to the Grok Bot desktop app is shown"),
         ProviderId.Kimi => Loc.T("Kimi Code 登录账户的会员套餐额度；不续期登录",
@@ -73,6 +77,8 @@ public static class ProviderCatalog
         ProviderId.TraeCn => Loc.T("TRAE CN 账户的积分", "Credits of the TRAE CN account"),
         ProviderId.Doubao => Loc.T("豆包与豆包工作账户的订阅额度与额度包，需在设置中登录", "Subscription quotas and quota packs of the Doubao and DoubaoWork account; sign in from Settings"),
         ProviderId.Dola => Loc.T("Dola 账户的订阅额度与额度包，需在设置中登录", "Subscription quotas and quota packs of the Dola account; sign in from Settings"),
+        ProviderId.Muse => Loc.T("Meta 个人助手 Muse 账户的每周额度与额外 Token，需在设置中登录；不包含 Muse Code",
+            "Weekly allowance and extra tokens of the account of Muse, Meta's personal agent; sign in from Settings. Muse Code is not included"),
         ProviderId.VolcengineArk => Loc.T("火山方舟账户的 Coding Plan、Agent Plan 与余额，需在设置中填写 AK/SK 或登录",
             "Coding Plan, Agent Plan and balance of the Volcengine Ark account; enter an AK/SK or sign in from Settings"),
         ProviderId.BytePlusArk => Loc.T("BytePlus ModelArk 账户的 Coding Plan、Agent Plan 与余额，需在设置中填写 AK/SK 或登录",
@@ -98,6 +104,8 @@ public static class ProviderCatalog
     public static string Group(ProviderId id) => IsBuiltIn(id) ?Loc.T("自动读取", "Read automatically") : Loc.T("手动填写", "Entered by hand");
     public static string Name(ProviderId id) => id switch
     {
+        ProviderId.Cursor => "Grok Build",
+        ProviderId.Copilot => "GitHub Copilot",
         ProviderId.GlmChina => Loc.T("智谱 GLM", "Zhipu GLM"), ProviderId.GlmGlobal => "Z.ai GLM", ProviderId.Dsh => "DeepSeek Harness", ProviderId.GrokBot => "Grok Bot", ProviderId.Kimi => "Kimi Code", ProviderId.KimiApi => "Kimi Code API", ProviderId.KimiPlatform => Loc.T("Kimi 开放平台", "Kimi Open Platform"),ProviderId.OpenCode => "OpenCode", ProviderId.OpenCodeGo => "OpenCode Go", ProviderId.CommandCode => "Command Code", ProviderId.CommandCodeApi => "Command Code API", ProviderId.WorkBuddy => "WorkBuddy", ProviderId.WorkBuddyAi => "WorkBuddy AI", ProviderId.CodeBuddy => "CodeBuddy", ProviderId.CodeBuddyCn => "CodeBuddy CN", ProviderId.MiMo => Loc.T("Xiaomi MiMo 桌面订阅", "Xiaomi MiMo Desktop subscription"), ProviderId.MiMoApi => "Xiaomi MiMo API", ProviderId.MiMoLinked => "Xiaomi MiMo", ProviderId.MiMoTokenPlan => "Xiaomi MiMo Token Plan", ProviderId.Qoder => "Qoder", ProviderId.QoderCn => "Qoder CN", ProviderId.Qianwen => Loc.T("千问", "Qianwen"), ProviderId.QwenWorkCn => Loc.T("千问办公", "QwenWork CN"), ProviderId.QwenWork => "QwenWork", ProviderId.QwenCloud => "QwenCloud", ProviderId.Trae => "TRAE", ProviderId.TraeCn => "TRAE CN", ProviderId.Doubao => Loc.T("豆包", "Doubao"), ProviderId.Dola => "Dola", ProviderId.VolcengineArk => Loc.T("火山方舟", "Volcengine Ark"), ProviderId.BytePlusArk => "BytePlus ModelArk", ProviderId.OpenRouter => "OpenRouter", ProviderId.DeepSeek => "DeepSeek", ProviderId.NewApi => "New API", ProviderId.Sub2Api => "Sub2API", ProviderId.Custom => Loc.T("自定义", "Custom"),
         _ => id.ToString()
     };
@@ -114,13 +122,16 @@ public static class ProviderCatalog
     // Sources billed per API call whose account balance comes without a total; their rows can set a target balance
     // (AppEntry.BalanceTarget) that gives the balance a used share.
     public static bool HasAccountBalance(ProviderId id) => id is ProviderId.Dsh or ProviderId.DeepSeek or ProviderId.KimiPlatform or ProviderId.MiMoApi or ProviderId.MiMoLinked or ProviderId.Qianwen or ProviderId.VolcengineArk or ProviderId.BytePlusArk or ProviderId.OpenRouter or ProviderId.NewApi or ProviderId.Sub2Api;
+    public static bool HasLogin(ProviderId id) => id is ProviderId.Copilot or ProviderId.MiMo or ProviderId.Doubao or ProviderId.Dola or ProviderId.Muse
+        or ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.CodeBuddy or ProviderId.CodeBuddyCn
+        or ProviderId.Qianwen or ProviderId.QwenCloud || NeedsAkSk(id);
     public static bool NeedsAkSk(ProviderId id) => id is ProviderId.VolcengineArk or ProviderId.BytePlusArk;
     public static bool IsAccountBalance(UsageMetric metric) => metric is { Kind: MetricKind.Balance, Label: "账户余额", Total: null };
     // Rows that allow HTTP are read apart from otherwise identical rows that do not; the keys of other rows stay as they were.
     public static string ConfigurationKey(AppEntry entry) => Hash(JsonSerializer.Serialize(new { entry.QuotaSource, entry.Site, entry.Script, entry.SecretRevision }))
-        + (ReadsLocalQuota(entry) ? ":" + LocalQuota : "") + (entry.AllowHttp ? ":" + HttpAllowed : "");
+        + (ReadsLocalQuota(entry) ? ":" + LocalQuota : "") + (entry.AllowHttp ? ":" + HttpAllowed : "") + (HasLogin(entry.QuotaSource) ? ":" + entry.LoginKey.ToString("N") : "");
     public static string RequestKey(AppEntry entry, string secret) => Hash(JsonSerializer.Serialize(new { entry.QuotaSource, entry.Site, entry.Script, secret }))
-        + (entry.AllowHttp ? ":" + HttpAllowed : "");
+        + (entry.AllowHttp ? ":" + HttpAllowed : "") + (HasLogin(entry.QuotaSource) ? ":" + entry.LoginKey.ToString("N") : "");
     private const string HttpAllowed = "http";
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     // Console pages people copy from the address bar; everything from the first such segment on is dropped.

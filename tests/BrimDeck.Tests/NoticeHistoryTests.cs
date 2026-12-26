@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using BrimDeck.Core;
+using BrimDeck.Core.Agents;
 using BrimDeck.Core.Notices;
 using BrimDeck.Protocol;
 
@@ -16,6 +17,7 @@ internal static class NoticeHistoryTests
             Pending(check);
             LoadingAndRemovals(check);
             HistoryFile(root, check);
+            LongAgentHistory(root, check);
             HistoryLinks(root, check);
             Folder(root, check);
             Plan(check);
@@ -65,12 +67,12 @@ internal static class NoticeHistoryTests
         var other = hub.Receive(Cli("make", "m2", "测试通过"), T0.AddHours(1)).Notice!;
         int saves = 0;
         hub.Persist += _ => saves++;
-        var gone = hub.Notices.Where(n => !NoticeHub.KeptByClearing(n, T0.AddHours(1))).Select(n => n.Id).ToList();
-        int deleted = hub.Delete([.. gone, "no-such-id"]);
+        int deleted = hub.Delete([later.Id, asked.Id, plain.Id, "no-such-id"]);
         int noop = hub.Delete(["no-such-id"]);
+        bool onlyOther = hub.Notices.SequenceEqual([other]) && hub.NextDue() is null;
         hub.Clear();
-        check("Pending: future reminders and awaited notices survive MaxCount/ClearDone/KeptByClearing; batch Delete saves once; Clear empties index",
-            keptUnderMax && keptClearDone && gone.Count == 2 && deleted == 2 && noop == 0 && saves == 2
+        check("Pending: future reminders survive MaxCount/ClearDone; batch Delete takes reminders and awaited notices too, saves once; Clear empties index",
+            keptUnderMax && keptClearDone && deleted == 3 && noop == 0 && onlyOther && saves == 2
             && hub.Notices.Count == 0 && hub.Find(later.Id) is null && hub.Find(asked.Id) is null && hub.Find(plain.Id) is null && hub.Find(other.Id) is null);
     }
 
@@ -116,6 +118,23 @@ internal static class NoticeHistoryTests
             && cleared.Notices.SequenceEqual([after])
             && done.Notices is [{ Id: var keptId }] && keptId == timer.Id
             && read.Notices.Count == 2);
+    }
+
+    private static void LongAgentHistory(string root, Action<string, bool> check)
+    {
+        var history = new NoticeHistory(Path.Combine(root, "long-history"), new NoticeHistory.PlainProtector());
+        var turns = Enumerable.Range(0, 500).Select(i => new AgentTurn($"prompt {i}", T0.AddMinutes(i),
+            T0.AddMinutes(i).AddSeconds(30), AgentTurnEnd.Done, "done") { Id = $"turn-{i}" }).ToArray();
+        var session = new AgentSession("antigravity", "Antigravity", "long-test", AgentState.Done, "", "", "", T0, T0.AddHours(9)) { Turns = turns };
+        check("HistoryFile: 500 turns survive save and reload in order",
+            history.Save([], [], agents: [session]) && history.Load(out _, out _, out var back) == NoticeHistoryState.Loaded
+            && back.Single().Turns.SequenceEqual(turns));
+        string longReply = new('答', 12000);
+        var large = session with { Turns = turns.Select(t => t with { Reply = longReply }).ToArray() };
+        check("HistoryFile: compresses oversized agent history and restores every turn",
+            history.Save([], [], agents: [large]) && new FileInfo(history.FilePath).Length < NoticeHistory.MaxFileSize
+            && history.Load(out _, out _, out back) == NoticeHistoryState.Loaded && back.Single().Turns.SequenceEqual(large.Turns));
+        history.Delete();
     }
 
     private static void HistoryFile(string root, Action<string, bool> check)

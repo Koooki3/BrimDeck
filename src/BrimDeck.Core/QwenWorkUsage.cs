@@ -116,7 +116,7 @@ public static class QwenWorkUsage
             // One kind alone is the same number as the credits left.
             if (kinds.Count > 1)
                 foreach (var (id, label, reset, amount) in kinds)
-                    metrics.Add(new UsageMetric(MetricKind.Balance, label) { Id = id, Amount = amount, Unit = "积分", ResetAt = reset });
+                    metrics.Add(new UsageMetric(MetricKind.Balance, label) { Id = id, Amount = amount, Unit = "积分", Start = id == "monthly" ? reset?.AddMonths(-1) : null, ResetAt = reset });
             var soon = wallets.Get("expiring_soon");
             if (Decimal(soon.Get("total_balance")) is > 0 and var expiring)
                 metrics.Add(new UsageMetric(MetricKind.Balance, "即将到期积分")
@@ -254,8 +254,8 @@ public static class QwenWorkUsage
     {
         snapshot.Entries = result.Entries;
         snapshot.UsageComplete = result.Complete;
-        snapshot.UsageNote = Loc.T(Loc.Joined($"本机 {name} {start.LocalDateTime:yyyy-MM-dd} 起 · {result.Sessions} 个会话 · {result.Entries.Count} 次模型请求"),
-            $"Local {name} since {start.LocalDateTime:yyyy-MM-dd} · " + Loc.Count(result.Sessions, "session", "sessions") + " · " + Loc.Count(result.Entries.Count, "model request", "model requests"));
+        snapshot.UsageNote = Loc.T(Loc.Joined($"本机 {name} {start.Wall():yyyy-MM-dd} 起 · {result.Sessions} 个会话 · {result.Entries.Count} 次模型请求"),
+            $"Local {name} since {start.Wall():yyyy-MM-dd} · " + Loc.Count(result.Sessions, "session", "sessions") + " · " + Loc.Count(result.Entries.Count, "model request", "model requests"));
         if (!result.Complete) snapshot.UsageNote += Loc.T(" · 部分记录未能读取", " · Some records could not be read");
     }
 

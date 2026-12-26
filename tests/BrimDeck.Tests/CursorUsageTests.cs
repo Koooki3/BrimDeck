@@ -44,7 +44,8 @@ static class CursorUsageTests
             first.Quotas.Count > 0 && first.UsageAvailable && !first.UsageComplete && first.Entries.Count == 1003
             && resumedMissing && steadyTodayOnly
             && switched.UsageComplete && switched.Entries.Single().Key == "cursor:b-1025-0"
-            && switched.Quotas.Select(q => q.UsedPercent).Order().SequenceEqual([3, 10, 20]) && switched.Plan == "ultra");
+            && switched.Quotas.Select(q => q.UsedPercent).Order().SequenceEqual([3, 10, 20])
+            && switched.Quotas.Single(q => q.Label == "Grok Bot") is { Minutes: null, Start: { } grokStart, ResetAt: { } grokReset } && grokReset - grokStart == TimeSpan.FromDays(7) && switched.Plan == "ultra");
 
         // Merged plan: single weekly quota + range-paged billing items + partial recovery + out-of-order day-by-day fallback.
         handler.Unified = true; handler.Calls.Clear();
@@ -66,6 +67,18 @@ static class CursorUsageTests
             && partial.UsageAvailable && !partial.UsageComplete && partial.Entries.Select(e => e.Key).SequenceEqual(["cursor:g-1", "cursor:g-2", "cursor:g-3"])
             && resumedRange
             && unordered.UsageComplete && unordered.Entries.Count == 5 && handler.BillingCalls.Any(call => call.Day == today.AddDays(-10)));
+
+        // Prices may need days before the visible month. Exercise both sides of the API's range boundary.
+        handler.BillingUnordered = false;
+        handler.BillingCalls.Clear();
+        handler.Billing.Clear();
+        handler.Billing.AddRange([BillingItem("new", today.AddHours(8)), BillingItem("edge", today.AddDays(-30)),
+            BillingItem("older", today.AddDays(-31).AddHours(23)), BillingItem("first", today.AddDays(-34))]);
+        desktop.Token = Token("auth0|E");
+        var extended = (await service.RefreshAsync(settings, usageStart: today.AddDays(-34))).Single(s => s.Id == ProviderId.Cursor);
+        check("Grok Build splits long billing ranges at local midnight without missing or counting boundary records twice",
+            extended.UsageComplete && extended.UsageAvailable && handler.BillingCalls.Count(c => c.Cursor == "") == 2
+            && extended.Entries.Select(e => e.Key).SequenceEqual(["cursor:first", "cursor:older", "cursor:edge", "cursor:new"]));
 
         await FittedPrices(root, check);
     }
@@ -197,6 +210,7 @@ static class CursorUsageTests
                 if (BillingFailAfter is { } billingLimit && BillingCalls.Count >= billingLimit) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                 var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
                 DateTimeOffset from = DateTimeOffset.Parse(query["startTime"]!), to = DateTimeOffset.Parse(query["endTime"]!);
+                if (to - from > TimeSpan.FromDays(31)) return new HttpResponseMessage(HttpStatusCode.BadRequest);
                 int skip = int.Parse(query["cursor"] ?? "0");
                 BillingCalls.Add((from.LocalDateTime.Date, query["cursor"] ?? ""));
                 var inRange = Billing.Where(item => item.Time >= from && item.Time < to);

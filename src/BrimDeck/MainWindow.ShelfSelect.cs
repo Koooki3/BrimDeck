@@ -57,10 +57,10 @@ public partial class MainWindow
                 for (int i = Math.Min(from, to); i <= Math.Max(from, to); i++) _picked.Add(visible[i].Id);
             }
             else if (!_picked.Remove(clip.Id)) { _picked.Add(clip.Id); _clipAnchor = clip.Id; }
-            RenderShelf();
+            UpdateShelf();
             return;
         }
-        if (_picked.Count > 0) { _picked.Clear(); RenderShelf(); }
+        if (_picked.Count > 0) { _picked.Clear(); UpdateShelf(); }
         _clipAnchor = clip.Id;
         if (Settings.ClipboardClickCopyOnly) CopyClip(clip);
         else PasteClip(clip);
@@ -100,7 +100,7 @@ public partial class MainWindow
         host.MouseLeftButtonDown += (_, e) =>
         {
             if (_shelfEdit is not null) return;
-            start = e.GetPosition(host);
+            start = PixelClip.Position(e, host);
             additive = PasteInput.KeyDown(0x11) || PasteInput.KeyDown(0x10);
             PickOnly(side);
             before = [.. _picked];
@@ -114,7 +114,7 @@ public partial class MainWindow
         host.MouseMove += (_, e) =>
         {
             if (start is not { } from || !host.IsMouseCaptured) return;
-            var now = e.GetPosition(host);
+            var now = PixelClip.Position(e, host);
             if (!_banding && Math.Abs(now.X - from.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(now.Y - from.Y) < SystemParameters.MinimumVerticalDragDistance) return;
             _banding = true;
             var area = new Rect(from, now);
@@ -123,7 +123,7 @@ public partial class MainWindow
             band.Margin = new Thickness(area.X, area.Y, 0, 0); band.Width = area.Width; band.Height = area.Height; band.Visibility = Visibility.Visible;
             var chosen = new HashSet<Guid>(kept);
             foreach (var (id, frame) in Shown())
-                if (frame.TransformToAncestor(host).TransformBounds(new Rect(0, 0, frame.ActualWidth, frame.ActualHeight)).IntersectsWith(area)) chosen.Add(id);
+                if (PixelClip.ToAncestor(frame, host).TransformBounds(new Rect(0, 0, frame.ActualWidth, frame.ActualHeight)).IntersectsWith(area)) chosen.Add(id);
             if (chosen.SetEquals(_picked)) return;
             _picked.Clear(); _picked.UnionWith(chosen);
             // The rows are painted as they stand; they are built again, with their own state, when the frame is let go.
@@ -144,7 +144,7 @@ public partial class MainWindow
             start = null; _banding = false; band.Visibility = Visibility.Collapsed;
             host.ReleaseMouseCapture();
             if (!drawn && !additive) _picked.Clear();
-            if (!before.SetEquals(_picked)) RenderShelf();
+            if (!before.SetEquals(_picked)) UpdateShelf();
             else if (_expanded && !_pointerInside && !ShelfHolds) PointerChanged(false);
         };
         host.LostMouseCapture += (_, _) => { start = null; _banding = false; band.Visibility = Visibility.Collapsed; };

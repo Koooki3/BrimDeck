@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using BrimDeck.Core;
+using BrimDeck.Core.Agenda;
 
 namespace BrimDeck;
 
@@ -45,6 +46,12 @@ internal sealed class ClockFace : FrameworkElement
     private readonly bool _plain;
     // Where the face is painted and how wide: a drawn glyph takes the gradient's color where it stands (GlyphBrush).
     private double _paintStart, _paintWidth = 1;
+    // Cached per-OnRender pixel grid and surface ground so PaintGlyph never repeats visual-tree and TextSurface walks per digit.
+    private PixelGrid _renderGrid;
+    private Color? _renderGround;
+    private bool _renderGridReady, _renderGroundReady;
+    private (long TickKey, double Device, int FontVersion, bool English) _measuredKey;
+    private double _measuredWidth;
 
     // One color fills the face; more are spread evenly across it from left to right.
     // look: the look of the panel it is drawn on (MainWindow.Look); the main look by default.
@@ -116,14 +123,14 @@ internal sealed class ClockFace : FrameworkElement
                 _reservedFont = Fonts.Version; _reservedDevice = Device;
                 // Every face with the same look takes the same width: measuring it lays out every sample day (in English, every
                 // month too), so it is done once for all of them (the style cards, the notch and the capsule).
-                var key = (_style, _h24, _seconds, _date, Loc.IsEnglish, Fonts.Version, Device);
+                var key = (_style, _h24, _seconds, _date, Loc.IsEnglish, Fonts.Version, Device, AgendaLocale.Current.Main);
                 if (!Reserved.TryGetValue(key, out var width)) { if (Reserved.Count > 256) Reserved.Clear(); Reserved[key] = width = MeasureReserved(); }
                 _reserved = width;
             }
             return _reserved.Value;
         }
     }
-    private static readonly Dictionary<(ClockStyle, bool, bool, ClockDate?, bool, int, double), double> Reserved = [];
+    private static readonly Dictionary<(ClockStyle, bool, bool, ClockDate?, bool, int, double, CalendarSystem), double> Reserved = [];
     // The face is the time and the date side by side or one over the other, so it is widest with the widest time and the widest
     // date: each is found on its own (a width grows with the size it is set at), and the face is laid out once with both.
     private double Mid => CompactLine.Middle(FaceHeight * _scale, PixelsPerDip) / _scale;
@@ -135,7 +142,11 @@ internal sealed class ClockFace : FrameworkElement
         if (_date is not { } date) return Layout(null, widest, 0, Brushes.White);
         bool months = Loc.IsEnglish && date.Format is ClockDateFormat.MonthDayWords or ClockDateFormat.YearWords;
         int[] shown = months ? [.. Enumerable.Range(1, 12)] : [12];
-        var text = shown.SelectMany(month => Enumerable.Range(22, 7).Select(day => DateText(new DateTime(2025, month, day), date)))
+        // The days from the 22nd of each month of a year, in the calendar the date is written in.
+        var locale = AgendaLocale.Current;
+        var year = locale.MonthStart(new DateOnly(2025, 6, 15));
+        year = locale.AddMonths(year, 1 - locale.Date(year).Month);
+        var text = shown.SelectMany(month => Enumerable.Range(21, 7).Select(day => DateText(locale.AddMonths(year, month - 1).AddDays(day).ToDateTime(TimeOnly.MinValue), date)))
             .Distinct().MaxBy(text => DateLine(null, text, 0, Brushes.White, 10, middle))!;
         return Layout(null, widest, 0, Brushes.White, text);
     }
@@ -158,16 +169,39 @@ internal sealed class ClockFace : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        double width = Layout(null, _time, 0, Brushes.White), scale = PixelsPerDip;
+        double scale = PixelsPerDip;
+        long tickKey = _seconds ? _time.Ticks / TimeSpan.TicksPerSecond : _time.Ticks / TimeSpan.TicksPerMinute;
+        var mKey = (tickKey, Device, Fonts.Version, Loc.IsEnglish);
+        double width;
+        if (_measuredKey == mKey && _measuredWidth > 0)
+        {
+            width = _measuredWidth;
+        }
+        else
+        {
+            width = Layout(null, _time, 0, Brushes.White);
+            _measuredKey = mKey;
+            _measuredWidth = width;
+        }
         // The start is a whole device pixel after scaling, as at the default size.
         double x = Math.Round((ReservedWidth - width * _scale) / 2 * scale) / scale / _scale;
         _paintStart = x; _paintWidth = Math.Max(1, width);
         Brush paint = Fill(_colors);
         if (paint is LinearGradientBrush gradient) { gradient.MappingMode = BrushMappingMode.Absolute; gradient.StartPoint = new Point(x, 0); gradient.EndPoint = new Point(x + width, 0); }
         paint.Freeze();
-        if (_scale != 1) dc.PushTransform(new ScaleTransform(_scale, _scale));
-        Layout(dc, _time, x, paint);
-        if (_scale != 1) dc.Pop();
+        _renderGridReady = false;
+        _renderGroundReady = false;
+        try
+        {
+            if (_scale != 1) dc.PushTransform(new ScaleTransform(_scale, _scale));
+            Layout(dc, _time, x, paint);
+            if (_scale != 1) dc.Pop();
+        }
+        finally
+        {
+            _renderGridReady = false;
+            _renderGroundReady = false;
+        }
     }
 
     // Device pixels per DIP of the unscaled face.
@@ -422,11 +456,17 @@ internal sealed class ClockFace : FrameworkElement
         int column = rows.Min(row => row.IndexOf('1') is var at and >= 0 ? at : row.Length);
         return column * (_style == ClockStyle.Dots ? ink / 6.85 : ink / 7);
     }
+    private static readonly Dictionary<(char, Typeface, double, bool, double), double> FontLeads = [];
     private double FontLead(char ch, Run run)
     {
+        KeepClockCachesFresh();
+        var key = (ch, run.Face, run.Size, run.Cells, PixelsPerDip);
+        if (FontLeads.TryGetValue(key, out var cached)) return cached;
         var text = Text(ch.ToString(), run, Brushes.White);
         double advance = text.WidthIncludingTrailingWhitespace, cell = run.Cells ? DigitCell(run) : advance;
-        return (cell - advance) / 2 + text.BuildGeometry(new Point()).Bounds.Left;
+        double lead = (cell - advance) / 2 + text.BuildGeometry(new Point()).Bounds.Left;
+        if (FontLeads.Count >= 256) FontLeads.Clear();
+        return FontLeads[key] = lead;
     }
     // The Chinese left in the date (年, 月, 日) for each style with a display face of its own, in a Windows face of the same kind:
     // a brush script beside the italic serif, a rounded face beside the rounded clock, and bold sans beside the condensed, wide and
@@ -484,7 +524,7 @@ internal sealed class ClockFace : FrameworkElement
     {
         if (s_cacheFontVersion == Fonts.Version) return;
         s_cacheFontVersion = Fonts.Version;
-        GlyphCache.Clear(); DigitCells.Clear(); Inks.Clear(); DigitsInks.Clear(); DigitHeights.Clear(); SampleHeights.Clear();
+        GlyphCache.Clear(); DigitCells.Clear(); Inks.Clear(); DigitsInks.Clear(); DigitHeights.Clear(); SampleHeights.Clear(); FontLeads.Clear();
     }
     private (double Advance, double Baseline, FormattedText Text) GlyphOf(string text, Run run)
     {
@@ -498,9 +538,23 @@ internal sealed class ClockFace : FrameworkElement
     private void PaintGlyph(DrawingContext? dc, FormattedText text, Point origin, Brush paint)
     {
         if (dc == null) return;
-        var grid = CompactRaster.Grid(this, PixelsPerDip);
-        grid = grid with { X = grid.X * _scale, Y = grid.Y * _scale };
-        GlyphPaint.Draw(dc, text, origin, grid, paint is SolidColorBrush ? TextSurface.Behind(this) : null, paint);
+        if (!_renderGridReady)
+        {
+            var g = CompactRaster.Grid(this, PixelsPerDip);
+            _renderGrid = g with { X = g.X * _scale, Y = g.Y * _scale };
+            _renderGridReady = true;
+        }
+        Color? ground = null;
+        if (paint is SolidColorBrush)
+        {
+            if (!_renderGroundReady)
+            {
+                _renderGround = TextSurface.Behind(this);
+                _renderGroundReady = true;
+            }
+            ground = _renderGround;
+        }
+        GlyphPaint.Draw(dc, text, origin, _renderGrid, ground, paint);
     }
     private static readonly Dictionary<(Typeface, double, double), double> DigitCells = [];
     private double DigitCell(Run run)

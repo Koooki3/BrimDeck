@@ -14,7 +14,7 @@ using BrimDeck.Core.Agenda;
 namespace BrimDeck;
 
 // "日程与待办" (AgendaSettingsPage): the planner page's settings. What the collapsed planner part shows (whether it shows at all is
-// each style's switch under 收起外观 › 显示内容), the month's first day, a new event's length and reminders, the snooze, where
+// each style's switch under 收起外观 › 显示内容), the festivals and the month's calendars (SettingsAgenda.Holidays), a new event's length and reminders, the snooze, where
 // unfinished and ticked to-dos go, events found in notices, and agenda.json: where it is, export and import. Whether the planner
 // page shows and its size are under 展开外观.
 public sealed partial class SettingsWindow
@@ -32,10 +32,8 @@ public sealed partial class SettingsWindow
 
         AgendaStripSection();
 
-        SectionTitle(Loc.T("月历", "Month"));
-        Group(MusicChoice(Loc.T("每周第一天", "Week starts on"), S.AgendaWeekStart,
-            [(AgendaWeekStart.Monday, Loc.T("周一", "Monday")), (AgendaWeekStart.Sunday, Loc.T("周日", "Sunday"))],
-            value => Change(s => s.AgendaWeekStart = value), width: 216));
+        AgendaHolidaySection();
+        AgendaMonthSection();
 
         SectionTitle(Loc.T("日程", "Events"));
         var lengths = AgendaCalendar.EventLengths;
@@ -49,7 +47,7 @@ public sealed partial class SettingsWindow
                     [.. AgendaReminders.SnoozeChoices.Select(minutes => Loc.T($"{minutes} 分钟后", Loc.Count(minutes, "minute", "minutes")))],
                     Math.Max(0, AgendaReminders.SnoozeChoices.ToList().IndexOf(S.AgendaSnoozeMinutes)), index => Change(s => s.AgendaSnoozeMinutes = AgendaReminders.SnoozeChoices[index]), 150),
                 help: () => Loc.T("岛上“稍后提醒”按钮使用的时长。", "How long the island's \"Remind later\" button puts a reminder off.")),
-            Toggle(Loc.T("提醒其他日历的日程", "Remind of other calendars' events"), S.AgendaRemindOthers, value => Change(s => s.AgendaRemindOthers = value),
+            Toggle(Loc.T("提醒其他日历的日程", "Remind of other calendars' events"), S.AgendaRemindOthers, value => Change(s => s.AgendaRemindOthers = value, DeckRefresh.None),
                 help: Loc.T("同步工具放进计划文件夹的其他日历中的日程也发出提醒。关闭时只提醒在 BrimDeck 中添加的日程。",
                     "Events of the other calendars a sync tool keeps in the planner's folder remind too. Off, only events added in BrimDeck remind.")));
 
@@ -63,7 +61,7 @@ public sealed partial class SettingsWindow
                 value => Change(s => s.AgendaDoneTodos = value), width: 324));
 
         SectionTitle(Loc.T("通知", "Notices"));
-        Group(Toggle(Loc.T("从通知中识别日程时间", "Find event times in notices"), S.AgendaFromNotices, value => Change(s => s.AgendaFromNotices = value),
+        Group(Toggle(Loc.T("从通知中识别日程时间", "Find event times in notices"), S.AgendaFromNotices, value => Change(s => s.AgendaFromNotices = value, DeckRefresh.Notices),
             help: Loc.T("认出时间的通知上会出现“加入日程”按钮，点击后才加入，不会自动加入。关闭后不再识别，仍可以手动填写后加入。",
                 "A notice whose time is recognized offers an \"Add to events\" button; nothing is added until it is clicked. Off, no times are looked for, and an event can still be filled in by hand and added.")));
 
@@ -204,9 +202,9 @@ public sealed partial class SettingsWindow
     {
         if (_app.Agenda is not { } agenda) return;
         var dialog = new SaveFileDialog { Title = Loc.T("导出日程与待办", "Export events and to-dos"), Filter = ExportFilter, DefaultExt = "ics", AddExtension = true,
-            OverwritePrompt = true, FileName = "BrimDeck-agenda-" + DateTime.Today.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".ics" };
+            OverwritePrompt = true, FileName = "BrimDeck-agenda-" + DeckTime.Today.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".ics" };
         if (dialog.ShowDialog(this) != true) return;
-        try { File.WriteAllText(dialog.FileName, AgendaIcsItems.Export(agenda.Book.Snapshot(), TimeZoneInfo.Local, DateTime.UtcNow, agenda.NotePicture), new UTF8Encoding(false)); }
+        try { File.WriteAllText(dialog.FileName, AgendaIcsItems.Export(agenda.Book.Snapshot(), DeckTime.Zone, DateTime.UtcNow, agenda.NotePicture), new UTF8Encoding(false)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         { AgendaResult(Loc.T("无法写入这个文件", "The file could not be written"), true); return; }
         AgendaResult(Loc.T("已导出", "Exported"), false);
@@ -225,7 +223,7 @@ public sealed partial class SettingsWindow
         {
             var bytes = File.ReadAllBytes(dialog.FileName);
             data = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF', ' ', '\r', '\n', '\t').StartsWith("BEGIN:VCALENDAR", StringComparison.OrdinalIgnoreCase)
-                ? AgendaIcsItems.Import(bytes, TimeZoneInfo.Local)
+                ? AgendaIcsItems.Import(bytes, DeckTime.Zone)
                 : AgendaStore.Parse(Encoding.UTF8.GetString(bytes));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException

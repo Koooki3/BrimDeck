@@ -13,11 +13,17 @@ namespace BrimDeck;
 // resize the layered window or replace the collapsed row and its running animations.
 // PanelOnly: the window's own settings (whether a recording app may capture it), taken by ApplySettings without building the row.
 // ClickThrough: pass-through switches, applied by ClickThroughChanged without building the row.
-internal enum DeckRefresh { All, MusicPage, InstrumentalTitle, Clipboard, Notices, AgentStrip, PanelOnly, ClickThrough, None }
+// LyricLead: how far a player's lyrics are moved (LyricLeads), and the players added by hand; only the line on show, its sweep
+// and the players the empty music page opens follow it.
+internal enum DeckRefresh { All, MusicPage, InstrumentalTitle, LyricLead, Clipboard, Notices, AgentStrip, PanelOnly, ClickThrough, None }
 
 public partial class App : Application
 {
-    public App() => InputInk.Register();
+    public App()
+    {
+        PixelClip.Register();
+        InputInk.Register();
+    }
 
     private Mutex? _mutex;
     // What the GPUs that draw BrimDeck's windows are, as asked at start (RenderAdapterProbe); Unknown when not asked.
@@ -36,6 +42,7 @@ public partial class App : Application
     internal IReadOnlyList<ProviderSnapshot> RestoredUsage { get; set; } = [];
     public ProviderSecrets Secrets { get; private set; } = null!;
     public MiMoAccount MiMo { get; private set; } = null!;
+    public MuseAccount Muse { get; private set; } = null!;
     public DoubaoQuotaAccount DoubaoQuota { get; private set; } = null!;
     public Pricing Prices { get; private set; } = null!;
     public AppUpdates Updates { get; internal set; } = null!;
@@ -114,6 +121,7 @@ public partial class App : Application
             var tip = (System.Windows.Controls.ToolTip)sender;
             PanelTheme.Text(tip, tip.PlacementTarget ?? (_toolTipOwner?.TryGetTarget(out var owner) == true ? owner : null));
         }));
+        ToolTipBounds.Install();
         EventManager.RegisterClassHandler(typeof(System.Windows.Controls.ContextMenu), System.Windows.Controls.ContextMenu.OpenedEvent,
             new RoutedEventHandler((sender, _) => PanelTheme.Text((System.Windows.Controls.ContextMenu)sender, ((System.Windows.Controls.ContextMenu)sender).PlacementTarget)));
         Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
@@ -142,6 +150,7 @@ public partial class App : Application
             Shutdown(); return;
         }
         SetCurrentProcessExplicitAppUserModelID("BrimDeck.Desktop");
+        ProcessSpeed.UseAboveNormalPriority();
         // Where the data is (About › 数据存储). A data folder that cannot be reached is asked about before anything is read, so
         // that no empty data is started somewhere else.
         if (!DataStartup.Load()) { Shutdown(); return; }
@@ -155,8 +164,11 @@ public partial class App : Application
         // swapchain — D3D9 renders offscreen, reads pixels back to CPU RAM, and calls UpdateLayeredWindow, while keeping
         // 80-150 MB of GPU driver DLLs/heaps resident and burning GPU+CPU on every animation frame. Blocking d3d9.dll keeps
         // composition in software on a compact layered surface with zero GPU driver overhead and avoids blocking Optimus.
-        Native.Direct3D9Block.Install();
-        RenderAdapters = Core.RenderAdapters.SharedMemory;
+        if (!GpuTrial.Enabled)
+        {
+            Native.Direct3D9Block.Install();
+            RenderAdapters = Core.RenderAdapters.SharedMemory;
+        }
         ReturnFromRule(); Profiles.Keep(Settings);
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);
@@ -167,7 +179,7 @@ public partial class App : Application
         // lazily when estimates or devices are actually used so startup stays free of disk I/O while the setting is off.
         DeviceBatteryPaceStore.Start(folder);
         if (Settings.DeviceBatteryEstimates) { EnsureDevicePaceLoaded(); SyncDevicePaceTick(); }
-        UseLanguage(); UseFont();
+        UseLanguage(); UseFont(); UseTimeZone();
         PanelTheme.Use(Settings);
         ScheduleDaylight();
         // "跟随系统" follows the Windows app theme while BrimDeck runs.
@@ -180,19 +192,21 @@ public partial class App : Application
             Settings.StartupMode = StartupRegistration.Refresh();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        ProcessSpeed.UseFullSpeed(Settings.FullSpeed);
         Prices = new Pricing(folder);
         Updates = new AppUpdates(BrimDeck.Updates.GitHubUpdates.Create(DataHome.Folder(DataPart.Updates)), folder);
         MiMo = new MiMoAccount(folder);
+        Muse = new MuseAccount(folder);
         DoubaoQuota = new DoubaoQuotaAccount(folder);
         Lyrics = new LyricsService(appleLyricsFile: Path.Combine(folder, "apple-music-lyrics.json"), kugouLyricFolder: LyricsService.KugouLyricFolder);
         // The folders are listed again for changes made while BrimDeck was closed once start-up is over.
         LocalLyrics = new LocalLyricsLibrary(Path.Combine(folder, LocalLyricsLibrary.FileName));
         Lyrics.Local = LocalLyrics;
         LocalLyrics.Start(TimeSpan.FromSeconds(15));
-        Usage = new UsageService(new DesktopSources(MiMo, DoubaoQuota), secrets: Secrets, quotaCache: Path.Combine(folder, ClaudeQuotaCache.FileName),
+        Usage = new UsageService(new DesktopSources(MiMo, DoubaoQuota, Muse), secrets: Secrets, quotaCache: Path.Combine(folder, ClaudeQuotaCache.FileName),
             kimiQuotaCache: Path.Combine(folder, KimiQuotaCache.FileName), cursorPriceCache: Path.Combine(folder, CursorPrices.FileName));
         Notices = new NoticeCenter(this);
-        Agents = new AgentCenter(Notices);
+        Agents = new AgentCenter(Notices, Prices);
         Mail = new MailCenter(this);
         Agenda = new AgendaCenter(DataHome.Folder(DataPart.Agenda), Dispatcher, DataHome.KeptApart(DataPart.Agenda));
         // A source read in the background (Qoder) that ended after its round asks for another round to show it; the first reading
@@ -216,6 +230,7 @@ public partial class App : Application
         // The row's motion follows the memory mode from the first row built (ApplyMemoryMode applies the rest of the mode later).
         RowFrames.Use(MemoryPlan);
         Deck = new MainWindow(this); MainWindow = Deck;
+        FramePump.Install(Dispatcher); FramePump.Use();
         Displays = Native.Displays.Current(); AssignDisplays();
         // From here each step is on its own (Step): the app keeps running after an error at the start, and one step failing
         // used to skip every later one, which left a panel with no tray icon, no saving and no answer to a second start.
@@ -241,6 +256,8 @@ public partial class App : Application
             DisplayPower.Changed += OnUnseenChanged;
             DisplayPower.Changed += UpdateRuleTimerForDisplay;
             DisplayPower.Changed += UpdateDisplayPowerForDecks;
+            DisplayPower.Changed += SchedulePixelShift;
+            SchedulePixelShift();
             InstallMemorySessionWatch();
 #if MEM_BENCH
             MemBench.Install(this);
@@ -396,6 +413,33 @@ public partial class App : Application
         _settingsWindow.FrontDialog();
         _ = notes ? _settingsWindow.ShowReleaseNotesAsync() : update ? _settingsWindow.ShowUpdateNoticeAsync() : _settingsWindow.CheckUpdatesOnOpenAsync();
     }
+    internal void RemoveQuotaLogin(AppEntry row)
+    {
+        var id = row.QuotaSource;
+        var key = row.LoginKey;
+        switch (id)
+        {
+            case ProviderId.WorkBuddy or ProviderId.WorkBuddyAi or ProviderId.CodeBuddy or ProviderId.CodeBuddyCn:
+                Usage.DisconnectWorkBuddy(id, key);
+                break;
+            case ProviderId.Qianwen or ProviderId.QwenCloud:
+                Usage.DisconnectQianwen(id, key);
+                break;
+            case ProviderId.VolcengineArk or ProviderId.BytePlusArk:
+                Usage.DisconnectVolcengine(id, key);
+                break;
+            case ProviderId.MiMo:
+                MiMo.SignOut(key);
+                break;
+            case ProviderId.Muse:
+                Muse.SignOut(key);
+                break;
+            case ProviderId.Doubao or ProviderId.Dola:
+                DoubaoQuota.SignOut(id, key);
+                break;
+        }
+    }
+
     public void UpdateSettings(DeckSettings settings) => UpdateSettings(settings, DeckRefresh.All);
     internal void UpdateSettings(DeckSettings settings, DeckRefresh refresh)
     {
@@ -419,6 +463,7 @@ public partial class App : Application
         // A panel whose collapsed style changes morphs its surface into the new form (MainWindow.MorphShape).
         var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
         bool memoryChanged = settings.MemoryMode != Settings.MemoryMode;
+        if (settings.FullSpeed != Settings.FullSpeed) ProcessSpeed.UseFullSpeed(settings.FullSpeed);
         bool profileChanged = settings.CurrentProfile != Settings.CurrentProfile || settings.ReturnProfile != Settings.ReturnProfile || !settings.Profiles.Select(p => (p.Id, p.Name)).SequenceEqual(Settings.Profiles.Select(p => (p.Id, p.Name)));
         settings.Normalize(); Profiles.Keep(settings);
         // A device's reading turned on again may be tried afresh, what went wrong on it forgotten (DeviceReadBook.Resume).
@@ -430,6 +475,13 @@ public partial class App : Application
         if (switched) Devices?.Refresh();
         // Kept now, off the UI thread: the worker may not run again before the app ends (the page closed).
         if (resumed.Count > 0 || DeviceReadStore.Book.Dirty) ThreadPool.QueueUserWorkItem(_ => DeviceReadStore.Save());
+        // An upgraded session may still serve other rows, including disabled ones.
+        foreach (var unused in Settings.UnusedLogins(settings))
+        {
+            try { RemoveQuotaLogin(unused); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { _settingsWindow?.SaveStatus(Loc.T("无法删除原登录凭据，请检查本机设置目录。", "Could not remove the previous login. Check the local settings folder."), true); }
+        }
         Settings = settings;
         // Every other profile's settings are made again from the new ones as panels ask for them.
         _profileSettings.Clear();
@@ -454,6 +506,9 @@ public partial class App : Application
         // Statuses and notes are worded when the data is read, so a new language reads the data again.
         bool languageChanged = Loc.Normalize(settings.Language) != Loc.Language;
         if (languageChanged) UseLanguage();
+        // The statistics' days begin at another midnight in another time zone, so the data is read again for it too.
+        UseZone(settings);
+        bool zoneChanged = TimeZoneChanged();
         PanelTheme.Use(settings);
         ScheduleDaylight();
         AssignDisplays();
@@ -468,6 +523,7 @@ public partial class App : Application
         else if (refresh == DeckRefresh.ClickThrough) foreach (var deck in Decks.ToList()) deck.ClickThroughChanged();
         else if (refresh != DeckRefresh.None)
             foreach (var deck in Decks.ToList()) deck.RefreshPageSettings(refresh);
+        SchedulePixelShift();
         Notices.ApplySettings();
         Agents.ApplyDesktopSettings();
         Mail.ApplySettings();
@@ -478,7 +534,7 @@ public partial class App : Application
         CollapsedChanged();
         ApplyProfileRules();
         if (profileChanged) _settingsWindow?.ProfilesChanged();
-        if (dataChanged || syncEnabled || languageChanged) _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true);
+        if (dataChanged || syncEnabled || languageChanged || zoneChanged) _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true);
     }
     // The settings window's size group follows changes made on the panel (a drag, or content that changed the auto width).
     internal void CollapsedChanged() => _settingsWindow?.CollapsedChanged();
@@ -776,7 +832,7 @@ public partial class App : Application
     // after the page closes (MemoryPlan.LingerExtras, ReadingsLinger), so a page opened again within it has them at once instead of
     // priming them again. The saver mode lets them go when the page closes.
     private DispatcherTimer? _pageLinger;
-    private bool _pageExtras, _pagePower, _pageFrames;
+    private bool _pageExtras, _pagePower, _pageFrames, _pageProcessNetwork;
     private void LingerPageExtras()
     {
         if (_presentingMonitor.Count > 0)
@@ -784,6 +840,7 @@ public partial class App : Application
             _pageLinger?.Stop();
             _lastPageDemand = PageDemand();
             _pageExtras = true; _pagePower = _presentingPower.Count > 0; _pageFrames = _presentingMonitor.Any(deck => deck.PageShowsFrames);
+            _pageProcessNetwork = _presentingMonitor.Any(deck => deck.PanelSettings.MonitorSort == ProcessSort.Network);
             _keptReadingsAway = false;
             return;
         }
@@ -834,7 +891,11 @@ public partial class App : Application
             // whose rows show each app's GPU.
             Page(ExpandedDemand.Gpu) || (shown & CompactMonitorItems.Gpu) != 0 || Page(ExpandedDemand.Processes),
             // The drives' activity for the page's drives, which show it, and for a row that shows it.
-            Page(ExpandedDemand.Storage) || stripActivity);
+            Page(ExpandedDemand.Storage) || stripActivity,
+            // Per-process network speeds only while the process list is open and sorted by Network.
+            Page(ExpandedDemand.Processes) && (_presentingMonitor.Any(deck => deck.PanelSettings.MonitorSort == ProcessSort.Network) || _pageExtras && _pageProcessNetwork),
+            // The adapters' engines alone, for the row's engine boxes.
+            gpuEngines: (shown & CompactMonitorItems.Engines) != 0);
     }
     // The page reads the machine's power only where there may be something to read: not once the sampler knows there is neither a power
     // source nor a battery (a desktop with nothing), so such a page does not keep asking.
@@ -872,7 +933,7 @@ public partial class App : Application
             }
         }
     }
-    public void QueueSave() { _save.Stop(); _save.Start(); }
+    public void QueueSave() { _settingsWindow?.DiscardPages(); _save.Stop(); _save.Start(); }
     // The settings are turned into text here, where they live, and written on the thread pool: writing the file (and the virus
     // scan that follows a write) took 60 ms and more, which showed as a stall after every page switch. Writes run one after
     // another in the order they were asked for, so the newest settings always land last.
@@ -933,7 +994,7 @@ public partial class App : Application
 #if MEM_BENCH
         MemBench.Uninstall();
 #endif
-        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
+        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); ReleaseTimeZone(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();

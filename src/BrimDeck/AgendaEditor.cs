@@ -23,7 +23,7 @@ namespace BrimDeck;
 // and each kind keeps what was typed in it when switching. The event's main button is available only while the values make an
 // event (AgendaBook.Shape); the to-do's while it has words. Enter in the title, the times or the to-do's words presses it; the
 // body takes Enter as a new line.
-internal sealed class AgendaEditor : Grid
+internal sealed class AgendaEditor : ClipGrid
 {
     public enum Kind { Event, Todo }
 
@@ -217,15 +217,15 @@ internal sealed class AgendaEditor : Grid
     // ---- Filling and reading ----
 
     // An event's values: an all-day event's end is its last day; a timed one ending at 00:00 ends at 24:00 of the day before. For a
-    // series, its first time and how it repeats. remind: its reminder (AgendaEvent.Remind), null for none. An all-day event's hidden
+    // series, its first time and how it repeats (rule: AgendaEvent.Rule, shown when it is by another calendar). remind: its reminder (AgendaEvent.Remind), null for none. An all-day event's hidden
     // times, shown when it is made timed, are a new event's.
-    public void FillEvent(string title, string? body, DateTime start, DateTime end, bool allDay, AgendaRepeat repeat, int? remind)
+    public void FillEvent(string title, string? body, DateTime start, DateTime end, bool allDay, AgendaRepeat repeat, int? remind, AgendaRule? rule = null)
     {
         _title.Text = title;
         _body.Text = body ?? "";
         StartDay.Date = DateOnly.FromDateTime(start);
         Repeat.First = StartDay.Date;
-        Repeat.Repeat = repeat;
+        Repeat.Set(repeat, rule);
         StartTime.Set(start.TimeOfDay);
         if (allDay)
         {
@@ -233,20 +233,35 @@ internal sealed class AgendaEditor : Grid
             var timedEnd = AgendaCalendar.NewEventEnd(start, AgendaCenter.Habits.AgendaEventMinutes);
             EndTime.Set(timedEnd.Date > start.Date ? TimeSpan.FromHours(24) : timedEnd.TimeOfDay);
         }
-        else if (end.TimeOfDay == TimeSpan.Zero && end > start)
-        {
-            EndDay.Date = DateOnly.FromDateTime(end.AddDays(-1));
-            EndTime.Set(TimeSpan.FromHours(24));
-        }
-        else
-        {
-            EndDay.Date = DateOnly.FromDateTime(end);
-            EndTime.Set(end.TimeOfDay);
-        }
+        else SetEnd(start, end);
         AllDay.IsChecked = allDay;
         AllDayChanged();
         Remind.Remind = remind;
         Check();
+    }
+
+    private void SetEnd(DateTime start, DateTime end)
+    {
+        bool midnight = end.TimeOfDay == TimeSpan.Zero && end > start;
+        EndDay.Date = DateOnly.FromDateTime(midnight ? end.AddDays(-1) : end);
+        EndTime.Set(midnight ? TimeSpan.FromHours(24) : end.TimeOfDay);
+    }
+
+    // The event's times moved with the time zone (AgendaCenter.Rezoned): those in the fields, changed or not, move as much, so they
+    // still name the same moments. A time that cannot be read is left, and an all-day event's days are the same everywhere. series: the event
+    // as it is now, whose days, and with them its rule, may be told in another way.
+    public void MoveTimes(TimeSpan by, AgendaEvent series)
+    {
+        if (by != TimeSpan.Zero && AllDay.IsChecked != true) MoveTimes(by);
+        Repeat.Follow(series);
+    }
+
+    private void MoveTimes(TimeSpan by)
+    {
+        var start = AgendaTime.Midnight(StartDay.Date) + (StartTime.Value ?? TimeSpan.Zero) + by;
+        var end = AgendaTime.Midnight(EndDay.Date) + EndTime.Value + by;
+        if (StartTime.Value is not null) { StartDay.Date = DateOnly.FromDateTime(start); StartTime.Set(start.TimeOfDay); }
+        if (end is { } to) SetEnd(start, to);
     }
 
     // A to-do's words and its day (null: "长期").
@@ -257,8 +272,34 @@ internal sealed class AgendaEditor : Grid
         Check();
     }
 
+    // Takes over what is in another editor as it stands, unfinished times too: made anew for another theme or language, it goes on
+    // where that one was.
+    public void TakeFrom(AgendaEditor other)
+    {
+        Series = other.Series; SeriesHasEarlier = other.SeriesHasEarlier;
+        StartDay.Date = other.StartDay.Date; EndDay.Date = other.EndDay.Date;
+        Repeat.TakeFrom(other.Repeat);
+        AllDay.IsChecked = other.AllDay.IsChecked;
+        AllDayChanged();
+        Remind.TakeFrom(other.Remind);
+        _todoDay.Day = other._todoDay.Day;
+        foreach (var (box, from) in Boxes.Zip(other.Boxes)) { if (box.Text != from.Text) box.Text = from.Text; box.CaretIndex = from.CaretIndex; }
+        Show(other.Showing);
+    }
+    private TextBox[] Boxes => [_title, _body, _todoText, StartTime.Box, EndTime.Box, Remind.Amount];
+
+    // The box being typed in, by its place among them, or -1; and typing in one.
+    public int TypingIn => Array.FindIndex(Boxes, box => box.IsKeyboardFocusWithin);
+    public void TypeIn(int place, Action<Control> begin) => begin(Boxes[place]);
+
+    // The days written again, in the calendar dates are written in now.
+    public void WriteDays() { StartDay.Write(); EndDay.Write(); Repeat.First = StartDay.Date; _todoDay.Day = _todoDay.Day; }
+
+    // Whether the user chose another way to repeat than the event's (AgendaBook.UpdateEvent).
+    public bool RepeatChosen => Repeat.Chosen;
+
     // The event the editor describes, or null while it cannot be one.
-    public (string Title, string? Body, DateTime Start, DateTime End, bool AllDay, AgendaRepeat Repeat, int? Remind)? Event
+    public (string Title, string? Body, DateTime Start, DateTime End, bool AllDay, AgendaRepeat Repeat, AgendaRule? Rule, int? Remind)? Event
     {
         get
         {
@@ -269,12 +310,12 @@ internal sealed class AgendaEditor : Grid
             if (allDay)
             {
                 if (EndDay.Date < StartDay.Date) return null;
-                return (title, body, AgendaTime.Midnight(StartDay.Date), AgendaTime.Midnight(EndDay.Date), true, Repeat.Repeat, Remind.Remind);
+                return (title, body, AgendaTime.Midnight(StartDay.Date), AgendaTime.Midnight(EndDay.Date), true, Repeat.Repeat, Repeat.Rule, Remind.Remind);
             }
             if (StartTime.Value is not { } from || EndTime.Value is not { } to || from >= TimeSpan.FromHours(24)) return null;
             var start = AgendaTime.Midnight(StartDay.Date) + from;
             var end = AgendaTime.Midnight(EndDay.Date) + to;
-            return end > start ? (title, body, start, end, false, Repeat.Repeat, Remind.Remind) : null;
+            return end > start ? (title, body, start, end, false, Repeat.Repeat, Repeat.Rule, Remind.Remind) : null;
         }
     }
 
@@ -363,13 +404,25 @@ internal sealed class AgendaEditor : Grid
     // Shrinks back to the rectangle given (the row saved), then done.
     public void Shrink(Func<Rect> to, bool animate, Action done) => Sweep(to, false, animate, done);
 
-    // Raised when the part of the editor that shows changes: a sweep begins (Clip is the moving rectangle) or ends.
+    // The page cuts the same moving shape out of the content beneath the editor.
+    internal RectangleGeometry? SweepClip
+    {
+        get => Clip as RectangleGeometry ?? PixelClip.GetWindow(this);
+        private set
+        {
+            bool plain = value is { RadiusX: 0, RadiusY: 0 };
+            Clip = plain ? null : value;
+            PixelClip.SetWindow(this, plain ? value : null);
+        }
+    }
+
+    // Raised when the sweep begins or ends.
     public event Action? Swept;
 
     // The rectangle is asked for once the editor is laid out, in its own coordinates; an empty one moves nothing.
     private void Sweep(Func<Rect> place, bool open, bool animate, Action? done)
     {
-        if (!animate) { Clip = null; Swept?.Invoke(); done?.Invoke(); return; }
+        if (!animate) { SweepClip = null; Swept?.Invoke(); done?.Invoke(); return; }
         if (ActualWidth > 0 && ActualHeight > 0) { Start(); return; }
         void Sized(object sender, SizeChangedEventArgs e) { SizeChanged -= Sized; Start(); }
         SizeChanged += Sized;
@@ -377,11 +430,11 @@ internal sealed class AgendaEditor : Grid
         void Start()
         {
             var rect = place();
-            if (rect.IsEmpty || rect.Width <= 0) { Clip = null; Swept?.Invoke(); done?.Invoke(); return; }
+            if (rect.IsEmpty || rect.Width <= 0) { SweepClip = null; Swept?.Invoke(); done?.Invoke(); return; }
             var whole = new Rect(0, 0, ActualWidth, ActualHeight);
             double radius = _look.Corner(8);
             var clip = new RectangleGeometry(open ? rect : whole, radius, radius);
-            Clip = clip;
+            SweepClip = clip;
             IsHitTestVisible = open;
             Swept?.Invoke();
             var motion = new RectAnimation(open ? rect : whole, open ? whole : rect, TimeSpan.FromMilliseconds(Motion))
@@ -390,7 +443,7 @@ internal sealed class AgendaEditor : Grid
             };
             motion.Completed += (_, _) =>
             {
-                if (open) { Clip = null; IsHitTestVisible = true; Swept?.Invoke(); }
+                if (open) { SweepClip = null; IsHitTestVisible = true; Swept?.Invoke(); }
                 done?.Invoke();
             };
             clip.BeginAnimation(RectangleGeometry.RectProperty, motion);

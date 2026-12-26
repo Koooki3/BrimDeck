@@ -53,7 +53,7 @@ public sealed record AgentSession(string Harness, string Name, string Id, AgentS
     public string? Icon { get; init; }
     // The first prompt BrimDeck saw, which names the session when its tool gives no name.
     public string FirstPrompt { get; init; } = "";
-    // Its turns as BrimDeck saw them, the oldest first, the newest last (at most AgentSessions.TurnLimit).
+    // Its turns as BrimDeck saw them, the oldest first, the newest last.
     public IReadOnlyList<AgentTurn> Turns { get; init; } = [];
 
     // Host IDE / terminal attribution and workspace root for accurate jump-to-source.
@@ -61,6 +61,8 @@ public sealed record AgentSession(string Harness, string Name, string Id, AgentS
     public int? HostPid { get; init; }
     public long? HostHwnd { get; init; }
     public string? WorkspacePath { get; init; }
+    // A report since BrimDeck started said that Project and WorkspacePath are where the session started (NoticeMessage.AtLaunch).
+    [JsonIgnore] public bool StartKnown { get; init; }
 
     // Parent/subagent hierarchy and live tool activity.
     public string? ParentSessionKey { get; init; }
@@ -125,8 +127,6 @@ public sealed class AgentSessions
     public static readonly TimeSpan RecordAfter = TimeSpan.FromHours(24);
     // Window during which a late out-of-order Working/PostToolUse hook without a new prompt cannot regress a terminal Done/Failed/Interrupted turn.
     public static readonly TimeSpan LateHookGrace = TimeSpan.FromSeconds(4);
-    // Turns kept of each session; the oldest go first.
-    public const int TurnLimit = 20;
     private const int EventDedupLimit = 64;
 
     private sealed class EventGuard
@@ -195,9 +195,6 @@ public sealed class AgentSessions
     public AgentSession? Find(string harness, string id) => Find(harness + AgentIdentity.Separator + id);
     public AgentSession? Find(AgentIdentity identity) => Find(identity.CanonicalKey);
 
-    public IReadOnlyList<AgentSession> ChildrenOf(string parentKey)
-        => [.. All.Where(s => string.Equals(s.ParentSessionKey, parentKey, StringComparison.Ordinal))];
-
     // Takes one report (validated: NoticeProtocol.Validate). True when what is shown changed.
     public bool Apply(NoticeMessage message, DateTimeOffset now) => Apply(message, now, out _);
 
@@ -222,6 +219,8 @@ public sealed class AgentSessions
         var identity = AgentIdentity.From(message);
         string harness = identity.Harness, id = identity.NativeSessionId, key = identity.CanonicalKey;
         _sessions.TryGetValue(key, out var before);
+        // The end of a session not known is not taken (below): no guard is kept for it either, as none would ever be removed.
+        if (state == AgentState.Ended && before is null) return false;
 
         if (!_guards.TryGetValue(key, out var guard)) _guards[key] = guard = new EventGuard();
         if (!guard.RememberEvent(message.EventId)) return false;
@@ -246,7 +245,15 @@ public sealed class AgentSessions
         string? icon = message.HideIcon == true ? null : string.IsNullOrWhiteSpace(message.Icon) ? before?.Icon : message.Icon.Trim();
 
         // A new prompt starts the words over; a later report keeps what it does not say.
-        bool fresh = state == AgentState.Working && message.Title is { Length: > 0 };
+        bool repeatedTask = sourceKind == AgentSourceKinds.LocalState && before is { State: AgentState.Working or AgentState.Approval or AgentState.Question }
+            && before.Prompt == message.Title;
+        // Antigravity repeats lastUserInput before every model call. Compare with the open turn because
+        // ask_question temporarily replaces the session prompt. A real Stop closes it even for identical prompts.
+        if (harness == AgentHookFormats.Antigravity && sourceKind == AgentSourceKinds.Hook
+            && before?.Turns is [.., { End: AgentTurnEnd.Running } current]
+            && (string.IsNullOrWhiteSpace(message.TurnId) || message.TurnId == current.Id))
+            repeatedTask = current.Prompt == Text(message.Title, "");
+        bool fresh = state == AgentState.Working && message.Title is { Length: > 0 } && !repeatedTask;
 
         // Out-of-order terminal guard: a late async Working/PostToolUse hook without a new prompt must never regress a
         // recently finished/failed/interrupted turn back to Working.
@@ -399,13 +406,14 @@ public sealed class AgentSessions
         }
 
         var session = new AgentSession(harness, Text(message.AppName, before?.Name ?? harness), id, state,
-            Text(message.Context, before?.Project ?? ""), Text(message.Title, before?.Prompt ?? ""), fresh ? Text(message.Body, "") : Text(message.Body, before?.Message ?? ""),
+            Text(before is null || TakesProject(before, message) ? message.Context : null, before?.Project ?? ""), Text(message.Title, before?.Prompt ?? ""), fresh ? Text(message.Body, "") : Text(message.Body, before?.Message ?? ""),
             before?.StartedAt ?? now, now)
         {
             Environment = identity.Environment,
             Namespace = identity.Namespace,
             Distro = identity.Environment == AgentEnvironments.Wsl ? (string.IsNullOrEmpty(identity.Namespace) ? before?.Distro : identity.Namespace) : before?.Distro,
-            RemoteHost = string.IsNullOrWhiteSpace(message.RemoteHost) ? before?.RemoteHost : message.RemoteHost.Trim(),
+            // The report's host, model and usage are laid over these by ApplyMetadata.
+            RemoteHost = before?.RemoteHost,
             // A turn starts with a new prompt, or with work that follows anything but working or waiting for the user.
             Since = before is not null && !fresh && (state is AgentState.Approval or AgentState.Question
                 || before.State is AgentState.Working or AgentState.Approval or AgentState.Question) ? before.Since : now,
@@ -414,7 +422,8 @@ public sealed class AgentSessions
             Transcript = string.IsNullOrWhiteSpace(message.Transcript) ? before?.Transcript : message.Transcript,
             Title = before?.Title,
             Icon = icon,
-            FirstPrompt = before?.FirstPrompt is { Length: > 0 } first ? first : fresh ? Text(message.Title, "") : "",
+            FirstPrompt = before?.FirstPrompt is { Length: > 0 } first ? first
+                : fresh || sourceKind == AgentSourceKinds.LocalState ? Text(message.Title, "") : "",
             ParentSessionKey = parentKey,
             SubagentId = string.IsNullOrWhiteSpace(message.SubagentId) ? before?.SubagentId : message.SubagentId.Trim(),
             SubagentType = string.IsNullOrWhiteSpace(message.SubagentType) ? before?.SubagentType : message.SubagentType.Trim(),
@@ -433,17 +442,18 @@ public sealed class AgentSessions
             HostPid = before?.HostPid,
             HostHwnd = before?.HostHwnd,
             WorkspacePath = before?.WorkspacePath,
+            StartKnown = before?.StartKnown ?? false,
             IsReadOnly = before is null ? incomingReadOnly : (before.IsReadOnly && incomingReadOnly),
             ConnectionHealth = state == AgentState.Disconnected ? AgentConnectionHealth.Disconnected : AgentConnectionHealth.Live,
             PendingAskCount = state is AgentState.Approval or AgentState.Question ? Math.Max(pendingCalls.Count, Math.Max(1, before?.PendingAskCount ?? 0)) : 0,
             HandedBack = state is AgentState.Approval or AgentState.Question && (before?.HandedBack ?? false),
             Pinned = before?.Pinned ?? false,
             Muted = before?.Muted ?? false,
-            Model = string.IsNullOrWhiteSpace(message.Model) ? before?.Model : message.Model.Trim(),
-            TokenInput = message.TokenInput ?? before?.TokenInput,
-            TokenOutput = message.TokenOutput ?? before?.TokenOutput,
-            CostUsd = message.CostUsd ?? before?.CostUsd,
-            ContextPercent = message.ContextPercent ?? before?.ContextPercent
+            Model = before?.Model,
+            TokenInput = before?.TokenInput,
+            TokenOutput = before?.TokenOutput,
+            CostUsd = before?.CostUsd,
+            ContextPercent = before?.ContextPercent
         };
         session = ApplyMetadata(session, message, sourceKind);
         session = session with { Turns = Turned(before, session, state, fresh, message.TurnId, now) };
@@ -497,17 +507,29 @@ public sealed class AgentSessions
         return true;
     }
 
+    // A session keeps the project it was first reported in: many tools report the folder the agent is in at the moment. A name
+    // that came without a folder (a log's session label) gives way to a later one.
+    private static bool TakesProject(AgentSession session, NoticeMessage message)
+        => message.AtLaunch == true || session.Project.Length == 0 || string.IsNullOrEmpty(session.WorkspacePath);
+
     private static AgentSession ApplyMetadata(AgentSession session, NoticeMessage message, string sourceKind)
     {
         bool canUpdateHost = AgentSourceAuthority.HostRank(sourceKind) >= AgentSourceAuthority.HostRank(session.HostSourceKind)
             || string.IsNullOrEmpty(session.HostApp);
         string? hostApp = canUpdateHost && !string.IsNullOrWhiteSpace(message.HostApp) ? message.HostApp.Trim() : session.HostApp;
-        int? hostPid = canUpdateHost && message.HostPid is > 0 ? message.HostPid : session.HostPid;
-        long? hostHwnd = canUpdateHost && message.HostHwnd is > 0 ? message.HostHwnd : session.HostHwnd;
-        string? workspace = canUpdateHost && !string.IsNullOrWhiteSpace(message.Workspace) ? message.Workspace.Trim() : session.WorkspacePath;
-        string hostSource = canUpdateHost && (!string.IsNullOrWhiteSpace(message.HostApp) || message.HostPid is > 0 || message.HostHwnd is > 0 || !string.IsNullOrWhiteSpace(message.Workspace))
-            ? sourceKind : session.HostSourceKind;
-        string project = session.Project;
+        bool changedHost = !string.Equals(hostApp, session.HostApp, StringComparison.OrdinalIgnoreCase);
+        int? hostPid = canUpdateHost && message.HostPid is > 0 ? message.HostPid : changedHost ? null : session.HostPid;
+        // The same editor may start another workspace window between reports. An ambiguous
+        // process-only hook must not keep an old window handle or a different app's PID.
+        bool suppliesHost = !string.IsNullOrWhiteSpace(message.HostApp) || message.HostPid is > 0 || message.HostHwnd is > 0;
+        bool resetWindow = changedHost || hostPid != session.HostPid || (canUpdateHost && suppliesHost &&
+            (sourceKind != session.HostSourceKind || (message.HostPid is > 0 && sourceKind == AgentSourceKinds.Hook)));
+        long? hostHwnd = canUpdateHost && message.HostHwnd is > 0 ? message.HostHwnd : resetWindow ? null : session.HostHwnd;
+        string? workspace = !string.IsNullOrWhiteSpace(message.Workspace) && (message.AtLaunch == true || canUpdateHost && string.IsNullOrEmpty(session.WorkspacePath))
+            ? message.Workspace.Trim() : session.WorkspacePath;
+        string hostSource = canUpdateHost && suppliesHost ? sourceKind : session.HostSourceKind;
+        string project = message.AtLaunch == true && !string.IsNullOrWhiteSpace(message.Context)
+            ? NoticeProtocol.Clean(message.Context, singleLine: true).Trim() : session.Project;
         if (string.IsNullOrEmpty(project) && !string.IsNullOrEmpty(workspace))
         {
             string trimmed = workspace.TrimEnd('/', '\\');
@@ -521,12 +543,15 @@ public sealed class AgentSessions
             HostPid = hostPid,
             HostHwnd = hostHwnd,
             WorkspacePath = workspace,
+            StartKnown = session.StartKnown || message.AtLaunch == true,
             HostSourceKind = hostSource,
             RemoteHost = string.IsNullOrWhiteSpace(message.RemoteHost) ? session.RemoteHost : message.RemoteHost.Trim(),
             Model = string.IsNullOrWhiteSpace(message.Model) ? session.Model : message.Model.Trim(),
             TokenInput = message.TokenInput ?? session.TokenInput,
             TokenOutput = message.TokenOutput ?? session.TokenOutput,
-            CostUsd = message.CostUsd ?? session.CostUsd,
+            // A tool's own records give the whole session each time: totals that moved on without a price leave the old price a part.
+            CostUsd = message.CostUsd ?? (message.SourceKind == AgentSourceKinds.LocalState
+                && ((message.TokenInput ?? session.TokenInput) != session.TokenInput || (message.TokenOutput ?? session.TokenOutput) != session.TokenOutput) ? null : session.CostUsd),
             ContextPercent = message.ContextPercent ?? session.ContextPercent
         };
     }
@@ -565,7 +590,6 @@ public sealed class AgentSessions
             Close(AgentTurnEnd.Stopped, before?.Message ?? "");
         }
         if (next is null) return turns;
-        if (next.Count > TurnLimit) next.RemoveRange(0, next.Count - TurnLimit);
         return next;
     }
 
@@ -601,16 +625,41 @@ public sealed class AgentSessions
     // session, AgentTitles.LastPrompt): it fills the turn's prompt and the session's where they are empty. True when it changed.
     public bool Prompted(string harness, string id, string? prompt) => PromptedByKey(harness + AgentIdentity.Separator + id, prompt);
 
-    public bool PromptedByKey(string key, string? prompt)
+    // first: the session's first prompt, where the transcript tells it apart from the last. turn: the id of the turn the transcript
+    // was read for; a turn begun during the read does not get that turn's prompt.
+    public bool PromptedByKey(string key, string? prompt, string? first = null, string? turn = null)
     {
-        prompt = string.IsNullOrWhiteSpace(prompt) ? null : NoticeProtocol.Clean(prompt, singleLine: true).Trim();
-        if (prompt is null || !_sessions.TryGetValue(key, out var session) || session.Turns.Count == 0 || session.Turns[^1].Prompt.Length > 0) return false;
-        if (prompt.Length > 200) prompt = prompt[..199] + "…";
-        var turns = session.Turns.Take(session.Turns.Count - 1).Append(session.Turns[^1] with { Prompt = prompt }).ToList();
+        prompt = OneLine(prompt);
+        first = OneLine(first) ?? prompt;
+        if (first is null || !_sessions.TryGetValue(key, out var session) || session.Turns.Count == 0) return false;
+        bool fill = prompt is not null && session.Turns[^1].Prompt.Length == 0 && (turn is null || session.Turns[^1].Id == turn);
+        bool name = session.FirstPrompt.Length == 0;
+        if (!fill && !name) return false;
         _sessions[key] = session with
         {
-            Turns = turns, Prompt = session.Prompt.Length > 0 ? session.Prompt : prompt, FirstPrompt = session.FirstPrompt.Length > 0 ? session.FirstPrompt : prompt
+            Turns = fill ? [.. session.Turns.Take(session.Turns.Count - 1), session.Turns[^1] with { Prompt = prompt! }] : session.Turns,
+            Prompt = fill && session.Prompt.Length == 0 ? prompt! : session.Prompt, FirstPrompt = name ? first : session.FirstPrompt
         };
+        Invalidate();
+        return true;
+
+        static string? OneLine(string? text)
+        {
+            text = string.IsNullOrWhiteSpace(text) ? "" : NoticeProtocol.Clean(text, singleLine: true).Trim();
+            return text.Length == 0 ? null : text.Length > 200 ? text[..199] + "…" : text;
+        }
+    }
+
+    // When BrimDeck joins a running turn, its first hook can be minutes after the user input.
+    // Only adjust the turn the reader measured, even if a new prompt came in during the read.
+    public bool CorrectTurnStart(string key, string turnId, DateTimeOffset start)
+    {
+        if (!_sessions.TryGetValue(key, out var s) || s.Turns is not [.., var last]
+            || last.Id != turnId || start >= last.StartedAt
+            || s.Turns.Count > 1 && start <= s.Turns[^2].StartedAt) return false;
+        var turns = s.Turns.ToArray();
+        turns[^1] = last with { StartedAt = start };
+        _sessions[key] = s with { Turns = turns, Since = last.End == AgentTurnEnd.Running ? start : s.Since };
         Invalidate();
         return true;
     }
@@ -680,23 +729,6 @@ public sealed class AgentSessions
         count = Math.Max(0, count);
         if (!_sessions.TryGetValue(key, out var session) || session.PendingAskCount == count) return false;
         _sessions[key] = session with { PendingAskCount = count };
-        Invalidate();
-        return true;
-    }
-
-    public bool UpdateUsage(string key, string? model, long? inputTokens, long? outputTokens, double? costUsd, double? contextPercent)
-    {
-        if (!_sessions.TryGetValue(key, out var session)) return false;
-        var next = session with
-        {
-            Model = string.IsNullOrWhiteSpace(model) ? session.Model : model.Trim(),
-            TokenInput = inputTokens ?? session.TokenInput,
-            TokenOutput = outputTokens ?? session.TokenOutput,
-            CostUsd = costUsd ?? session.CostUsd,
-            ContextPercent = contextPercent ?? session.ContextPercent
-        };
-        if (next == session) return false;
-        _sessions[key] = next;
         Invalidate();
         return true;
     }
@@ -847,16 +879,21 @@ public sealed class AgentSessions
             string env = AgentEnvironments.Normalize(saved.Environment, saved.Distro);
             string ns = !string.IsNullOrEmpty(saved.Namespace) ? saved.Namespace : (env == AgentEnvironments.Wsl ? saved.Distro ?? "" : "");
             var normalized = saved with { Environment = env, Namespace = ns };
+            if (normalized is { Harness: "cursor", Name: "Cursor" })
+                normalized = normalized with { Name = AgentHookFormats.DefaultName(AgentHookFormats.Cursor) };
             string key = normalized.Key;
             if (_sessions.TryGetValue(key, out var live))
             {
                 var first = live.Turns.Count > 0 ? live.Turns[0].StartedAt : live.StartedAt;
                 List<AgentTurn> earlier = [.. turns.Where(t => t.StartedAt < first && t.End != AgentTurnEnd.Running)];
-                if (earlier.Count == 0 && live.Title is not null && (live.Icon is not null || normalized.Icon is null)) continue;
+                // A report that came before the kept sessions were read may name a folder the agent has changed to since it started.
+                bool started = !live.StartKnown && normalized is { Project.Length: > 0, WorkspacePath.Length: > 0 }
+                    && (live.Project != normalized.Project || live.WorkspacePath != normalized.WorkspacePath);
+                if (earlier.Count == 0 && !started && live.Title is not null && (live.Icon is not null || normalized.Icon is null)) continue;
                 List<AgentTurn> merged = [.. earlier, .. live.Turns];
-                if (merged.Count > TurnLimit) merged.RemoveRange(0, merged.Count - TurnLimit);
                 _sessions[key] = live with
                 {
+                    Project = started ? normalized.Project : live.Project, WorkspacePath = started ? normalized.WorkspacePath : live.WorkspacePath,
                     Turns = merged, StartedAt = normalized.StartedAt < live.StartedAt ? normalized.StartedAt : live.StartedAt,
                     Title = live.Title ?? normalized.Title, Icon = live.Icon ?? normalized.Icon,
                     FirstPrompt = !string.IsNullOrEmpty(normalized.FirstPrompt) ? normalized.FirstPrompt : live.FirstPrompt,

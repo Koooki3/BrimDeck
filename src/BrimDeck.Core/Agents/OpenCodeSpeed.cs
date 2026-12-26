@@ -62,7 +62,7 @@ public sealed class OpenCodeSpeed : ISpeedFeed
             + "json_extract(data, '$.finish'), json_extract(data, '$.error'), "
             + "json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.cache.write'), "
             + "json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.output'), "
-            + "json_extract(data, '$.tokens.reasoning') "
+            + "json_extract(data, '$.tokens.reasoning'), coalesce(json_extract(data, '$.model.id'), json_extract(data, '$.modelID')), json_extract(data, '$.cost'), json_extract(data, '$.time.firstToken') "
             + $"FROM session_message WHERE session_id = '{session}' AND type = 'assistant' AND {range} "
             + "ORDER BY seq LIMIT " + PageSize.ToString(culture);
     }
@@ -95,7 +95,15 @@ public sealed class OpenCodeSpeed : ISpeedFeed
                 }
                 catch (ArgumentOutOfRangeException) { continue; }
                 long output = Math.Min(MaxTokens, Tokens(row[9]) + Tokens(row[10]));
-                Keep(seq, new TimedResponse(start, end, Tokens(row[6]), Tokens(row[7]), Tokens(row[8]), output));
+                Keep(seq, new TimedResponse(start, end, Tokens(row[6]), Tokens(row[7]), Tokens(row[8]), output)
+                {
+                    Model = row.ElementAtOrDefault(11),
+                    ThinkingTokens = row[10] is null ? null : Tokens(row[10]),
+                    NoCacheWrite = row[7] is null, NoCacheRead = row[8] is null,
+                    Timing = TryMillis(row.ElementAtOrDefault(13), out long first) && first >= createdMs
+                        ? AgentTiming.From(first - createdMs, elapsed) : null,
+                    ReportedCostUsd = decimal.TryParse(row.ElementAtOrDefault(12), NumberStyles.Float, CultureInfo.InvariantCulture, out var cost) && cost >= 0 ? cost : null
+                });
             }
             bool advanced = nextAfter is { } n && (_afterSeq is null || n > _afterSeq.Value);
             if (advanced) _afterSeq = nextAfter;
@@ -115,8 +123,7 @@ public sealed class OpenCodeSpeed : ISpeedFeed
         }
     }
 
-    private static bool ValidSession(string session)
-        => session.Length is > 0 and <= 128 && session.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+    private static bool ValidSession(string session) => SessionIds.IsSafe(session);
 
     private static bool TryMillis(string? text, out long millis)
         => long.TryParse(text, CultureInfo.InvariantCulture, out millis);

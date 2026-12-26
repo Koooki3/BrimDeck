@@ -14,14 +14,17 @@ namespace BrimDeck.Core.Agents;
 //   - ModelUsageStats protobuf: 2 input_tokens (excludes cache reads), 3 output_tokens (thinking included),
 //     4 cache_write_tokens, 5 cache_read_tokens, 7 message_id.
 //   - CortexStepStatus: 3 DONE (terminal statuses: 3 DONE, 4 INVALID, 5 CLEARED, 6 CANCELED, 7 ERROR, 12 INTERRUPTED).
-public sealed class AntigravitySpeed : ISpeedFeed
+public sealed class AntigravitySpeed : ISpeedFeed, ITurnSpeed
 {
     private const int StatusDone = 3;
     private const int BatchSize = 512, MaxBatches = 16;
 
     private readonly IDesktopSources _desktop;
-    private readonly List<(string Key, TimedResponse Response)> _responses = [];
+    private readonly List<(long Idx, string Key, TimedResponse Response)> _responses = [];
+    private readonly List<(long Idx, DateTimeOffset At)> _inputs = [];
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AgentTiming> _timings = new(StringComparer.Ordinal);
+    private long _lastGeneration = -1;
     private long _nextIdx;
     private bool _hasStamp;
     private (long DbLen, DateTime DbTime, long WalLen, DateTime WalTime) _stamp;
@@ -40,7 +43,7 @@ public sealed class AntigravitySpeed : ISpeedFeed
     // Finds <session>.db in Antigravity's conversation folders; rejects anything that is not a plain id.
     public static string? Find(string session, IReadOnlyList<string> folders)
     {
-        if (session.Length is < 8 or > 64 || !session.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return null;
+        if (!SessionIds.IsSafe(session, 8, 64, underscore: false)) return null;
         foreach (var folder in folders)
         {
             if (string.IsNullOrEmpty(folder)) continue;
@@ -56,7 +59,7 @@ public sealed class AntigravitySpeed : ISpeedFeed
 
     // The incremental SQL over the integer primary key (idx), exposed so tests can verify the query plan uses the PK index.
     internal static string Query(long fromIdx)
-        => $"SELECT idx, status, hex(metadata) FROM steps WHERE idx >= {fromIdx.ToString(CultureInfo.InvariantCulture)} AND metadata IS NOT NULL ORDER BY idx LIMIT {BatchSize}";
+        => $"SELECT idx, status, hex(metadata), step_type FROM steps WHERE idx >= {fromIdx.ToString(CultureInfo.InvariantCulture)} AND metadata IS NOT NULL ORDER BY idx LIMIT {BatchSize}";
 
     public IEnumerable<TimedResponse> Read(DateTimeOffset now)
     {
@@ -80,34 +83,101 @@ public sealed class AntigravitySpeed : ISpeedFeed
                 else if (!blocked && idx >= advancedTo) advancedTo = idx + 1;
 
                 if (status != StatusDone || string.IsNullOrEmpty(row[2])) continue;
-                if (TryParseStep(row[2]!, idx, out var key, out var response) && _seen.Add(key))
-                    Keep(key, response);
+                Add(idx, row.Length > 3 ? row[3] : null, row[2]!);
             }
 
             bool moved = advancedTo > _nextIdx;
             _nextIdx = advancedTo;
             // Stop once the tail of the table is reached or an unfinished step holds the cursor.
             if (rows.Count < BatchSize || blocked || !moved) break;
+            if (batch == MaxBatches - 1) ok = false; // resume a long session even when its file stamp stays unchanged
         }
 
+        ReadTimings();
         if (ok) { _stamp = stamp; _hasStamp = true; }
         return Timed();
     }
 
     private IEnumerable<TimedResponse> Timed()
     {
-        foreach (var item in _responses) yield return item.Response;
+        foreach (var item in _responses) yield return WithTiming(item);
     }
 
-    private void Keep(string key, TimedResponse response)
+    private TimedResponse WithTiming((long Idx, string Key, TimedResponse Response) item)
+        => _timings.TryGetValue(item.Key, out var timing) ? item.Response with { Timing = timing } : item.Response;
+
+    // gen_metadata and steps use different indexes and can arrive in either order. Join by
+    // ModelUsageStats.message_id only. Do not convert multi-megabyte generation blobs to hex.
+    internal void ReadTimings()
     {
-        _responses.Add((key, response));
+        var max = _desktop.QueryDatabase(Source, "SELECT max(idx) FROM gen_metadata");
+        if (max is not [[var text]] || !long.TryParse(text, CultureInfo.InvariantCulture, out long last) || last <= _lastGeneration) return;
+        var sql = FormattableString.Invariant($"SELECT data FROM gen_metadata WHERE idx > {_lastGeneration} AND idx <= {last} ORDER BY idx DESC LIMIT {TranscriptSpeed.Kept}");
+        var added = new Dictionary<string, AgentTiming>(StringComparer.Ordinal);
+        if (!_desktop.ReadBlobs(Source, sql, blob =>
+        {
+            var chat = AntigravityUsage.ReadLengthDelimited(blob, 1);
+            var usage = AntigravityUsage.ReadLengthDelimited(chat, 4);
+            var id = AntigravityUsage.ReadLengthDelimited(usage, 7);
+            if (id.IsEmpty || DurationMs(AntigravityUsage.ReadLengthDelimited(chat, 11)) is not { } wait) return;
+            double? stream = DurationMs(AntigravityUsage.ReadLengthDelimited(chat, 12));
+            if (stream <= 0 || wait + stream > TranscriptSpeed.Longest.TotalMilliseconds) stream = null;
+            added.TryAdd(Encoding.UTF8.GetString(id), new AgentTiming(wait, stream));
+        })) return;
+        foreach (var (id, timing) in added) _timings[id] = timing;
+        _lastGeneration = last;
+        if (_timings.Count > TranscriptSpeed.Kept)
+            foreach (string id in _timings.Keys.Where(id => !_seen.Contains(id) && !added.ContainsKey(id)).ToList()) _timings.Remove(id);
+    }
+
+    // A protobuf Duration shorter than one second normally omits its seconds field.
+    private static double? DurationMs(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) return null;
+        ulong seconds = 0, nanos = 0;
+        int i = 0;
+        while (i < bytes.Length)
+        {
+            if (!AntigravityUsage.TryNextField(bytes, ref i, out int n, out int wire, out ulong value, out _, out _) || wire != 0) return null;
+            if (n == 1) seconds = value;
+            else if (n == 2) nanos = value;
+        }
+        return seconds <= 900 && nanos < 1_000_000_000 ? seconds * 1000d + nanos / 1e6 : null;
+    }
+
+    // A queued message can be written while the previous response is still streaming. Its
+    // position in steps, not its wall clock time or the arrival of the next hook, separates them.
+    internal void Add(long idx, string? type, string hex)
+    {
+        if (type == "14") // USER_INPUT
+        {
+            if ((_inputs.Count == 0 || idx > _inputs[^1].Idx) && CreatedAt(Convert.FromHexString(hex)) is { } at)
+                _inputs.Add((idx, at));
+            return;
+        }
+        if (!TryParseStep(hex, idx, out var key, out var response) || !_seen.Add(key)) return;
+        _responses.Add((idx, key, response));
         if (_responses.Count > TranscriptSpeed.Kept)
         {
             int drop = _responses.Count - TranscriptSpeed.Kept;
             for (int i = 0; i < drop; i++) _seen.Remove(_responses[i].Key);
             _responses.RemoveRange(0, drop);
         }
+    }
+
+    internal int InputAt(DateTimeOffset time) => _inputs.FindLastIndex(input => input.At <= time);
+    internal DateTimeOffset Started(int input) => _inputs[input].At;
+    internal IEnumerable<TimedResponse> Responses(int input)
+    {
+        long from = _inputs[input].Idx, until = input + 1 < _inputs.Count ? _inputs[input + 1].Idx : long.MaxValue;
+        return _responses.Where(r => r.Idx > from && r.Idx < until).Select(WithTiming);
+    }
+
+    public (AgentSpeed Speed, DateTimeOffset StartedAt)? Measure(AgentTurn turn, AgentTurn? previous)
+    {
+        int input = InputAt(turn.StartedAt);
+        if (input < 0 || previous is not null && Started(input) <= previous.StartedAt) return null;
+        return TranscriptSpeed.Of(Responses(input)) is { } speed ? (speed, Started(input)) : null;
     }
 
     private static bool IsTerminal(int status) => status is 3 or 4 or 5 or 6 or 7 or 12;
@@ -143,7 +213,7 @@ public sealed class AntigravitySpeed : ISpeedFeed
         response = default;
         ReadOnlySpan<byte> createdSpan = default, finishedSpan = default, usageSpan = default;
         int i = 0;
-        while (TryNextField(metadata, ref i, out int number, out int wire, out _, out int start, out int len))
+        while (AntigravityUsage.TryNextField(metadata, ref i, out int number, out int wire, out _, out int start, out int len))
         {
             if (wire != 2) continue;
             if (number == 1 && createdSpan.IsEmpty) createdSpan = metadata.Slice(start, len);
@@ -156,9 +226,11 @@ public sealed class AntigravitySpeed : ISpeedFeed
         if (finished < created || finished - created > TranscriptSpeed.Longest) return false;
 
         long input = 0, output = 0, cacheWrite = 0, cacheRead = 0;
+        // Output is thinking (9) and what it said (10) together; a zero is left out, so either one tells the other.
+        long? thinking = null;
         ReadOnlySpan<byte> idSpan = default;
         int u = 0;
-        while (TryNextField(usageSpan, ref u, out int number, out int wire, out ulong val, out int start, out int len))
+        while (AntigravityUsage.TryNextField(usageSpan, ref u, out int number, out int wire, out ulong val, out int start, out int len))
         {
             if (wire == 0)
             {
@@ -169,6 +241,8 @@ public sealed class AntigravitySpeed : ISpeedFeed
                     case 3: output = clamped; break;
                     case 4: cacheWrite = clamped; break;
                     case 5: cacheRead = clamped; break;
+                    case 9: thinking = clamped; break;
+                    case 10: thinking ??= 0; break;
                 }
             }
             else if (wire == 2 && number == 7 && idSpan.IsEmpty) idSpan = usageSpan.Slice(start, len);
@@ -176,8 +250,16 @@ public sealed class AntigravitySpeed : ISpeedFeed
         if (output <= 0) return false;
 
         key = idSpan.IsEmpty ? "idx:" + idx.ToString(CultureInfo.InvariantCulture) : Encoding.UTF8.GetString(idSpan);
-        response = new TimedResponse(created, finished, input, cacheWrite, cacheRead, output);
+        response = new TimedResponse(created, finished, input, cacheWrite, cacheRead, output) { ThinkingTokens = thinking };
         return true;
+    }
+
+    private static DateTimeOffset? CreatedAt(ReadOnlySpan<byte> metadata)
+    {
+        int i = 0;
+        while (AntigravityUsage.TryNextField(metadata, ref i, out int number, out int wire, out _, out int start, out int len))
+            if (number == 1 && wire == 2) return ReadTimestamp(metadata.Slice(start, len));
+        return null;
     }
 
     private static DateTimeOffset? ReadTimestamp(ReadOnlySpan<byte> data)
@@ -185,7 +267,7 @@ public sealed class AntigravitySpeed : ISpeedFeed
         ulong? seconds = null;
         ulong nanos = 0;
         int i = 0;
-        while (TryNextField(data, ref i, out int number, out int wire, out ulong val, out _, out _))
+        while (AntigravityUsage.TryNextField(data, ref i, out int number, out int wire, out ulong val, out _, out _))
         {
             if (wire != 0) continue;
             if (number == 1 && seconds is null) seconds = val;
@@ -194,34 +276,5 @@ public sealed class AntigravitySpeed : ISpeedFeed
         if (seconds is not { } sec || sec > 253_402_300_799UL || nanos >= 1_000_000_000UL) return null;
         try { return DateTimeOffset.FromUnixTimeSeconds((long)sec).AddTicks((long)(nanos / 100)); }
         catch (ArgumentOutOfRangeException) { return null; }
-    }
-
-    private static bool TryNextField(ReadOnlySpan<byte> data, ref int i, out int number, out int wire, out ulong varint, out int byteStart, out int byteLen)
-    {
-        number = 0; wire = 0; varint = 0; byteStart = 0; byteLen = 0;
-        if (i >= data.Length || !TryVarint(data, ref i, out ulong key)) return false;
-        number = (int)(key >> 3); wire = (int)(key & 7);
-        switch (wire)
-        {
-            case 0: return TryVarint(data, ref i, out varint);
-            case 1: if (data.Length - i < 8) return false; i += 8; return true;
-            case 2:
-                if (!TryVarint(data, ref i, out ulong size) || size > (ulong)(data.Length - i)) return false;
-                byteStart = i; byteLen = (int)size; i += byteLen; return true;
-            case 5: if (data.Length - i < 4) return false; i += 4; return true;
-            default: return false;
-        }
-    }
-
-    private static bool TryVarint(ReadOnlySpan<byte> data, ref int i, out ulong value)
-    {
-        value = 0;
-        for (int shift = 0; shift < 64 && i < data.Length; shift += 7)
-        {
-            byte b = data[i++];
-            value |= (ulong)(b & 0x7F) << shift;
-            if (b < 0x80) return true;
-        }
-        return false;
     }
 }

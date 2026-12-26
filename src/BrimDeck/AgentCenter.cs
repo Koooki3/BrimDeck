@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Threading;
 using BrimDeck.Core.Agents;
+using BrimDeck.Core.Agents.LocalState;
 using BrimDeck.Core.Notices;
 using BrimDeck.Protocol;
 
@@ -19,7 +20,8 @@ internal sealed class AgentCenter
     // Where each session's transcript was read up to, by the session's canonical key.
     private readonly Dictionary<string, TranscriptTail> _tails = new(StringComparer.Ordinal);
     // How fast the model writes in each session's turns, read from the same transcripts (AgentTurn.Speed).
-    private readonly AgentSpeedWatch _speeds = new();
+    private readonly AgentSpeedWatch _speeds;
+    private readonly BrimDeck.Core.Pricing _prices;
     // Sessions whose transcript file had not appeared on disk yet when the turn started (retried on poll ticks).
     private readonly Dictionary<string, string> _pendingTails = new(StringComparer.Ordinal);
     private bool _reading;
@@ -28,16 +30,17 @@ internal sealed class AgentCenter
 
     public event Action? Changed;
 
-    public AgentAskRegistry Asks => _asks;
-
-    public AgentCenter(NoticeCenter notices)
+    public AgentCenter(NoticeCenter notices, BrimDeck.Core.Pricing prices)
     {
+        _prices = prices;
+        _speeds = new AgentSpeedWatch(prices);
         _notices = notices;
         // Known before the first report arrives: a Doubao report is heard only while its switch is on.
         _desktopOn = notices.Settings.AgentDesktopOn.ToHashSet(StringComparer.Ordinal);
         notices.AgentReport = ReportAsync;
         notices.AgentNoticeHeld = HoldNotice;
         notices.AgentSessionIcon = SessionIcon;
+        notices.AgentSessionProject = key => _sessions.Find(key)?.Project;
         notices.AskStarted += OnAskStarted;
         // Answered on the island: single-winner settle in AgentAskRegistry. "Handle in <tool>" marks HandedBack instead of
         // leaving a buttonless zombie approval card.
@@ -85,7 +88,8 @@ internal sealed class AgentCenter
         var on = _notices.Settings.AgentDesktopOn.ToHashSet(StringComparer.Ordinal);
         foreach (string id in _desktopOn.Except(on))
             foreach (var session in _sessions.All.Where(s => DesktopAgents.Owner(s.Harness) == id && s.Identity.IsDefaultLocal && Busy(s)).ToList())
-                Report(new NoticeMessage { Type = NoticeTypes.Agent, AppId = session.Harness, Session = session.Id, State = AgentSessionStates.Idle });
+                Report(new NoticeMessage { Type = NoticeTypes.Agent, AppId = session.Harness, Session = session.Id, State = AgentSessionStates.Idle,
+                    SourceKind = session.SourceKind, ReadOnly = session.IsReadOnly });
         _desktopOn = on;
         ApplyDoubaoLogs();
         var reading = on.Where(DesktopAgents.ReadsRecords).ToHashSet(StringComparer.Ordinal);
@@ -94,6 +98,12 @@ internal sealed class AgentCenter
         {
             _logs[id].Cancel();
             _logs.Remove(id);
+        }
+        foreach (var id in reading.Where(DesktopAgents.IsExtension))
+        {
+            if (_logs.ContainsKey(id)) continue;
+            var source = _logs[id] = new CancellationTokenSource();
+            FireAndForget(ReadExtensionAsync(id, source.Token));
         }
         foreach (var tool in DesktopAgentLog.Sources(Native.DesktopDataDirectories.Paths()))
         {
@@ -105,13 +115,48 @@ internal sealed class AgentCenter
             void Receive(AgentHookPlan plan) => dispatcher.BeginInvoke(() =>
             {
                 if (stop.IsCancellationRequested || plan.Report is not { } report) return;
+                // Grok Build and Grok Bot write to the same daemon log. The desktop prompt hook
+                // identifies Build's conversation before the daemon starts inference.
+                if (tool.Id == "grokbot" && report.Session is { } id && _sessions.Find("cursor", id) is not null) return;
                 Report(report, fromLog: true);
                 if (plan.Notice is { } notice) _notices.PostAgentLogNotice(notice);
             });
-            _ = Task.Run(() => tool.Id == "mimo-desktop"
+            // A watch that fails stops for good while its switch stays on: logged at once (FireAndForget).
+            FireAndForget(Task.Run(() => tool.Id == "mimo-desktop"
                 ? MiMoDesktopTurns.RunAsync(tool, new Native.DesktopSources().QueryDatabase, Receive, stop)
-                : DesktopAgentWatch.RunAsync(tool, Receive, stop));
+                : DesktopAgentWatch.RunAsync(tool, Receive, stop)));
         }
+    }
+
+    private async Task ReadExtensionAsync(string id, CancellationToken stop)
+    {
+        var reader = new LocalAgentStateReader(_prices);
+        var paths = Native.DesktopDataDirectories.Paths();
+        var last = new Dictionary<string, LocalAgentObservation>();
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var observations = await Task.Run(() => reader.Scan(paths.Roaming, paths.Home, DateTimeOffset.UtcNow, id), stop);
+                if (stop.IsCancellationRequested) return;
+                foreach (var obs in observations.OrderBy(o => o.UpdatedAt))
+                {
+                    last.TryGetValue(obs.SessionId, out var prior);
+                    if (prior == obs) continue;
+                    last[obs.SessionId] = obs;
+                    var report = obs.ToNoticeMessage();
+                    // Stopping the watcher put the session at rest. A new watcher must be able
+                    // to report the same state again even if the file has not changed yet.
+                    if (prior is null) report.EventId = null;
+                    Report(report, fromLog: true);
+                    if (obs.State != prior?.State && obs.Alert(prior is not null) is { } alert)
+                        _notices.PostAgentLogNotice(alert);
+                }
+                foreach (var key in last.Keys.Where(k => !observations.Any(o => o.SessionId == k)).ToArray()) last.Remove(key);
+                await Task.Delay(TimeSpan.FromSeconds(15), stop);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
     public void StopLogs()
@@ -153,15 +198,34 @@ internal sealed class AgentCenter
             _doubao.Clear();
             return;
         }
-        foreach (var log in DesktopAgents.DoubaoLogs(Native.DesktopDataDirectories.Paths()))
+        if (_doubaoLooking || _doubaoLogs.ContainsKey(DesktopAgents.Doubao) && _doubaoLogs.ContainsKey(DesktopAgents.DoubaoWork)) return;
+        // Where a client keeps its log is found from its running process (DesktopDataDirectories), which asks Windows for the
+        // processes: off this thread, since every change of the settings comes here.
+        _doubaoLooking = true;
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        FireAndForget(Task.Run(() =>
         {
-            if (_doubaoLogs.ContainsKey(log.Id) || !Directory.Exists(Path.GetDirectoryName(log.DirectoryPath))) continue;
-            var source = _doubaoLogs[log.Id] = new CancellationTokenSource();
-            var stop = source.Token;
-            var dispatcher = Dispatcher.CurrentDispatcher;
-            _ = Task.Run(() => DesktopAgentWatch.RunDoubaoAsync(log, e => dispatcher.BeginInvoke(() => { if (!stop.IsCancellationRequested) DoubaoLog(e); }), stop));
-        }
+            List<DesktopAgentLog> found = [];
+            // A look that fails is logged (FireAndForget) and finds none; the next change of the settings looks again.
+            try { found = DesktopAgents.DoubaoLogs(Native.DesktopDataDirectories.Paths()).Where(log => Directory.Exists(Path.GetDirectoryName(log.DirectoryPath))).ToList(); }
+            finally
+            {
+                dispatcher.BeginInvoke(() =>
+                {
+                    _doubaoLooking = false;
+                    if (!_desktopOn.Contains(DesktopAgents.Doubao)) return;
+                    foreach (var log in found)
+                    {
+                        if (_doubaoLogs.ContainsKey(log.Id)) continue;
+                        var source = _doubaoLogs[log.Id] = new CancellationTokenSource();
+                        var stop = source.Token;
+                        FireAndForget(Task.Run(() => DesktopAgentWatch.RunDoubaoAsync(log, e => dispatcher.BeginInvoke(() => { if (!stop.IsCancellationRequested) DoubaoLog(e); }), stop)));
+                    }
+                });
+            }
+        }));
     }
+    private bool _doubaoLooking;
 
     private void DoubaoLog(DoubaoLogEvent e)
     {
@@ -250,6 +314,7 @@ internal sealed class AgentCenter
     {
         if (!_sessions.Restore(kept, DateTimeOffset.UtcNow, Keep)) return;
         DropNotices();
+        foreach (var session in _sessions.All.Where(s => s.Title is null && s.FirstPrompt.Length == 0).ToList()) FillPrompt(session);
         Changed?.Invoke();
         UpdateTimers();
     }
@@ -257,9 +322,7 @@ internal sealed class AgentCenter
     public IReadOnlyList<AgentSession> All => _sessions.All;
     public int Count => _sessions.Count;
     public IReadOnlyList<AgentSession> Active => _sessions.Active(DateTimeOffset.UtcNow);
-    public IReadOnlyList<AgentPendingAsk> PendingAsks => _asks.AllPending();
     public AgentSession? Find(string key) => _sessions.Find(key);
-    public IReadOnlyList<AgentSession> ChildrenOf(string parentKey) => _sessions.ChildrenOf(parentKey);
 
     public bool SetPinned(AgentSession session, bool pinned)
     {
@@ -417,6 +480,11 @@ internal sealed class AgentCenter
         string harness = identity.Harness, id = identity.NativeSessionId, key = identity.CanonicalKey;
         var before = _sessions.Find(key);
         var now = DateTimeOffset.UtcNow;
+        bool localRecord = fromLog && message.SourceKind == AgentSourceKinds.LocalState;
+        if (localRecord && message.CreatedAt is { } recorded && recorded < now) now = recorded;
+
+        if (!fromLog && message.TurnSpeed is { CostUsd: null } wire)
+            wire.CostUsd = AgentTurnUsage.ReportCost(wire, now, _prices);
 
         // A report of a turn's speed alone changes nothing else (AgentSessions.Speed); one that names no session or turn BrimDeck
         // knows is refused, so that the sender hears it went nowhere.
@@ -447,13 +515,13 @@ internal sealed class AgentCenter
         if (id.Length > 0 && AgentSessions.Parse(message.State) is not null) Seen(harness, message.Distro);
 
         bool prompted = message.Title is { Length: > 0 } && session?.State == AgentState.Working
-            && !(Busy(before) && before!.Prompt == session.Prompt);
+            && !(Busy(before) && (before!.Prompt == session.Prompt || ReferenceEquals(before.Turns, session.Turns)));
         if (session is null) _starting.Remove(key);
         else if (before is null && session.State == AgentState.Started) _starting.Add(key);
         else if (Busy(session))
         {
             bool first = _starting.Remove(key) || before is null;
-            if ((first || prompted || fromLog && !Busy(before)) && !session.Muted)
+            if ((first || prompted || fromLog && !Busy(before)) && !session.Muted && !(localRecord && Waits(session)))
                 _notices.PostAgentPrompt(session.Harness, session.Id, session.Name, session.Project, prompted ? session.Prompt : "", first: first, distro: session.Distro, sessionKey: session.Key);
         }
         else if (session.State is AgentState.Done or AgentState.Failed) _starting.Remove(key);
@@ -496,8 +564,7 @@ internal sealed class AgentCenter
 
         if (!fromLog && session is not null && (before is null || session.State is AgentState.Done or AgentState.Failed && before.State != session.State))
             FireAndForget(ReadTitleAsync(session));
-        if (session is { Turns.Count: > 0, Transcript: { Length: > 0 } } && session.Turns[^1].Prompt.Length == 0)
-            FireAndForget(ReadPromptAsync(session));
+        if (session is not null) FillPrompt(session);
         UpdateTimers();
         return NoticeProtocol.Reply(NoticeResults.Accepted, null, message.EventId);
     }
@@ -511,12 +578,11 @@ internal sealed class AgentCenter
 
     private async Task ReadTitleAsync(AgentSession session)
     {
-        bool isCodexLocal = session.Harness == "codex" && session.Environment == AgentEnvironments.Windows;
-        if (!isCodexLocal && !IsLocalDrivePath(session.Transcript)) return;
+        if (!CodexLocal(session) && !TranscriptFeed.IsLocalDrivePath(session.Transcript)) return;
         if (!_titling.Add(session.Key)) return;
         try
         {
-            string? localTranscript = IsLocalDrivePath(session.Transcript) ? session.Transcript : null;
+            string? localTranscript = TranscriptFeed.IsLocalDrivePath(session.Transcript) ? session.Transcript : null;
             var title = await Task.Run(() => AgentTitles.Read(session.Harness, session.Id, localTranscript));
             if (_sessions.TitledByKey(session.Key, title)) Changed?.Invoke();
         }
@@ -526,17 +592,28 @@ internal sealed class AgentCenter
 
     private readonly Dictionary<string, DateTimeOffset> _promptRead = new(StringComparer.Ordinal);
 
+    // Codex's own files on this PC are found by the session's id, without a transcript path from its hooks.
+    private static bool CodexLocal(AgentSession session) => session.Harness == "codex" && session.Environment == AgentEnvironments.Windows;
+
+    // Reads the prompt of a turn that began before BrimDeck saw the session, or before the session was cleared here. A turn seen
+    // from a question on has the question's words for its prompt, and only the session's first prompt is missing.
+    private void FillPrompt(AgentSession session)
+    {
+        if (session.Turns.Count > 0 && (session.Turns[^1].Prompt.Length == 0 || session.FirstPrompt.Length == 0)) FireAndForget(ReadPromptAsync(session));
+    }
+
     private async Task ReadPromptAsync(AgentSession session)
     {
-        if (!IsLocalDrivePath(session.Transcript)) return;
+        bool codex = CodexLocal(session);
+        if (!codex && !TranscriptFeed.IsLocalDrivePath(session.Transcript)) return;
         string key = session.Key;
         var turn = session.Turns[^1].StartedAt;
         if (_promptRead.TryGetValue(key, out var read) && read == turn) return;
         _promptRead[key] = turn;
         try
         {
-            var prompt = await Task.Run(() => AgentTitles.LastPromptOf(session.Transcript));
-            if (_sessions.PromptedByKey(key, prompt)) Changed?.Invoke();
+            var (first, last) = await Task.Run(() => codex ? AgentTitles.CodexPromptsOf(session.Id, DateTime.Now) : (null, AgentTitles.LastPromptOf(session.Transcript)));
+            if (_sessions.PromptedByKey(key, last, first, session.Turns[^1].Id)) Changed?.Invoke();
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
     }
@@ -585,14 +662,11 @@ internal sealed class AgentCenter
         _notices.MarkAgentSeen(key);
     }
 
-    private static bool IsLocalDrivePath(string? file)
-        => file is { Length: > 3 } && char.IsAsciiLetter(file[0]) && file[1] == ':' && file[2] is '\\' or '/';
-
     private void Follow(AgentSession session)
     {
         _tails.Remove(session.Key);
         _pendingTails.Remove(session.Key);
-        if (!IsLocalDrivePath(session.Transcript) || session.Transcript is not { } file) return;
+        if (!TranscriptFeed.IsLocalDrivePath(session.Transcript) || session.Transcript is not { } file) return;
         long length = AgentTranscripts.Length(file);
         if (length >= 0) _tails[session.Key] = new TranscriptTail(file, length);
         else _pendingTails[session.Key] = file;
@@ -631,8 +705,11 @@ internal sealed class AgentCenter
             bool changed = false;
             // A turn's speed so far, or once it ended, reported as a sender would report it (by the turn's id, so that a session
             // that started another turn meanwhile keeps the speed on the turn it was read for).
-            foreach (var (session, turnId, speed) in timed.Count == 0 ? [] : await _speeds.ReadAsync(timed, now))
+            foreach (var (session, turnId, speed, started) in timed.Count == 0 ? [] : await _speeds.ReadAsync(timed, now))
+            {
+                if (started is { } at) changed |= _sessions.CorrectTurnStart(session.Key, turnId, at);
                 Report(AgentSessions.SpeedReport(session, turnId, speed));
+            }
             foreach (var (session, tail) in stopped)
             {
                 if (!ReferenceEquals(_tails.GetValueOrDefault(session.Key), tail) || !_sessions.InterruptedByKey(session.Key, now)) continue;
@@ -670,7 +747,7 @@ internal sealed class AgentCenter
         }
         var now = DateTimeOffset.UtcNow;
         watch |= _sessions.All.Any(s => AgentSpeedWatch.Wanted(s, now));
-        _speeds.Keep(key => _sessions.Find(key) is not null);
+        _speeds.Keep(_sessions.All.Select(s => s.Key).ToHashSet(StringComparer.Ordinal));
         foreach (var key in _pendingTails.Keys.ToList())
         {
             var session = _sessions.Find(key);

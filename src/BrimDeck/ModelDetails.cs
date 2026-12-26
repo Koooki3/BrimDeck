@@ -26,7 +26,7 @@ public partial class MainWindow
     private bool _trendHourly;
     // The model details show the usage trend chart in place of the table (the toolbar's chart button; session only).
     private bool _modelChart;
-    internal UsageDateRange ModelRange => _customRange ?? UsageDateRange.Recent(_days, DateTime.Today);
+    internal UsageDateRange ModelRange => _customRange ?? UsageDateRange.Recent(_days, DeckTime.Today);
 
     private Button DetailLink(UIElement content, string name, Action click)
     {
@@ -64,16 +64,16 @@ public partial class MainWindow
     }
     internal void SelectModelPeriod(int days)
     {
-        _ = UsageDateRange.Recent(days, DateTime.Today);
+        _ = UsageDateRange.Recent(days, DeckTime.Today);
         _days = days; _customRange = null; _historyStart = null; _trendHourly = days == 1; _usageHandover = Handover.Dissolve; ResetModelScroll(); RenderUsage();
     }
     internal void SelectModelRange(UsageDateRange range)
     {
-        if (range.End > DateTime.Today) throw new ArgumentException(Loc.T("结束日期不能晚于今天。", "The end date cannot be later than today."));
+        if (range.End > DeckTime.Today) throw new ArgumentException(Loc.T("结束日期不能晚于今天。", "The end date cannot be later than today."));
         _customRange = range; _trendHourly = range.Start == range.End; _usageHandover = Handover.Dissolve; ResetModelScroll();
         // The logs are read back only as far as the range shown needs: a later range lets the next refresh drop what is before it.
-        var earliest = _historyStart ?? DateTime.Today.AddDays(-29);
-        _historyStart = range.Start < DateTime.Today.AddDays(-29) ? range.Start : null;
+        var earliest = _historyStart ?? DeckTime.Today.AddDays(-29);
+        _historyStart = range.Start < DeckTime.Today.AddDays(-29) ? range.Start : null;
         if (range.Start < earliest) _ = RefreshAsync();
         RenderUsage();
     }
@@ -120,7 +120,7 @@ public partial class MainWindow
             button.Padding = new Thickness(stage >= 2 ? 5 : 8, 0, stage >= 2 ? 5 : 8, 0);
             strip.Children.Add(button);
         }
-        return new Border { Child = strip, Background = UI.Brush(Look.Fill), CornerRadius = new CornerRadius(Look.Corner(6)), Padding = new Thickness(1) };
+        return new SmoothBorder { Child = strip, Background = UI.Brush(Look.Fill), CornerRadius = new CornerRadius(Look.Corner(6)), Padding = new Thickness(1) };
     }
 
     private Button ModelDateButton(bool iconOnly)
@@ -143,7 +143,7 @@ public partial class MainWindow
     // The toolbar's width for its filters, and the table's size tiers.
     private double ModelToolbarRoom => Math.Max(0, ContentCanvas.Width - ModelToolbar.Margin.Left - ModelToolbar.Margin.Right - 36);
     private (bool Expanded, bool Compact, bool Tiny) ModelTiers =>
-        (ContentCanvas.Width >= 600, ContentCanvas.Width < 640 || ContentCanvas.Height < 170, ContentCanvas.Height < 170);
+        (ContentCanvas.Width >= 650, ContentCanvas.Width < 700 || ContentCanvas.Height < 170, ContentCanvas.Height < 170);
     // What the model details were last built for: the table's tiers, the header's height (UnfittedHeader steps with the panel's
     // height), and the room within which the toolbar's stage holds.
     private ((bool Expanded, bool Compact, bool Tiny) Tiers, double Header)? _modelTiersBuilt;
@@ -232,7 +232,7 @@ public partial class MainWindow
             { ToggleModelApp(app); button.Tag = _modelApps.Contains(app) ? "Selected" : null; }, _modelApps.Contains(app), toolTip: false);
             button.Margin = new Thickness(0, 3, 0, 3); stack.Children.Add(button);
         }
-        popup.Content = new Border { Child = stack, Background = UI.Brush(Look.Glass("popup")), CornerRadius = new CornerRadius(Look.Corner(10)), Padding = new Thickness(8), BorderBrush = UI.Brush(Look.Hex("popupBorder")), BorderThickness = new Thickness(1) };
+        popup.Content = new SmoothBorder { Child = stack, Background = UI.Brush(Look.Glass("popup")), CornerRadius = new CornerRadius(Look.Corner(10)), Padding = new Thickness(8), BorderBrush = UI.Brush(Look.Hex("popupBorder")), BorderThickness = new Thickness(1) };
         ShowModelPopup(popup, ModelToolbar);
     }
 
@@ -345,7 +345,7 @@ public partial class MainWindow
         bool shared = listed is null && source?.WeeklyShares == true && record.Entries.All(t => t.FittedCost || t.ReportedCostUsd is null);
         var recovery = listed is null && !shared && record.Entries.All(t => t.ReportedCostUsd is not null) ? Pricing.FromReported(record.Entries) : null;
         var derived = shared ? source!.WeeklyPrices : recovery?.Prices;
-        var model = listed ?? (recovery is null && !shared ? _app.Prices.Match(record.Entries[0]) : null);
+        var model = listed ?? (recovery is null && !shared ? _app.Prices.PriceFor(record.Entries[0]) : null);
         var tiers = model?.Tiers.Where(t => t.MinimumPromptTokens > 0).ToArray() ?? [];
         var columns = derived is not null ? [derived] : model is null ? [] : tiers.Select(t => t.Prices).Prepend(model.Tiers.LastOrDefault(t => t.MinimumPromptTokens <= 0)?.Prices ?? model.Prices)
             .Select(prices => _app.Prices.Effective(model, prices)).ToArray();
@@ -353,7 +353,7 @@ public partial class MainWindow
         if (peak) columns = [.. columns, _app.Prices.Effective(model!, model!.OffPeakPrices!)];
         for (int i = 0; i <= columns.Length; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         int span = columns.Length + 1, line = 0;
-        Cell($"{AppPresets.Name(record.Provider)} · {record.Model}", line++, 0, span: span, margin: new Thickness(0, 0, 0, 3));
+        Cell($"{AppPresets.Name(record.Provider)} · {record.Name}", line++, 0, span: span, margin: new Thickness(0, 0, 0, 3));
         string[] headings = tiers.Length > 0 ? [.. Enumerable.Range(0, columns.Length).Select(i => i == 0 ? $"< {UI.Number(tiers[0].MinimumPromptTokens)}"
                 : i < tiers.Length ? $"{UI.Number(tiers[i - 1].MinimumPromptTokens)}–{UI.Number(tiers[i].MinimumPromptTokens)}" : $"≥ {UI.Number(tiers[i - 1].MinimumPromptTokens)}")]
             : peak ? [Loc.T("高峰", "Peak"), Loc.T("低峰", "Off-peak")] : [];
@@ -383,7 +383,8 @@ public partial class MainWindow
             { Status: RecoveryStatus.Inconsistent } => Loc.T("各条记录的金额不符合固定单价，无法推算单价", "The amounts of the records do not fit fixed prices, so the prices cannot be worked out"),
             _ => model is null ? Loc.T("未找到该模型的单价", "No unit price was found for this model")
                 : Loc.T("USD / 百万 Token", "USD per million tokens") + (listed is null ? "" : Loc.T($" · {AppPresets.Name(record.Provider)} 标价", $" · {AppPresets.Name(record.Provider)} list prices"))
-                    + (tiers.Length > 0 ? Loc.T(" · 按单次请求的输入量分档", " · tiered by the input of each request") : peak ? Loc.T(" · DeepSeek 官方价", " · DeepSeek list prices") : ""),
+                    + (tiers.Length > 0 ? Loc.T(" · 按单次请求的输入量分档", " · tiered by the input of each request") : peak ? Loc.T(" · DeepSeek 官方价", " · DeepSeek list prices") : "")
+                    + (record.Fast && !model.Model.EndsWith(Pricing.FastSuffix, StringComparison.OrdinalIgnoreCase) ? Loc.T(" · 未找到 Fast 单价，按普通单价计算", " · No Fast price was found; standard prices are used") : ""),
         };
         Cell(note, line++, 0, Look.Secondary, span: span, margin: new Thickness(0, columns.Length == 0 ? 0 : 3, 0, 0));
         if (peak) Cell(Pricing.PeakHours, line, 0, Look.Secondary, span: span);
@@ -431,9 +432,10 @@ public partial class MainWindow
             UsageContent.Children.Add(chart);
             return;
         }
-        string[] FormatValues(TokenTotals t, CostSummary cost) => expanded
-            ? [UI.Number(t.Input), UI.Number(t.CacheWrite), UI.Number(t.CacheRead), UI.Number(t.Output), UI.Number(t.Total), UI.Cost(cost)]
-            : [UI.Number(t.Total), UI.Cost(cost)];
+        // The share is of the tokens of everything the filters select, which is what the total row counts.
+        string[] FormatValues(TokenTotals t, CostSummary cost, long all) => expanded
+            ? [UI.Number(t.Input), UI.Number(t.CacheWrite), UI.Number(t.CacheRead), UI.Number(t.Output), UI.Number(t.Total), ModelUsage.Share(t.Total, all), UI.Cost(cost)]
+            : [UI.Number(t.Total), ModelUsage.Share(t.Total, all), UI.Cost(cost)];
 
         void AttachLazyTip(FrameworkElement element, Func<object?> build)
         {
@@ -452,26 +454,26 @@ public partial class MainWindow
         // Compute token totals and cost summary once per row (single pass, shared by cell display and lazy hover tooltips).
         var grandTotals = SumTokens(result.Entries);
         var grandCost = _app.Prices.Summarize(result.Entries);
-        var totals = FormatValues(grandTotals, grandCost);
+        var totals = FormatValues(grandTotals, grandCost, grandTotals.Total);
         // The selected applications whose totals are the previous run's (UsageLastSeen): their rows and the total are dimmed, and the
         // total's label says when they were read, until the new ones replace them.
         var restored = snapshots.Where(snapshot => snapshot.LastSeenAt is not null && snapshot.UsageAvailable && _modelApps.Contains(snapshot.Id)).ToList();
         var restoredIds = restored.Select(snapshot => snapshot.Id).ToHashSet();
         if (incomplete && result.Entries.Count == 0) totals = totals.Select(_ => "—").ToArray();
-        double[] widths = expanded ? [compact ? 72 : 80, 0, ..Enumerable.Repeat(compact ? 52d : 56d, 4), compact ? 58 : 62, compact ? 64 : 78] : [84, 0, 84, 84];
+        double[] widths = expanded ? [compact ? 72 : 80, 0, ..Enumerable.Repeat(compact ? 52d : 56d, 4), compact ? 58 : 62, compact ? 42 : 48, compact ? 64 : 78] : [84, 0, 72, 48, 72];
         var rowTotals = new TokenTotals[result.Rows.Count];
         var values = new string[result.Rows.Count][];
         for (int i = 0; i < result.Rows.Count; i++)
         {
             var t = SumTokens(result.Rows[i].Entries);
             rowTotals[i] = t;
-            values[i] = FormatValues(t, _app.Prices.Summarize(result.Rows[i].Entries));
+            values[i] = FormatValues(t, _app.Prices.Summarize(result.Rows[i].Entries), grandTotals.Total);
         }
         var snapshotByProvider = new Dictionary<ProviderId, ProviderSnapshot>(snapshots.Count);
         foreach (var snap in snapshots) snapshotByProvider.TryAdd(snap.Id, snap);
         var headings = expanded
-            ? new[] { Loc.T("输入", "Input"), Loc.T("缓存写入", "Cache write"), Loc.T("缓存读取", "Cache read"), Loc.T("输出", "Output"), Loc.T("Token 合计", "Total tokens"), Loc.T("费用 · USD", "Cost · USD") }
-            : [Loc.T("Token 合计", "Total tokens"), Loc.T("费用 · USD", "Cost · USD")];
+            ? new[] { Loc.T("输入", "Input"), Loc.T("缓存写入", "Cache write"), Loc.T("缓存读取", "Cache read"), Loc.T("输出", "Output"), Loc.T("Token 合计", "Total tokens"), Loc.T("占比", "Share"), Loc.T("费用 · USD", "Cost · USD") }
+            : [Loc.T("Token 合计", "Total tokens"), Loc.T("占比", "Share"), Loc.T("费用 · USD", "Cost · USD")];
         for (int n = 0; n < totals.Length; n++)
         {
             // English headings are longer than the numbers under them; a column also fits its heading.
@@ -502,11 +504,13 @@ public partial class MainWindow
             }
             Grid.SetColumn(figures, 4); row.Children.Add(figures);
             string[] labels = [app, model, ..numbers];
+            // The last three columns: the tokens and the cost stand out, the share between them does not.
+            int tokensColumn = widths.Length - 3, shareColumn = widths.Length - 2;
             var cells = new FrameworkElement[labels.Length];
             for (int i = 0; i < labels.Length; i++)
             {
                 var text = UI.Centered(labels[i], header ? tiny ? 10 : 11 : font,
-                    header || total && i < 2 ? Look.Tertiary : i == 1 || i >= 2 && i < widths.Length - 2 && !total ? Look.Secondary : Look.Primary,
+                    header || total && i < 2 ? Look.Tertiary : i == 1 || i >= 2 && (i < tokensColumn || i == shareColumn) && !total ? Look.Secondary : Look.Primary,
                     !header && (total && i >= 2 || !total && i == 0 || i == widths.Length - 1) ? FontWeights.SemiBold : FontWeights.Normal);
                 text.TextAlignment = i >= 2 ? TextAlignment.Right : TextAlignment.Left;
                 FrameworkElement cell = text;
@@ -530,7 +534,7 @@ public partial class MainWindow
             var record = result.Rows[i];
             var rowTotal = rowTotals[i];
             var sourceSnapshot = snapshotByProvider.GetValueOrDefault(record.Provider);
-            var (row, cells) = Row(AppPresets.Name(record.Provider), record.Model, values[i], false, false, record.Provider);
+            var (row, cells) = Row(AppPresets.Name(record.Provider), record.Name, values[i], false, false, record.Provider);
             // The model name shows the unit prices lazily on hover; the app name, inside its dot cell, shows its full name only when cut off (Row).
             AttachLazyTip(cells[1], () => PriceBreakdown(record, sourceSnapshot));
             if (expanded)

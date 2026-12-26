@@ -27,6 +27,11 @@ internal static class UsageTrendTests
             && UsageTrend.Days([Entry(today, 10)], single).Single() is { Tokens: 10 }
             && UsageTrend.Days([Entry(today.AddDays(-1), 10)], single).Single() is { Tokens: 0 });
 
+        // Nothing to divide by, nothing, everything, the two ends that would round to them, their borders, and an ordinary share.
+        check("ModelUsage.Share never rounds a real part to 0% or an incomplete one to 100%",
+            new (long Part, long Total, string Text)[] { (0, 0, "—"), (0, 10, "0%"), (10, 10, "100%"), (1, 100_000, "<0.1%"), (1, 1000, "0.1%"),
+                (999, 1000, "99.9%"), (99_999, 100_000, ">99.9%"), (2, 3, "66.7%") }.All(item => ModelUsage.Share(item.Part, item.Total) == item.Text));
+
         var priced = new CostSummary(1.25m, 1, 0, 0);
         var unpriced = new CostSummary(0, 0, 0, 2);
         var mixed = new CostSummary(0.80m, 1, 0, 1);
@@ -70,6 +75,10 @@ internal static class UsageTrendTests
             && result.Entries.Count == 3 && result.Entries.Sum(t => t.Input) == 800 && result.Entries.Sum(t => t.Total) == 1010
             && result.Entries.Sum(t => t.CacheWrite + t.CacheWriteHour) == 30 && result.Entries.Sum(t => t.ReportedCostUsd) == 12m
             && onlyCursor.Rows.Count == 1 && onlyCursor.Entries.Sum(t => t.Total) == 570);
+        var fastMix = new ProviderSnapshot(ProviderId.Codex) { UsageAvailable = true, Entries = [UsageRow(localToday, 100) with { Key = "a" }, UsageRow(localToday, 50) with { Key = "b", Fast = true }, UsageRow(localToday, 10) with { Key = "c", Fast = true }] };
+        var split = ModelUsage.Filter([fastMix], new HashSet<ProviderId> { ProviderId.Codex }, dayRange);
+        check("ModelUsage gives fast requests a row of their own, named \"<model> · Fast\", right after the model's standard row",
+            split.Rows.Select(r => (r.Name, r.Entries.Count)).SequenceEqual([("same-model", 1), ("same-model · Fast", 2)]) && split.Entries.Count == 3);
 
         bool invalid = false;
         try { _ = new UsageDateRange(localToday, localToday.AddDays(-1)); } catch (ArgumentException) { invalid = true; }

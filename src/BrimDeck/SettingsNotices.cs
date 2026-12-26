@@ -12,7 +12,7 @@ using BrimDeck.Native;
 namespace BrimDeck;
 
 // The two "通知" pages. General ("通用", NoticesSettingsPage), in this order: the collapsed widget of unread notices and agent
-// sessions, how the two levels look, 闪动 (level 2) and 常驻 (level 3) (level 1 is BrimDeck's own and fixed; the levels themselves
+// sessions, the side of the open page the list stands on, how the two levels look, 闪动 (level 2) and 常驻 (level 3) (level 1 is BrimDeck's own and fixed; the levels themselves
 // are fixed, NoticeLevels.Resolve), the sounds' volume, the quiet times and the history (verification codes are on the 邮箱 page); whether notices
 // show at all is each profile's notices page switch under 展开外观 ("显示通知"). Apps
 // (NoticeAppsSettingsPage, SettingsNotices.Apps.cs): the common apps, always listed, and the other Windows applications set
@@ -51,6 +51,7 @@ public sealed partial class SettingsWindow
         _noticeStatusLines.Clear();
         NoticesPageOffRow();
         NoticeStripSection();
+        NoticeLayoutSection();
         foreach (var level in Levels)
         {
             string sample = Loc.T("发送示例", "Send a sample");
@@ -85,8 +86,9 @@ public sealed partial class SettingsWindow
     }
 
     // The collapsed widget of unread notices and agent sessions: switched on for the notch and the capsule under 收起外观 › 显示内容,
-    // set here. Stacking the two as one group needs the sessions shown. Last, whether hovering a notice leaves the panel closed
-    // (DeckSettings.NoticeHoverStays), which a panel that opens on a click does not need.
+    // set here. Stacking the two as one group needs the sessions shown. Last, whether the panel opened from a notice opens the
+    // notices page (DeckSettings.NoticeOpensPage), and whether hovering a notice leaves the panel closed (NoticeHoverStays), which
+    // a panel that opens on a click does not need.
     private void NoticeStripSection()
     {
         SectionTitle(Loc.T("收起外观", "Collapsed view"));
@@ -98,14 +100,89 @@ public sealed partial class SettingsWindow
             Toggle(Loc.T("显示最新一条通知", "Show the newest notice"), S.NoticeStripSummary, value => Change(s => s.NoticeStripSummary = value),
                 help: Loc.T("显示最新一条未读通知的发送者和内容。关闭后只显示未读数量。",
                     "Shows the sender and words of the newest unread notice. Off, only the unread count shows.")),
+            NoticePopupRow(),
             Toggle(Loc.T("指示条显示未读圆点", "Unread dot on the indicator"), S.NoticeLineDot, value => Change(s => s.NoticeLineDot = value),
                 help: Loc.T("有未读通知时，在指示条末端显示一个小圆点。", "Shows a small dot at the end of the indicator while a notice is unread.")),
             Toggle(Loc.T("显示 Agent 会话", "Show agent sessions"), S.NoticeStripAgents, value => { Change(s => s.NoticeStripAgents = value, DeckRefresh.AgentStrip); merge.IsEnabled = value; },
                 help: Loc.T("显示 Agent 正在运行、等待处理和刚完成的会话。", "Shows the agents' sessions that are working, waiting for you or just finished.")),
             merge,
-            Toggle(Loc.T("有通知时悬停不展开", "No hover expand during a notice"), S.NoticeHoverStays, value => Change(s => s.NoticeHoverStays = value), enabled: !S.ClickToExpand,
+            Toggle(Loc.T("有通知时打开通知页", "Open the notices page from a notice"), S.NoticeOpensPage, value => Change(s => s.NoticeOpensPage = value, DeckRefresh.None),
+                help: Loc.T("岛上正在显示通知时展开面板，会打开通知页并显示这条通知。关闭后按“展开外观 › 每次打开时显示”的选择打开页面。",
+                    "Opening the panel while a notice shows on the island opens the notices page with that notice. Off, the panel opens on the page chosen under Expanded view › Page shown on opening.")),
+            Toggle(Loc.T("有通知时悬停不展开", "No hover expand during a notice"), S.NoticeHoverStays, value => Change(s => s.NoticeHoverStays = value, DeckRefresh.None), enabled: !S.ClickToExpand,
                 help: Loc.T("仅在悬停展开时生效。有通知时，鼠标移到刘海或胶囊上不会展开面板，可以直接点击上面的“打开”按钮打开应用。通知消失后恢复悬停展开。",
                     "Works only when the panel opens on hover. While a notice shows, hovering the notch or capsule does not open the panel, so its \"Open\" button can be clicked to open the app. Hovering opens the panel again once the notice is gone.")));
+    }
+
+    // The open notices page: which side its list stands on, chosen on two cards with a diagram of each. The diagrams stand still,
+    // whatever the list's width and folding are set to: they only say where the list goes.
+    private void NoticeLayoutSection()
+    {
+        SectionTitle(Loc.T("展开外观", "Expanded view"));
+        string name = Loc.T("列表位置", "List position");
+        var cards = new UniformGrid { Columns = 2, Margin = new Thickness(-6, 6, -6, 0) };
+        foreach (bool left in new[] { true, false })
+        {
+            string side = left ? Loc.T("左侧", "Left") : Loc.T("右侧", "Right");
+            var card = new RadioButton
+            {
+                Style = (Style)FindResource("SettingsChoice"), Content = NoticeLayoutPreview.Create(left, _palette), Margin = new Thickness(6, 3, 6, 0),
+                Tag = side, GroupName = "NoticeListSide", IsChecked = S.NoticeListLeft == left
+            };
+            AutomationProperties.SetName(card, name + " " + side);
+            card.Checked += (_, _) => { if (S.NoticeListLeft != left) Change(s => s.NoticeListLeft = left); };
+            cards.Children.Add(card);
+        }
+        var title = SettingLabel(name); title.Margin = new Thickness(0, 12, 0, 0);
+        Group(new StackPanel { Children = { title, cards } });
+    }
+
+    private bool _noticePopupOpen;
+    private FrameworkElement NoticePopupRow()
+    {
+        string title = Loc.T("指示条或隐藏时弹出通知", "Pop up notices on the indicator or when hidden");
+        (NoticePopupStyle Value, string Label)[] styles =
+        [
+            (NoticePopupStyle.Off, Loc.T("关闭", "Off")), (NoticePopupStyle.Auto, Loc.T("自动", "Auto")),
+            (NoticePopupStyle.Capsule, StyleName(CompactStyle.Capsule)), (NoticePopupStyle.Notch, StyleName(CompactStyle.Notch))
+        ];
+        var options = new StackPanel { Margin = new Thickness(20, 0, 0, 6) };
+        options.Children.Add(Toggle(Loc.T("允许轻提示弹出", "Allow subtle notices to pop up"), S.NoticePopupsIncludePlain,
+            value => Change(s => s.NoticePopupsIncludePlain = value), help: Loc.T(
+                "默认只有闪动和常驻通知会弹出。开启后，轻提示也会弹出。\n\n轻提示（一级）用于剪贴板、配额和设备电量等简短提醒。\n闪动（二级）用于新消息等普通通知，提示一次后收起。\n常驻（三级）用于来电、闹钟和审批等需要处理的通知，处理后或达到最长停留时间后收起。",
+                "By default, only Flash and Stay notices pop up. Turn this on to include Subtle notices.\n\nSubtle (level 1) covers brief clipboard, quota and battery alerts.\nFlash (level 2) shows a new message or other everyday notice once.\nStay (level 3) keeps calls, alarms and approval requests visible until handled or timed out.")));
+        options.Children.Add(NoticeChoice(Loc.T("指示条弹出样式", "On the indicator"), "IndicatorNoticeStyle",
+            S.IndicatorNoticeStyle, styles, value => Change(s => s.IndicatorNoticeStyle = value), 324));
+        options.Children.Add(NoticeChoice(Loc.T("隐藏时弹出样式", "When hidden"), "HiddenNoticeStyle",
+            S.HiddenNoticeStyle, styles, value => Change(s => s.HiddenNoticeStyle = value), 324));
+        void Enable(bool on) { options.IsEnabled = on; options.Opacity = on ? 1 : .45; }
+        Enable(S.NoticePopupsEnabled);
+        var toggle = NoticeToggle(title, S.NoticePopupsEnabled, on => { Change(s => s.NoticePopupsEnabled = on); Enable(on); });
+        toggle.Padding = new Thickness(0);
+        Button arrow = null!;
+        void Show(bool open)
+        {
+            _noticePopupOpen = open;
+            options.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            PointArrow(arrow, open);
+        }
+        arrow = ChevronButton(Loc.T("展开通知弹出样式", "Show notice popup styles"), () => Show(!_noticePopupOpen));
+        arrow.Margin = new Thickness(2, 0, 0, 0);
+        Show(_noticePopupOpen);
+        var heading = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        heading.Children.Add(SettingLabel(title, () => Loc.T(
+            "面板显示为指示条或处于隐藏状态时，收到通知后暂时显示刘海或胶囊。通知结束后恢复原状。指示条上的通知从指示条所在位置弹出。",
+            "Show the notch or capsule for a notice, then restore the indicator or hide the panel again. On the indicator, notices appear at its position.")));
+        heading.Children.Add(arrow);
+        var header = new DockPanel { MinHeight = 44, Background = Brushes.Transparent };
+        DockPanel.SetDock(toggle, Dock.Right);
+        header.Children.Add(toggle);
+        header.Children.Add(heading);
+        header.MouseLeftButtonDown += (_, e) => { Show(!_noticePopupOpen); e.Handled = true; };
+        var body = new StackPanel();
+        body.Children.Add(header);
+        body.Children.Add(options);
+        return body;
     }
 
     // The General page's rows of one level's look (style): the motion, the optional backlight & its color, how long level 1/2
@@ -410,9 +487,9 @@ public sealed partial class SettingsWindow
         // A pause that runs out while the page is open turns the button back as the status line changes.
         _noticeStatusLines.Add(() => pause.Content = PauseLabel(center));
         var pauseStatus = StatusLine(() => center.Paused && S.NoticesPausedUntil is { } until
-            ? (Loc.T($"已暂停至 {until.ToLocalTime():HH:mm}，期间的通知只进入通知页", $"Paused until {until.ToLocalTime():HH:mm}; notices meanwhile only go to the notices page"), false) : ("", false));
+            ? (Loc.T($"已暂停至 {until.Here():HH:mm}，期间的通知只进入通知页", $"Paused until {until.Here():HH:mm}; notices meanwhile only go to the notices page"), false) : ("", false));
         var focusStatus = StatusLine(() => center.Quiet && !center.Paused ? (Loc.T("Windows 正处于专注、演示或锁定状态，提示暂不显示", "Windows is in focus, presentation or locked state; notices are held back"), false) : ("", false));
-        Group(Row(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), NoticeToggle(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), S.NoticeRespectFocus, value => Change(s => s.NoticeRespectFocus = value)),
+        Group(Row(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), NoticeToggle(Loc.T("专注与演示时不打扰", "Quiet during focus and presentations"), S.NoticeRespectFocus, value => Change(s => s.NoticeRespectFocus = value, DeckRefresh.None)),
                 focusStatus, () => center.FocusSupported ? Loc.T("Windows 专注会话或演示模式期间不在岛上提示，结束后显示一次数量汇总。", "No notices show during a Windows focus session or presentation mode; afterwards one summary says how many arrived.")
                     : Loc.T("此 Windows 版本不提供专注会话接口，只识别演示模式。", "This version of Windows does not report focus sessions; only presentation mode is recognized.")),
             Row(Loc.T("暂停提醒", "Pause notices"), pause, pauseStatus));
@@ -725,25 +802,34 @@ public sealed partial class SettingsWindow
     private FrameworkElement OwnLooks(string key, string name, string? iconRef)
     {
         var holder = new Border { Margin = new Thickness(32, 0, 0, 8) };
+        var panel = new StackPanel();
+        holder.Child = panel;
+        int fixedRows = 0;
         void Build()
         {
             var rule = S.NoticeRule(key);
             bool shows = S.NoticeReceives(key) && rule?.Level != NoticeLevel.Silent;
-            var panel = new StackPanel();
+            // Leave the call switch and its divider in place when the list of styles changes.
+            panel.Children.RemoveRange(fixedRows, panel.Children.Count - fixedRows);
             void Add(FrameworkElement row)
             {
                 panel.Children.Add(new Border { Height = 1, Background = UI.Brush(_palette.RowDivider) });
                 panel.Children.Add(row);
             }
-            if (ReadsCalls(key, rule))
+            if (ReadsCalls(key, rule) && fixedRows == 0)
             {
                 string title = Loc.T("提示来电", "Show calls");
                 var about = TextLine(key == DingTalkPopups.AppKey
                     ? Loc.T("语音、视频来电和会议邀请留在岛上，直到接听、挂断或展开面板。", "Voice and video calls and meeting invitations stay on the island until answered, declined or the panel is opened.")
                     : Loc.T("语音和视频来电留在岛上，直到接听、挂断或展开面板。", "Voice and video calls stay on the island until answered, declined or the panel is opened."), 11.5, TextSecondary);
                 about.TextWrapping = TextWrapping.Wrap;
-                var calls = NoticeToggle(name + " · " + title, rule!.Calls, value => { EditRule(key, name, r => r.Calls = value); Dispatcher.BeginInvoke(Build); }, shows);
+                var calls = NoticeToggle(name + " · " + title, rule!.Calls, value =>
+                {
+                    EditRule(key, name, r => r.Calls = value);
+                    if (S.NoticeRule(key)?.Styles is not null) Dispatcher.BeginInvoke(Build);
+                }, shows);
                 Add(Row(title, calls, about));
+                fixedRows = panel.Children.Count;
             }
             string styleTitle = Loc.T("提示样式", "Notice style");
             var choice = NoticeSegments(name + " · " + styleTitle, "NoticeOwn" + key, rule?.Styles is not null,
@@ -780,7 +866,6 @@ public sealed partial class SettingsWindow
                     }
                     panel.Children.Add(LookForm(time, look, kind.Level, Edit, "NoticeOwn" + key + kind.Name, name + " " + kind.Name, Loc.T("跟随应用图标的颜色", "The app icon's color")));
                 }
-            holder.Child = panel;
         }
         Build();
         return holder;
@@ -858,7 +943,7 @@ public sealed partial class SettingsWindow
             foreach (var rule in listed) rows.Add(NoticeAppRow(center, rule.Key, SourceName(rule.Key, AppName(center, rule)), windows: false));
         }
         // What brim notify list and remove may reach (NoticeEntries): without this, the notices the command line sent only.
-        rows.Add(Toggle(Loc.T("允许命令行读取和删除所有通知", "Let the command line list and remove all notices"), S.NoticeCommandAccess, value => Change(s => s.NoticeCommandAccess = value),
+        rows.Add(Toggle(Loc.T("允许命令行读取和删除所有通知", "Let the command line list and remove all notices"), S.NoticeCommandAccess, value => Change(s => s.NoticeCommandAccess = value, DeckRefresh.None),
             help: Loc.T("关闭时，命令行只能读取和删除它自己发来的提示。\n开启后，可以读取和删除 BrimDeck 收到的所有通知，包括微信、QQ 等应用的通知；删除 Windows 应用的通知时，Windows 通知中心里的也会删除。本机的任何程序都可以使用命令行。",
                 "When off, the command line lists and removes only the notices it sent.\nWhen on, it lists and removes every notice BrimDeck receives, WeChat's, QQ's and other apps' included; removing a Windows app's notice also removes it from Windows' notification center. Any program on this PC can use the command line.")));
         GroupShown([.. rows]);

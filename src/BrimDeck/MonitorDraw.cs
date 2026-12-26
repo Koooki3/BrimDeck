@@ -49,8 +49,8 @@ internal static class MonitorDraw
 
     // Text set once per string, size, weight and color: the same figures come back every second, so they are not laid out again.
     private static readonly Dictionary<(string, double, bool, bool, string, double), FormattedText> Texts = [];
-    // Those texts as drawings, each at the height it is drawn at (BaselineKept).
-    private static readonly Dictionary<(FormattedText Text, double Y, PixelGrid Grid), Drawing> Drawn = [];
+    // Those texts as drawings, each at the height, pixel grid and ClearType ground it is drawn at (BaselineKept).
+    private static readonly Dictionary<(FormattedText Text, double Y, PixelGrid Grid, Color? Ground), Drawing> Drawn = [];
     // Looked up per use: the user's font may change (Fonts.Version), and the texts and letters kept here were set in the old one.
     private static Typeface Regular => Fonts.Face(UiFontRole.Panel);
     private static Typeface Strong => Fonts.Face(UiFontRole.Panel, FontWeights.SemiBold);
@@ -96,27 +96,48 @@ internal static class MonitorDraw
         => new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, strong ? Strong : Regular, size, UI.Brush(color), pixelsPerDip)
         { MaxTextWidth = Math.Max(1, width), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
 
-    // The device pixels of the element being drawn (On, in its OnRender): its place and every scale above it, the panel's among
-    // them (PixelGrid.Of). Text is drawn on them, and kept drawings (DrawingCache) are drawn again when they change. Without them
-    // the text was put as if the element began on a whole pixel: half a pixel off, and blurred, at a panel scale of 150 % (#562).
+    // The device pixels and opaque backdrop color of the element being drawn (On, in its OnRender): its place and every scale
+    // above it, the panel's among them (PixelGrid.Of), and the solid ground behind it (TextSurface.Behind) so DirectWrite text
+    // keeps ClearType over opaque surfaces and falls back to grayscale while transparent or fading. Kept drawings (DrawingCache,
+    // BaselineKept) are drawn again whenever either changes.
     [ThreadStatic] private static PixelGrid? _grid;
+    [ThreadStatic] private static Color? _ground;
     internal static PixelGrid? CurrentGrid => _grid;
-    internal readonly struct GridScope(PixelGrid? previous) : IDisposable { public void Dispose() => _grid = previous; }
+    internal static Color? CurrentGround => _ground;
+    internal readonly struct GridScope(PixelGrid? previousGrid, Color? previousGround, bool active = true) : IDisposable
+    {
+        public void Dispose() { if (!active) return; _grid = previousGrid; _ground = previousGround; }
+    }
     // While an ancestor moves (a page sliding in), PixelGrid.Of leaves out the scales above: the text is then put as before, on
-    // whole pixels at ppd, and on the element's own grid at its next redraw.
+    // whole pixels at ppd in grayscale, and on the element's own grid with ClearType at its next redraw.
     public static GridScope On(Visual owner, double ppd)
     {
-        var scope = new GridScope(_grid);
-        _grid = PixelGrid.Animating(owner) ? new PixelGrid(ppd, ppd, 0, 0) : PixelGrid.Of(owner, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
+        var scope = new GridScope(_grid, _ground);
+        bool animating = PixelGrid.Animating(owner);
+        _grid = animating ? new PixelGrid(ppd, ppd, 0, 0) : PixelGrid.Of(owner, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
+        _ground = animating ? null : TextSurface.Behind(owner);
         return scope;
     }
     // For a part drawn under a translation that puts its origin on grid; null keeps the element's.
-    public static GridScope Within(PixelGrid? grid) { var scope = new GridScope(_grid); _grid = grid ?? _grid; return scope; }
+    public static GridScope Within(PixelGrid? grid) { var scope = new GridScope(_grid, _ground); _grid = grid ?? _grid; return scope; }
+    // For a part drawn over a known composite fill (such as a pill) or fading/scaled (pass null for grayscale).
+    public static GridScope WithGround(Color? ground) { var scope = new GridScope(_grid, _ground); _ground = ground; return scope; }
     private static PixelGrid GridOf(FormattedText text) => _grid ?? new PixelGrid(text.PixelsPerDip, text.PixelsPerDip, 0, 0);
+
+    // Alpha-composites a #AARRGGBB or #RRGGBB fill hex over an opaque backdrop color; returns null if there is no opaque backdrop.
+    internal static Color? Over(Color? under, string hex)
+    {
+        if (under is not { } back) return null;
+        var c = ThemeColor.Parse(hex);
+        if (c.A == 255) return Color.FromRgb(c.R, c.G, c.B);
+        if (c.A == 0) return back;
+        byte Mix(byte front, byte behind) => (byte)((front * c.A + behind * (255 - c.A) + 127) / 255);
+        return Color.FromRgb(Mix(c.R, back.R), Mix(c.G, back.G), Mix(c.B, back.B));
+    }
 
     // The text's baseline placed at y, so figures of different sizes on one line sit on one baseline.
     public static void Baseline(DrawingContext drawing, FormattedText text, double x, double baseline) =>
-        GlyphPaint.Draw(drawing, text, new Point(x, baseline - text.Baseline), GridOf(text), null);
+        GlyphPaint.Draw(drawing, text, new Point(x, baseline - text.Baseline), GridOf(text), _ground);
 
     // The same for a text drawn again and again at one height, as most of the collapsed row's figures are from one reading to
     // the next. DrawText lays a text's glyphs out again on every call, whether the text is kept (Text) or not: drawn this way,
@@ -131,15 +152,16 @@ internal static class MonitorDraw
         // placed on that quarter, at most an eighth of a pixel from x: made at 0 and placed at x alone, it fell between pixels
         // wherever x did and was resampled, blurred even at 100 %. Each text keeps at most four such drawings for a height.
         var grid = GridOf(text);
+        var ground = _ground;
         double across = x * grid.X + grid.PhaseX, into = across - Math.Floor(across), quarter = PixelGrid.Quarter(into);
         var at = grid with { PhaseX = PixelGrid.Phase(quarter) };
-        if (!Drawn.TryGetValue((text, y, at), out var made))
+        if (!Drawn.TryGetValue((text, y, at, ground), out var made))
         {
             var group = new DrawingGroup();
-            using (var context = group.Open()) GlyphPaint.Draw(context, text, new Point(0, y), at, null);
+            using (var context = group.Open()) GlyphPaint.Draw(context, text, new Point(0, y), at, ground);
             group.Freeze();
             if (Drawn.Count > 1024) Drawn.Clear();
-            Drawn[(text, y, at)] = made = group;
+            Drawn[(text, y, at, ground)] = made = group;
         }
         drawing.PushTransform(Placed(new Matrix(1, 0, 0, 1, x + (quarter - into) / grid.X, 0)));
         drawing.DrawDrawing(made);
@@ -149,7 +171,8 @@ internal static class MonitorDraw
     // A dial: three quarters of a circle, from lower left over the top to lower right, on the quota rings' track, filled clockwise
     // by the share, with the reading's letter inside. The gap tells it from the full quota rings beside it in the collapsed row,
     // and a letter stays legible at that size where a glyph does not. On the page its centre sits a thirty-second of its size below
-    // the centre given, so the open circle looks centred; the letter is centred on its own outline, not on the font's box.
+    // the centre given, so the open circle looks centred; the letter is centred by its ink, not by the font's box (Letter). The
+    // collapsed row gives no letter and draws its own (MonitorStrip.Label), as all its text goes through CompactText.
     // parts: the track and the letter (Face), the share's arc (Share), or all of it; the collapsed row draws the two apart, as
     // only the arc moves while a reading eases (MonitorStrip).
     private const double DialStart = Math.PI * 1.25, DialSweep = Math.PI * 1.5;
@@ -168,35 +191,22 @@ internal static class MonitorDraw
         Letter(drawing, c, letter, letterSize, Look.Primary, ppd);
     }
 
-    // A dial's or a drive box's letter, centred on the point by its own outline.
+    // A dial's or a drive box's letter on the page, centred on the point: across by its own outline, and in height by a capital's, so
+    // the letters of one line stand on one baseline. Drawn as the page's other text is (GlyphPaint), its baseline on a whole device pixel.
     private static void Letter(DrawingContext drawing, Point c, string letter, double letterSize, string color, double ppd)
     {
+        if (letter.Length == 0) return;
         var text = Text(letter, letterSize, color, ppd, strong: true);
-        // Filled as its outline rather than drawn as text: WPF puts a glyph run's baseline on whole device pixels and hints the
-        // glyph to them, which at a fractional scale left the letter up to a pixel above the ring's centre (0.7 px at 150 %). The
-        // outline is rasterised exactly where it lies, as the ring is, so the two share their centre at any scale. Unhinted, it
-        // comes out lighter than the text did (about two thirds of its ink at 150 %); a stroke around it gives the weight back
-        // evenly on every side, so the centre stays. The text renderer darkens a letter by a fraction of a pixel that grows much
-        // more slowly than the letter, so the stroke follows the square root of its size in device pixels (about half a pixel at
-        // 150 %, and close to the text's weight up to 300 %); below 8 px it shrinks with the letter, which keeps the
-        // counters of a 100 % letter open.
-        // The outline, its bounds and its stroke are made once per letter, size, scale and text color (the page and the collapsed
-        // row redraw their dials on every reading and every frame of a move).
-        var key = (letter, letterSize, ppd, color);
-        if (!Letters.TryGetValue(key, out var made))
+        var key = (letter, letterSize, ppd);
+        if (!Letters.TryGetValue(key, out var ink))
         {
-            var outline = StreamedGeometry.From(text.BuildGeometry(new Point()));
-            double pixels = letterSize * ppd;
-            var stroke = new Pen(UI.Brush(color), Math.Min(.06 * pixels, .17 * Math.Sqrt(pixels)) / ppd) { LineJoin = PenLineJoin.Round };
-            stroke.Freeze();
+            var own = text.BuildGeometry(new Point()).Bounds;
+            var capital = Text("H", letterSize, color, ppd, strong: true);
+            var tall = capital.BuildGeometry(new Point()).Bounds;
             if (Letters.Count > 64) Letters.Clear();
-            Letters[key] = made = (outline, outline.Bounds, stroke);
+            Letters[key] = ink = (own.X + own.Width / 2, capital.Baseline - tall.Y - tall.Height / 2);
         }
-        var (glyph, bounds, weight) = made;
-        if (bounds.IsEmpty) return;
-        drawing.PushTransform(Placed(new Matrix(1, 0, 0, 1, c.X - bounds.X - bounds.Width / 2, c.Y - bounds.Y - bounds.Height / 2)));
-        drawing.DrawGeometry(UI.Brush(color), weight, glyph);
-        drawing.Pop();
+        BaselineKept(drawing, text, c.X - ink.Across, c.Y + ink.Rise);
     }
 
     // A drive letter's box: a rounded square, wider for a longer text ("+3"), open in the middle of its bottom edge like a dial, on the
@@ -214,14 +224,15 @@ internal static class MonitorDraw
         var track = BoxOutline(box.Width, box.Height, stroke, radius, gap, 200);
         drawing.PushTransform(place);
         drawing.DrawGeometry(null, Stroke(Look.Hex("ringTrack"), stroke, PenLineJoin.Round), track);
-        if (share is { } value && value > .002)
-        {
-            int step = Math.Clamp((int)Math.Round(Math.Clamp(value, 0, 1) * 200), 1, 200);
+        if (BoxStep(share) is > 0 and var step)
             drawing.DrawGeometry(null, Stroke(color, stroke, PenLineJoin.Round), BoxOutline(box.Width, box.Height, stroke, radius, gap, step));
-        }
         drawing.Pop();
         Letter(drawing, new Point(box.X + box.Width / 2, box.Y + box.Height / 2), text, letterSize, share is null ? Look.Tertiary : Look.Primary, ppd);
     }
+
+    // How much of the outline a share traces, in 200 steps: 0 for next to nothing, -1 without a share. The collapsed row draws its boxes
+    // again when it changes (MonitorStrip.SteadySignature).
+    public static int BoxStep(double? share) => share is not { } value ? -1 : value > .002 ? Math.Clamp((int)Math.Round(Math.Clamp(value, 0, 1) * 200), 1, 200) : 0;
 
     // The box's outline on the middle of its stroke at origin (0, 0), quantized into 200 steps and cached by size/stroke/step.
     private static Geometry BoxOutline(double width, double height, double stroke, double radius, double gap, int step)
@@ -310,10 +321,10 @@ internal static class MonitorDraw
     }
 
     // What the dials and the arrows draw with, kept across redraws: the page and the collapsed row keep their sizes, colors and
-    // places from one reading to the next, and each redraw made them again (the letters' outlines and strokes, the tracks, the
+    // places from one reading to the next, and each redraw made them again (where the letters' ink lies, the tracks, the
     // pens and the transforms that place them). Keys hold everything the drawing depends on; each table is emptied when it
     // grows past a handful of entries, as when a dial moves across the row.
-    private static readonly Dictionary<(string Letter, double Size, double Ppd, string Color), (Geometry Glyph, Rect Bounds, Pen Weight)> Letters = [];
+    private static readonly Dictionary<(string Letter, double Size, double Ppd), (double Across, double Rise)> Letters = [];
     private static readonly Dictionary<(double Radius, int Step), Geometry> ArcGeometries = [];
     private static readonly Dictionary<(double Width, double Height, double Stroke, int Step), Geometry> BoxGeometries = [];
     private static readonly Dictionary<(string Color, double Thickness, PenLineJoin Join), Pen> Pens = [];
@@ -438,13 +449,14 @@ internal sealed class DrawingCache<TKey> where TKey : struct, IEquatable<TKey>
     private DrawingGroup? _drawing;
     // The text in it was laid out in the font of its day: another font draws it again.
     private int _font = -1;
-    // Text in it was drawn on the element's pixels (MonitorDraw.On): moved to others, it is drawn again.
+    // Text in it was drawn on the element's pixels and ClearType ground (MonitorDraw.On): moved or changed, it is drawn again.
     private PixelGrid? _grid;
+    private Color? _ground;
 
     public Drawing Get(TKey key, Action<DrawingContext> draw)
     {
-        if (_drawing is not null && key.Equals(_key) && _font == Fonts.Version && _grid == MonitorDraw.CurrentGrid) return _drawing;
-        _font = Fonts.Version; _grid = MonitorDraw.CurrentGrid;
+        if (_drawing is not null && key.Equals(_key) && _font == Fonts.Version && _grid == MonitorDraw.CurrentGrid && _ground == MonitorDraw.CurrentGround) return _drawing;
+        _font = Fonts.Version; _grid = MonitorDraw.CurrentGrid; _ground = MonitorDraw.CurrentGround;
         var group = new DrawingGroup();
         using (var context = group.Open()) draw(context);
         group.Freeze();

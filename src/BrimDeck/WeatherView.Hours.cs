@@ -50,7 +50,7 @@ internal sealed partial class WeatherView
     private string _hoursTitle = "", _hoursNote = "";
     private FrameworkElement? _hoursTools;
     // The hours' head as drawn (WeatherView.Pane.cs): its title, and what gives up parts of it again when the title's width changes.
-    private (TextBlock Title, Action Refit)? _hoursHead;
+    private (TextBlock Title, TextBlock Note, Action Refit)? _hoursHead;
     // Writes the title, the note and the arrows' states for a start without drawing the page again (StepHours).
     private Action<int>? _hoursStep;
     // A settle put off while the pointer is on the arrows or "现在": it runs once the pointer leaves them.
@@ -161,13 +161,13 @@ internal sealed partial class WeatherView
             if (_hoursHead is not { } head) return;
             var (title, note) = TitleAt(Math.Max(0, current + to));
             head.Title.Text = title;
-            _restNote = note;
-            if (_note is not null) _note.Text = note;
+            head.Note.Text = note;
             head.Refit();
         };
-        // The current hour's temperature is the left column's, so the two agree.
+        // The current hour's temperature is the reading taken closest to it, as it will stay once the hour has passed; without one,
+        // the left column's, which may be up to an hour newer than the hour itself.
         var temperatures = line.Select(item => item.Hour.Temperature).ToArray();
-        if (s.Temperature is { } temperature && found >= 0) temperatures[found] = temperature;
+        if (s.Temperature is { } temperature && found >= 0 && line[found].Hour is not { ObservedAt: not null, Temperature: not null }) temperatures[found] = temperature;
         // Too low for the chart (a narrow page with a warning above it): the cells, on a strip of the whole timeline that slides
         // behind the row's window as the chart's does. The arrows and the wheel slide it and write the head again; the rest of the
         // page stays as it is.
@@ -232,7 +232,7 @@ internal sealed partial class WeatherView
             {
                 double from = offset(), slot = width / shown;
                 _chartMoving = true; StopSettle(); _wheelRest = 0;
-                _drag = (e.GetPosition(this).X,
+                _drag = (PixelClip.Position(e, this).X,
                     x => slideTo(Math.Clamp(from - x / slot, current + min, current + max), false, null),
                     () =>
                     {
@@ -263,7 +263,7 @@ internal sealed partial class WeatherView
     {
         base.OnMouseMove(e);
         if (_drag is not { } drag || !IsMouseCaptured) return;
-        drag.Follow(e.GetPosition(this).X - drag.X);
+        drag.Follow(PixelClip.Position(e, this).X - drag.X);
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -301,9 +301,10 @@ internal sealed partial class WeatherView
         // As the switch's segments that are not chosen: the words in the second color, the first under the pointer, over the
         // switch's own see-through fill; the chosen segment's fill while pressed. At the default place it is faded and still.
         bool away = false;
-        var words = Text(Loc.T("现在", "Now"), 12, Look.Secondary);
+        var words = AgendaDraw.Label(Loc.T("现在", "Now"), 12, Look.Secondary, whole: true);
         words.HorizontalAlignment = HorizontalAlignment.Center;
-        var face = new Border { Height = 24, CornerRadius = new CornerRadius(Look.Corner(8)), Padding = new Thickness(10, 0, 10, 0), Background = UI.Brush(Look.Hex("switchFill")), Child = words };
+        var face = new SmoothBorder { Height = 24, CornerRadius = new CornerRadius(Look.Corner(8)), Padding = new Thickness(10, 0, 10, 0), Background = UI.Brush(Look.Hex("switchFill")), Child = words };
+        words.FitHeight(face, 24);
         var back = AgendaDraw.Bare(face, Loc.T("回到现在", "Back to now"), () => { if (away) _moveHours?.Invoke(home, false); }, (over, down) =>
         {
             if (!away) return;
@@ -330,6 +331,16 @@ internal sealed partial class WeatherView
 
     // ---- Cells ----
 
+    // Build only the part that will cross the clip, including an interrupted slide's
+    // fractional first and last slots. A distant jump without motion needs only its target.
+    private void BuildTravel(double from, double to, int shown, int count, Action<int> build)
+    {
+        if (!_app.Settings.Animations) from = to;
+        int first = Math.Max(0, (int)Math.Floor(Math.Min(from, to)));
+        int end = Math.Min(count, (int)Math.Ceiling(Math.Max(from, to)) + shown);
+        for (int i = first; i < end; i++) build(i);
+    }
+
     // The cells' height with and without the line of the chance of precipitation.
     private static double CellsHeight(bool chances) => 14 + 26 + 18 + (chances ? 14 : 0);
 
@@ -343,8 +354,11 @@ internal sealed partial class WeatherView
         var shift = new TranslateTransform(-start * slot, 0);
         var strip = new Canvas { Width = slot * hours.Count, RenderTransform = shift, IsHitTestVisible = false };
         double tallest = 0;
-        for (int i = 0; i < hours.Count; i++)
+        var built = new bool[hours.Count];
+        void BuildCell(int i)
         {
+            if (built[i]) return;
+            built[i] = true;
             var (hour, time) = hours[i];
             bool now = i == nowAt, past = i < nowAt;
             var cell = new StackPanel { Width = slot };
@@ -364,19 +378,24 @@ internal sealed partial class WeatherView
                 cell.Children.Add(chance);
             }
             cell.Measure(new Size(slot, double.PositiveInfinity));
-            tallest = Math.Max(tallest, cell.DesiredSize.Height);
+            if (cell.DesiredSize.Height > tallest) { tallest = cell.DesiredSize.Height; strip.Height = tallest; }
             Add(strip, cell, i * slot, 0);
         }
+        int cellLast = Math.Min(hours.Count, start + shown);
+        for (int i = start; i < cellLast; i++) BuildCell(i);
+        if (Frozen)
+            for (int i = 0; i < hours.Count; i++) BuildCell(i);
         strip.Height = tallest;
         // The hours outside the window are cut at its edges; above and below, nothing is.
-        var window = new Canvas { Width = width, Height = tallest, Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Top };
+        var window = new ClipCanvas { Width = width, Height = tallest, Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Top };
         var cellsClip = new RectangleGeometry(new Rect(0, -40, width, tallest + 80));
         cellsClip.Freeze();
-        window.Clip = cellsClip;
+        PixelClip.SetWindow(window, cellsClip);
         BrowserLabel.SkipClipped(window);
         window.Children.Add(strip);
         void SlideTo(int to)
         {
+            BuildTravel(-shift.X / slot, to, shown, hours.Count, BuildCell);
             double x = -to * slot;
             if (!_app.Settings.Animations) { shift.BeginAnimation(TranslateTransform.XProperty, null); shift.X = x; BrowserLabel.RefreshClipped(strip); return; }
             // From wherever a slide still running has the strip.
@@ -406,11 +425,11 @@ internal sealed partial class WeatherView
     {
         int winStart = start, winLast = Math.Min(hours.Count, start + shown) - 1;
         double slot = width / shown, length = slot * hours.Count;
-        var window = new Canvas { Width = width, Height = height, Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Top };
+        var window = new ClipCanvas { Width = width, Height = height, Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Top };
         // The hours outside the window are cut at its edges; above and below, nothing is.
         var winClip = new RectangleGeometry(new Rect(0, -40, width, height + 80));
         winClip.Freeze();
-        window.Clip = winClip;
+        PixelClip.SetWindow(window, winClip);
         BrowserLabel.SkipClipped(window);
         var shift = new TranslateTransform(-start * slot, 0);
         var canvas = new Canvas { Width = length, Height = height, RenderTransform = shift, IsHitTestVisible = false };
@@ -456,21 +475,24 @@ internal sealed partial class WeatherView
         }
         Add(canvas, new Rectangle { Width = length, Height = 1, Fill = UI.Brush(AgendaDraw.Tint(Look.Primary, .16)) }, 0, baseline - .5);
 
-        // The chance of precipitation: one bar an hour, each with its figure above it.
+        // The chance of precipitation: one bar an hour, each with its figure above it. Kept on its own layer behind the curve
+        // so offscreen hours built on demand preserve exact stacking order.
         double barMax = Math.Min(36, band * .25);
         var chances = hours.Select(item => item.Hour.RainProb).ToArray();
         bool hasAnyChanceData = chances.Any(chance => chance is not null);
-        for (int i = 0; i < chances.Length; i++)
+        var rainLayer = new Canvas { Width = length, Height = height, IsHitTestVisible = false };
+        canvas.Children.Add(rainLayer);
+        void BuildRainHour(int i)
         {
-            if (chances[i] is not { } p || p <= 0) continue;
+            if (chances[i] is not { } p || p <= 0) return;
             double h = Math.Max(2, Math.Round(barMax * Math.Min(100, p) / 100));
             var bar = new Border { Width = Math.Max(2, slot - 8), Height = h, Background = UI.Brush(Look.Accent), CornerRadius = new CornerRadius(1.5, 1.5, 0, 0), Opacity = Past(i) ? faded : 1 };
-            Add(canvas, bar, X(i) - bar.Width / 2, baseline - h);
+            Add(rainLayer, bar, X(i) - bar.Width / 2, baseline - h);
             // "100%" is narrower than the least column (SlotLeast), so a figure centred on its hour stays in its column.
             var figure = Words(WeatherText.Percent(Math.Min(100, p)), 10.5, 14, Look.Accent);
             figure.Opacity = Past(i) ? faded : 1;
             figure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Add(canvas, figure, X(i) - figure.DesiredSize.Width / 2, baseline - h - 16);
+            Add(rainLayer, figure, X(i) - figure.DesiredSize.Width / 2, baseline - h - 16);
         }
         // The temperature's band: above the bars and their figures (the tallest bar's figure with 6 to spare).
         // Without the chance of precipitation from the source, the temperature takes the room the bars would have.
@@ -495,16 +517,20 @@ internal sealed partial class WeatherView
         }
         UpdateNoRain();
 
-        // The temperature: smoothed first where the source gives whole degrees only; one scale for the whole timeline, so the strip
-        // slides without the curve changing its shape.
-        var points = Smooth(temperatures);
+        // The temperature: each point at its hour's exact value, the line between them rounded (WeatherCurve); one scale for the whole
+        // timeline, so the strip slides without the curve changing its shape.
+        var points = temperatures;
         var known = points.Where(value => value is not null).Select(value => value!.Value).ToArray();
         double high = known.Length > 0 ? known.Max() : 0, low = known.Length > 0 ? known.Min() : 0;
         double Y(double value) => high - low < .01 ? (top + bottom) / 2 : top + (high - value) / (high - low) * (bottom - top);
         double ringY(int index) => points[index] is { } value ? Y(value) : double.NaN;
         // The curve before now at 40 % and without the fill under it; from now on with it.
         var primary = (Color)ColorConverter.ConvertFromString(Look.Primary);
-        List<Point> Curve(Func<int, bool> take) { var list = new List<Point>(); for (int i = 0; i < points.Length; i++) if (take(i) && points[i] is { } value) list.Add(new Point(X(i), Y(value))); return list; }
+        // Both parts take their slopes from the whole curve, so that they run into each other at the current hour without a corner.
+        var spots = Enumerable.Range(0, points.Length).Where(i => points[i] is not null).Select(i => (Index: i, At: new Point(X(i), Y(points[i]!.Value)))).ToList();
+        // A lean of 8 an hour: the line leaves two level hours by 2 at most.
+        var slopes = WeatherCurve.Slopes([.. spots.Select(spot => (spot.At.X, spot.At.Y))], 8 / slot);
+        List<(Point At, double Slope)> Curve(Func<int, bool> take) => [.. spots.Select((spot, i) => (spot.Index, spot.At, Slope: slopes[i])).Where(item => take(item.Index)).Select(item => (item.At, item.Slope))];
         // The curve's lines, which a see-through surface cuts away round the points and the ring under the pointer (CutCurve).
         var lines = new List<Path>();
         var before = Curve(i => i <= nowAt);
@@ -526,16 +552,18 @@ internal sealed partial class WeatherView
             var area = path.Clone();
             path.Freeze();
             var figure = area.Figures[0];
-            figure.Segments.Add(new LineSegment(new Point(curve[^1].X, bottom + 18), false));
-            figure.Segments.Add(new LineSegment(new Point(curve[0].X, bottom + 18), false));
+            figure.Segments.Add(new LineSegment(new Point(curve[^1].At.X, bottom + 18), false));
+            figure.Segments.Add(new LineSegment(new Point(curve[0].At.X, bottom + 18), false));
             figure.IsClosed = true;
             area.Freeze();
             var fill = new LinearGradientBrush(Color.FromArgb((byte)(primary.A * .16), primary.R, primary.G, primary.B), Color.FromArgb(0, primary.R, primary.G, primary.B), 90);
             fill.MappingMode = BrushMappingMode.RelativeToBoundingBox;
             fill.Freeze();
             var under = new Path { Data = area, Fill = fill };
-            if (nowAt >= 0 && nowAt < hours.Count) under.Clip = fillFrom = new RectangleGeometry(FillRect(At(now.DateTime)));
-            canvas.Children.Add(under);
+            // Path is sealed. Keep its origin and the fill's bounds inside a canvas at the same origin.
+            var wash = new ClipCanvas { Children = { under } };
+            if (nowAt >= 0 && nowAt < hours.Count) PixelClip.SetWindow(wash, fillFrom = new RectangleGeometry(FillRect(At(now.DateTime))));
+            canvas.Children.Add(wash);
             var line = new Path { Data = path, Stroke = UI.Brush(Look.Primary), StrokeThickness = 1.75, StrokeLineJoin = PenLineJoin.Round };
             lines.Add(line);
             canvas.Children.Add(line);
@@ -579,13 +607,18 @@ internal sealed partial class WeatherView
         }
         // What lies outside the window where it rests is drawn hidden, and shown while the strip slides, so that it slides in with
         // the curve: at rest one outside would show a cut piece at the window's edge.
+        // Build the visible window first. A slide or drag fills only the slots it crosses.
+        var hourLayer = new Canvas { Width = length, Height = height, IsHitTestVisible = false };
+        canvas.Children.Add(hourLayer);
         var hourItems = new List<(int Index, UIElement Element)>();
         var clampedLabels = new List<(int Index, FrameworkElement Element, double Width)>();
+        var hourBuilt = new bool[hours.Count];
+        bool showingOutside = false;
         void PutHour(int index, UIElement element, double x, double y, bool rest)
         {
-            if (!rest) element.Visibility = Visibility.Hidden;
+            if (!rest && !showingOutside) element.Visibility = Visibility.Hidden;
             hourItems.Add((index, element));
-            Add(canvas, element, x, y);
+            Add(hourLayer, element, x, y);
         }
         // Words centred on an hour, kept inside the window's edges where it rests (those outside it, centred).
         double ClampX(double w, double x, bool rest)
@@ -600,19 +633,34 @@ internal sealed partial class WeatherView
             clampedLabels.Add((index, words, w));
             return ClampX(w, x, rest);
         }
-        for (int i = 0; i < hours.Count; i++)
+        double wholeDot = small ? 6 : 6.5;
+        if (clear)
         {
+            for (int i = 0; i < hours.Count; i++)
+                if (temperatures[i] is not null && !double.IsNaN(ringY(i)))
+                    holes.Children.Add(new EllipseGeometry(new Point(X(i), ringY(i)), wholeDot / 2, wholeDot / 2));
+            holes.Freeze();
+            var cover = new RectangleGeometry(new Rect(-length, -height, 3 * length, 3 * height));
+            cover.Freeze();
+            baseClip = new CombinedGeometry(GeometryCombineMode.Exclude, cover, holes);
+            baseClip.Freeze();
+        }
+        CutCurve(null);
+        void BuildHour(int i)
+        {
+            if (hourBuilt[i]) return;
+            hourBuilt[i] = true;
+            BuildRainHour(i);
             bool rest = InWindow(i);
             if (temperatures[i] is { } value && !double.IsNaN(ringY(i)))
             {
                 double y = ringY(i);
-                double whole = small ? 6 : 6.5;
-                var dot = new Ellipse { Width = whole, Height = whole, Fill = UI.Brush(Past(i) ? Look.Secondary : Look.Primary), Stroke = surface, StrokeThickness = 1.5 };
+                // Not rounded to whole pixels, nor is the ring under the pointer: the curve is not, and they would lie beside it.
+                var dot = new Ellipse { UseLayoutRounding = false, Width = wholeDot, Height = wholeDot, Fill = UI.Brush(Past(i) ? Look.Secondary : Look.Primary), Stroke = surface, StrokeThickness = 1.5 };
                 if (clear)
                 {
                     // The point as large as it shows inside its outline, and the curve cut away where the outline was.
-                    dot.Stroke = null; dot.Width = dot.Height = whole - 3;
-                    holes.Children.Add(new EllipseGeometry(new Point(X(i), y), whole / 2, whole / 2));
+                    dot.Stroke = null; dot.Width = dot.Height = wholeDot - 3;
                 }
                 PutHour(i, dot, X(i) - dot.Width / 2, y - dot.Height / 2, rest);
                 var degree = Words(Degree(value), small ? 11.5 : 12, 16, Past(i) ? Look.Tertiary : Look.Primary);
@@ -627,15 +675,9 @@ internal sealed partial class WeatherView
             var label = Words(WeatherText.Hour(hours[i].Time.Hour), 10.5, 14, Past(i) ? Look.Tertiary : Look.Secondary);
             PutHour(i, label, MeasureClamp(i, label, X(i), rest), baseline + (small ? 4 : 6), rest);
         }
-        if (clear)
-        {
-            holes.Freeze();
-            var cover = new RectangleGeometry(new Rect(-length, -height, 3 * length, 3 * height));
-            cover.Freeze();
-            baseClip = new CombinedGeometry(GeometryCombineMode.Exclude, cover, holes);
-            baseClip.Freeze();
-        }
-        CutCurve(null);
+        for (int i = winStart; i <= winLast && i < hours.Count; i++) BuildHour(i);
+        if (Frozen)
+            for (int i = 0; i < hours.Count; i++) BuildHour(i);
         // The marks under the hours: the sunrise with its icon in the sun's color, the sunset with its own in the moon's, their words
         // in the second color and the time in the first, after a line in the icon's color; the day in the second color after a gray
         // line. A mark that would run past the window's right edge where it rests is written before its line.
@@ -803,6 +845,8 @@ internal sealed partial class WeatherView
 
         void SettleWindow(int newStart)
         {
+            showingOutside = false;
+            BuildTravel(newStart, newStart, shown, hours.Count, BuildHour);
             winStart = newStart;
             winLast = Math.Min(hours.Count, winStart + shown) - 1;
             foreach (var (index, element) in hourItems)
@@ -817,7 +861,7 @@ internal sealed partial class WeatherView
         // chart's width.
         var hover = _hover = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
         window.Children.Add(hover);
-        window.MouseMove += (_, e) => { if (_drag is null) Point(Math.Clamp((int)Math.Floor((e.GetPosition(window).X - shift.X) / slot), winStart, winLast)); };
+        window.MouseMove += (_, e) => { if (_drag is null) Point(Math.Clamp((int)Math.Floor((PixelClip.Position(e, window).X - shift.X) / slot), winStart, winLast)); };
         HoverHour = index => Point(Math.Clamp(winStart + index, winStart, winLast));
         void Point(int i)
         {
@@ -828,7 +872,7 @@ internal sealed partial class WeatherView
             Add(hover, new Rectangle { Width = 1, Height = Math.Max(0, baseline - bandTop - 8), Fill = UI.Brush(AgendaDraw.Tint(Look.Primary, .4)) }, x - .5, bandTop + 8);
             if (!double.IsNaN(ringY(i)))
             {
-                var ring = new Ellipse { Width = 9, Height = 9, Fill = clear ? null : surface, Stroke = UI.Brush(Look.Primary), StrokeThickness = 2 };
+                var ring = new Ellipse { UseLayoutRounding = false, Width = 9, Height = 9, Fill = clear ? null : surface, Stroke = UI.Brush(Look.Primary), StrokeThickness = 2 };
                 Add(hover, ring, x - 4.5, ringY(i) - 4.5);
                 CutCurve(new Point(X(i), ringY(i)));
             }
@@ -847,6 +891,8 @@ internal sealed partial class WeatherView
         AnimationClock? running = null;
         void SlideTo(double to, bool eased, Action? then)
         {
+            showingOutside = true;
+            BuildTravel(-shift.X / slot, to, shown, hours.Count, BuildHour);
             hover.Children.Clear(); hover.Tag = null; CutCurve(null);
             foreach (var (index, element) in hourItems) if (!InWindow(index)) element.Visibility = Visibility.Visible;
             foreach (var element in outsideMarks) element.Visibility = Visibility.Visible;
@@ -884,48 +930,22 @@ internal sealed partial class WeatherView
         canvas.Children.Add(element);
     }
 
-    // Whole degrees from the source make steps; a light average of each hour with its neighbours rounds them off.
-    private static double?[] Smooth(double?[] values)
+    // A smooth line through the points, by the slope at each (WeatherCurve.Slopes).
+    private static PathGeometry SmoothPath(List<(Point At, double Slope)> points)
     {
-        var known = values.Where(value => value is not null).Select(value => value!.Value).ToArray();
-        if (known.Length < 3 || known.Any(value => Math.Abs(value - Math.Round(value)) > .001)) return values;
-        var smooth = new double?[values.Length];
-        for (int i = 0; i < values.Length; i++)
+        var figure = new PathFigure { StartPoint = points[0].At, IsFilled = true };
+        for (int i = 0; i < points.Count - 1; i++)
         {
-            if (values[i] is not { } value) continue;
-            double before = i > 0 && values[i - 1] is { } b ? b : value, after = i + 1 < values.Length && values[i + 1] is { } a ? a : value;
-            smooth[i] = i == 0 ? value : (before + 2 * value + after) / 4;
-        }
-        return smooth;
-    }
-
-    // A smooth line through the points (a monotone cubic: no overshoot between two hours).
-    private static PathGeometry SmoothPath(List<Point> points)
-    {
-        int n = points.Count;
-        var slopes = new double[n];
-        var d = new double[n - 1];
-        for (int i = 0; i < n - 1; i++) d[i] = (points[i + 1].Y - points[i].Y) / (points[i + 1].X - points[i].X);
-        slopes[0] = d[0]; slopes[n - 1] = d[n - 2];
-        for (int i = 1; i < n - 1; i++) slopes[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
-        for (int i = 0; i < n - 1; i++)
-        {
-            if (Math.Abs(d[i]) < 1e-9) { slopes[i] = slopes[i + 1] = 0; continue; }
-            double a = slopes[i] / d[i], b = slopes[i + 1] / d[i], h = a * a + b * b;
-            if (h > 9) { double t = 3 / Math.Sqrt(h); slopes[i] = t * a * d[i]; slopes[i + 1] = t * b * d[i]; }
-        }
-        var figure = new PathFigure { StartPoint = points[0], IsFilled = true };
-        for (int i = 0; i < n - 1; i++)
-        {
-            double dx = (points[i + 1].X - points[i].X) / 3;
-            figure.Segments.Add(new BezierSegment(new Point(points[i].X + dx, points[i].Y + slopes[i] * dx), new Point(points[i + 1].X - dx, points[i + 1].Y - slopes[i + 1] * dx), points[i + 1], true));
+            var ((from, leaving), (to, arriving)) = (points[i], points[i + 1]);
+            double dx = (to.X - from.X) / 3;
+            figure.Segments.Add(new BezierSegment(new Point(from.X + dx, from.Y + leaving * dx), new Point(to.X - dx, to.Y - arriving * dx), to, true));
         }
         var geometry = new PathGeometry();
         geometry.Figures.Add(figure);
         return geometry;
     }
 
-    // The tip of an hour: "16时  小雨 11°C  降水概率 80%  东北风 4 级  空气 优", and the humidity and amount where the source gives them.
+    // The tip of an hour: "16时  小雨 11.23°C  降水概率 80%  东北风 4 级  空气 优", and the humidity and amount where the source gives them.
     private FrameworkElement HourTip(WeatherSnapshot s, HourPoint hour, DateTime time, double? temperature, double room)
     {
         var line = new BrowserLabel { FontFamily = UI.PanelFont, FontSize = 11.5, Foreground = UI.Brush(Look.Primary), TextWrapping = TextWrapping.NoWrap };
@@ -934,7 +954,7 @@ internal sealed partial class WeatherView
         line.Inlines.Add(new Run(hourLabel) { FontWeight = FontWeights.SemiBold });
         var main = new List<string>();
         if (hour.Code is { } code) main.Add(WeatherText.Condition(code, Daytime(s, time)));
-        if (temperature is not null) main.Add(Degree(temperature));
+        if (WeatherText.Exact(temperature, Unit) is { } exact) main.Add(exact);
         string mainText = main.Count > 0 ? "　" + string.Join(" ", main) : "";
         if (mainText.Length > 0) line.Inlines.Add(new Run(mainText));
         var rest = new List<string>();
@@ -956,7 +976,7 @@ internal sealed partial class WeatherView
         if (keep < rest.Count) rest.RemoveRange(keep, rest.Count - keep);
         // Readings that would not fit in the chart's width are left out from the end.
         // 24 high, the words centred in it by their ink.
-        var tip = new Border { Background = UI.Brush(Look.Glass("tooltip")), BorderBrush = UI.Brush(Look.Hex("tooltipBorder")), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Look.Corner(6)), Padding = new Thickness(8, 0, 8, 0), Height = 24, Child = new WeatherInkText(line) };
+        var tip = new SmoothBorder { Background = UI.Brush(Look.Glass("tooltip")), BorderBrush = UI.Brush(Look.Hex("tooltipBorder")), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Look.Corner(6)), Padding = new Thickness(8, 0, 8, 0), Height = 24, Child = new WeatherInkText(line) };
         Run? extra = null;
         while (true)
         {

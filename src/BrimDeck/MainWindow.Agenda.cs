@@ -28,7 +28,7 @@ public partial class MainWindow
     internal Func<DateTime>? AgendaClock
     {
         get => _agendaClock;
-        set { _agendaClock = value; if (_agenda is not null) _agenda.Clock = value ?? (() => DateTime.Now); }
+        set { _agendaClock = value; if (_agenda is not null) _agenda.Clock = value ?? (() => DeckTime.Clock); }
     }
 
     internal AgendaCenter AgendaData => _app.Agenda;
@@ -39,6 +39,7 @@ public partial class MainWindow
         if (_app.Agenda is not { } agenda) return;
         agenda.Changed += AgendaChanged;
         agenda.RevealRequested += AgendaRevealRequested;
+        agenda.Rezoned += AgendaRezoned;
         if (_app.Notices?.Icons is { } icons) icons.Loaded += AgendaIconLoaded;
         // A press elsewhere on the panel lets go of a box of the page (PlannerPage.PressedAt); going to another window keeps what
         // was typed.
@@ -57,7 +58,7 @@ public partial class MainWindow
         Activated += (_, _) => PlannerTrace.Note("panel activated");
         Closed += (_, _) =>
         {
-            agenda.Changed -= AgendaChanged; agenda.RevealRequested -= AgendaRevealRequested;
+            agenda.Changed -= AgendaChanged; agenda.RevealRequested -= AgendaRevealRequested; agenda.Rezoned -= AgendaRezoned;
             if (_app.Notices?.Icons is { } loaded) loaded.Loaded -= AgendaIconLoaded;
             ReleaseAgendaPage();
         };
@@ -70,10 +71,13 @@ public partial class MainWindow
     partial void TraceTyping(Control box, IntPtr foregroundBefore);
     partial void TraceSettings();
 
+    private bool _agendaStale;
     // RenderUsage on the planner page.
     private void RenderAgendaPage()
     {
         if (_app.Agenda is null) return;
+        if (!_expanded && !_preview) { _agendaStale = true; ShowPageContent(DeckPage.Agenda); return; }
+        _agendaStale = false;
         RefreshStatus();
         ShowPageContent(DeckPage.Agenda);
         ModelToolbar.Visibility = Visibility.Collapsed; ApplicationPages.Visibility = Visibility.Collapsed; ClockLabel.Visibility = Visibility.Visible;
@@ -83,7 +87,7 @@ public partial class MainWindow
         AgendaContent.Margin = new Thickness(_header.ContentSide, 0, _header.ContentSide, AgendaBottom);
         if (_agenda is null)
         {
-            _agenda = new PlannerPage(this) { Clock = _agendaClock ?? (() => DateTime.Now) };
+            _agenda = new PlannerPage(this) { Clock = _agendaClock ?? (() => DeckTime.Clock) };
             _agenda.IsVisibleChanged += AgendaVisibilityChanged;
             AgendaContent.Children.Clear();
             AgendaContent.Children.Add(_agenda);
@@ -109,6 +113,13 @@ public partial class MainWindow
         });
     }
 
+    // The events' times moved with the time zone: an open editor of one, here or on the notices page, follows.
+    private void AgendaRezoned(IReadOnlyDictionary<string, TimeSpan> moved, Func<string, DateTime, DateTime> movedTime)
+    {
+        _agenda?.Rezoned(moved, movedTime);
+        if (_noticeForm is { EventId: { } id } form && _app.Agenda.Book.FindEvent(id) is { } series) form.Editor.MoveTimes(moved.GetValueOrDefault(id), series);
+    }
+
     // "查看" from a notices page: meant for this panel (or any), while it is open; another open panel may have taken it already.
     private void AgendaRevealRequested(AgendaReveal reveal)
     {
@@ -122,8 +133,8 @@ public partial class MainWindow
 
     // A button of a planner reminder's notice (AgendaReminders), on the island, the notices page or from NoticeCenter.RunAsync:
     // "查看日程" opens this panel's planner on the event; "5 分钟后再提醒" puts the reminder off, by the minutes the settings have
-    // now (AgendaCenter.SnoozeDelay) unless delay says otherwise. Whether it did.
-    internal bool AgendaReminderAction(Notice notice, string key, TimeSpan? delay = null, DateTime? at = null)
+    // now (AgendaCenter.SnoozeDelay) unless delay says otherwise, or to the event's start (atStart). Whether it did.
+    internal bool AgendaReminderAction(Notice notice, string key, TimeSpan? delay = null, bool atStart = false)
     {
         var center = _app.Notices;
         switch (key)
@@ -131,24 +142,27 @@ public partial class MainWindow
             case AgendaReminders.OpenAction:
                 center.Hub.MarkViewed(notice.Id);
                 center.Withdraw(notice.Id);
-                if (_app.Agenda.RevealFor(notice, this) is not { } reveal || !DeckPages.Shown(Settings, DeckPage.Agenda)) { OpenNoticesPage(byKey: false, focus: notice.Id); return true; }
-                OpenPlanner(reveal);
+                // The notice's own button: the panel opens for it even where a full-screen rule keeps it hidden. The notice is
+                // withdrawn first, so the peek may already have ended; the open does not depend on it (MainWindow.Hotkeys: Open).
+                if (_app.Agenda.RevealFor(notice, this) is not { } reveal || !DeckPages.Shown(Settings, DeckPage.Agenda)) { OpenNoticesPage(byKey: false, focus: notice.Id, fromNotice: true); return true; }
+                OpenPlanner(reveal, fromNotice: true);
                 return true;
             case AgendaReminders.SnoozeAction:
-                return _app.Agenda.Snooze(notice, delay ?? AgendaCenter.SnoozeDelay, at);
+                return _app.Agenda.Snooze(notice, delay ?? AgendaCenter.SnoozeDelay, atStart);
             default: return false;
         }
     }
 
-    // Opens the panel on the planner page at what reveal names; an open panel switches to it.
-    private void OpenPlanner(AgendaReveal reveal)
+    // Opens the panel on the planner page at what reveal names; an open panel switches to it. fromNotice: a reminder's own button,
+    // which opens the page even where a full-screen rule keeps the panel hidden.
+    private void OpenPlanner(AgendaReveal reveal, bool fromNotice = false)
     {
         if (_expanded) { _app.Agenda.Reveal(reveal.Day, reveal.View, reveal.ItemId, this); return; }
         // Taken by the page as the opening draws it (RenderAgendaPage).
         _app.Agenda.Reveal(reveal.Day, reveal.View, reveal.ItemId, this);
         SelectPage(DeckPage.Agenda, remember: false);
         _keepPageOnOpen = true;
-        try { OpenFromHotkey(byKey: false); } finally { _keepPageOnOpen = false; }
+        try { OpenFromHotkey(byKey: false, fromNotice: fromNotice); } finally { _keepPageOnOpen = false; }
     }
 
     private void AgendaIconLoaded(string iconRef)

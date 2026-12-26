@@ -36,7 +36,7 @@ public partial class MainWindow
     private (Border Grip, Action<bool> Show)? _divider;
 
     private ShelfLayout ShelfLayoutFor(double width, double height) =>
-        ShelfLayout.For(width, height, _shareDrag ?? Settings.ShelfFileShare, Settings.ShelfStacked(), Settings.ShelfShown, Settings.ShelfClipView, Settings.ShelfFileView);
+        ShelfLayout.For(width, height - TroubleRoom(height), _shareDrag ?? Settings.ShelfFileShare, Settings.ShelfStacked(), Settings.ShelfShown, Settings.ShelfClipView, Settings.ShelfFileView);
 
     private ShelfSide ShelfFront => _shelfEdit is not null ? ShelfSide.Clipboard : _dropping ? ShelfSide.Files : _shelfFront;
 
@@ -86,7 +86,7 @@ public partial class MainWindow
             e.Handled = true;
             if (e.ClickCount == 2) { ResetShare(); return; }
             WatchShareDrag();
-            _shareGrab = e.GetPosition(grip).X - grip.ActualWidth / 2;
+            _shareGrab = PixelClip.Position(e, grip).X - grip.ActualWidth / 2;
             _shareDrag = Settings.ShelfFileShare;
             Show(true);
             // The page's own grid takes the pointer, not the divider: the page is built again where its sizes step during the drag,
@@ -103,9 +103,9 @@ public partial class MainWindow
         {
             if (_shareDrag is null || !ShelfContent.IsMouseCaptured) return;
             e.Handled = true;
-            if (ShelfContent.Children.Count != 1 || ShelfContent.Children[0] is not Grid { ColumnDefinitions.Count: 3 } grid) return;
+            if (ShelfContent.Children.Count == 0 || ShelfContent.Children[0] is not Grid { ColumnDefinitions.Count: 3 } grid) return;
             double gap = grid.ColumnDefinitions[1].ActualWidth, inner = grid.ActualWidth - gap;
-            double middle = e.GetPosition(grid).X - _shareGrab;
+            double middle = PixelClip.Position(e, grid).X - _shareGrab;
             var view = Settings.ShelfFileView;
             double files = ShelfLayout.FileWidth(inner, ShelfLayout.ClampShare((grid.ActualWidth - middle - gap / 2) / Math.Max(1, inner) * 100, view), view);
             double share = Math.Round(files / Math.Max(1, inner) * 100, 1);
@@ -202,8 +202,8 @@ public partial class MainWindow
         public DeckSide SideOf(ShelfSide side) => side == ShelfSide.Clipboard ? Clips : Files;
     }
     private Deck? _deck;
-    private readonly HorizontalSwipe _shelfSwipe = new(), _stripScroll = new();
-    private long _stripTouchpadUntil;
+    private readonly HorizontalSwipe _shelfSwipe = new();
+    private readonly WheelSteps _stripScroll = new();
     // The curves of the design: cubic-bezier(.22, 1, .36, 1) for the wipe/divider sweep, and "ease" for fades and hover tones.
     private static readonly IEasingFunction DeckEase = FrozenEase(.22, 1, .36, 1), DeckFade = FrozenEase(.25, .1, .25, 1);
     private static IEasingFunction FrozenEase(double x1, double y1, double x2, double y2) { var ease = new BezierEase(x1, y1, x2, y2); ease.Freeze(); return ease; }
@@ -359,14 +359,14 @@ public partial class MainWindow
         parts.Children.Add(iconBox); parts.Children.Add(number); parts.Children.Add(label);
 
         bool onLeft = left || Settings.ShelfSameSideStack;
-        var strip = new Border
+        var strip = new SmoothBorder
         {
             Width = layout.Strip, CornerRadius = new CornerRadius(Look.Corner(8)), Background = fillBrush,
             Padding = new Thickness(0, 0, 0, bottomPad), Child = parts, IsHitTestVisible = false,
             HorizontalAlignment = onLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right,
             Margin = onLeft ? new Thickness(-layout.StripOutset, 0, 0, 0) : new Thickness(0, 0, -layout.StripOutset, 0)
         };
-        var body = new Border { Child = column, HorizontalAlignment = HorizontalAlignment.Left };
+        var body = new ClipBorder { Child = column, HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetName(strip, Loc.T($"切换到{full}", $"Switch to {full}"));
         return new DeckSide
         {
@@ -439,15 +439,8 @@ public partial class MainWindow
     }
 
     // The wheel turned over the sidebar, either way, switches the columns: each notch of a mouse wheel, and each swipe of a
-    // touchpad's scroll, whose parts are no whole notches and go on as the scroll coasts (HorizontalSwipe). Every part is counted
-    // as a swipe's, so a scroll that begins with a whole notch by chance switches once, not again as its parts add up.
-    private bool StripWheel(int delta)
-    {
-        long now = Environment.TickCount64;
-        int step = _stripScroll.Feed(delta, DateTimeOffset.UtcNow);
-        if (delta % Mouse.MouseWheelDeltaForOneLine != 0) _stripTouchpadUntil = now + (long)HorizontalSwipe.Quiet.TotalMilliseconds;
-        return now < _stripTouchpadUntil ? step != 0 : delta != 0;
-    }
+    // touchpad's scroll (WheelSteps).
+    private bool StripWheel(int delta) => _stripScroll.Feed(delta, DateTimeOffset.UtcNow) != 0;
 
     private void BringForward(ShelfSide side)
     {
@@ -515,7 +508,7 @@ public partial class MainWindow
                 side.Count.Visibility = count && side.Counted ? Visibility.Visible : Visibility.Collapsed;
             }
             if (deck.Moving) continue;
-            side.Body.Clip = null;
+            PixelClip.SetWindow(side.Body, null);
             side.Body.Visibility = front ? Visibility.Visible : Visibility.Collapsed;
             side.Strip.BeginAnimation(UIElement.OpacityProperty, null);
             side.Strip.Opacity = front ? 0 : 1;
@@ -589,8 +582,8 @@ public partial class MainWindow
             double totalSweep = contentWidth + leftPad + 8;
             var inClip = new RectangleGeometry(new Rect(-leftPad, -12, 0, clipH));
             var outClip = new RectangleGeometry(new Rect(-leftPad, -12, totalSweep, clipH));
-            incoming.Body.Clip = inClip;
-            outgoing.Body.Clip = outClip;
+            PixelClip.SetWindow(incoming.Body, inClip);
+            PixelClip.SetWindow(outgoing.Body, outClip);
 
             var inAnim = new RectAnimation(new Rect(-leftPad, -12, 0, clipH), new Rect(-leftPad, -12, totalSweep, clipH), swap) { EasingFunction = DeckEase };
             var outAnim = new RectAnimation(new Rect(-leftPad, -12, totalSweep, clipH), new Rect(contentWidth + 8, -12, 0, clipH), swap) { EasingFunction = DeckEase };
@@ -604,13 +597,13 @@ public partial class MainWindow
             deck.SweepLine.BeginAnimation(UIElement.OpacityProperty, null);
             deck.SweepLine.Opacity = 1;
             deck.SweepShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(leftDivX, inner + 8, swap) { EasingFunction = DeckEase });
-            deck.SweepLine.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(80)) { BeginTime = TimeSpan.FromMilliseconds(200), EasingFunction = DeckFade });
+            deck.SweepLine.BeginAnimation(UIElement.OpacityProperty, new OpacityFade(1, 0, TimeSpan.FromMilliseconds(80)) { BeginTime = TimeSpan.FromMilliseconds(200), EasingFunction = DeckFade });
 
             // Left sidebar crossfades between departing (incoming.Strip) and arriving (outgoing.Strip) over FadeSeconds.
             incoming.Strip.Visibility = Visibility.Visible;
             outgoing.Strip.Visibility = Visibility.Visible;
-            incoming.Strip.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, 0, fade) { EasingFunction = DeckFade });
-            outgoing.Strip.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, fade) { EasingFunction = DeckFade });
+            incoming.Strip.BeginAnimation(UIElement.OpacityProperty, new OpacityFade(1, 0, fade) { EasingFunction = DeckFade });
+            outgoing.Strip.BeginAnimation(UIElement.OpacityProperty, new OpacityFade(0, 1, fade) { EasingFunction = DeckFade });
         }
         else
         {
@@ -642,17 +635,17 @@ public partial class MainWindow
             }
             var clipsClip = new RectangleGeometry(clipFrom);
             var filesClip = new RectangleGeometry(fileFrom);
-            deck.Clips.Body.Clip = clipsClip;
-            deck.Files.Body.Clip = filesClip;
+            PixelClip.SetWindow(deck.Clips.Body, clipsClip);
+            PixelClip.SetWindow(deck.Files.Body, filesClip);
             clipsClip.BeginAnimation(RectangleGeometry.RectProperty, new RectAnimation(clipFrom, clipTo, swap) { EasingFunction = DeckEase });
             filesClip.BeginAnimation(RectangleGeometry.RectProperty, new RectAnimation(fileFrom, fileTo, swap) { EasingFunction = DeckEase });
 
             // Departing sidebar fades out over the first FadeSeconds; arriving sidebar fades in over the last FadeSeconds.
             incoming.Strip.Visibility = Visibility.Visible;
             outgoing.Strip.Visibility = Visibility.Visible;
-            incoming.Strip.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, 0, fade) { EasingFunction = DeckFade });
+            incoming.Strip.BeginAnimation(UIElement.OpacityProperty, new OpacityFade(1, 0, fade) { EasingFunction = DeckFade });
             outgoing.Strip.Opacity = 0;
-            outgoing.Strip.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, fade) { BeginTime = swap - fade, EasingFunction = DeckFade });
+            outgoing.Strip.BeginAnimation(UIElement.OpacityProperty, new OpacityFade(0, 1, fade) { BeginTime = swap - fade, EasingFunction = DeckFade });
         }
     }
 }
