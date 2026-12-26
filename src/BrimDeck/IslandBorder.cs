@@ -881,7 +881,7 @@ public sealed class IslandBorder : Border
         {
             var o = GlassBoundaryMath.Measure(w, h, shoulderRadius, corners.TopLeft, corners.TopRight, corners.BottomRight, corners.BottomLeft, insetBy);
             var closed = new StreamGeometry();
-            using (var path = closed.Open()) WriteOutline(path, o, false);
+            using (var path = closed.Open()) WriteOutline(path, o, false, quarterCircles);
             if (o.Inset > 0) closed.Transform = new TranslateTransform(o.Inset, o.Top);
             closed.Freeze();
             return closed;
@@ -977,10 +977,10 @@ public sealed class IslandBorder : Border
 
     // One outline as a closed figure (GlassBoundaryMath.WriteOutline, which the glass layer's clip is written from too); placed:
     // moved by the inset in its points, where BuildOutline gives the geometry that move as its transform instead.
-    private static void WriteOutline(StreamGeometryContext path, GlassBoundaryMath.Layout o, bool placed)
+    private static void WriteOutline(StreamGeometryContext path, GlassBoundaryMath.Layout o, bool placed, bool quarterCircles = false)
     {
         var sink = new StreamSink(path);
-        GlassBoundaryMath.WriteOutline(o, placed, ref sink);
+        GlassBoundaryMath.WriteOutline(o, placed, ref sink, quarterCircles);
     }
 
     private readonly struct StreamSink(StreamGeometryContext path) : GlassBoundaryMath.IOutlineSink

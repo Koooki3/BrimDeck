@@ -18,7 +18,7 @@ public static class GlassBoundaryMath
         // curves then lie inside the full outline's. The corners keep their centres and lose the inset from their radii, which
         // makes an inset outline the full one's line at that distance (the corners' arcs are concentric).
         double shoulder = Math.Clamp(shoulderRadius, 0, Math.Min(w / 4, h / 2));
-        double depth = shoulder * (7d / 16);
+        double depth = shoulder;
         double inset = Math.Clamp(insetBy, 0, Math.Min(w, h) / 4), top = shoulder > 0 ? 0 : inset;
         w -= 2 * inset; h -= top + inset;
         double left = shoulder, right = w - shoulder;
@@ -63,37 +63,81 @@ public static class GlassBoundaryMath
     // One outline as a closed figure, clockwise from the top left: the top edge, the right shoulder (or corner), the right side,
     // the bottom corners and edge, the left side and the left shoulder (or corner). Placed: moved by the inset (o.Inset, o.Top)
     // in its points (otherwise a caller moves it as a whole). Every drawing of the island's outline is this one.
-    public static void WriteOutline<T>(Layout o, bool placed, ref T sink) where T : struct, IOutlineSink
+    public static void WriteOutline<T>(Layout o, bool placed, ref T sink, bool quarterCircles = false) where T : struct, IOutlineSink
     {
         double dx = placed && o.Inset > 0 ? o.Inset : 0, dy = placed && o.Inset > 0 ? o.Top : 0;
-        double shoulder = o.Shoulder, shoulderDepth = o.ShoulderDepth, left = o.Left, right = o.Right;
+        double shoulder = o.Shoulder, left = o.Left, right = o.Right;
         double tl = o.TopLeft, tr = o.TopRight, br = o.BottomRight, bl = o.BottomLeft;
         double w = o.Width, h = o.Height;
-        const double k = Kappa;
-        sink.Begin((shoulder > 0 ? 0 : tl) + dx, dy);
-        sink.Line((shoulder > 0 ? w : w - tr) + dx, dy);
+        if (quarterCircles)
+        {
+            double shoulderDepth = o.ShoulderDepth * (7d / 16);
+            const double k = Kappa;
+            sink.Begin((shoulder > 0 ? 0 : tl) + dx, dy);
+            sink.Line((shoulder > 0 ? w : w - tr) + dx, dy);
+            if (shoulder > 0)
+            {
+                var s = RightShoulder(w, shoulder, shoulderDepth);
+                sink.Curve(s.A1.X + dx, s.A1.Y + dy, s.A2.X + dx, s.A2.Y + dy, s.Mid.X + dx, s.Mid.Y + dy);
+                sink.Curve(s.B1.X + dx, s.B1.Y + dy, s.B2.X + dx, s.B2.Y + dy, s.End.X + dx, s.End.Y + dy);
+            }
+            else
+                sink.Curve(w - tr * (1 - k) + dx, dy, w + dx, tr * (1 - k) + dy, w + dx, tr + dy);
+            sink.Line(right + dx, h - br + dy);
+            sink.Curve(right + dx, h - br * (1 - k) + dy, right - br * (1 - k) + dx, h + dy, right - br + dx, h + dy);
+            sink.Line(left + bl + dx, h + dy);
+            sink.Curve(left + bl * (1 - k) + dx, h + dy, left + dx, h - bl * (1 - k) + dy, left + dx, h - bl + dy);
+            sink.Line(left + dx, (shoulder > 0 ? shoulderDepth : tl) + dy);
+            if (shoulder > 0)
+            {
+                // The right shoulder mirrored, run backwards.
+                var s = RightShoulder(w, shoulder, shoulderDepth);
+                sink.Curve(w - s.B2.X + dx, s.B2.Y + dy, w - s.B1.X + dx, s.B1.Y + dy, w - s.Mid.X + dx, s.Mid.Y + dy);
+                sink.Curve(w - s.A2.X + dx, s.A2.Y + dy, w - s.A1.X + dx, s.A1.Y + dy, dx, dy);
+            }
+            else
+                sink.Curve(dx, tl * (1 - k) + dy, tl * (1 - k) + dx, dy, tl + dx, dy);
+            return;
+        }
+        CornerCurve Curve(double radius, double onSide, double onEnd, double end) => CornerCurve.For(radius,
+            Math.Min((h - o.ShoulderDepth) * radius / (radius + (shoulder > 0 ? 0 : onSide)), end * radius / (radius + onEnd)));
+        var topLeft = Curve(tl, bl, tr, w);
+        var topRight = Curve(tr, br, tl, w);
+        var bottomRight = Curve(br, tr, bl, right - left);
+        var bottomLeft = Curve(bl, tl, br, right - left);
+        var flare = shoulder > 0 ? CornerCurve.OfReach(shoulder) : default;
+        sink.Begin((shoulder > 0 ? 0 : topLeft.Reach) + dx, dy);
         if (shoulder > 0)
         {
-            var s = RightShoulder(w, shoulder, shoulderDepth);
-            sink.Curve(s.A1.X + dx, s.A1.Y + dy, s.A2.X + dx, s.A2.Y + dy, s.Mid.X + dx, s.Mid.Y + dy);
-            sink.Curve(s.B1.X + dx, s.B1.Y + dy, s.B2.X + dx, s.B2.Y + dy, s.End.X + dx, s.End.Y + dy);
+            sink.Line(w + dx, dy);
+            WriteCorner(ref sink, right, 0, 1, 0, 0, 1, flare, dx, dy, there: true);
         }
-        else
-            sink.Curve(w - tr * (1 - k) + dx, dy, w + dx, tr * (1 - k) + dy, w + dx, tr + dy);
-        sink.Line(right + dx, h - br + dy);
-        sink.Curve(right + dx, h - br * (1 - k) + dy, right - br * (1 - k) + dx, h + dy, right - br + dx, h + dy);
-        sink.Line(left + bl + dx, h + dy);
-        sink.Curve(left + bl * (1 - k) + dx, h + dy, left + dx, h - bl * (1 - k) + dy, left + dx, h - bl + dy);
-        sink.Line(left + dx, (shoulder > 0 ? shoulderDepth : tl) + dy);
-        if (shoulder > 0)
+        else WriteCorner(ref sink, w, 0, -1, 0, 0, 1, topRight, dx, dy);
+        WriteCorner(ref sink, right, h, 0, -1, -1, 0, bottomRight, dx, dy);
+        WriteCorner(ref sink, left, h, 1, 0, 0, -1, bottomLeft, dx, dy);
+        if (shoulder > 0) WriteCorner(ref sink, left, 0, 0, 1, -1, 0, flare, dx, dy);
+        else WriteCorner(ref sink, 0, 0, 0, 1, 1, 0, topLeft, dx, dy);
+    }
+
+    private static void WriteCorner<T>(ref T sink, double atX, double atY, double fx, double fy, double sx, double sy,
+        CornerCurve curve, double dx, double dy, bool there = false) where T : struct, IOutlineSink
+    {
+        (double X, double Y) On(double u, double v) => (atX + fx * u + sx * v + dx, atY + fy * u + sy * v + dy);
+        if (!there) { var p = On(curve.Reach, 0); sink.Line(p.X, p.Y); }
+        if (curve.Radius <= 0) return;
+        if (curve.Turn > 0)
         {
-            // The right shoulder mirrored, run backwards.
-            var s = RightShoulder(w, shoulder, shoulderDepth);
-            sink.Curve(w - s.B2.X + dx, s.B2.Y + dy, w - s.B1.X + dx, s.B1.Y + dy, w - s.Mid.X + dx, s.Mid.Y + dy);
-            sink.Curve(w - s.A2.X + dx, s.A2.Y + dy, w - s.A1.X + dx, s.A1.Y + dy, dx, dy);
+            var c1 = On(curve.U1, 0); var c2 = On(curve.U2, 0); var a = On(curve.ArcU, curve.ArcV);
+            sink.Curve(c1.X, c1.Y, c2.X, c2.Y, a.X, a.Y);
         }
-        else
-            sink.Curve(dx, tl * (1 - k) + dy, tl * (1 - k) + dx, dy, tl + dx, dy);
+        var (au, av) = curve.ArcControl;
+        var ac1 = On(au, av); var ac2 = On(av, au); var ae = On(curve.ArcV, curve.ArcU);
+        sink.Curve(ac1.X, ac1.Y, ac2.X, ac2.Y, ae.X, ae.Y);
+        if (curve.Turn > 0)
+        {
+            var c3 = On(0, curve.U2); var c4 = On(0, curve.U1); var e = On(0, curve.Reach);
+            sink.Curve(c3.X, c3.Y, c4.X, c4.Y, e.X, e.Y);
+        }
     }
 
     // The glass layer's clip as a rounded rectangle in the window's pixels: X, Y, Width, Height and one Radius. Square corners
