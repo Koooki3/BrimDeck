@@ -47,6 +47,7 @@ internal sealed class AgentCenter
         notices.AgentReport = ReportAsync;
         notices.AgentNoticeHeld = HoldNotice;
         notices.AgentSessionIcon = SessionIcon;
+        notices.AgentSessionProject = key => _sessions.Find(key)?.Project;
         notices.AskStarted += OnAskStarted;
         // Answered on the island: single-winner settle in AgentAskRegistry. "Handle in <tool>" marks HandedBack instead of
         // leaving a buttonless zombie approval card.
@@ -122,6 +123,9 @@ internal sealed class AgentCenter
             void Receive(AgentHookPlan plan) => dispatcher.BeginInvoke(() =>
             {
                 if (stop.IsCancellationRequested || plan.Report is not { } report) return;
+                // Grok Build and Grok Bot write to the same daemon log. The desktop prompt hook
+                // identifies Build's conversation before the daemon starts inference.
+                if (tool.Id == "grokbot" && report.Session is { } id && _sessions.Find("cursor", id) is not null) return;
                 Report(report, fromLog: true);
                 if (plan.Notice is { } notice) _notices.PostAgentLogNotice(notice);
             });
@@ -318,6 +322,7 @@ internal sealed class AgentCenter
     {
         if (!_sessions.Restore(kept, DateTimeOffset.UtcNow, Keep)) return;
         DropNotices();
+        foreach (var session in _sessions.All.Where(s => s.Title is null && s.FirstPrompt.Length == 0).ToList()) FillPrompt(session);
         Changed?.Invoke();
         UpdateTimers();
     }
@@ -495,7 +500,7 @@ internal sealed class AgentCenter
         if (localRecord && message.CreatedAt is { } recorded && recorded < now) now = recorded;
 
         if (!fromLog && message.TurnSpeed is { CostUsd: null } wire)
-            wire.CostUsd = AgentTurnUsage.ReportCost(wire, now, _prices, harness);
+            wire.CostUsd = AgentTurnUsage.ReportCost(wire, now, _prices);
 
         // A report of a turn's speed alone changes nothing else (AgentSessions.Speed); one that names no session or turn BrimDeck
         // knows is refused, so that the sender hears it went nowhere.
@@ -578,8 +583,7 @@ internal sealed class AgentCenter
             FireAndForget(ReadTitleAsync(session));
             FireAndForget(ReadUsageAsync(session));
         }
-        if (session is { Turns.Count: > 0, Transcript: { Length: > 0 } } && session.Turns[^1].Prompt.Length == 0)
-            FireAndForget(ReadPromptAsync(session));
+        if (session is not null) FillPrompt(session);
         UpdateTimers();
         return NoticeProtocol.Reply(NoticeResults.Accepted, null, message.EventId);
     }
@@ -676,9 +680,7 @@ internal sealed class AgentCenter
 
     private async Task ReadTitleAsync(AgentSession session)
     {
-        // Fix Major #4: Codex titles come from ~/.codex/session_index.jsonl even when session.Transcript is null.
-        bool isCodexLocal = session.Harness == "codex" && session.Environment == AgentEnvironments.Windows;
-        if (!isCodexLocal && !TranscriptFeed.IsLocalDrivePath(session.Transcript)) return;
+        if (!CodexLocal(session) && !TranscriptFeed.IsLocalDrivePath(session.Transcript)) return;
         if (!_titling.Add(session.Key)) return;
         try
         {
@@ -692,17 +694,28 @@ internal sealed class AgentCenter
 
     private readonly Dictionary<string, DateTimeOffset> _promptRead = new(StringComparer.Ordinal);
 
+    // Codex's own files on this PC are found by the session's id, without a transcript path from its hooks.
+    private static bool CodexLocal(AgentSession session) => session.Harness == "codex" && session.Environment == AgentEnvironments.Windows;
+
+    // Reads the prompt of a turn that began before BrimDeck saw the session, or before the session was cleared here. A turn seen
+    // from a question on has the question's words for its prompt, and only the session's first prompt is missing.
+    private void FillPrompt(AgentSession session)
+    {
+        if (session.Turns.Count > 0 && (session.Turns[^1].Prompt.Length == 0 || session.FirstPrompt.Length == 0)) FireAndForget(ReadPromptAsync(session));
+    }
+
     private async Task ReadPromptAsync(AgentSession session)
     {
-        if (!TranscriptFeed.IsLocalDrivePath(session.Transcript)) return;
+        bool codex = CodexLocal(session);
+        if (!codex && !TranscriptFeed.IsLocalDrivePath(session.Transcript)) return;
         string key = session.Key;
         var turn = session.Turns[^1].StartedAt;
         if (_promptRead.TryGetValue(key, out var read) && read == turn) return;
         _promptRead[key] = turn;
         try
         {
-            var prompt = await Task.Run(() => AgentTitles.LastPromptOf(session.Transcript));
-            if (_sessions.PromptedByKey(key, prompt)) Changed?.Invoke();
+            var (first, last) = await Task.Run(() => codex ? AgentTitles.CodexPromptsOf(session.Id, DateTime.Now) : (null, AgentTitles.LastPromptOf(session.Transcript)));
+            if (_sessions.PromptedByKey(key, last, first, session.Turns[^1].Id)) Changed?.Invoke();
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
     }

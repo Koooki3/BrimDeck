@@ -196,12 +196,12 @@ internal sealed partial class FxSurface
         && (now - _press.DownAt < SplashLength || now - SecondRingAt < SplashLength);
 
     // One ring of the splash, `age` seconds after it started: it leaves the edge and spreads 2 to 9 DIP out, fading as it goes.
-    private void Ring(DrawingContext dc, Rect r, double radius, bool ellipse, double age, double alpha)
+    private void Ring(DrawingContext dc, FxMark mark, Rect r, double radius, double age, double alpha)
     {
         if (!(age >= 0) || age >= SplashLength) return;
         double e = MotionCurve.Ease(age / SplashLength, Steps), spread = Px(2 + 7 * e);
         var ring = r; ring.Inflate(spread, spread);
-        Edge(dc, _mainLine, ring, radius + spread, ellipse, alpha * (1 - e));
+        Edge(dc, _mainLine, ring, radius + spread, mark, alpha * (1 - e));
     }
 
     private void DrawMark(DrawingContext dc, FxMark mark, Rect r, double radius, double h, in PressFrame press)
@@ -218,8 +218,8 @@ internal sealed partial class FxSurface
             switch (hover)
             {
                 case HoverFx.Reveal:
-                    Fill(dc, _main, r, radius, ellipse, hs * .5 * h);
-                    Edge(dc, _revealEdge, r, radius, ellipse, Math.Min(1, hs * 3.2) * h);
+                    Fill(dc, _main, r, radius, mark, hs * .5 * h);
+                    Edge(dc, _revealEdge, r, radius, mark, Math.Min(1, hs * 3.2) * h);
                     break;
                 case HoverFx.Lift:
                 {
@@ -230,7 +230,7 @@ internal sealed partial class FxSurface
                         for (int i = 1; i <= 3; i++)
                         {
                             var ring = r; ring.Inflate(Px(i), Px(i)); ring.Offset(0, Px(.4 + .5 * i * lift));
-                            Edge(dc, _liftLine, ring, radius + i, ellipse, hs * (i == 1 ? 1.6 : i == 2 ? .9 : .4) * lift);
+                            Edge(dc, _liftLine, ring, radius + i, mark, hs * (i == 1 ? 1.6 : i == 2 ? .9 : .4) * lift);
                         }
                         if (!_darkSurface && !ellipse) Line(dc, _lightLine, r.Left + Px(Math.Max(radius, 2)), r.Top + _line / 2, r.Right - Px(Math.Max(radius, 2)), r.Top + _line / 2, HoverMarkOpacity.LiftHighlight(hs, lift));
                     }
@@ -238,39 +238,39 @@ internal sealed partial class FxSurface
                 }
                 case HoverFx.Underline:
                 {
-                    Fill(dc, _second, r, radius, ellipse, hs * .3 * h);
+                    Fill(dc, _second, r, radius, mark, hs * .3 * h);
                     var bar = Bar(r, radius, ellipse, .45 + .55 * h);
                     Box(dc, _second, bar, 1, Math.Min(1, hs * 3.6) * h);
                     break;
                 }
                 case HoverFx.Caret:
                 {
-                    Fill(dc, _main, r, radius, ellipse, hs * .45 * h);
+                    Fill(dc, _main, r, radius, mark, hs * .45 * h);
                     // Caret pressed with a selection: it travels with the selection's end.
                     double travel = style == PressFx.Select ? k : 0;
                     Box(dc, _main, Caret(r, travel, ellipse), 0, Math.Max(h, k > 0 ? 1 : 0));
                     break;
                 }
                 case HoverFx.Brackets:
-                    Fill(dc, _main, r, radius, ellipse, hs * .22 * h);
+                    Fill(dc, _main, r, radius, mark, hs * .22 * h);
                     break;
                 case HoverFx.Sheen:
-                    Fill(dc, _sheen, r, radius, ellipse, hs * .55 * h);
-                    Edge(dc, _sheenEdge, r, radius, ellipse, Math.Min(1, hs * 2.4) * h);
+                    Fill(dc, _sheen, r, radius, mark, hs * .55 * h);
+                    Edge(dc, _sheenEdge, r, radius, mark, Math.Min(1, hs * 2.4) * h);
                     break;
                 case HoverFx.Glow:
-                    Fill(dc, _glow, r, radius, ellipse, Math.Min(1, hs * 1.9) * h);
-                    Edge(dc, _mainLine, r, radius, ellipse, hs * 1.1 * h);
+                    Fill(dc, _glow, r, radius, mark, Math.Min(1, hs * 1.9) * h);
+                    Edge(dc, _mainLine, r, radius, mark, hs * 1.1 * h);
                     // A single warm glint at the top corner, as a firefly settled there.
                     double gx = ellipse ? r.Left + r.Width * .82 : r.Right - Math.Max(radius, 3) - 1.5, gy = ellipse ? r.Top + r.Height * .18 : r.Top + 3.5;
                     Dot(dc, _glint, gx, gy, 3.8, h);
                     break;
                 case HoverFx.Lens:
-                    Fill(dc, _lens, r, radius, ellipse, Math.Min(1, hs * 1.8) * h);
-                    Edge(dc, _lensEdge, r, radius, ellipse, Math.Min(1, hs * 4) * h);
+                    Fill(dc, _lens, r, radius, mark, Math.Min(1, hs * 1.8) * h);
+                    Edge(dc, _lensEdge, r, radius, mark, Math.Min(1, hs * 4) * h);
                     break;
                 case HoverFx.Wave:
-                    Fill(dc, _main, r, radius, ellipse, hs * .35 * h);
+                    Fill(dc, _main, r, radius, mark, hs * .35 * h);
                     DrawWave(dc, r, radius, ellipse, h, Math.Min(1, hs * 4.5) * h);
                     break;
                 case HoverFx.Slot:
@@ -294,12 +294,12 @@ internal sealed partial class FxSurface
         switch (_motion.Press)
         {
             case PressFx.Shade:
-                Fill(dc, _main, r, radius, ellipse, ps * .55 * k);
-                Edge(dc, _mainLine, r, radius, ellipse, Math.Min(1, ps * 2.2) * k);
+                Fill(dc, _main, r, radius, mark, ps * .55 * k);
+                Edge(dc, _mainLine, r, radius, mark, Math.Min(1, ps * 2.2) * k);
                 break;
             case PressFx.Sink:
                 // Pushed in: a light shade, and the top edge in shadow (inside the shape, fading down).
-                Fill(dc, _second, r, radius, ellipse, ps * .25 * k);
+                Fill(dc, _second, r, radius, mark, ps * .25 * k);
                 if (!ellipse)
                 {
                     double inset = Px(Math.Max(radius, 3));
@@ -308,14 +308,14 @@ internal sealed partial class FxSurface
                 }
                 break;
             case PressFx.Indicator:
-                Fill(dc, _second, r, radius, ellipse, ps * .35 * k);
+                Fill(dc, _second, r, radius, mark, ps * .35 * k);
                 Box(dc, _high, Bar(r, radius, ellipse, 1), 1, k);
                 break;
             case PressFx.Select:
             {
                 // A selection sweeps out from the left edge, as text selected from the caret.
                 // A round button has no line to select across: it fills as a whole.
-                if (ellipse) Fill(dc, _high, r, radius, true, ps * .9 * k);
+                if (ellipse) Fill(dc, _high, r, radius, mark, ps * .9 * k);
                 else if (k > .001 && Px(r.Width * k) is var swept and > 0) Box(dc, _high, new Rect(r.X, r.Y, swept, r.Height), Math.Min(radius, swept / 2), ps * .9);
                 if (_motion.Hover != HoverFx.Caret) Box(dc, _main, Caret(r, k, ellipse), 0, k > 0 ? 1 : 0);
                 break;
@@ -323,11 +323,11 @@ internal sealed partial class FxSurface
             case PressFx.Lock:
                 break;
             case PressFx.Sparkle:
-                Fill(dc, _sheen, r, radius, ellipse, ps * .6 * k);
-                Edge(dc, _sheenEdge, r, radius, ellipse, Math.Min(1, ps * 2.6) * k);
+                Fill(dc, _sheen, r, radius, mark, ps * .6 * k);
+                Edge(dc, _sheenEdge, r, radius, mark, Math.Min(1, ps * 2.6) * k);
                 break;
             case PressFx.Ember:
-                Fill(dc, _ember, r, radius, ellipse, Math.Min(1, ps * 1.5) * k);
+                Fill(dc, _ember, r, radius, mark, Math.Min(1, ps * 1.5) * k);
                 break;
             case PressFx.Jelly:
             {
@@ -341,8 +341,8 @@ internal sealed partial class FxSurface
                 double cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, w = r.Width * (1 + .05 * squash), hgt = r.Height * (1 - .07 * squash);
                 var drop = Grid(new Rect(cx - w / 2, cy - hgt / 2, w, hgt));
                 double presence = Math.Min(1, Math.Abs(squash) + k);
-                Fill(dc, _lens, drop, radius, ellipse, Math.Min(1, ps * 2.2) * presence);
-                Edge(dc, _lensEdge, drop, radius, ellipse, Math.Min(1, ps * 3) * presence);
+                Fill(dc, _lens, drop, radius, mark, Math.Min(1, ps * 2.2) * presence);
+                Edge(dc, _lensEdge, drop, radius, mark, Math.Min(1, ps * 3) * presence);
                 // Pressed down: a shade along the bottom only; the top keeps its light.
                 if (!ellipse && k > .001)
                 {
@@ -353,11 +353,11 @@ internal sealed partial class FxSurface
             }
             case PressFx.Splash:
                 // Held, a light shade; the rings belong to the pressed control alone.
-                Fill(dc, _main, r, radius, ellipse, ps * .35 * k);
+                Fill(dc, _main, r, radius, mark, ps * .35 * k);
                 if (ReferenceEquals(mark, _pressed))
                 {
-                    Ring(dc, r, radius, ellipse, _drawNow - _press.DownAt, Math.Min(1, ps * 3));
-                    if (_press.Committed) Ring(dc, r, radius, ellipse, _drawNow - SecondRingAt, Math.Min(1, ps * 1.6));
+                    Ring(dc, mark, r, radius, _drawNow - _press.DownAt, Math.Min(1, ps * 3));
+                    if (_press.Committed) Ring(dc, mark, r, radius, _drawNow - SecondRingAt, Math.Min(1, ps * 1.6));
                 }
                 break;
             case PressFx.Bevel:
@@ -490,14 +490,14 @@ internal sealed partial class FxSurface
             case FocusFx.Ring:
             {
                 var ring = r; ring.Inflate(Px(2), Px(2));
-                Edge(dc, Pen2, ring, radius + 2, mark.Ellipse, .8 * a);
+                Edge(dc, Pen2, ring, radius + 2, mark, .8 * a);
                 break;
             }
             case FocusFx.Glow:
                 for (int i = 1; i <= 3; i++)
                 {
                     var ring = r; ring.Inflate(Px(i), Px(i));
-                    Edge(dc, _mainLine, ring, radius + i, mark.Ellipse, (i == 1 ? .5 : i == 2 ? .25 : .1) * a);
+                    Edge(dc, _mainLine, ring, radius + i, mark, (i == 1 ? .5 : i == 2 ? .25 : .1) * a);
                 }
                 break;
             case FocusFx.Brackets:
@@ -516,24 +516,28 @@ internal sealed partial class FxSurface
 
     // ----- Primitives -----
 
-    private static void Fill(DrawingContext dc, Brush brush, Rect r, double radius, bool ellipse, double alpha)
+    internal static void Fill(DrawingContext dc, Brush brush, Rect r, double radius, FxMark mark, double alpha)
     {
         if (alpha <= .001) return;
         dc.PushOpacity(Math.Min(1, alpha));
-        if (ellipse) dc.DrawEllipse(brush, null, new Point(r.X + r.Width / 2, r.Y + r.Height / 2), r.Width / 2, r.Height / 2);
+        if (mark.Ellipse) dc.DrawEllipse(brush, null, new Point(r.X + r.Width / 2, r.Y + r.Height / 2), r.Width / 2, r.Height / 2);
+        else if (mark.Curved(r, radius)) dc.DrawGeometry(brush, null, mark.Outline(r, radius));
         else dc.DrawRoundedRectangle(brush, null, r, radius, radius);
         dc.Pop();
     }
 
     // An edge just inside the shape.
-    private static void Edge(DrawingContext dc, Pen pen, Rect r, double radius, bool ellipse, double alpha)
+    internal static void Edge(DrawingContext dc, Pen pen, Rect r, double radius, FxMark mark, double alpha)
     {
         if (alpha <= .001) return;
         double inset = pen.Thickness / 2;
         if (r.Width <= pen.Thickness || r.Height <= pen.Thickness) return;
+        // By the shape's own corner, not by the smaller one along the middle of the pen: the edge follows the fill it lies on.
+        bool curved = mark.Curved(r, radius);
         r.Inflate(-inset, -inset);
         dc.PushOpacity(Math.Min(1, alpha));
-        if (ellipse) dc.DrawEllipse(null, pen, new Point(r.X + r.Width / 2, r.Y + r.Height / 2), r.Width / 2, r.Height / 2);
+        if (mark.Ellipse) dc.DrawEllipse(null, pen, new Point(r.X + r.Width / 2, r.Y + r.Height / 2), r.Width / 2, r.Height / 2);
+        else if (curved) dc.DrawGeometry(null, pen, mark.Outline(r, Math.Max(0, radius - inset)));
         else dc.DrawRoundedRectangle(null, pen, r, Math.Max(0, radius - inset), Math.Max(0, radius - inset));
         dc.Pop();
     }

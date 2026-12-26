@@ -81,5 +81,7 @@ public partial class MainWindow
     {
         if (_lineDot is null) return;
         _lineDot.Visibility = LineDotWanted ? Visibility.Visible : Visibility.Collapsed;
+        // The dot is wider than the indicator, so it leaves less room towards the edge.
+        KeepShiftInRange();
     }
 }

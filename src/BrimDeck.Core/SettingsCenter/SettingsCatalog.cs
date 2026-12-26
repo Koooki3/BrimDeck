@@ -142,6 +142,7 @@ public static partial class SettingsCatalog
         nameof(DeckSettings.SettingsWindowMaximized),
         nameof(DeckSettings.NoticesPausedUntil),
         nameof(DeckSettings.NoticeAppsListed),
+        nameof(DeckSettings.NoticeWeComListed),
         nameof(DeckSettings.NoticeClockUnlisted),
         nameof(DeckSettings.CurrentProfile),
         nameof(DeckSettings.ReturnProfile),

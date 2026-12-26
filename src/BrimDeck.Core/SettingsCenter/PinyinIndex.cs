@@ -463,7 +463,7 @@ public static class PinyinIndex
         "zhuai:拽",
         "zhuan:专转砖赚",
         "zhuang:装状撞桩",
-        "zhui:追坠",
+        "zhui:追坠缀",
         "zhun:准",
         "zhuo:桌捉着卓",
         "zi:字自资子紫仔",

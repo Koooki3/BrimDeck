@@ -350,22 +350,33 @@ internal sealed class ResizeGripLayer : RasterTextElement, IRowLayerOver
         drawing.Pop();
     }
 
-    // The bottom corner's arc, just inside the panel's outline.
+    // The bottom corner, just inside the panel's outline, over its radius on each side.
     private void Corner(DrawingContext drawing, bool left, double lit)
     {
         var r = _rect;
         double radius = Math.Max(4, _radius - 1.5);
-        // A cut-corner theme (effects.cut) has a 45-degree cut where the curve would be: its legs, taken in by the line's own inset.
+        // A cut-corner theme (effects.cut) has a 45-degree cut where the curve would be; otherwise follow the panel's own curve (IslandBorder).
         double cut = PanelTheme.Current.Effects.Cut > 0 ? Math.Max(2, Math.Min(PanelTheme.Current.Effects.Cut, _radius) - 1.5 * (2 - Math.Sqrt(2))) : 0;
-        double leg = cut > 0 ? cut : _radius - 1.5;
-        var start = left ? new Point(r.X + 1.5, r.Bottom - 1.5 - leg) : new Point(r.Right - 1.5, r.Bottom - 1.5 - leg);
-        var end = left ? new Point(r.X + 1.5 + leg, r.Bottom - 1.5) : new Point(r.Right - 1.5 - leg, r.Bottom - 1.5);
+        List<Point>? points = null;
+        Point start, end;
+        if (cut > 0)
+        {
+            start = left ? new Point(r.X + 1.5, r.Bottom - 1.5 - cut) : new Point(r.Right - 1.5, r.Bottom - 1.5 - cut);
+            end = left ? new Point(r.X + 1.5 + cut, r.Bottom - 1.5) : new Point(r.Right - 1.5 - cut, r.Bottom - 1.5);
+        }
+        else
+        {
+            var curve = CornerCurve.For(radius, Math.Min(r.Height, r.Width / 2) - 1.5);
+            points = curve.Points(1).Where(p => p.U <= radius && p.V <= radius)
+                .Select(p => new Point(left ? r.X + 1.5 + p.V : r.Right - 1.5 - p.V, r.Bottom - 1.5 - p.U)).ToList();
+            start = points[0]; end = points[^1];
+        }
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
         {
             context.BeginFigure(start, false, false);
             if (cut > 0) context.LineTo(end, true, false);
-            else context.ArcTo(end, new Size(radius, radius), 0, false, left ? SweepDirection.Counterclockwise : SweepDirection.Clockwise, true, false);
+            else context.PolyLineTo(points!.Skip(1).ToList(), true, true);
         }
         geometry.Freeze();
         var pen = new Pen(UI.Brush(Accent), 2.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };

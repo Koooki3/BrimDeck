@@ -226,9 +226,9 @@ internal sealed partial class IslandNotice : Window
             _leaving = false;
             _deck.SetIslandCovered(false);
         }
-        bool continuing = IsVisible && !_leaving && _item is not null && part == (_part is not null);
-        // Another notice in place that takes the island where the one shown took a part, or the other way round: the shown one goes
-        // at once and the new one starts as a new one.
+        bool continuing = IsVisible && !_leaving && _item is not null && part == (_part is not null) && (!part || SlotOf(item) == SlotOf(_item));
+        // Another notice in place that takes the island where the one shown took a part, or the other way round, or another part:
+        // the shown one goes at once and the new one starts as a new one.
         if (IsVisible && !continuing && _item is not null && !_leaving) { StopMotion(resetRebound: true); ClearContent(); _deck.SetIslandCovered(false); }
         _item = item; _leaving = false;
         int generation = ++_generation;
@@ -272,9 +272,9 @@ internal sealed partial class IslandNotice : Window
     {
         // On a side edge a part is one of the column's lines, too short for the words along the edge: the notice takes the island.
         if (item is not { Level: NoticeLevel.Plain } || _deck.Frame.Across || _deck.TemporaryNotice) return null;
-        var slot = (item.Payload as Notice)?.Slot is { } asked ? NoticeKeys.Part(asked) : null;
-        return slot is { } part ? _deck.CompactPartBounds(part) : null;
+        return SlotOf(item) is { } part ? _deck.CompactPartBounds(part) : null;
     }
+    private static CompactPart? SlotOf(AttentionItem? item) => (item?.Payload as Notice)?.Slot is { } asked ? NoticeKeys.Part(asked) : null;
 
     private void Begin(bool continuing, int generation, double initialOpacity = 0)
     {
@@ -507,7 +507,7 @@ internal sealed partial class IslandNotice : Window
         _still = null; _rest = null; _restRim = null; _sampled = null;
         _outs = []; _at = []; _normal = []; _out = []; _edgeLine = [];
         _kept.Clear(); _run.Clear();
-        _overlay = null; _movingModel = null;
+        _overlay = null; _movingModel = null; _pixelSurface = null;
     }
 
     // A layered window keeps its last picture while hidden and shows it for a frame when shown again: emptied first, then hidden.
@@ -517,6 +517,7 @@ internal sealed partial class IslandNotice : Window
         ClearReturnSnapshot();
         _reboundBackdrop.Visibility = Visibility.Collapsed;
         _reboundBackdrop.ClearVisuals();
+        _pixelSurface?.Release();
         _reboundContentSlot.Visibility = Visibility.Collapsed;
         PixelClip.SetWindow(_reboundContentSlot, null);
         AttachContentHost(false);
@@ -546,7 +547,8 @@ internal sealed partial class IslandNotice : Window
         CompositionTarget.Rendering += step;
     }
 
-    // A click or the hotkey opens the notices page with the notice in front.
+    // A click or the hotkey opens the panel from the notice: on the notices page with the notice in front, or, for a click with
+    // DeckSettings.NoticeOpensPage off, on the usual page.
     private void Activate(bool byKey) => OpenPage(byKey, acted: true);
 
     private void NameHit()
@@ -561,8 +563,9 @@ internal sealed partial class IslandNotice : Window
         AutomationProperties.SetName(_hit, Loc.T("通知", "Notice"));
     }
 
-    // acted: a click or the hotkey, rather than the pointer resting on the notice.
-    private void OpenPage(bool byKey, bool acted = false)
+    // acted: a click or the hotkey, rather than the pointer resting on the notice. button: one of the notice's buttons, which
+    // opens the notices page whatever DeckSettings.NoticeOpensPage says.
+    private void OpenPage(bool byKey, bool acted = false, bool button = false)
     {
         // A track change's title is not a notice: the panel opens as it does from the island itself.
         if (Track is not null) { _deck.OpenFromHotkey(byKey: byKey); return; }
@@ -578,8 +581,9 @@ internal sealed partial class IslandNotice : Window
         if (MemoryNotice.Owns(Notice)) { Center.Dismiss(_deck, reportToSource: false); return; }
         // The notice owns the pointer even when this display only shows notices in its collapsed form.
         // Open the panel normally in that case, keeping the click to dismiss a persistent notice.
-        if (DeckPages.Shown(_deck.PanelSettings, DeckPage.Notices)) _deck.OpenNoticesPage(byKey, Notice?.Id, fromNotice: !byKey);
+        if (DeckPages.Shown(_deck.PanelSettings, DeckPage.Notices)) _deck.OpenFromNotice(byKey, Notice?.Id, button);
         else if (acted && _item is { Persistent: true }) Center.Dismiss(_deck, reportToSource: false);
+        else if (!byKey && !Settings.NoticeOpensPage) _deck.OpenPastNotice();
         else _deck.OpenFromHotkey(byKey: byKey, fromNotice: !byKey);
     }
 
@@ -591,7 +595,8 @@ internal sealed partial class IslandNotice : Window
     {
         if (_shape?.Style != CompactStyle.Capsule || point.Y >= _restIsland.Top) return false;
         var zone = _deck.CompactHoverZone;
-        if (zone.Y >= _shape.Surface.Y || point.Y < zone.Y - _stageRect.Y) return false;
+        // The gap reaches the edge whatever the pixel shift, which moves this window and the point with it.
+        if (zone.Y >= _shape.Surface.Y || point.Y < zone.Y - _stageRect.Y - _deck.ShiftAway) return false;
         var body = _part ?? (_reboundUsed ? ReboundRect(LiveReboundWidth()) : _island);
         return point.X >= body.Left && point.X < body.Right;
     }
@@ -656,7 +661,7 @@ internal sealed partial class IslandNotice : Window
     private Point CursorInStage()
     {
         var (bounds, _, scale) = WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen();
-        var cursor = WindowsHost.Cursor();
+        var cursor = WindowsHost.Cursor() - _deck.ShiftPixels;
         var framed = _frame.FromScreen(new DipRect((cursor.X - bounds.Left) / scale, (cursor.Y - bounds.Top) / scale, 0, 0));
         return new Point(framed.X - _stageRect.X, framed.Y - _stageRect.Y);
     }
@@ -672,6 +677,7 @@ internal sealed partial class IslandNotice : Window
         var (bounds, _, scale) = WindowsHost.MonitorScreen(_deck.HotkeyMonitor) ?? WindowsHost.PrimaryScreen();
         double dpi = PresentationSource.FromVisual(this) is null ? scale : VisualTreeHelper.GetDpi(this).DpiScaleX;
         _look = NoticeLook.For(_deck.Look, dpi); _dpi = dpi;
+        _pixel = PixelLook(_look, _deck.Look.Current);
         var island = OnPixels(new Rect(surface.X, surface.Y, Math.Max(1, surface.Width), Math.Max(1, surface.Height)), bounds, scale);
         _k = Form switch { IslandForm.Capsule => Math.Max(1, surface.Height) / IslandLiquid.DesignHeight, IslandForm.Notch => Math.Max(.5, _shape.BottomRadius / CollapsedLimits.NotchCorner), _ => Math.Max(.5, _deck.Scale) };
         double side = Form == IslandForm.Line ? 40 : 28, below = Form == IslandForm.Line ? 32 : 26;
@@ -696,8 +702,8 @@ internal sealed partial class IslandNotice : Window
         if (rebound)
         {
             double startW = preserveWidth && _currentWidth > 0 ? _currentWidth : island.Width;
-            double enterPeak = NoticeRebound.Enter(startW, _targetWidth, ReboundSpeed, _shape.Scale).Range().Most;
-            double exitPeak = NoticeRebound.Return(_targetWidth, island.Width, 0, _shape.Scale).Range().Most;
+            double enterPeak = NoticeRebound.Enter(startW, _targetWidth, ReboundSpeed, _shape.Scale, least: PixelBlock(dpi)).Range().Most;
+            double exitPeak = NoticeRebound.Return(_targetWidth, island.Width, 0, _shape.Scale, PixelBlock(dpi)).Range().Most;
             double peakW = Math.Max(Math.Max(startW, island.Width), Math.Max(enterPeak, exitPeak)) + 8;
             double cxMon = island.X + island.Width / 2;
             // Include the shadow and any width overshoot outside the resting liquid's bounds.
@@ -739,8 +745,9 @@ internal sealed partial class IslandNotice : Window
         Place(bounds, scale);
         // Liquid uses the same cached caps and light as the spring, including on
         // handoff. This avoids full-width software blur surfaces on every display.
-        _keepBackdrop = !rebound && slotPart is null && Form != IslandForm.Line
-            && (preserveWidth || MotionAllowed && Played is (NoticeEffect.Liquid or NoticeEffect.LiquidOnly));
+        // A pixel theme's notices are all drawn there (IslandNotice.Pixel.cs).
+        _keepBackdrop = !rebound && (_pixel || slotPart is null && Form != IslandForm.Line
+            && (preserveWidth || MotionAllowed && Played is (NoticeEffect.Liquid or NoticeEffect.LiquidOnly)));
         SetLiquidLayersActive(!rebound);
         if (!rebound)
             foreach (var layer in Layers) { layer.Width = stage.Width; layer.Height = stage.Height; }
@@ -816,6 +823,8 @@ internal sealed partial class IslandNotice : Window
         if (_deck.Island is { } drawn && scale > 0 && PresentationSource.FromVisual(drawn) is not null && drawn.ActualWidth > 0 && drawn.ActualHeight > 0)
         {
             var pixels = new Rect(drawn.PointToScreen(new Point(0, 0)), drawn.PointToScreen(new Point(drawn.ActualWidth, drawn.ActualHeight)));
+            // Everything here is laid out without the pixel shift; Place adds it once, to the window.
+            pixels.Offset(-_deck.ShiftPixels);
             var framed = _frame.FromScreen(new DipRect((pixels.X - bounds.Left) / scale, (pixels.Y - bounds.Top) / scale, pixels.Width / scale, pixels.Height / scale));
             var shown = new Rect(framed.X, framed.Y, framed.Width, framed.Height);
             double near = 1.5 / scale;
@@ -847,6 +856,9 @@ internal sealed partial class IslandNotice : Window
     // Upside down within the element's own box (RenderTransformOrigin is its centre).
     private static readonly Transform FlipY = Freeze(new ScaleTransform(1, -1));
 
+    // The island underneath moved by its pixel shift (MainWindow.PixelShift.cs): the window goes with it.
+    internal void FollowPixelShift() { if (IsVisible && _stageScale > 0) Place(); }
+
     // The stage's place on the screen is the frame's stage rectangle turned onto the edge.
     private void Place()
     {
@@ -865,7 +877,8 @@ internal sealed partial class IslandNotice : Window
             if (width) Width = onScreen.Width;
             if (height) Height = onScreen.Height;
         }
-        int x = (int)Math.Round(bounds.Left + onScreen.X * scale), y = (int)Math.Round(bounds.Top + onScreen.Y * scale);
+        var shift = _deck.ShiftPixels;
+        int x = (int)(Math.Round(bounds.Left + onScreen.X * scale) + shift.X), y = (int)(Math.Round(bounds.Top + onScreen.Y * scale) + shift.Y);
         if (PresentationSource.FromVisual(this) is not null && VisualTreeHelper.GetDpi(this).DpiScaleX is var current && Math.Abs(current - scale) > .001)
             WindowsHost.MoveTo(this, x, y);
         double dpi = PresentationSource.FromVisual(this) is null ? scale : VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -902,6 +915,7 @@ internal sealed partial class IslandNotice : Window
             _dressKey = key;
             _look = NoticeLook.For(panelLook, dpi); _dpi = dpi; _sliceDpi = dpi;
             _decor = _look.HighContrast || _look.Palette is null ? null : IslandDecor.For(_look.Palette);
+            _pixel = PixelLook(_look, panelLook.Current);
             if (smoothing == TextRenderingMode.Auto) _stage.ClearValue(TextOptions.TextRenderingModeProperty);
             else TextOptions.SetTextRenderingMode(_stage, smoothing);
             _fill = null; _rim = null; _rimPen = null; _shadePen = null; _edgeBrushes = null; _edgeMask = null; _rimBrush = null; _gradient = null; _rest = null; _localRest = null; _bevel = null;
@@ -1071,13 +1085,14 @@ internal sealed partial class IslandNotice : Window
         }
 
         // Without the liquid the model keeps the island's shape and only times the backlight (the indicator: its breathing).
-        // A theme that keeps its outline still (pixel art) plays the light alone (NoticeArrival.Liquid).
-        bool liquid = effect is NoticeEffect.Liquid or NoticeEffect.LiquidOnly && _arrival.Liquid;
-        _liquid = liquid ? MovingModel() : Still;
+        bool liquid = effect is NoticeEffect.Liquid or NoticeEffect.LiquidOnly;
+        // A pixel theme's ripples are its own (PixelNotice): the model at rest only tells that the motion plays.
+        _pixelWaves = _pixel && liquid;
+        _liquid = liquid && _arrival.Liquid && !_pixel ? MovingModel() : Still;
         // The frames end once the shape is at rest again and the light has faded: the model's whole length (Total) leaves a
         // fifth of a second after the last ripple in which every frame would draw nothing.
         double litLen = effect == NoticeEffect.LiquidOnly ? 0 : NoticeLevels.EffectLength(effect == NoticeEffect.Brighten ? effect : NoticeEffect.Glow, Form);
-        _length = (liquid ? Math.Max(_liquid.Settled, litLen) : litLen) + .05;
+        _length = (liquid ? Math.Max(_pixel ? PixelNotice.Settled(Form) : _liquid.Settled, litLen) : litLen) + .05;
         // The other monitors may still be switching layers. Time the effect from its first frame.
         _start = double.NaN; _t = 0;
         NoticeFrameClock.Start(_parts, Step);
@@ -1165,6 +1180,12 @@ internal sealed partial class IslandNotice : Window
         bool line = Form == IslandForm.Line, playing = _liquid is not null && _part is null, lit = playing && _effect != NoticeEffect.LiquidOnly;
         double glow = lit && !line ? Math.Min(1, IslandLiquid.GlowAt(_t, _arrival.Flashes) * _arrival.Glow) : 0;
         double breath = lit && line && _effect != NoticeEffect.Brighten ? Math.Min(1, IslandLiquid.BreathAt(_t, _arrival.Flashes) * _arrival.Glow) : 0;
+        if (_pixel)
+        {
+            _glowOp = glow;
+            RedrawReboundBackdrop();
+            return;
+        }
         double shade = (line ? breath * LineShadeMost : glow * ShadeMost) * new ThemeColor(255, _light.R, _light.G, _light.B).Luminance;
         if (_keepBackdrop)
         {
@@ -1506,7 +1527,7 @@ internal sealed partial class IslandNotice : Window
             _edgeBrushes = [.. EdgeSteps.Select(step => (Brush)Fade(_island.X, _island.Right, stops, color, step.Alpha))];
         }
         // The notch's fades out up its shoulders to nothing where they meet the screen.
-        if (notch) drawing.PushOpacityMask(_edgeMask ??= Freeze(new LinearGradientBrush(Colors.Transparent, Colors.Black, new Point(0, _island.Y + _k), new Point(0, _island.Y + Math.Max(2 * _k, _shape.Shoulder * 7 / 16)))
+        if (notch) drawing.PushOpacityMask(_edgeMask ??= Freeze(new LinearGradientBrush(Colors.Transparent, Colors.Black, new Point(0, _island.Y + _k), new Point(0, _island.Y + Math.Max(2 * _k, _shape.Shoulder)))
             { MappingMode = BrushMappingMode.Absolute }));
         // The line the light begins at is the same for every band: its points are made once.
         if (_edgeLine.Length < count) _edgeLine = new Point[count];
@@ -1755,7 +1776,7 @@ internal sealed partial class IslandNotice : Window
         if (Track is { } track) return (track.Title, track.Artist);
         if (Notice is not { } notice) return ("", "");
         var (title, summary) = NoticeText.Presented(notice, !Settings.CodesHidden ? CodeMask.Off : spoken ? CodeMask.Spoken : CodeMask.Dots);
-        if (NoticeClock.Live(notice.Timing, DateTimeOffset.UtcNow, TimeZoneInfo.Local) is { } live) summary = live;
+        if (NoticeClock.Live(notice.Timing, DateTimeOffset.UtcNow, DeckTime.Zone) is { } live) summary = live;
         if (title.Length == 0) title = notice.AppName;
         if (_item is { Count: > 1 } item) summary = (summary.Length > 0 ? summary + " · " : "") + NoticeText.Count(item.Count);
         return (title, summary);
@@ -1983,7 +2004,7 @@ internal sealed partial class IslandNotice : Window
     // code, opening the source application, as many of the first two as leave the words their room (NoticeActions.Fit). An
     // agent's approval shows "允许" and "拒绝"; its question the options of a single question when they all fit, else a button
     // that opens the notices page. Returns the width they take with the gap before them. A click on a button does what it says;
-    // anywhere else on the notice opens the notices page as before.
+    // anywhere else on the notice opens the panel (OpenPage).
     private double BuildButtons(double scale, double inset, double available, bool measureOnly = false)
     {
         if (_item is not { Kind: AttentionKind.Notice } || Notice is not { } notice) return 0;
@@ -2145,13 +2166,13 @@ internal sealed partial class IslandNotice : Window
                     Center.Answer(notice, [answer]);
                     break;
                 case NoticeActions.ButtonKind.Page:
-                    OpenPage(byKey: false, acted: true);
+                    OpenPage(byKey: false, acted: true, button: true);
                     break;
                 case NoticeActions.ButtonKind.OpenApp:
                     bool opened = await Center.OpenAsync(notice);
                     // The notice may have ended or been replaced while the application started.
                     if (_item is null || _leaving || Notice?.Id != notice.Id) break;
-                    if (opened) Center.Dismiss(_deck, reportToSource: false); else OpenPage(byKey: false, acted: true);
+                    if (opened) Center.Dismiss(_deck, reportToSource: false); else OpenPage(byKey: false, acted: true, button: true);
                     break;
             }
         }

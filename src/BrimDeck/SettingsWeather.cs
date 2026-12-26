@@ -177,7 +177,7 @@ public sealed partial class SettingsWindow
         {
             var look = PanelTheme.Main;
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var clock = UI.Centered(DateTime.Now.ToString("HH:mm"), 12.5, look.Secondary);
+            var clock = UI.Centered(DeckTime.Clock.ToString("HH:mm"), 12.5, look.Secondary);
             row.Children.Add(new WeatherInkText(clock) { Height = 16 });
             double previewDpi = PresentationSource.FromVisual(preview) is not null
                 ? VisualTreeHelper.GetDpi(preview).DpiScaleX

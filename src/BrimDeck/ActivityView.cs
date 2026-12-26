@@ -194,7 +194,7 @@ internal sealed class ActivityView : Grid
         emptyStack.Children.Add(_emptyTitle);
         emptyStack.Children.Add(_emptyDetail);
         emptyStack.Children.Add(_emptyAction);
-        _emptyOverlay = new Border { Child = emptyStack, Padding = new Thickness(12), Visibility = Visibility.Collapsed };
+        _emptyOverlay = new SmoothBorder { Child = emptyStack, Padding = new Thickness(12), Visibility = Visibility.Collapsed };
         _graphHost.Children.Add(_emptyOverlay);
         Grid.SetColumn(_graphHost, 0);
         _bodyGrid.Children.Add(_graphHost);
@@ -742,7 +742,7 @@ internal sealed class ActivityView : Grid
                     Margin = new Thickness(1.5, 0, 1.5, 0),
                     ToolTip = tip
                 }
-                : new Border
+                : new SmoothBorder
                 {
                     Width = 8, Height = 8,
                     CornerRadius = new CornerRadius(corner),
@@ -1048,7 +1048,7 @@ internal sealed class ActivityView : Grid
             }
         }
 
-        var surface = new Border
+        var surface = new SmoothBorder
         {
             Child = stack,
             Background = UI.Brush(_look.Hex("popup")),
@@ -1111,7 +1111,7 @@ internal sealed class ActivityView : Grid
     private void ShowCustomPopup(UIElement target, UIElement content)
     {
         ClosePopups();
-        var surface = new Border
+        var surface = new SmoothBorder
         {
             Child = content,
             Background = UI.Brush(_look.Hex("popup")),
@@ -1260,7 +1260,7 @@ internal sealed class ActivityView : Grid
     private static ControlTemplate PillButtonTemplate(double radius)
     {
         var tmpl = new ControlTemplate(typeof(Button));
-        var border = new FrameworkElementFactory(typeof(Border), "Bd");
+        var border = new FrameworkElementFactory(typeof(SmoothBorder), "Bd");
         border.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
         border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
         border.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });

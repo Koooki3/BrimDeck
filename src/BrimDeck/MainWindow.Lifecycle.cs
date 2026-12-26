@@ -92,6 +92,9 @@ public partial class MainWindow
         if (_expanded || IsSuppressed || !CanAnimateLifecycle || _rebuilt) { SetImmediate(HoverZone, OpacityProperty, 1d); return; }
         SetImmediate(HoverZone, OpacityProperty, 0d);
         _bootWaiting = true;
+        // The dot jumps at the panel's own place, where its jumps stay inside the window; the pixel shift follows the boot.
+        FollowPixelShift();
+        _app.PixelShiftSoon();
         int boot = ++_boot;
         var wait = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = TimeSpan.FromMilliseconds(BootWait) };
         bool started = false;
@@ -203,6 +206,7 @@ public partial class MainWindow
         CancelCompactFade(restoreContent: true);
         _hover.Stop(); _leave.Stop(); _pointerInside = false; _cursorInCompact = false;
         _poweringOff = true; _whenGone = gone; Island.SettledClip = false; _clipSettle?.Stop();
+        FollowPixelShift();
         UpdateGrips();
         ResetDotPose();
         var shape = Collapsed;

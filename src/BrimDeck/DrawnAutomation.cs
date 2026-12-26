@@ -157,7 +157,7 @@ internal sealed class DrawnPartPeer(DrawnPeer owner) : AutomationPeer, IInvokePr
 // A Border that stands for one control (a notice's row on the notices page): a Border has no automation peer, so a screen
 // reader would pass over it and read only the text inside. This one is read as its name with its kind, its buttons inside it
 // stay its children, and invoking it does what a click does.
-internal sealed class SpokenBorder(AutomationControlType type, Action? invoke = null) : Border
+internal sealed class SpokenBorder(AutomationControlType type, Action? invoke = null) : SmoothBorder
 {
     protected override AutomationPeer OnCreateAutomationPeer() => new DrawnPeer(this, type, () => AutomationProperties.GetName(this), invoke);
 }
