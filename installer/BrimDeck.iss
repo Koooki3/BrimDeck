@@ -125,6 +125,8 @@ ExitFirstTitle=请先退出 {#AppName}
 ExitFirstText={#AppName} 正在运行。请右键点击任务栏通知区域中的 {#AppName} 图标，选择“退出”，然后点击“重试”。
 ExitFirstQuitText={#AppName} 正在运行。点击“退出并继续安装”可让它保存数据后自动退出；也可以右键点击任务栏通知区域中的 {#AppName} 图标选择“退出”，然后点击“重试”。
 QuitAndContinue=退出并继续安装
+ExitFirstQuitUninstallText={#AppName} 正在运行。点击“退出并继续卸载”可让它保存数据后自动退出；也可以右键点击任务栏通知区域中的 {#AppName} 图标选择“退出”，然后点击“重试”。
+QuitAndContinueUninstall=退出并继续卸载
 DesktopShortcut=创建桌面快捷方式
 OldVersionNotRemoved=无法卸载已安装的旧版本 {#AppName}（代码 %1）。请在 Windows 设置的“应用”中卸载后，重新运行安装程序。
 OldVersionNotSaved=无法备份已安装的 {#AppName}，安装没有开始。请关闭正在使用 {#AppName} 文件夹中文件的程序，然后重试。
@@ -140,6 +142,8 @@ en.ExitFirstTitle=Quit {#AppName} first
 en.ExitFirstText={#AppName} is running. Right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
 en.ExitFirstQuitText={#AppName} is running. Click "Quit and continue" to let it save its data and exit automatically, or right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
 en.QuitAndContinue=Quit and continue
+en.ExitFirstQuitUninstallText={#AppName} is running. Click "Quit and continue uninstalling" to let it save its data and exit automatically, or right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
+en.QuitAndContinueUninstall=Quit and continue uninstalling
 en.DesktopShortcut=Create a desktop shortcut
 en.OldVersionNotRemoved=The installed version of {#AppName} could not be uninstalled (code %1). Uninstall it from Apps in Windows Settings, then run Setup again.
 en.OldVersionNotSaved=The installed version of {#AppName} could not be backed up, so nothing was installed. Close any program that is using files in the {#AppName} folder, then try again.
@@ -247,10 +251,11 @@ end;
 // Interactive runs offer to close BrimDeck through the quit event when the running version supports it, and otherwise keep
 // the original manual-exit prompt. An in-app update (/RELAUNCH) waits however long BrimDeck takes: it has already been asked
 // to exit, and giving up would leave no version running, since only Setup starts it again. Other silent runs give up after 30 seconds.
-function EnsureAppClosed(Silent: Boolean): Boolean;
+function EnsureAppClosed(Silent, Uninstalling: Boolean): Boolean;
 var
   Waited: Integer;
   QuitHandle: Cardinal;
+  QuitText, QuitButton: String;
 begin
   Result := True;
   Waited := 0;
@@ -278,12 +283,22 @@ begin
     end
     else
     begin
+      if Uninstalling then
+      begin
+        QuitText := CustomMessage('ExitFirstQuitUninstallText');
+        QuitButton := CustomMessage('QuitAndContinueUninstall');
+      end
+      else
+      begin
+        QuitText := CustomMessage('ExitFirstQuitText');
+        QuitButton := CustomMessage('QuitAndContinue');
+      end;
       QuitHandle := OpenQuitEvent;
       if QuitHandle <> 0 then
       begin
-        // IDRETRY is the "Quit and continue" button; IDCANCEL is the standard Cancel button.
-        if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), CustomMessage('ExitFirstQuitText'),
-          mbError, MB_RETRYCANCEL, [CustomMessage('QuitAndContinue')], 0) = IDCANCEL then
+        // IDRETRY is the quit-and-continue button; IDCANCEL is the standard Cancel button.
+        if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), QuitText,
+          mbError, MB_RETRYCANCEL, [QuitButton], 0) = IDCANCEL then
         begin
           CloseHandle(QuitHandle);
           Result := False;
@@ -316,7 +331,7 @@ end;
 // with whether the desktop shortcut exists at that moment.
 function InitializeSetup: Boolean;
 begin
-  Result := EnsureAppClosed(WizardSilent);
+  Result := EnsureAppClosed(WizardSilent, False);
   DesktopShortcut := True;
 end;
 
@@ -917,7 +932,7 @@ end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := EnsureAppClosed(UninstallSilent and not HasParam('/UI'));
+  Result := EnsureAppClosed(UninstallSilent and not HasParam('/UI'), True);
   DeleteUserData := HasParam('/DELETEUSERDATA');
   if Result and HasParam('/UI') then
     Result := ConfirmUninstall;
