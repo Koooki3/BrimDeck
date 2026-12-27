@@ -214,7 +214,7 @@ public partial class MainWindow
         if (!Settings.UsagePage || !IsUsagePage) _details = false;
         if (_musicStarted) _app.StartMedia();
         SyncAudioEventSubscription();
-        if (!Settings.MediaWanted) { _mediaTrack = null; _mediaQueue = null; _mediaCover = null; _mediaTracks = []; _seekPreview.Observe(null, DateTimeOffset.UtcNow); _coverFadeUnder = null; }
+        if (!Settings.MediaWanted) { ReleaseCoverGap(); _mediaTrack = null; _mediaQueue = null; _mediaCover = null; _mediaTracks = []; _seekPreview.Observe(null, DateTimeOffset.UtcNow); _coverFadeUnder = null; }
         UpdateLyrics();
         SyncMusicWash();
     }
@@ -233,6 +233,7 @@ public partial class MainWindow
         _lyricsWaitTimer?.Stop(); _lyricsWaitTimer = null;
         _timelineHoldEnd?.Stop(); _timelineHoldEnd = null;
         _coverFadeUnder = null; _coverFadeAt = 0; _musicCoverShown = null; _musicSong = null;
+        ReleaseCoverGap();
         _lastElapsedSec = _lastDurationSec = -1;
         _musicStale = true;
         ReleaseVolume();
@@ -257,6 +258,12 @@ public partial class MainWindow
         MediaTrack? old = _mediaTrack;
         MediaQueue? oldQueue = _mediaQueue;
         var now = DateTimeOffset.UtcNow;
+        // A player may withdraw artwork for a moment while its next source is being read (an unsuccessful primary URL,
+        // then the system thumbnail). A null for the same song is a gap, not a new blank cover: bridge it briefly so
+        // the large cover can fade directly from the previous picture to the next one.
+        bool coverGap = !changedSong && track is not null && cover is null && _mediaCover is not null;
+        var shownCover = coverGap ? _mediaCover : cover;
+        if (coverGap) HoldCoverGap(); else ReleaseCoverGap();
         _mediaTrack = track; _mediaTracks = tracks; _mediaQueue = track?.Queue;
         if (oldQueue != _mediaQueue)
         {
@@ -271,10 +278,10 @@ public partial class MainWindow
         if (changedSong || old?.State != track?.State) _nextKugouRead = default;
         _seekPreview.Observe(track, now);
         _timelineHold.Observe(track, now); ScheduleTimelineHoldEnd(now);
-        bool coverChanged = _mediaCover != cover;
+        bool coverChanged = _mediaCover != shownCover;
         if (coverChanged)
         {
-            _mediaCover = cover;
+            _mediaCover = shownCover;
             _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, out _coverGlow, Look);
         }
         // A new song scrolls its title again, even one of the same name.
@@ -644,8 +651,36 @@ public partial class MainWindow
     // timeline, its lyrics); each rebuild continues the fade from where it is rather than cutting it short.
     private long _coverFadeAt;
     private BitmapSource? _coverFadeUnder;
+    private DispatcherTimer? _coverGapEnd;
+    private bool _coverGapHeld;
+    private static readonly TimeSpan CoverGapHold = TimeSpan.FromMilliseconds(1500);
     private bool CoverFading => Animates && _coverFadeAt != 0 && Environment.TickCount64 - _coverFadeAt < Soft.Move;
     private BitmapSource? CoverUnder => CoverFading ? _coverFadeUnder : null;
+    private void HoldCoverGap()
+    {
+        _coverGapHeld = true;
+        if (_coverGapEnd is null)
+        {
+            _coverGapEnd = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
+            _coverGapEnd.Tick += (_, _) => EndCoverGap();
+        }
+        _coverGapEnd.Stop(); _coverGapEnd.Interval = CoverGapHold; _coverGapEnd.Start();
+    }
+    private void ReleaseCoverGap()
+    {
+        _coverGapHeld = false; _coverGapEnd?.Stop();
+    }
+    private void EndCoverGap()
+    {
+        _coverGapEnd?.Stop();
+        if (!_coverGapHeld) return;
+        _coverGapHeld = false;
+        if (_mediaTrack is null) return;
+        _mediaCover = null; _musicAccent = MusicVisuals.Accent(null, out _coverAccent, out _coverGlow, Look);
+        _coverFadeUnder = null; _coverFadeAt = 0; _musicCoverShown = null;
+        if (IsMusicPage) { _musicRenderKey = ""; RenderMusic(); }
+        RenderCompact();
+    }
     // A cover that comes while one still fades in (the session's thumbnail, then the log's picture of the same song) takes
     // the place of the fading one: the picture under it and the timing stay, so it does not start over from the old song.
     // A cleared cover starts a fade of its own, without the old picture under it, which would otherwise stay on screen.
