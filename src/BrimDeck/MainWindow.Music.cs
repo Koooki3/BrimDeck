@@ -1176,9 +1176,6 @@ public partial class MainWindow
         if (_musicQueue is null)
         {
             var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
-            created.SetValue(SuppressToolTipsProperty, false);
-            ToolTipService.SetIsEnabled(created, true);
-            created.ToolTip = Loc.T("播放队列", "Play queue");
             created.Click += (_, _) => OpenMusicQueue();
             _musicQueue = created; controls.Children.Add(created);
         }
