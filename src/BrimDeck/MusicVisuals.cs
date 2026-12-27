@@ -33,6 +33,8 @@ internal static class MusicVisuals
             "shuffle" => "M 3,6 H 6 C 10,6 14,18 18,18 H 21 M 17,14 L 21,18 L 17,22 M 3,18 H 6 C 10,18 14,6 18,6 H 21 M 17,2 L 21,6 L 17,10",
             "repeat" => "M 3,11 V 10 A 4,4 0 0 1 7,6 H 21 M 17,2 L 21,6 L 17,10 M 21,13 V 14 A 4,4 0 0 1 17,18 H 3 M 7,14 L 3,18 L 7,22",
             "sequential" => "M 3,6 H 21 M 17,2 L 21,6 L 17,10 M 3,18 H 21 M 17,14 L 21,18 L 17,22",
+            // Cloudy's iconQueue: three queue rows with the lowered music head, on the same 24-unit canvas.
+            "queue" => "M 16,5 H 3 M 11,12 H 3 M 11,19 H 3 M 21,16 V 5 M 21,16 A 3,3 0 1 1 15,16 A 3,3 0 1 1 21,16",
             // Lucide's heart-pulse (ISC License), for NetEase's heart mode.
             "heartbeat" => "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5 M3.22 13H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27",
             "like" or "liked" => "M 12,20.5 C 12,20.5 3,15 3,8.8 C 3,6 5.2,3.8 7.9,3.8 C 9.6,3.8 11.1,4.7 12,6.1 C 12.9,4.7 14.4,3.8 16.1,3.8 C 18.8,3.8 21,6 21,8.8 C 21,15 12,20.5 12,20.5 Z",

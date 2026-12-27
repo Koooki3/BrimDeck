@@ -436,7 +436,7 @@ internal static class MusicTests
                 dual.ProgressY == page.ProgressY && dual.TimesY == page.TimesY && dual.ControlsY == page.ControlsY);
             foreach (bool rightSlot in new[] { true, false })
             {
-                var (volume, slot, translate, mode, icon) = page.SideButtons(rightSlot, true);
+                var (volume, slot, translate, mode, icon, _) = page.SideButtons(rightSlot, true);
                 check($"{preset} volume and translation icons follow their slot with or without lyrics",
                     icon == (rightSlot ? page.Metrics.Mode * .75 : Math.Round(page.Metrics.Mode * 1.25)) &&
                     page.SideButtons(rightSlot, false).IconSize == icon);
@@ -444,6 +444,15 @@ internal static class MusicTests
                     translate + slot + volume == page.BodyWidth && Math.Min(translate, mode) >= 8 &&
                     (translate + slot + 16 <= mode || mode + page.Metrics.Mode + 16 <= translate) &&
                     Math.Max(translate + slot, mode + page.Metrics.Mode) + 16 <= page.TripletX);
+                var withQueue = page.SideButtons(rightSlot, true, queue: true);
+                check($"{preset} queue mirrors volume to the left of translation and the playback mode (right slot {rightSlot})",
+                    withQueue.Queue >= 8 && withQueue.Queue == page.BodyWidth - withQueue.Volume - withQueue.Size &&
+                    withQueue.Queue + withQueue.Size <= withQueue.Translation &&
+                    withQueue.Translation + withQueue.Size <= withQueue.Mode &&
+                    withQueue.Mode + page.Metrics.Mode + 16 <= page.TripletX);
+                check($"{preset} queue keeps the volume mirror when translation is unavailable (right slot {rightSlot})",
+                    page.SideButtons(rightSlot, false, queue: true).Queue ==
+                    page.BodyWidth - page.SideButtons(rightSlot, false, queue: true).Volume - page.SideButtons(rightSlot, false, queue: true).Size);
             }
         }
         const double width = 560;

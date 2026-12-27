@@ -152,6 +152,40 @@
       <Border Height="1" Margin="8,4" Background="{DynamicResource PanelPopupBorder}"/>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style x:Key="QueueMenu" TargetType="{x:Type local:QueueMenu}">
+    <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="HasDropShadow" Value="False"/>
+    <Setter Property="UseLayoutRounding" Value="True"/><Setter Property="FontFamily" Value="{DynamicResource FontPanel}"/>
+    <Setter Property="Foreground" Value="{DynamicResource PanelPrimary}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type local:QueueMenu}">
+      <local:SmoothBorder x:Name="Chrome" Background="{DynamicResource PanelPopup}" BorderBrush="{DynamicResource PanelPopupBorder}" BorderThickness="1" CornerRadius="{DynamicResource PanelR16}">
+        <Grid>
+          <!-- The theme fill stays underneath; a rounded ImageBrush or cover glow paints over it inside the same outline. -->
+          <Border Background="{Binding BackdropBrush, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR16}" IsHitTestVisible="False"/>
+          <Border Background="{Binding BackdropScrim, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR16}" IsHitTestVisible="False"/>
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <ContentPresenter Grid.Row="0" Content="{Binding HeaderView, RelativeSource={RelativeSource TemplatedParent}}"/>
+            <ScrollViewer x:Name="PART_QueueScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+              <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+            </ScrollViewer>
+          </Grid>
+        </Grid>
+      </local:SmoothBorder>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="QueueMenuItem" TargetType="MenuItem">
+    <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Height" Value="44"/><Setter Property="Padding" Value="8,0,8,0"/><Setter Property="Margin" Value="0,1"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+      <local:SmoothBorder x:Name="Chrome" Background="Transparent" CornerRadius="{DynamicResource PanelR6}" Height="{TemplateBinding Height}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+      </local:SmoothBorder>
+      <ControlTemplate.Triggers>
+        <Trigger Property="Tag" Value="current"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource PanelFillSelected}"/></Trigger>
+        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource PanelHover}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style x:Key="PanelTextButton" TargetType="Button" BasedOn="{StaticResource PanelIconButton}">
     <Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="24"/><Setter Property="Padding" Value="8,2"/>
     <Setter Property="FontSize" Value="11"/><Setter Property="HorizontalAlignment" Value="Right"/><Setter Property="VerticalAlignment" Value="Center"/>
