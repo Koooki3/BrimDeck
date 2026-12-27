@@ -22,6 +22,7 @@ internal static class MusicTests
         check("Heart mode is shown as itself, offered only as the current mode, and left for repeat all",
             MusicPlaybackModes.Current(heart) == MusicPlaybackMode.Heartbeat && !MusicPlaybackModes.Supported(heart).Contains(MusicPlaybackMode.Heartbeat)
             && MusicPlaybackModes.Next(heart) == MusicPlaybackMode.List && MusicPlaybackModes.Label(MusicPlaybackMode.Heartbeat).Length > 0);
+        QueueNavigation(check);
 
         PageLayout(check);
         CompactLayout(check);
@@ -422,6 +423,34 @@ internal static class MusicTests
             lock (Requested) Requested.Add(request.RequestUri!);
             return Task.FromResult(reply(request.RequestUri!));
         }
+    }
+
+    private static void QueueNavigation(Action<string, bool> check)
+    {
+        MediaQueue QueueAt(int current, int count = 4) => new([.. Enumerable.Range(0, 4).Select(i => new MediaQueueItem(
+            i, "netease", i.ToString(), "", "Song " + i, "Artist", TimeSpan.FromSeconds(60), i == current, false))], count);
+        var middle = QueueAt(1);
+        var next = MusicQueueNavigation.Preview(middle, MusicPlaybackMode.Order, MusicSkipDirection.Next);
+        var previous = MusicQueueNavigation.Preview(middle, MusicPlaybackMode.Order, MusicSkipDirection.Previous);
+        check("Queue preview follows adjacent songs in order and list-loop modes",
+            next is { Target.Id: "2", AtBoundary: false } && previous is { Target.Id: "0", AtBoundary: false } &&
+            MusicQueueNavigation.Preview(middle, MusicPlaybackMode.List, MusicSkipDirection.Next).Target?.Id == "2" &&
+            MusicQueueNavigation.Preview(middle, MusicPlaybackMode.List, MusicSkipDirection.Previous).Target?.Id == "0");
+        var last = QueueAt(3);
+        var first = QueueAt(0);
+        check("List loop wraps at both ends while order reports the boundary",
+            MusicQueueNavigation.Preview(last, MusicPlaybackMode.List, MusicSkipDirection.Next).Target?.Id == "0" &&
+            MusicQueueNavigation.Preview(first, MusicPlaybackMode.List, MusicSkipDirection.Previous).Target?.Id == "3" &&
+            MusicQueueNavigation.Preview(last, MusicPlaybackMode.Order, MusicSkipDirection.Next) == new MusicSkipPreview(null, true) &&
+            MusicQueueNavigation.Preview(first, MusicPlaybackMode.Order, MusicSkipDirection.Previous) == new MusicSkipPreview(null, true));
+        check("Repeat-one, shuffle and heartbeat never invent a neighbour",
+            new[] { MusicPlaybackMode.Track, MusicPlaybackMode.Shuffle, MusicPlaybackMode.Heartbeat }.All(mode =>
+                MusicQueueNavigation.Preview(middle, mode, MusicSkipDirection.Next) == new MusicSkipPreview(null, false) &&
+                MusicQueueNavigation.Preview(middle, mode, MusicSkipDirection.Previous) == new MusicSkipPreview(null, false)));
+        var truncated = QueueAt(3, count: 8);
+        check("A truncated queue does not mistake its last returned row for the real end",
+            MusicQueueNavigation.Preview(truncated, MusicPlaybackMode.List, MusicSkipDirection.Next) == new MusicSkipPreview(null, false) &&
+            MusicQueueNavigation.Preview(truncated, MusicPlaybackMode.Order, MusicSkipDirection.Next) == new MusicSkipPreview(null, false));
     }
 
     private static void PageLayout(Action<string, bool> check)

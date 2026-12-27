@@ -120,6 +120,11 @@ public partial class MainWindow
     private readonly ScaleTransform _musicCoverScale = new(1, 1);
     private TextBlock? _musicElapsed, _musicDuration, _lyricNext, _musicMessage;
     private MusicMarquee? _musicTitle, _lyricCurrent;
+    // A transient command hint (next/previous target) over the music page; independent of the page's rebuilt content.
+    private SmoothBorder? _musicSkipNotice;
+    private TextBlock? _musicSkipNoticeLabel;
+    private DispatcherTimer? _musicSkipNoticeTimer;
+    private Popup? _musicSkipPopup;
     // Without the cover the lyrics column shows more lines around the current one (MusicLayout.Columns).
     private Grid? _musicInfo;
     private Canvas? _musicControls;
@@ -234,6 +239,8 @@ public partial class MainWindow
         _timelineHoldEnd?.Stop(); _timelineHoldEnd = null;
         _coverFadeUnder = null; _coverFadeAt = 0; _musicCoverShown = null; _musicSong = null;
         ReleaseCoverGap();
+        _musicSkipNoticeTimer?.Stop();
+        if (_musicSkipPopup is not null) _musicSkipPopup.IsOpen = false;
         _lastElapsedSec = _lastDurationSec = -1;
         _musicStale = true;
         ReleaseVolume();
@@ -1102,6 +1109,13 @@ public partial class MainWindow
                     if (InputManager.Current.MostRecentInputDevice is MouseDevice or StylusDevice or TouchDevice) _musicPointerClick = (id, Environment.TickCount64);
                     if (created.Tag is Func<Task> execute) await execute();
                 };
+                if (id is MediaCommand.Next or MediaCommand.Previous)
+                {
+                    created.MouseEnter += (_, _) => ShowMusicSkipPreview(id);
+                    created.MouseLeave += (_, _) => HideMusicSkipHint();
+                    created.GotKeyboardFocus += (_, _) => ShowMusicSkipPreview(id);
+                    created.LostKeyboardFocus += (_, _) => HideMusicSkipHint();
+                }
                 slot = (created, ""); controls.Children.Add(created);
             }
             var button = slot.Button;
@@ -1961,8 +1975,69 @@ public partial class MainWindow
     {
         if (_commandBusy || _mediaTrack?.Id != track.Id) return;
         _commandBusy = true;
-        try { if (_media is not null && !await _media.CommandAsync(track, command)) ShowMusicError(Loc.T("播放器未接受此操作，请在原应用中重试。", "The player did not accept this action. Try again in the player.")); }
+        try
+        {
+            if (_media is not null)
+            {
+                bool accepted = await _media.CommandAsync(track, command);
+                if (!accepted) ShowMusicError(Loc.T("播放器未接受此操作，请在原应用中重试。", "The player did not accept this action. Try again in the player."));
+                else if (command is MediaCommand.Next or MediaCommand.Previous) HideMusicSkipHint();
+            }
+        }
         finally { _commandBusy = false; }
+    }
+    private string? MusicSkipHint(MediaTrack track, MediaCommand command)
+    {
+        if (_mediaQueue is not { Items.Count: > 0 } queue) return null;
+        var mode = MusicPlaybackModes.Current(track);
+        var preview = MusicQueueNavigation.Preview(queue, mode, command == MediaCommand.Next ? MusicSkipDirection.Next : MusicSkipDirection.Previous);
+        string? target = null;
+        if (preview.Target is { } item)
+        {
+            string caption = string.IsNullOrWhiteSpace(item.Artist) ? item.Title : item.Title + " — " + item.Artist;
+            target = command == MediaCommand.Next ? Loc.T("下一首 · ", "Next · ") + caption : Loc.T("上一首 · ", "Previous · ") + caption;
+        }
+        else if (preview.AtBoundary)
+            target = command == MediaCommand.Next ? Loc.T("已是最后一首", "Already at the last track") : Loc.T("已是第一首", "Already at the first track");
+        return target;
+    }
+    // The hover/focus preview for one of the Previous/Next buttons. It is its own Popup anchored to that button, so it
+    // appears before the click and survives the page rebuild that follows the click until RunMediaCommand closes it.
+    private void ShowMusicSkipPreview(MediaCommand command)
+    {
+        if (_mediaTrack is not { } track || MusicSkipHint(track, command) is not { } text) { HideMusicSkipHint(); return; }
+        if (!_musicControlButtons.TryGetValue(command, out var slot) || !slot.Button.IsVisible) return;
+        if (_musicSkipNotice is null)
+        {
+            _musicSkipNoticeLabel = new TextBlock { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+            // Match the seek-time bubble's label font, but use WPF's own TextBlock here: Chinese fallback glyphs in the
+            // direct-drawn BrowserLabel can extend past its measured line at this compact 24-DIP height.
+            _musicSkipNoticeLabel.SetResourceReference(TextBlock.FontFamilyProperty, "FontLabel");
+            _musicSkipNotice = new SmoothBorder
+            {
+                CornerRadius = new CornerRadius(Look.Corner(5)), Padding = new Thickness(10, 0, 10, 0), BorderThickness = new Thickness(1),
+                Height = 24, IsHitTestVisible = false, MaxWidth = 340, Child = _musicSkipNoticeLabel
+            };
+            _musicSkipPopup = new Popup { Placement = PlacementMode.Custom, PlacementTarget = slot.Button, StaysOpen = true,
+                AllowsTransparency = true, Focusable = false, Child = _musicSkipNotice };
+            _musicSkipPopup.CustomPopupPlacementCallback = (popup, target, _) =>
+                [new CustomPopupPlacement(new Point(target.Width - 2, -popup.Height - 6), PopupPrimaryAxis.Vertical)];
+            _musicSkipNoticeTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(8) };
+            _musicSkipNoticeTimer.Tick += (_, _) => HideMusicSkipHint();
+        }
+        _musicSkipNotice.Background = UI.Brush(Look.Hex("bubble")); _musicSkipNotice.BorderBrush = UI.Brush(Look.Hex("bubbleBorder"));
+        _musicSkipNoticeLabel!.Text = text; _musicSkipNoticeLabel.Foreground = UI.Brush(Look.Primary);
+        AutomationProperties.SetLiveSetting(_musicSkipNotice, AutomationLiveSetting.Polite);
+        AutomationProperties.SetName(_musicSkipNotice, text);
+        _musicSkipPopup!.PlacementTarget = slot.Button;
+        _musicSkipPopup.IsOpen = true;
+        _musicSkipNoticeTimer!.Stop(); _musicSkipNoticeTimer.Start();
+    }
+    private void HideMusicSkipHint()
+    {
+        _musicSkipNoticeTimer?.Stop();
+        if (_musicSkipPopup is not null) _musicSkipPopup.IsOpen = false;
     }
     private void BeginSeek(Slider seek)
     {

@@ -338,6 +338,31 @@ public static class MusicPlaybackModes
       MusicPlaybackMode.Heartbeat => Loc.T("心动模式", "Heart mode"), _ => Loc.T("顺序播放", "In order") };
 }
 
+public enum MusicSkipDirection { Previous, Next }
+public sealed record MusicSkipPreview(MediaQueueItem? Target, bool AtBoundary);
+// What a manual Previous/Next click can know before the player changes track. Only sequential and list-loop queues
+// have a predictable neighbour; repeat-one and shuffle/history are deliberately left to the player.
+public static class MusicQueueNavigation
+{
+    public static MusicSkipPreview Preview(MediaQueue queue, MusicPlaybackMode mode, MusicSkipDirection direction)
+    {
+        if (mode is not (MusicPlaybackMode.Order or MusicPlaybackMode.List) || queue.Items.Count == 0) return new(null, false);
+        int current = -1;
+        for (int i = 0; i < queue.Items.Count; i++) if (queue.Items[i].Current) { current = i; break; }
+        if (current < 0) return new(null, false);
+        bool complete = queue.Count == queue.Items.Count;
+        if (direction == MusicSkipDirection.Next)
+        {
+            if (current + 1 < queue.Items.Count) return new(queue.Items[current + 1], false);
+            if (!complete) return new(null, false);
+            return mode == MusicPlaybackMode.List ? new(queue.Items[0], false) : new(null, true);
+        }
+        if (current > 0) return new(queue.Items[current - 1], false);
+        if (mode == MusicPlaybackMode.List && complete) return new(queue.Items[^1], false);
+        return mode == MusicPlaybackMode.Order ? new(null, true) : new(null, false);
+    }
+}
+
 // Music backdrop visibility and opacity rules shared by MainWindow.MusicWash and unit tests.
 public static class MusicBackdropRules
 {
