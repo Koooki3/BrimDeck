@@ -4,6 +4,29 @@ public enum MediaState { Stopped, Paused, Playing, Unknown }
 public enum MediaRepeat { None, Track, List }
 // Like adds the current song to the player's own liked songs, or removes it.
 public enum MediaCommand { PlayPause, Previous, Next, Shuffle, Repeat, Like }
+// One entry of a player's playback queue. Index is the position accepted by that player's queue command.
+public sealed record MediaQueueItem(int Index, string Source, string Id, string EpisodeId,
+    string Title, string Artist, TimeSpan Duration, bool Current, bool Local)
+{
+    public string Identity => $"{Source}\n{Id}\n{EpisodeId}";
+}
+// A player-supplied queue, such as Cloudy's. Items may be limited by the player while Count remains the full length.
+// Value equality keeps a polling snapshot stable when the queue has not changed.
+public sealed class MediaQueue : IEquatable<MediaQueue>
+{
+    public IReadOnlyList<MediaQueueItem> Items { get; }
+    public int Count { get; }
+    public MediaQueue(IReadOnlyList<MediaQueueItem> items, int count)
+    { Items = items; Count = Math.Max(count, items.Count); }
+    public bool Equals(MediaQueue? other) => ReferenceEquals(this, other) || other is not null && Count == other.Count && Items.SequenceEqual(other.Items);
+    public override bool Equals(object? obj) => Equals(obj as MediaQueue);
+    public override int GetHashCode()
+    {
+        var hash = new HashCode(); hash.Add(Count);
+        foreach (var item in Items) hash.Add(item);
+        return hash.ToHashCode();
+    }
+}
 // A new lyric revision needs another lookup, without changing the song or its artwork and controls.
 public readonly record struct LyricLookupKey(string Id, string SongKey, string SongId, string EmbeddedLyrics, PlayerLyrics? PlayerLyrics);
 public sealed record MediaTrack
@@ -47,6 +70,8 @@ public sealed record MediaTrack
     // Only a player connection that both reports and changes the liked state offers it; Liked is meaningful only with CanLike.
     public bool CanLike { get; init; }
     public bool Liked { get; init; }
+    // Only players that advertise a direct queue command fill this; null means the player has no such interface.
+    public MediaQueue? Queue { get; init; }
     public TimeSpan Start { get; init; }
     public TimeSpan End { get; init; }
     public TimeSpan MinSeek { get; init; }
