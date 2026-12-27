@@ -160,8 +160,8 @@
       <local:SmoothBorder x:Name="Chrome" Background="{DynamicResource PanelPopup}" BorderBrush="{DynamicResource PanelPopupBorder}" BorderThickness="1" CornerRadius="{DynamicResource PanelR16}">
         <Grid>
           <!-- The theme fill stays underneath; a rounded ImageBrush or cover glow paints over it inside the same outline. -->
-          <Border Background="{Binding BackdropBrush, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR16}" IsHitTestVisible="False"/>
-          <Border Background="{Binding BackdropScrim, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR16}" IsHitTestVisible="False"/>
+          <local:SmoothBorder Background="{Binding BackdropBrush, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR16}" IsHitTestVisible="False"/>
+          <local:SmoothBorder Background="{Binding BackdropScrim, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR16}" IsHitTestVisible="False"/>
           <Grid>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
             <ContentPresenter Grid.Row="0" Content="{Binding HeaderView, RelativeSource={RelativeSource TemplatedParent}}"/>
