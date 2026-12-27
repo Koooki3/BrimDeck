@@ -6,7 +6,7 @@ public static class ProviderScripts
 {
     public static string For(ProviderId id) => id switch
     {
-        ProviderId.GlmChina => GlmChina, ProviderId.GlmGlobal => GlmGlobal, ProviderId.DeepSeek => DeepSeek, ProviderId.OpenRouter => OpenRouter, ProviderId.NewApi => NewApi, ProviderId.Sub2Api => Sub2Api, _ => Example
+        ProviderId.GlmChina => GlmChina, ProviderId.GlmGlobal => GlmGlobal, ProviderId.DeepSeek => DeepSeek, ProviderId.OpenKodo => OpenKodo, ProviderId.OpenRouter => OpenRouter, ProviderId.NewApi => NewApi, ProviderId.Sub2Api => Sub2Api, _ => Example
     };
 
     // The template a new custom row starts from, in the interface language.
@@ -177,6 +177,37 @@ public static class ProviderScripts
           metrics.push({ id: "today", kind: "spend", label: "今日扣费", amount: Math.max(0, data.usage_daily), currency: "USD", startAt: today, resetAt: nextDay });
           metrics.push({ id: "month", kind: "spend", label: "本月扣费", amount: Math.max(0, data.usage_monthly), currency: "USD", startAt: thisMonth, resetAt: nextMonth });
           return { scope: metrics[0].id === "account" ? "account" : "key", metrics };
+        }
+        """;
+
+    // GET https://api.openkodo.ai/api/plugin/usage (openkodo.ai/docs/api, "Subscription usage"): the bearer key identifies the
+    // account. plan_used_pct, window_5h_used_pct and window_7d_used_pct are used shares (0 to 100); resets_5h_at, resets_7d_at
+    // and period_end are ISO times. The 5-hour and 7-day windows are fixed blocks counted from when the plan period started.
+    // The *_micros fields are plan credits in micro-units, not a dollar balance, so only the shares are shown.
+    public const string OpenKodo = """
+        async function fetchUsage(ctx) {
+          const t = (zh, en) => ctx.language === "en-US" ? en : zh;
+          const res = await ctx.http.get("https://api.openkodo.ai/api/plugin/usage", {
+            headers: { Authorization: "Bearer " + ctx.secrets.key, Accept: "application/json" }
+          });
+          if (res.status === 401 || res.status === 403) throw new Error(t("OpenKodo 拒绝了这个 API 密钥，请确认它是在 OpenKodo 控制台创建的密钥（ok_live_…），且未被撤销或删除。", "OpenKodo rejected this API key. Check that it was created in the OpenKodo console (ok_live_…) and has not been revoked or deleted."));
+          if (res.status !== 200) throw new Error("HTTP " + res.status);
+          let body = null;
+          try { body = res.json(); } catch (e) { body = null; }
+          if (!body || typeof body !== "object") throw new Error(t("OpenKodo 返回的额度无法识别。", "The quota OpenKodo returned is not recognized."));
+          if (body.api_version !== 1) throw new Error(t("不支持的 OpenKodo 接口版本：" + body.api_version, "Unsupported OpenKodo API version: " + body.api_version));
+          function percent(value, name) {
+            if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(name + t(" 缺失或不是数字。", " is missing or not a number."));
+            return Math.max(0, Math.min(100, value));
+          }
+          function iso(value) { return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null; }
+          const metrics = [
+            { id: "window_5h", kind: "percent", label: "5 小时额度", percent: percent(body.window_5h_used_pct, "window_5h_used_pct"), window: 300, resetAt: iso(body.resets_5h_at) },
+            { id: "window_7d", kind: "percent", label: "每周额度", percent: percent(body.window_7d_used_pct, "window_7d_used_pct"), window: 10080, resetAt: iso(body.resets_7d_at) },
+            { id: "plan", kind: "percent", label: "套餐额度", percent: percent(body.plan_used_pct, "plan_used_pct"), resetAt: iso(body.period_end) }
+          ];
+          const warnings = metrics.some(m => m.percent >= 100) ? [t("已达到 OpenKodo 的额度上限，重置前请求会被拒绝", "The OpenKodo limit is reached; requests are refused until it resets.")] : [];
+          return { plan: typeof body.plan === "string" ? body.plan.trim() : "", scope: "plan", metrics, warnings };
         }
         """;
 
