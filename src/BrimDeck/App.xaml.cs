@@ -30,6 +30,8 @@ public partial class App : Application
     internal Core.RenderAdapters RenderAdapters { get; private set; } = Core.RenderAdapters.Unknown;
     private EventWaitHandle? _settingsEvent;
     private RegisteredWaitHandle? _listener;
+    private EventWaitHandle? _quitEvent;
+    private RegisteredWaitHandle? _quitListener;
     private TrayIcon? _tray;
     private SettingsWindow? _settingsWindow;
     private readonly DispatcherTimer _save = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -127,6 +129,7 @@ public partial class App : Application
         Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
         var suffix = Environment.UserName;
         var eventName = "Local\\BrimDeck.Settings." + suffix;
+        var quitEventName = "Local\\BrimDeck.Quit." + suffix;
         // Started by the startup service (开机自启动 › 高优先级), which also starts BrimDeck in sessions where it may run already.
         bool autostart = e.Args.Contains(BrimDeck.Startup.StartupKeys.AutostartSwitch);
         _mutex = new Mutex(true, "Local\\BrimDeck.Instance." + suffix, out var first);
@@ -275,6 +278,10 @@ public partial class App : Application
         {
             _settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
             _listener = ThreadPool.RegisterWaitForSingleObject(_settingsEvent, (_, _) => Dispatcher.BeginInvoke(ShowFromRelaunch), null, Timeout.Infinite, false);
+            // The installer signals this when the user chooses to close BrimDeck and continue: exit through the tray's own
+            // path so settings, notices and the agenda are flushed before the installer replaces the running files.
+            _quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, quitEventName);
+            _quitListener = ThreadPool.RegisterWaitForSingleObject(_quitEvent, (_, _) => Dispatcher.BeginInvoke(ExitApplication), null, Timeout.Infinite, false);
         });
         // After a data move (DataMover) the About page says how it went; files an earlier move could not delete are tried again.
         Dispatcher.BeginInvoke(() => Step(AfterDataMove), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -988,7 +995,7 @@ public partial class App : Application
 #if MEM_BENCH
         MemBench.Uninstall();
 #endif
-        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); ReleaseTimeZone(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
+        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); ReleaseTimeZone(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _quitListener?.Unregister(null); _quitEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
