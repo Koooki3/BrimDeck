@@ -58,12 +58,14 @@ internal static class MediaAppWindows
         try
         {
             bool packaged = owner.PackageFamily is not null || owner.AppId.Contains('!');
-            string? path = packaged ? null : AppIdentity.FindImage(owner, windows: false);
-            string? shell = packaged || path is null && owner.AppId.Length > 0 ? @"shell:AppsFolder\" + owner.AppId : null;
-            if (shell is null && path is null) return false;
-            nint result = shell is not null
+            // FindImage reports a missing image as "", which counts as no launch target: a packaged or id-only owner falls
+            // back to shell:AppsFolder, and when neither an image nor an AppId exists there is nothing to launch.
+            string path = packaged ? "" : AppIdentity.FindImage(owner, windows: false);
+            string shell = packaged || path.Length == 0 && owner.AppId.Length > 0 ? @"shell:AppsFolder\" + owner.AppId : "";
+            if (shell.Length == 0 && path.Length == 0) return false;
+            nint result = shell.Length > 0
                 ? ShellExecuteW(0, "open", shell, null, null, 1)
-                : ShellExecuteW(0, "open", path!, null, System.IO.Path.GetDirectoryName(path!), 1);
+                : ShellExecuteW(0, "open", path, null, System.IO.Path.GetDirectoryName(path), 1);
             return result > 32;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or System.IO.FileNotFoundException
@@ -102,7 +104,10 @@ internal static class MediaAppWindows
     public static bool Activate(nint handle)
     {
         if (handle == 0) return false;
-        if (IsIconic(handle) || !IsWindowVisible(handle)) ShowWindow(handle, SwRestore);
+        // ShowWindowAsync posts the show command without waiting for the window's thread, which a suspended player would
+        // block. A minimized window needs SW_RESTORE; a merely hidden one uses SW_SHOW so a maximized window stays maximized.
+        if (IsIconic(handle)) ShowWindowAsync(handle, SwRestore);
+        else if (!IsWindowVisible(handle)) ShowWindowAsync(handle, SwShow);
         return SetForegroundWindow(handle);
     }
 
@@ -121,7 +126,7 @@ internal static class MediaAppWindows
         finally { Marshal.ReleaseComObject(store); }
     }
 
-    private const int GwlExStyle = -20, SwRestore = 9, DwmCloaked = 14;
+    private const int GwlExStyle = -20, SwRestore = 9, SwShow = 5, DwmCloaked = 14;
     private const uint GwOwner = 4;
     private const long WsExToolWindow = 0x80;
     private const ushort VtLpwstr = 31;
@@ -144,7 +149,7 @@ internal static class MediaAppWindows
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint handle, int index);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int InternalGetWindowText(nint handle, StringBuilder text, int capacity);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint processId);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(nint handle, int command);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint handle, int command);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint handle);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint handle, int attribute, out int value, int size);
     [DllImport("shell32.dll")] private static extern int SHGetPropertyStoreForWindow(nint handle, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
