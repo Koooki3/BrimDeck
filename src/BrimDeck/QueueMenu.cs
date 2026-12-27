@@ -18,7 +18,8 @@ internal sealed class QueueMenu : ContextMenu
         public double Size { get; } = size;
         public bool Requested { get; set; }
     }
-    private const double RowHeight = 44;
+    // 44 DIP item + 1 DIP Margin above and below. The scroll offsets include both margins, so the visible range must too.
+    private const double RowHeight = 46;
     private readonly List<CoverSlot> _slots = [];
     private ScrollViewer? _scroll;
     private Func<MediaQueueItem, Task<BitmapSource?>>? _loadCover;

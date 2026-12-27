@@ -272,11 +272,16 @@ public partial class MainWindow
         var shownCover = coverGap ? _mediaCover : cover;
         if (coverGap) HoldCoverGap(); else ReleaseCoverGap();
         _mediaTrack = track; _mediaTracks = tracks; _mediaQueue = track?.Queue;
-        if (oldQueue != _mediaQueue)
+        bool queueChanged = !Equals(oldQueue, _mediaQueue);
+        bool modeChanged = old is not null && track is not null &&
+            (old.Shuffle != track.Shuffle || old.Repeat != track.Repeat || old.Heartbeat != track.Heartbeat);
+        if (changedSong || queueChanged || modeChanged) HideMusicSkipHint();
+        if (queueChanged)
         {
             // A menu keeps the queue snapshot it was built from. Close it when that snapshot changes so the next open
             // shows the current order rather than sending an index from the previous one.
             if (_toolbarMenu?.Tag is "queue") CloseSourceMenu();
+            _musicRenderKey = "";
             RenderPageSwitch();
         }
         if (old?.PlayerLyricsOffset != track?.PlayerLyricsOffset) _lyricHold = new();
@@ -665,13 +670,14 @@ public partial class MainWindow
     private BitmapSource? CoverUnder => CoverFading ? _coverFadeUnder : null;
     private void HoldCoverGap()
     {
+        if (_coverGapHeld) return;
         _coverGapHeld = true;
         if (_coverGapEnd is null)
         {
             _coverGapEnd = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
             _coverGapEnd.Tick += (_, _) => EndCoverGap();
         }
-        _coverGapEnd.Stop(); _coverGapEnd.Interval = CoverGapHold; _coverGapEnd.Start();
+        _coverGapEnd.Interval = CoverGapHold; _coverGapEnd.Start();
     }
     private void ReleaseCoverGap()
     {

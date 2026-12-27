@@ -79,8 +79,16 @@ internal sealed class MediaSessions : IDisposable
     private readonly Dictionary<string, CoverCache> _covers = new();
     // Small standalone covers for the visible rows of Cloudy's queue pane. Unlike the current song's artwork they never
     // replace each other: each entry keeps one small decoded image, and only a few lookups run at once.
-    private readonly Dictionary<string, Task<BitmapSource?>> _queueCovers = new(StringComparer.Ordinal);
+    private sealed class QueueCoverEntry(Task<BitmapSource?> task, DateTimeOffset retryAt, DateTimeOffset usedAt)
+    {
+        public Task<BitmapSource?> Task { get; } = task;
+        public DateTimeOffset RetryAt { get; } = retryAt;
+        public DateTimeOffset UsedAt { get; set; } = usedAt;
+    }
+    private readonly Dictionary<string, QueueCoverEntry> _queueCovers = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _queueCoverGate = new(3, 3);
+    private const int QueueCoverCapacity = 160;
+    private static readonly TimeSpan QueueCoverRetry = TimeSpan.FromSeconds(30);
     // Downloaded artwork of recent songs, so switching back to one shows its cover at once.
     // Players that publish only a URL (QQ's pipe, Netease) would otherwise download it on every switch. How many follows the memory
     // mode (MemoryPlan.RecentCovers); a mode that keeps fewer lets the others go at once, not at the next download.
@@ -629,14 +637,33 @@ internal sealed class MediaSessions : IDisposable
 
     // A queue row's cover for Cloudy's popup. Cloudy's queue carries identities and labels but no artwork URLs, so
     // NetEase rows ask the same public song-detail service the current song uses and decode a small copy for the row.
-    // The result is cached per song; failures stay as the row's music-note placeholder without affecting playback.
+    // Successful images are kept, failures cool down before a retry, and the bounded cache evicts the least recently
+    // used entry; a failed row keeps its music-note placeholder without affecting playback.
     public Task<BitmapSource?> QueueCoverAsync(MediaQueueItem item)
     {
         if (_disposed || item.Source != "netease" || string.IsNullOrWhiteSpace(item.Id)) return Task.FromResult<BitmapSource?>(null);
+        var now = DateTimeOffset.UtcNow;
         lock (_queueCovers)
         {
-            if (!_queueCovers.TryGetValue(item.Id, out var cover)) _queueCovers[item.Id] = cover = ReadQueueCoverAsync(item.Id);
-            return cover;
+            if (_disposed) return Task.FromResult<BitmapSource?>(null);
+            if (_queueCovers.TryGetValue(item.Id, out var cached))
+            {
+                cached.UsedAt = now;
+                if (!cached.Task.IsCompleted) return cached.Task;
+                bool success = cached.Task.Status == TaskStatus.RanToCompletion && cached.Task.Result is not null;
+                if (success || now < cached.RetryAt) return cached.Task;
+                _queueCovers.Remove(item.Id);
+            }
+            var entry = new QueueCoverEntry(ReadQueueCoverAsync(item.Id), now + QueueCoverRetry, now);
+            _queueCovers[item.Id] = entry;
+            if (_queueCovers.Count > QueueCoverCapacity)
+            {
+                string? oldest = null; var used = DateTimeOffset.MaxValue;
+                foreach (var pair in _queueCovers)
+                    if (pair.Value.UsedAt < used) { oldest = pair.Key; used = pair.Value.UsedAt; }
+                if (oldest is not null) _queueCovers.Remove(oldest);
+            }
+            return entry.Task;
         }
     }
     private async Task<BitmapSource?> ReadQueueCoverAsync(string id)

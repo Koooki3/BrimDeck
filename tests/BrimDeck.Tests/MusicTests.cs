@@ -430,6 +430,8 @@ internal static class MusicTests
         MediaQueue QueueAt(int current, int count = 4) => new([.. Enumerable.Range(0, 4).Select(i => new MediaQueueItem(
             i, "netease", i.ToString(), "", "Song " + i, "Artist", TimeSpan.FromSeconds(60), i == current, false))], count);
         var middle = QueueAt(1);
+        check("Queue snapshots compare by their content rather than object identity",
+            !ReferenceEquals(middle, QueueAt(1)) && Equals(middle, QueueAt(1)));
         var next = MusicQueueNavigation.Preview(middle, MusicPlaybackMode.Order, MusicSkipDirection.Next);
         var previous = MusicQueueNavigation.Preview(middle, MusicPlaybackMode.Order, MusicSkipDirection.Previous);
         check("Queue preview follows adjacent songs in order and list-loop modes",
