@@ -43,6 +43,10 @@
 #ifndef MoveMutexPrefix
   #define MoveMutexPrefix "BrimDeck.Moving."
 #endif
+; Setup signals Local\BrimDeck.Quit.<user name> when the user asks it to close the running app (App.OnStartup).
+#ifndef QuitEventPrefix
+  #define QuitEventPrefix "BrimDeck.Quit."
+#endif
 ; Value the app writes under HKCU\...\Run for launch at startup (StartupRegistration).
 #ifndef RunValue
   #define RunValue "BrimDeck"
@@ -119,6 +123,10 @@ cht.LanguageID=$0404
 [CustomMessages]
 ExitFirstTitle=请先退出 {#AppName}
 ExitFirstText={#AppName} 正在运行。请右键点击任务栏通知区域中的 {#AppName} 图标，选择“退出”，然后点击“重试”。
+ExitFirstQuitText={#AppName} 正在运行。点击“退出并继续安装”可让它保存数据后自动退出；也可以右键点击任务栏通知区域中的 {#AppName} 图标选择“退出”，然后点击“重试”。
+QuitAndContinue=退出并继续安装
+ExitFirstQuitUninstallText={#AppName} 正在运行。点击“退出并继续卸载”可让它保存数据后自动退出；也可以右键点击任务栏通知区域中的 {#AppName} 图标选择“退出”，然后点击“重试”。
+QuitAndContinueUninstall=退出并继续卸载
 DesktopShortcut=创建桌面快捷方式
 OldVersionNotRemoved=无法卸载已安装的旧版本 {#AppName}（代码 %1）。请在 Windows 设置的“应用”中卸载后，重新运行安装程序。
 OldVersionNotSaved=无法备份已安装的 {#AppName}，安装没有开始。请关闭正在使用 {#AppName} 文件夹中文件的程序，然后重试。
@@ -133,6 +141,10 @@ DataRetry=部分数据未能删除。请检查磁盘连接、文件占用和访�
 DataRemaining={#AppName} 已卸载，但仍有数据未能清理。请检查以下目录及其中的 data-location.json 所记录的位置：
 en.ExitFirstTitle=Quit {#AppName} first
 en.ExitFirstText={#AppName} is running. Right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
+en.ExitFirstQuitText={#AppName} is running. Click "Quit and continue" to let it save its data and exit automatically, or right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
+en.QuitAndContinue=Quit and continue
+en.ExitFirstQuitUninstallText={#AppName} is running. Click "Quit and continue uninstalling" to let it save its data and exit automatically, or right-click the {#AppName} icon in the notification area of the taskbar, choose "Exit", then click "Retry".
+en.QuitAndContinueUninstall=Quit and continue uninstalling
 en.DesktopShortcut=Create a desktop shortcut
 en.OldVersionNotRemoved=The installed version of {#AppName} could not be uninstalled (code %1). Uninstall it from Apps in Windows Settings, then run Setup again.
 en.OldVersionNotSaved=The installed version of {#AppName} could not be backed up, so nothing was installed. Close any program that is using files in the {#AppName} folder, then try again.
@@ -188,6 +200,13 @@ var
   NumberValues: array of Cardinal;
   Installed: Boolean;
 
+function OpenEventW(DesiredAccess: Cardinal; InheritHandle: Boolean; const Name: String): Cardinal;
+external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Handle: Cardinal): Boolean;
+external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: Cardinal): Boolean;
+external 'CloseHandle@kernel32.dll stdcall';
+
 function HasParam(const Name: String): Boolean;
 var
   I: Integer;
@@ -216,13 +235,29 @@ begin
   Result := MovingData or CheckForMutexes('Local\{#MutexPrefix}' + GetUserNameString);
 end;
 
+// The running BrimDeck creates this event when it supports exiting through ExitApplication (which flushes settings, notices
+// and the agenda before releasing the instance mutex). Older versions have no event, so Setup keeps the manual-exit prompt.
+// Open it before showing the prompt, and signal it only after the user chooses "Quit and continue".
+function OpenQuitEvent: Cardinal;
+begin
+  Result := OpenEventW($0002, False, 'Local\{#QuitEventPrefix}' + GetUserNameString); // EVENT_MODIFY_STATE
+end;
+
+function RequestAppQuit(Handle: Cardinal): Boolean;
+begin
+  Result := SetEvent(Handle);
+  CloseHandle(Handle);
+end;
+
 // Silent runs come from an in-app update, which starts Setup and then exits, so they wait for that exit.
-// Interactive runs ask the user to quit BrimDeck from the tray menu.
-// An in-app update (/RELAUNCH) waits however long BrimDeck takes: it has already been asked to exit, and giving up would leave
-// no version running, since only Setup starts it again. Other silent runs give up after 30 seconds.
-function EnsureAppClosed(Silent: Boolean): Boolean;
+// Interactive runs offer to close BrimDeck through the quit event when the running version supports it, and otherwise keep
+// the original manual-exit prompt. An in-app update (/RELAUNCH) waits however long BrimDeck takes: it has already been asked
+// to exit, and giving up would leave no version running, since only Setup starts it again. Other silent runs give up after 30 seconds.
+function EnsureAppClosed(Silent, Uninstalling: Boolean): Boolean;
 var
   Waited: Integer;
+  QuitHandle: Cardinal;
+  QuitText, QuitButton: String;
 begin
   Result := True;
   Waited := 0;
@@ -248,11 +283,46 @@ begin
         Exit;
       end;
     end
-    else if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), CustomMessage('ExitFirstText'),
-      mbError, MB_RETRYCANCEL, [], 0) = IDCANCEL then
+    else
     begin
-      Result := False;
-      Exit;
+      if Uninstalling then
+      begin
+        QuitText := CustomMessage('ExitFirstQuitUninstallText');
+        QuitButton := CustomMessage('QuitAndContinueUninstall');
+      end
+      else
+      begin
+        QuitText := CustomMessage('ExitFirstQuitText');
+        QuitButton := CustomMessage('QuitAndContinue');
+      end;
+      QuitHandle := OpenQuitEvent;
+      if QuitHandle <> 0 then
+      begin
+        // IDRETRY is the quit-and-continue button; IDCANCEL is the standard Cancel button.
+        if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), QuitText,
+          mbError, MB_RETRYCANCEL, [QuitButton], 0) = IDCANCEL then
+        begin
+          CloseHandle(QuitHandle);
+          Result := False;
+          Exit;
+        end;
+        if RequestAppQuit(QuitHandle) then
+        begin
+          // Give the app up to 30 seconds to finish saving and release its mutex before asking again.
+          Waited := 0;
+          while AppRunning and (Waited < 30000) do
+          begin
+            Sleep(250);
+            Waited := Waited + 250;
+          end;
+        end;
+      end
+      else if TaskDialogMsgBox(CustomMessage('ExitFirstTitle'), CustomMessage('ExitFirstText'),
+        mbError, MB_RETRYCANCEL, [], 0) = IDCANCEL then
+      begin
+        Result := False;
+        Exit;
+      end;
     end;
   end;
 end;
@@ -263,7 +333,7 @@ end;
 // with whether the desktop shortcut exists at that moment.
 function InitializeSetup: Boolean;
 begin
-  Result := EnsureAppClosed(WizardSilent);
+  Result := EnsureAppClosed(WizardSilent, False);
   DesktopShortcut := True;
 end;
 
@@ -879,7 +949,7 @@ end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := EnsureAppClosed(UninstallSilent and not HasParam('/UI'));
+  Result := EnsureAppClosed(UninstallSilent and not HasParam('/UI'), True);
   DeleteUserData := HasParam('/DELETEUSERDATA');
   if Result and HasParam('/UI') then
     Result := ConfirmUninstall;

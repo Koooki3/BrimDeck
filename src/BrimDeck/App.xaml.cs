@@ -33,6 +33,8 @@ public partial class App : Application
     private EventWaitHandle? _settingsEvent, _exitEvent;
     private RegisteredWaitHandle? _exitListener;
     private RegisteredWaitHandle? _listener;
+    private EventWaitHandle? _quitEvent;
+    private RegisteredWaitHandle? _quitListener;
     private TrayIcon? _tray;
     private SettingsWindow? _settingsWindow;
     private readonly DispatcherTimer _save = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -143,6 +145,7 @@ public partial class App : Application
             new RoutedEventHandler((sender, _) => PanelTheme.Text((System.Windows.Controls.ContextMenu)sender, ((System.Windows.Controls.ContextMenu)sender).PlacementTarget)));
         Resources[SystemParameters.VerticalScrollBarWidthKey] = 7.0;
         var eventName = AppInstance.Settings;
+        var quitEventName = "Local\\BrimDeck.Quit." + Environment.UserName;
         // Started by the startup service (开机自启动 › 高优先级), which also starts BrimDeck in sessions where it may run already.
         bool autostart = e.Args.Contains(BrimDeck.Startup.StartupKeys.AutostartSwitch);
         _mutex = new Mutex(true, AppInstance.Mutex, out var first);
@@ -297,6 +300,10 @@ public partial class App : Application
         {
             _settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
             _listener = ThreadPool.RegisterWaitForSingleObject(_settingsEvent, (_, _) => Dispatcher.BeginInvoke(ShowFromRelaunch), null, Timeout.Infinite, false);
+            // The installer signals this when the user chooses to close BrimDeck and continue: exit through the tray's own
+            // path so settings, notices and the agenda are flushed before the installer replaces the running files.
+            _quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, quitEventName);
+            _quitListener = ThreadPool.RegisterWaitForSingleObject(_quitEvent, (_, _) => Dispatcher.BeginInvoke(ExitApplication), null, Timeout.Infinite, false);
         });
         Step(() =>
         {
@@ -1122,7 +1129,7 @@ public partial class App : Application
 #if MEM_BENCH
         MemBench.Uninstall();
 #endif
-        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); ReleaseTimeZone(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; InteractionFx.Uninstall(); UnwatchSurface(); _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _exitListener?.Unregister(null); _exitEvent?.Dispose();
+        DisplayPower.Uninstall(); UninstallMemorySessionWatch(); ReleaseTimeZone(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; InteractionFx.Uninstall(); UnwatchSurface(); _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose(); _quitListener?.Unregister(null); _quitEvent?.Dispose(); _exitListener?.Unregister(null); _exitEvent?.Dispose();
         ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { if (_clipboardNotices is not null) Shelf.CopyCaptured -= _clipboardNotices.Observe; Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
