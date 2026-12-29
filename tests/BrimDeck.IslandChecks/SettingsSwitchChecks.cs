@@ -194,7 +194,7 @@ internal static class SettingsSwitchChecks
                     using var client = await server.AcceptAsync();
                     using var reader = new System.IO.StreamReader(new NetworkStream(client));
                     if (await reader.ReadLineAsync() is not null)
-                        await client.SendAsync(Encoding.UTF8.GetBytes("{\"protocol\":5,\"app\":{\"pid\":1}}\n"));
+                        await client.SendAsync(Encoding.UTF8.GetBytes("{\"protocol\":6,\"error\":\"unsupported protocol\"}\n"));
                 }
             }
             catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }

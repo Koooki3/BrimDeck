@@ -164,20 +164,33 @@ internal static class CloudyConnectionTests
             Volatile.Write(ref nullReply, true);
             await Until(() => connection.Snapshot is null);
             int legacyReads = Volatile.Read(ref controlReads);
-            var player = new SocketPlayer();
+            var player = new SocketPlayer(4);
             Volatile.Write(ref socketPlayer, player);
             Volatile.Write(ref nullReply, false);
             connection.ControlsWanted = true;
             await player.CheckAsync(connection, check);
             check("Cloudy's socket controls never inspect the window, even after a refusal", Volatile.Read(ref controlReads) == legacyReads);
 
-            Volatile.Write(ref protocol, 5);
+            Volatile.Write(ref protocol, 6);
             Volatile.Write(ref nullReply, true);
             await Until(() => connection.Snapshot is null);
             Volatile.Write(ref socketPlayer, null);
             Volatile.Write(ref nullReply, false);
             await Until(() => connection.Error?.Contains("BrimDeck") == true);
             check("A newer Cloudy protocol is reported instead of failing silently", connection.Error?.Contains("BrimDeck") == true && connection.Snapshot is null);
+            Volatile.Write(ref protocol, 3);
+            connection.Wake("Cloudy protocol 3");
+            await Until(() => connection.Error is { } error && !error.Contains("BrimDeck"));
+            check("An old Cloudy protocol asks for a player update", connection.Error is { } old && old.Contains("Cloudy") && !old.Contains("BrimDeck"));
+
+            // A compatible player replacing an unsupported one clears the warning on the next handshake.
+            var preview = new SocketPlayer(5);
+            Volatile.Write(ref socketPlayer, preview);
+            connection.Wake("Cloudy protocol 5");
+            await preview.CheckAsync(connection, (name, ok) => check("Protocol 5: " + name, ok));
+            await preview.CheckSourcesAsync(connection, check);
+            check("Protocol 5 never falls back to window buttons, even without a like action", Volatile.Read(ref controlReads) == legacyReads);
+
             connection.Enabled = false;
             check("Disabling Cloudy releases its route", connection.Snapshot == null && connection.ProcessId == null && connection.Error == null);
         }
@@ -256,22 +269,25 @@ internal static class CloudyConnectionTests
         }
     }
 
-    // Cloudy's protocol sends track IDs as strings in snapshots and as int64 in set_liked.
-    private sealed class SocketPlayer
+    // Protocol 4 takes an int64 in set_liked. Protocol 5 requires the exact strings from state.
+    private sealed class SocketPlayer(int protocol)
     {
         private const long Song = 9_007_199_254_740_993;
-        private long _id = Song;
+        private volatile string _id = Song.ToString(), _source = "netease", _accountSource = "netease", _user = "001";
+        private volatile string? _episode;
+        private volatile bool _switchAccount, _omitLikeOnReconnect;
         private volatile bool _liked, _skipOnLike, _dropReply;
         private volatile bool _canLike = true;
         private volatile string _mode = "order";
-        private int _likes, _modes;
+        private int _likes, _modes, _hellos;
 
         private object State() => new
         {
-            track = new { id = Interlocked.Read(ref _id).ToString(), name = "Fixture", local = true, duration_ms = 12000 },
-            signed_in = true, user_id = 7, now_playing = true, now_playing_calm = true,
+            track = new { id = _id, source = protocol == 5 ? _source : null, episode_id = _episode, name = "Fixture", local = true, duration_ms = 12000 },
+            signed_in = true, user_id = protocol == 4 ? 7 : 0, user_ref = protocol == 5 ? new { source = _accountSource, id = _user } : null,
+            now_playing = true, now_playing_calm = true,
             windows = new[] { new { name = "main", title = "Fixture - Cloudy", visible = false } },
-            can_like = _canLike, liked = _liked, play_mode = _mode
+            can_like = _canLike, liked = _canLike && _liked, play_mode = _mode
         };
 
         public object Respond(JsonElement request)
@@ -279,16 +295,28 @@ internal static class CloudyConnectionTests
             switch (request.GetProperty("action").GetString())
             {
                 case "hello":
-                    var actions = new[] { new { name = "set_liked" }, new { name = "set_play_mode" } };
-                    return new { protocol = 4, app = new { pid = 101, actions }, state = State() };
+                    if (protocol == 5 && (!request.TryGetProperty("protocol", out var version) || version.GetInt32() != 5))
+                        return new { protocol, error = "Cloudy automation 5 requires cloudy-dev-mcp 5" };
+                    Interlocked.Increment(ref _hellos);
+                    var actions = new List<object> { new { name = "set_play_mode" } };
+                    if (_omitLikeOnReconnect) _canLike = false;
+                    else actions.Add(protocol == 5
+                        ? new { name = "set_liked", sources = new[] { _accountSource } }
+                        : new { name = "set_liked" });
+                    return new { protocol, app = new { pid = 101, actions }, state = State() };
                 case "state":
                     break;
                 case "set_liked":
                     Interlocked.Increment(ref _likes);
-                    if (_skipOnLike) { _skipOnLike = false; Interlocked.Increment(ref _id); }
-                    if (!_canLike || request.GetProperty("id").GetInt64() != Interlocked.Read(ref _id))
+                    if (_skipOnLike) { _skipOnLike = false; _id = (Song + 1).ToString(); }
+                    var id = request.GetProperty("id");
+                    bool matches = protocol == 4 ? id.GetInt64().ToString() == _id :
+                        id.GetString() == _id && request.GetProperty("source").GetString() == _source &&
+                        (request.TryGetProperty("args", out var args) ? args.GetProperty("episode_id").GetString() : null) == _episode;
+                    if (!_canLike || !matches)
                         return new { error = "set_liked id does not match the current track" };
                     _liked = request.GetProperty("enabled").GetBoolean();
+                    if (_switchAccount) { _switchAccount = false; _user = "002"; }
                     if (_dropReply) { _dropReply = false; throw new IOException(); }
                     break;
                 case "set_play_mode":
@@ -304,7 +332,8 @@ internal static class CloudyConnectionTests
         public async Task CheckAsync(CloudyMediaConnection connection, Action<string, bool> check)
         {
             string song = $"cloudy:{Song}";
-            await Until(() => connection.Snapshot?.SongId == song);
+            await Until(() => connection.Snapshot?.SongId == song && connection.Error is null);
+            check("Cloudy accepts the handshake and clears any previous protocol warning", connection.Error is null && connection.Snapshot?.SongId == song);
             check("A matched download on Cloudy's quiet lyrics page has a heart and mode without buttons",
                 connection.Snapshot is { CanLike: true, Liked: false, CanRepeat: true, CanShuffle: true, Shuffle: false, Repeat: MediaRepeat.None });
             bool lostHeart = false;
@@ -352,6 +381,68 @@ internal static class CloudyConnectionTests
                 await connection.SetLikedAsync($"cloudy:{Song + 1}", false) == DesktopCommandResult.Uncertain);
             await Until(() => connection.Snapshot is { CanLike: true, Liked: false });
             check("Reconnecting recovers the actual heart without replay", _likes == 4 && connection.Snapshot is { CanLike: true, Liked: false });
+        }
+
+        public async Task CheckSourcesAsync(CloudyMediaConnection connection, Action<string, bool> check)
+        {
+            string netease = connection.Snapshot!.SongId!;
+            int writes = _likes;
+            _canLike = false;
+            _source = "local";
+            connection.Wake("unsupported source");
+            await Until(() => connection.Snapshot?.SongId == $"cloudy:local:{Song + 1}");
+            check("A source with can_like=false cannot receive a like",
+                connection.Snapshot is { CanLike: false, CanRepeat: true } &&
+                await connection.SetLikedAsync(connection.Snapshot!.SongId!, true) == DesktopCommandResult.Unavailable && _likes == writes);
+
+            int hellos = _hellos;
+            _source = _accountSource = "other";
+            _canLike = true;
+            connection.Wake("other source");
+            await Until(() => connection.Snapshot is { CanLike: true } now && now.SongId == $"cloudy:other:{Song + 1}");
+            check("Switching Cloudy's main source uses the current can_like without another hello",
+                connection.Snapshot is { CanLike: true } && _hellos == hellos);
+            string other = connection.Snapshot!.SongId!;
+            check("A numeric ID on another source cannot reuse the NetEase lyrics or a stale heart click",
+                other == $"cloudy:other:{Song + 1}" && await connection.SetLikedAsync(netease, true) == DesktopCommandResult.Unavailable && _likes == writes);
+
+            _id = "001:a/b%";
+            _episode = "ep:01/2";
+            connection.Wake("first episode");
+            await Until(() => connection.Snapshot?.SongId != other);
+            string first = connection.Snapshot!.SongId!;
+            check("Cloudy receives the exact source, opaque ID and episode ID",
+                await connection.SetLikedAsync(first, true) == DesktopCommandResult.Sent && _liked && _likes == writes + 1);
+            _episode = "ep:02/2";
+            connection.Wake("next episode");
+            await Until(() => connection.Snapshot?.SongId != first);
+            string second = connection.Snapshot!.SongId!;
+            check("Episodes sharing the same audio reject each other's clicks",
+                first != second && await connection.SetLikedAsync(first, false) == DesktopCommandResult.Unavailable && _likes == writes + 1);
+            _switchAccount = true;
+            check("A like reply from another user_ref cannot confirm the original account's change",
+                await connection.SetLikedAsync(second, false) == DesktopCommandResult.Uncertain && _likes == writes + 2);
+            check("Cloudy keeps its handshake for other songs and users of the same source", _hellos == hellos);
+
+            _omitLikeOnReconnect = true;
+            _dropReply = true;
+            check("A lost response reconnects without replaying the episode like",
+                await connection.SetLikedAsync(second, true) == DesktopCommandResult.Uncertain && _likes == writes + 3);
+            await Until(() => connection.Snapshot is { CanLike: false, CanRepeat: true });
+            check("Cloudy without set_liked still reports the mode and leaves the heart unavailable",
+                connection.Snapshot is { CanLike: false, CanRepeat: true } &&
+                await connection.SetLikedAsync(second, false) == DesktopCommandResult.Unavailable && _likes == writes + 3);
+
+            // The plugin was updating during hello. It comes back without changing the track or account.
+            int hellosAfterReconnect = _hellos;
+            _omitLikeOnReconnect = false;
+            _canLike = true;
+            await Until(() => connection.Snapshot is { CanLike: true, Liked: true });
+            check("A Cloudy plugin returning after hello restores the heart on the same connection",
+                connection.Snapshot is { CanLike: true, Liked: true } && _hellos == hellosAfterReconnect && _likes == writes + 3);
+            check("The recovered heart uses set_liked once without reconnecting",
+                await connection.SetLikedAsync(second, false) == DesktopCommandResult.Sent &&
+                connection.Snapshot is { CanLike: true, Liked: false } && _hellos == hellosAfterReconnect && _likes == writes + 4);
         }
     }
 
