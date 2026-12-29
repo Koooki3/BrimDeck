@@ -77,6 +77,18 @@ internal sealed class MediaSessions : IDisposable
     private readonly NeteaseSongDetailService _songDetails = new();
     private readonly Dictionary<Session, SystemSource> _sessions = new();
     private readonly Dictionary<string, CoverCache> _covers = new();
+    // Small standalone covers for the visible rows of Cloudy's queue pane. Unlike the current song's artwork they never
+    // replace each other: each entry keeps one small decoded image, and only a few lookups run at once.
+    private sealed class QueueCoverEntry(Task<BitmapSource?> task, DateTimeOffset retryAt, DateTimeOffset usedAt)
+    {
+        public Task<BitmapSource?> Task { get; } = task;
+        public DateTimeOffset RetryAt { get; } = retryAt;
+        public DateTimeOffset UsedAt { get; set; } = usedAt;
+    }
+    private readonly Dictionary<string, QueueCoverEntry> _queueCovers = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _queueCoverGate = new(3, 3);
+    private const int QueueCoverCapacity = 160;
+    private static readonly TimeSpan QueueCoverRetry = TimeSpan.FromSeconds(30);
     // Downloaded artwork of recent songs, so switching back to one shows its cover at once.
     // Players that publish only a URL (QQ's pipe, Netease) would otherwise download it on every switch. How many follows the memory
     // mode (MemoryPlan.RecentCovers); a mode that keeps fewer lets the others go at once, not at the next download.
@@ -97,6 +109,8 @@ internal sealed class MediaSessions : IDisposable
     private string? _selected, _pinned, _pinnedSource, _announcedPin, _announcedCloudyError;
     public IReadOnlyList<MediaTrack> Tracks { get; private set; } = [];
     public MediaTrack? Current { get; private set; }
+    // The current player's queue when it offers one (currently Cloudy); null for players without a queue command.
+    public MediaQueue? Queue => Current?.Queue;
     public BitmapSource? Cover { get; private set; }
     public string? Error { get; private set; }
     public bool CanEnableFullControl => Current?.IsNeteaseLog == true && Netease?.ProcessId is not null;
@@ -621,6 +635,68 @@ internal sealed class MediaSessions : IDisposable
         if (stillCurrent) Schedule();
     }
 
+    // A queue row's cover for Cloudy's popup. Cloudy's queue carries identities and labels but no artwork URLs, so
+    // NetEase rows ask the same public song-detail service the current song uses and decode a small copy for the row.
+    // Successful images are kept, failures cool down before a retry, and the bounded cache evicts the least recently
+    // used entry; a failed row keeps its music-note placeholder without affecting playback.
+    public Task<BitmapSource?> QueueCoverAsync(MediaQueueItem item)
+    {
+        if (_disposed || item.Source != "netease" || string.IsNullOrWhiteSpace(item.Id)) return Task.FromResult<BitmapSource?>(null);
+        var now = DateTimeOffset.UtcNow;
+        lock (_queueCovers)
+        {
+            if (_disposed) return Task.FromResult<BitmapSource?>(null);
+            if (_queueCovers.TryGetValue(item.Id, out var cached))
+            {
+                cached.UsedAt = now;
+                if (!cached.Task.IsCompleted) return cached.Task;
+                bool success = cached.Task.Status == TaskStatus.RanToCompletion && cached.Task.Result is not null;
+                if (success || now < cached.RetryAt) return cached.Task;
+                _queueCovers.Remove(item.Id);
+            }
+            var entry = new QueueCoverEntry(ReadQueueCoverAsync(item.Id), now + QueueCoverRetry, now);
+            _queueCovers[item.Id] = entry;
+            if (_queueCovers.Count > QueueCoverCapacity)
+            {
+                string? oldest = null; var used = DateTimeOffset.MaxValue;
+                foreach (var pair in _queueCovers)
+                    if (pair.Value.UsedAt < used) { oldest = pair.Key; used = pair.Value.UsedAt; }
+                if (oldest is not null) _queueCovers.Remove(oldest);
+            }
+            return entry.Task;
+        }
+    }
+    private async Task<BitmapSource?> ReadQueueCoverAsync(string id)
+    {
+        await _queueCoverGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return null;
+            var details = await _songDetails.GetAsync(id).ConfigureAwait(false);
+            if (details?.CoverUrl is not { Length: > 0 } address || !Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+                uri.Scheme is not ("https" or "http")) return null;
+            if (Resizable(uri)) uri = new Uri(uri.AbsoluteUri + $"?param={QueueCoverPixels}y{QueueCoverPixels}");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            using var response = await _coverHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength > 4_000_000) return null;
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using var buffer = new MemoryStream();
+            var bytes = new byte[16_384]; int length;
+            while ((length = await stream.ReadAsync(bytes, timeout.Token).ConfigureAwait(false)) > 0)
+            {
+                if (buffer.Length + length > 4_000_000) return null;
+                buffer.Write(bytes, 0, length);
+            }
+            if (buffer.Length == 0 || _disposed) return null;
+            var downloaded = buffer.ToArray();
+            return await Task.Run(() => DecodeCover(downloaded, QueueCoverPixels), timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ObjectDisposedException)
+        { return null; }
+        finally { _queueCoverGate.Release(); }
+    }
+
     // Decodes cached or inline artwork off the UI thread, falling back to URL download if decoding fails.
     private async Task DecodeCoverAsync(CoverCache cache, string key, byte[] bytes, IReadOnlyList<string> fallbackUrls)
     {
@@ -827,13 +903,15 @@ internal sealed class MediaSessions : IDisposable
         PlayerLyrics = snapshot.PlayerLyrics, PlayerLyricsOffset = snapshot.PlayerLyricsOffset,
         CanToggle = snapshot.CanToggle, CanPrevious = snapshot.CanPrevious, CanNext = snapshot.CanNext, CanSeek = snapshot.CanSeek,
         CanShuffle = snapshot.CanShuffle, CanRepeat = snapshot.CanRepeat, Shuffle = snapshot.Shuffle == true, Repeat = snapshot.Repeat ?? MediaRepeat.None,
-        Heartbeat = snapshot.Heartbeat, CanLike = snapshot.CanLike, Liked = snapshot.CanLike && snapshot.Liked
+        Heartbeat = snapshot.Heartbeat, CanLike = snapshot.CanLike, Liked = snapshot.CanLike && snapshot.Liked,
+        Queue = snapshot.Queue
     };
     // The size every cover is decoded at, and asked for from NetEase's image CDN. It also caps the artwork of the other
     // players and of SMTC sessions, so it stays large enough for the music page's biggest cover at the common scales.
     private const int CoverPixels = 512;
+    private const int QueueCoverPixels = 96;
     private static readonly TimeSpan CoverAttempt = TimeSpan.FromSeconds(6);
-    internal static BitmapSource? DecodeCover(byte[]? bytes)
+    internal static BitmapSource? DecodeCover(byte[]? bytes, int pixels = CoverPixels)
     {
         if (bytes is null) return null;
         try
@@ -853,7 +931,7 @@ internal sealed class MediaSessions : IDisposable
             memory.Position = 0;
             var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad;
             image.CreateOptions = options;
-            image.DecodePixelWidth = Math.Clamp(width, 1, CoverPixels); image.StreamSource = memory; image.EndInit(); image.Freeze(); return image;
+            image.DecodePixelWidth = Math.Clamp(width, 1, pixels); image.StreamSource = memory; image.EndInit(); image.Freeze(); return image;
         }
     }
 
@@ -906,6 +984,17 @@ internal sealed class MediaSessions : IDisposable
             var repeat = mode switch { MusicPlaybackMode.List => MediaPlaybackAutoRepeatMode.List, MusicPlaybackMode.Track => MediaPlaybackAutoRepeatMode.Track, _ => MediaPlaybackAutoRepeatMode.None };
             return info.AutoRepeatMode == repeat || await session.TryChangeAutoRepeatModeAsync(repeat).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         }
+        catch { return false; }
+        finally { Invalidate(route); }
+    }
+    // Jump to an entry from the queue Cloudy published. The expected identity protects against a queue that moved
+    // between opening the list and choosing an entry; Cloudy still performs the final bounds check on its own live queue.
+    public async Task<bool> PlayQueueItemAsync(string id, MediaQueueItem target)
+    {
+        if (!_routes.TryGetValue(id, out var route) || route.Connection is not CloudyMediaConnection cloudy || Current is not { } current ||
+            current.Id != id || current.Queue is not { Items.Count: > 0 } queue ||
+            !queue.Items.Any(item => item.Index == target.Index && item.Identity == target.Identity)) return false;
+        try { return await cloudy.PlayQueueItemAsync(target) == DesktopCommandResult.Sent; }
         catch { return false; }
         finally { Invalidate(route); }
     }
@@ -994,6 +1083,7 @@ internal sealed class MediaSessions : IDisposable
         foreach (var session in _sessions.Keys) Unsubscribe(session);
         foreach (var cache in _covers.Values) cache.CoverCancellation?.Cancel();
         _sessions.Clear(); _covers.Clear(); _routes.Clear(); _departed.Clear();
+        lock (_queueCovers) _queueCovers.Clear();
         foreach (var connection in _connections) { connection.Changed -= Schedule; connection.Dispose(); }
         _coverHttp.Dispose();
         _songDetails.Dispose();

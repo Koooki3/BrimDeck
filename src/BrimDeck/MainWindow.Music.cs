@@ -32,6 +32,8 @@ public partial class MainWindow
     private MediaSessions? _media => _app.Media;
     private MediaTrack? _mediaTrack;
     private IReadOnlyList<MediaTrack> _mediaTracks = [];
+    // The current Cloudy queue (null for every other player or when Cloudy does not advertise play_queue_item).
+    private MediaQueue? _mediaQueue;
     private IEnumerable<MediaTrack> SourcesInMenuOrder => _mediaTracks.OrderBy(track => track.Source == "Cloudy");
     private string? _pinnedMedia;
     private BitmapSource? _mediaCover;
@@ -118,6 +120,11 @@ public partial class MainWindow
     private readonly ScaleTransform _musicCoverScale = new(1, 1);
     private TextBlock? _musicElapsed, _musicDuration, _lyricNext, _musicMessage;
     private MusicMarquee? _musicTitle, _lyricCurrent;
+    // A transient command hint (next/previous target) over the music page; independent of the page's rebuilt content.
+    private SmoothBorder? _musicSkipNotice;
+    private TextBlock? _musicSkipNoticeLabel;
+    private DispatcherTimer? _musicSkipNoticeTimer;
+    private Popup? _musicSkipPopup;
     // Without the cover the lyrics column shows more lines around the current one (MusicLayout.Columns).
     private Grid? _musicInfo;
     private Canvas? _musicControls;
@@ -133,7 +140,8 @@ public partial class MainWindow
     private (MediaCommand Id, long At)? _musicPointerClick;
     // The player's own volume: the speaker at the right end of the transport row, the wheel over it, and the lever resting on
     // it opens.
-    private MusicControlButton? _musicVolume, _musicTranslation;
+    private MusicControlButton? _musicVolume, _musicTranslation, _musicQueue;
+    private string _musicQueueIconKey = "";
     private float? _volumeLevel;
     private string _volumeIconKey = "";
     // The volume icon's size, and that of the icons beside it, whose lines it matches.
@@ -211,7 +219,7 @@ public partial class MainWindow
         if (!Settings.UsagePage || !IsUsagePage) _details = false;
         if (_musicStarted) _app.StartMedia();
         SyncAudioEventSubscription();
-        if (!Settings.MediaWanted) { _mediaTrack = null; _mediaCover = null; _mediaTracks = []; _seekPreview.Observe(null, DateTimeOffset.UtcNow); _coverFadeUnder = null; }
+        if (!Settings.MediaWanted) { ReleaseCoverGap(); _mediaTrack = null; _mediaQueue = null; _mediaCover = null; _mediaTracks = []; _seekPreview.Observe(null, DateTimeOffset.UtcNow); _coverFadeUnder = null; }
         UpdateLyrics();
         SyncMusicWash();
     }
@@ -230,6 +238,9 @@ public partial class MainWindow
         _lyricsWaitTimer?.Stop(); _lyricsWaitTimer = null;
         _timelineHoldEnd?.Stop(); _timelineHoldEnd = null;
         _coverFadeUnder = null; _coverFadeAt = 0; _musicCoverShown = null; _musicSong = null;
+        ReleaseCoverGap();
+        _musicSkipNoticeTimer?.Stop();
+        if (_musicSkipPopup is not null) _musicSkipPopup.IsOpen = false;
         _lastElapsedSec = _lastDurationSec = -1;
         _musicStale = true;
         ReleaseVolume();
@@ -251,19 +262,38 @@ public partial class MainWindow
     {
         bool changedSong = _mediaTrack?.Id != track?.Id || _mediaTrack is not null && track is not null && !SameMediaSong(_mediaTrack, track);
         bool lyricsChanged = changedSong || _mediaTrack?.LyricsKey != track?.LyricsKey;
-        var old = _mediaTrack;
-        _mediaTrack = track; _mediaTracks = tracks;
+        MediaTrack? old = _mediaTrack;
+        MediaQueue? oldQueue = _mediaQueue;
+        var now = DateTimeOffset.UtcNow;
+        // A player may withdraw artwork for a moment while its next source is being read (an unsuccessful primary URL,
+        // then the system thumbnail). A null for the same song is a gap, not a new blank cover: bridge it briefly so
+        // the large cover can fade directly from the previous picture to the next one.
+        bool coverGap = !changedSong && track is not null && cover is null && _mediaCover is not null;
+        var shownCover = coverGap ? _mediaCover : cover;
+        if (coverGap) HoldCoverGap(); else ReleaseCoverGap();
+        _mediaTrack = track; _mediaTracks = tracks; _mediaQueue = track?.Queue;
+        bool queueChanged = !Equals(oldQueue, _mediaQueue);
+        bool modeChanged = old is not null && track is not null &&
+            (old.Shuffle != track.Shuffle || old.Repeat != track.Repeat || old.Heartbeat != track.Heartbeat);
+        if (changedSong || queueChanged || modeChanged) HideMusicSkipHint();
+        if (queueChanged)
+        {
+            // A menu keeps the queue snapshot it was built from. Close it when that snapshot changes so the next open
+            // shows the current order rather than sending an index from the previous one.
+            if (_toolbarMenu?.Tag is "queue") CloseSourceMenu();
+            _musicRenderKey = "";
+            RenderPageSwitch();
+        }
         if (old?.PlayerLyricsOffset != track?.PlayerLyricsOffset) _lyricHold = new();
         RefreshLyricLead();
-        var now = DateTimeOffset.UtcNow;
         _kugouClock.Observe(track, changedSong, now);
         if (changedSong || old?.State != track?.State) _nextKugouRead = default;
         _seekPreview.Observe(track, now);
         _timelineHold.Observe(track, now); ScheduleTimelineHoldEnd(now);
-        bool coverChanged = _mediaCover != cover;
+        bool coverChanged = _mediaCover != shownCover;
         if (coverChanged)
         {
-            _mediaCover = cover;
+            _mediaCover = shownCover;
             _musicAccent = MusicVisuals.Accent(_mediaCover, out _coverAccent, out _coverGlow, Look);
         }
         // A new song scrolls its title again, even one of the same name.
@@ -482,6 +512,110 @@ public partial class MainWindow
         if (_mediaTrack is null) return;
         ShowToolbarMenu(MediaSourceButton, BuildSourceMenu());
     }
+    private void OpenMusicQueue()
+    {
+        if (_musicQueue is null) return;
+        if (_musicQueue.ContextMenu?.IsOpen == true) { CloseSourceMenu(); return; }
+        if (_mediaTrack is not { } track || _mediaQueue is not { Items.Count: > 0 } queue) return;
+        ShowToolbarMenu(_musicQueue, BuildQueueMenu(track.Id, queue));
+    }
+    // The menu is a snapshot of Cloudy's queue. The connection checks the chosen identity again before dispatching, so a
+    // reshuffle while the menu is open refuses the click instead of applying its old index to a different song.
+    private ContextMenu BuildQueueMenu(string routeId, MediaQueue queue)
+    {
+        var menu = new QueueMenu { Style = (Style)FindResource("QueueMenu"), Tag = "queue" };
+        menu.SetValue(SuppressToolTipsProperty, true);
+        var (backdrop, scrim) = QueueBackdrop();
+        menu.SetBackdrop(backdrop, scrim);
+        int currentIndex = queue.Items.FirstOrDefault(item => item.Current)?.Index ?? -1;
+        int upcomingCount = currentIndex >= 0 ? Math.Max(0, queue.Count - currentIndex - 1) : 0;
+        menu.HeaderView = BuildQueueHeader(queue, currentIndex, upcomingCount);
+        AutomationProperties.SetName(menu, Loc.T("播放队列", "Play queue"));
+        var entries = queue.Items;
+        menu.UseCoverLoader(Look, item => _media?.QueueCoverAsync(item) ?? Task.FromResult<BitmapSource?>(null));
+        for (int order = 0; order < entries.Count; order++)
+        {
+            var item = entries[order];
+            var cover = new ContentControl { Width = 34, Height = 34, Content = MusicVisuals.Cover(item.Current ? _mediaCover : null, 34, 7, look: Look),
+                IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 7, 0) };
+            words.Children.Add(new BrowserLabel { Text = item.Title, FontFamily = UI.PanelFont, FontSize = 13, FontWeight = FontWeights.SemiBold,
+                Foreground = item.Current ? _musicAccent : UI.Brush(Look.Primary), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (!string.IsNullOrWhiteSpace(item.Artist))
+                words.Children.Add(new BrowserLabel { Text = item.Artist, FontFamily = UI.PanelFont, FontSize = 11.5, Foreground = UI.Brush(Look.Secondary),
+                    TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 3, 0, 0) });
+            var duration = new BrowserLabel { Text = item.Duration > TimeSpan.Zero ? MusicTime(item.Duration) : "--:--", FontFamily = UI.PanelFont,
+                FontSize = 11, Foreground = UI.Brush(Look.Tertiary), VerticalAlignment = VerticalAlignment.Center };
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(words, 1); Grid.SetColumn(duration, 2);
+            row.Children.Add(cover); row.Children.Add(words); row.Children.Add(duration);
+            string caption = string.IsNullOrWhiteSpace(item.Artist) ? item.Title : item.Title + " · " + item.Artist;
+            var choice = new MenuItem { Style = (Style)FindResource("QueueMenuItem"), Header = row, Tag = item.Current ? "current" : null };
+            AutomationProperties.SetName(choice, (item.Current ? Loc.T("正在播放：", "Now playing: ") : "") + caption);
+            choice.Click += async (_, _) => await PlayQueueChoice(routeId, item);
+            if (!item.Current) menu.RegisterCover(order, cover, item, 34);
+            menu.Items.Add(choice);
+        }
+        if (queue.Count > entries.Count)
+            menu.Items.Add(new Border { Margin = new Thickness(10, 6, 10, 4), Child = new BrowserLabel
+            { Text = Loc.T($"仅显示队列前 {entries.Count} 首，共 {queue.Count} 首", $"Showing the first {entries.Count} of {queue.Count} queued tracks"),
+                FontSize = 10.5, Foreground = UI.Brush(Look.Tertiary), TextWrapping = TextWrapping.Wrap } });
+        return menu;
+    }
+    private FrameworkElement BuildQueueHeader(MediaQueue queue, int currentIndex, int upcomingCount)
+    {
+        string total = Loc.T($"共 {queue.Count} 首", $"{queue.Count} tracks");
+        string next = currentIndex >= 0 ? Loc.T($"接下来 {upcomingCount} 首", $"{upcomingCount} up next")
+            : Loc.T("接下来数量未知", "Upcoming count unavailable");
+        var header = new Grid { Margin = new Thickness(13, 8, 13, 7) };
+        header.ColumnDefinitions.Add(new ColumnDefinition());
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var left = new BrowserLabel { Text = total, FontFamily = UI.PanelFont, FontSize = 12, Foreground = UI.Brush(Look.Secondary),
+            HorizontalAlignment = HorizontalAlignment.Left, TextWrapping = TextWrapping.NoWrap };
+        var right = new BrowserLabel { Text = next, FontFamily = UI.PanelFont, FontSize = 12, Foreground = UI.Brush(Look.Primary),
+            HorizontalAlignment = HorizontalAlignment.Right, TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(8, 0, 0, 0) };
+        Grid.SetColumn(right, 1); header.Children.Add(left); header.Children.Add(right);
+        AutomationProperties.SetName(header, total + "，" + next);
+        return header;
+    }
+    // The popup follows the same expanded-music backdrop the page behind it uses: theme fill alone, the blurred cover
+    // field under its readable scrim, or the cover's colour glow; high contrast and previews keep the plain theme.
+    private (Brush? Layer, Brush? Scrim) QueueBackdrop()
+    {
+        var mode = MusicWashMode;
+        double level = MusicWashTargetOpacity(mode);
+        if (level <= 0 || Look.HighContrast) return default;
+        if (mode == MusicBackdrop.Cover && _mediaCover is { } cover)
+        {
+            var field = new ImageBrush(MusicVisuals.CoverField(cover))
+            {
+                Stretch = Stretch.UniformToFill, AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Center, Opacity = level
+            };
+            field.Freeze();
+            var color = Look.ColorOf("surface");
+            color.A = (byte)Math.Round((Look.Current.IsDark ? 150 : 170) * level);
+            var scrim = new SolidColorBrush(color); scrim.Freeze();
+            return (field, scrim);
+        }
+        if (mode == MusicBackdrop.Glow && _coverGlow is { } glow)
+        {
+            var layer = MusicVisuals.CoverGlow(glow, Look.Current.IsDark).Clone();
+            layer.Opacity = level; layer.Freeze();
+            return (layer, null);
+        }
+        return default;
+    }
+    private async Task PlayQueueChoice(string routeId, MediaQueueItem item)
+    {
+        CloseSourceMenu();
+        if (_media is null) return;
+        if (!await _media.PlayQueueItemAsync(routeId, item))
+            ShowMusicError(Loc.T("Cloudy 未能切换到所选歌曲，播放队列可能已经变化，请重新打开队列后再试。",
+                "Cloudy could not switch to that song. The queue may have changed; open it again and retry."));
+    }
     // The menu with a row for each source; the README renderer draws it without opening it.
     private ContextMenu BuildSourceMenu()
     {
@@ -529,8 +663,37 @@ public partial class MainWindow
     // timeline, its lyrics); each rebuild continues the fade from where it is rather than cutting it short.
     private long _coverFadeAt;
     private BitmapSource? _coverFadeUnder;
+    private DispatcherTimer? _coverGapEnd;
+    private bool _coverGapHeld;
+    private static readonly TimeSpan CoverGapHold = TimeSpan.FromMilliseconds(1500);
     private bool CoverFading => Animates && _coverFadeAt != 0 && Environment.TickCount64 - _coverFadeAt < Soft.Move;
     private BitmapSource? CoverUnder => CoverFading ? _coverFadeUnder : null;
+    private void HoldCoverGap()
+    {
+        if (_coverGapHeld) return;
+        _coverGapHeld = true;
+        if (_coverGapEnd is null)
+        {
+            _coverGapEnd = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
+            _coverGapEnd.Tick += (_, _) => EndCoverGap();
+        }
+        _coverGapEnd.Interval = CoverGapHold; _coverGapEnd.Start();
+    }
+    private void ReleaseCoverGap()
+    {
+        _coverGapHeld = false; _coverGapEnd?.Stop();
+    }
+    private void EndCoverGap()
+    {
+        _coverGapEnd?.Stop();
+        if (!_coverGapHeld) return;
+        _coverGapHeld = false;
+        if (_mediaTrack is null) return;
+        _mediaCover = null; _musicAccent = MusicVisuals.Accent(null, out _coverAccent, out _coverGlow, Look);
+        _coverFadeUnder = null; _coverFadeAt = 0; _musicCoverShown = null;
+        if (IsMusicPage) { _musicRenderKey = ""; RenderMusic(); }
+        RenderCompact();
+    }
     // A cover that comes while one still fades in (the session's thumbnail, then the log's picture of the same song) takes
     // the place of the fading one: the picture under it and the timing stay, so it does not start over from the old song.
     // A cleared cover starts a fade of its own, without the old picture under it, which would otherwise stay on screen.
@@ -773,7 +936,7 @@ public partial class MainWindow
         if (track is null)
         {
             MusicContent.Children.Clear(); _musicControls = null; _musicFullControl = null; _musicSmtcHint = null; _musicControlButtons.Clear();
-            _musicVolume = null; _musicTranslation = null; CloseVolumeLever(); _volumeLeverBuilt = default;
+            _musicVolume = null; _musicTranslation = null; _musicQueue = null; _musicQueueIconKey = ""; CloseVolumeLever(); _volumeLeverBuilt = default;
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = Math.Max(200, w - 60) };
             // The installed players take the top spot that the music icon used to hold; without any, the icon stays in its place.
             // Below them the page's words take 32, and 30 is left for why a player did not open.
@@ -952,6 +1115,13 @@ public partial class MainWindow
                     if (InputManager.Current.MostRecentInputDevice is MouseDevice or StylusDevice or TouchDevice) _musicPointerClick = (id, Environment.TickCount64);
                     if (created.Tag is Func<Task> execute) await execute();
                 };
+                if (id is MediaCommand.Next or MediaCommand.Previous)
+                {
+                    created.MouseEnter += (_, _) => ShowMusicSkipPreview(id);
+                    created.MouseLeave += (_, _) => HideMusicSkipHint();
+                    created.GotKeyboardFocus += (_, _) => ShowMusicSkipPreview(id);
+                    created.LostKeyboardFocus += (_, _) => HideMusicSkipHint();
+                }
                 slot = (created, ""); controls.Children.Add(created);
             }
             var button = slot.Button;
@@ -997,7 +1167,8 @@ public partial class MainWindow
         // over it turns the player's sessions down or up, and resting on it opens a lever.
         bool translationAvailable = !showSmtcHint && hasLyrics && _lyrics.HasTranslations;
         bool rightSlot = !showSmtcHint && (track.CanLike || (track.SeparateModes && track.CanRepeat));
-        var (volumeX, volumeSize, translationX, modeX, sideIconSize) = layout.SideButtons(rightSlot, translationAvailable);
+        MediaQueue? queueShown = !showSmtcHint && _mediaQueue is { Items.Count: > 0 } ? _mediaQueue : null;
+        var (volumeX, volumeSize, translationX, modeX, sideIconSize, queueX) = layout.SideButtons(rightSlot, translationAvailable, queueShown is not null);
         if (_musicVolume is null)
         {
             var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
@@ -1008,6 +1179,12 @@ public partial class MainWindow
             AutomationProperties.SetName(created, Loc.T("音量", "Volume"));
             _musicVolume = created; controls.Children.Add(created);
         }
+        if (_musicQueue is null)
+        {
+            var created = new MusicControlButton { Style = (Style)FindResource("MusicControl") };
+            created.Click += (_, _) => OpenMusicQueue();
+            _musicQueue = created; controls.Children.Add(created);
+        }
         bool showVolume = !showSmtcHint && volumeX >= 0;
         if (showVolume) StartVolumeWatch(); else StopVolumeWatch();
         _volumeSize = sideIconSize; _volumeBeside = c.Mode; _volumeLook = Look;
@@ -1015,6 +1192,20 @@ public partial class MainWindow
         _musicVolume.Visibility = showVolume ? Visibility.Visible : Visibility.Collapsed;
         _musicVolume.IsEnabled = _volumeLevel is not null;
         _musicVolume.Place(volumeX, volumeSize, c.Play, glide);
+        bool showQueue = queueShown is not null && queueX >= 0;
+        _musicQueue.Visibility = showQueue ? Visibility.Visible : Visibility.Collapsed;
+        if (showQueue && queueShown is not null)
+        {
+            string queueIcon = $"{volumeSize}|{Look.Generation}";
+            if (_musicQueueIconKey != queueIcon)
+            {
+                _musicQueue.Content = MusicVisuals.Icon("queue", volumeSize, UI.Brush(Look.Secondary), Look);
+                _musicQueueIconKey = queueIcon;
+            }
+            _musicQueue.AnimationsEnabled = animate;
+            _musicQueue.Place(queueX, volumeSize, c.Play, glide);
+            AutomationProperties.SetName(_musicQueue, Loc.T($"播放队列，共 {queueShown.Count} 首", $"Play queue, {queueShown.Count} tracks"));
+        }
         if (showVolume && translationAvailable)
         {
             if (_musicTranslation is null)
@@ -1789,8 +1980,69 @@ public partial class MainWindow
     {
         if (_commandBusy || _mediaTrack?.Id != track.Id) return;
         _commandBusy = true;
-        try { if (_media is not null && !await _media.CommandAsync(track, command)) ShowMusicError(Loc.T("播放器未接受此操作，请在原应用中重试。", "The player did not accept this action. Try again in the player.")); }
+        try
+        {
+            if (_media is not null)
+            {
+                bool accepted = await _media.CommandAsync(track, command);
+                if (!accepted) ShowMusicError(Loc.T("播放器未接受此操作，请在原应用中重试。", "The player did not accept this action. Try again in the player."));
+                else if (command is MediaCommand.Next or MediaCommand.Previous) HideMusicSkipHint();
+            }
+        }
         finally { _commandBusy = false; }
+    }
+    private string? MusicSkipHint(MediaTrack track, MediaCommand command)
+    {
+        if (_mediaQueue is not { Items.Count: > 0 } queue) return null;
+        var mode = MusicPlaybackModes.Current(track);
+        var preview = MusicQueueNavigation.Preview(queue, mode, command == MediaCommand.Next ? MusicSkipDirection.Next : MusicSkipDirection.Previous);
+        string? target = null;
+        if (preview.Target is { } item)
+        {
+            string caption = string.IsNullOrWhiteSpace(item.Artist) ? item.Title : item.Title + " — " + item.Artist;
+            target = command == MediaCommand.Next ? Loc.T("下一首 · ", "Next · ") + caption : Loc.T("上一首 · ", "Previous · ") + caption;
+        }
+        else if (preview.AtBoundary)
+            target = command == MediaCommand.Next ? Loc.T("已是最后一首", "Already at the last track") : Loc.T("已是第一首", "Already at the first track");
+        return target;
+    }
+    // The hover/focus preview for one of the Previous/Next buttons. It is its own Popup anchored to that button, so it
+    // appears before the click and survives the page rebuild that follows the click until RunMediaCommand closes it.
+    private void ShowMusicSkipPreview(MediaCommand command)
+    {
+        if (_mediaTrack is not { } track || MusicSkipHint(track, command) is not { } text) { HideMusicSkipHint(); return; }
+        if (!_musicControlButtons.TryGetValue(command, out var slot) || !slot.Button.IsVisible) return;
+        if (_musicSkipNotice is null)
+        {
+            _musicSkipNoticeLabel = new TextBlock { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+            // Match the seek-time bubble's label font, but use WPF's own TextBlock here: Chinese fallback glyphs in the
+            // direct-drawn BrowserLabel can extend past its measured line at this compact 24-DIP height.
+            _musicSkipNoticeLabel.SetResourceReference(TextBlock.FontFamilyProperty, "FontLabel");
+            _musicSkipNotice = new SmoothBorder
+            {
+                CornerRadius = new CornerRadius(Look.Corner(5)), Padding = new Thickness(10, 0, 10, 0), BorderThickness = new Thickness(1),
+                Height = 24, IsHitTestVisible = false, MaxWidth = 340, Child = _musicSkipNoticeLabel
+            };
+            _musicSkipPopup = new Popup { Placement = PlacementMode.Custom, PlacementTarget = slot.Button, StaysOpen = true,
+                AllowsTransparency = true, Focusable = false, Child = _musicSkipNotice };
+            _musicSkipPopup.CustomPopupPlacementCallback = (popup, target, _) =>
+                [new CustomPopupPlacement(new Point(target.Width - 2, -popup.Height - 6), PopupPrimaryAxis.Vertical)];
+            _musicSkipNoticeTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(8) };
+            _musicSkipNoticeTimer.Tick += (_, _) => HideMusicSkipHint();
+        }
+        _musicSkipNotice.Background = UI.Brush(Look.Hex("bubble")); _musicSkipNotice.BorderBrush = UI.Brush(Look.Hex("bubbleBorder"));
+        _musicSkipNoticeLabel!.Text = text; _musicSkipNoticeLabel.Foreground = UI.Brush(Look.Primary);
+        AutomationProperties.SetLiveSetting(_musicSkipNotice, AutomationLiveSetting.Polite);
+        AutomationProperties.SetName(_musicSkipNotice, text);
+        _musicSkipPopup!.PlacementTarget = slot.Button;
+        _musicSkipPopup.IsOpen = true;
+        _musicSkipNoticeTimer!.Stop(); _musicSkipNoticeTimer.Start();
+    }
+    private void HideMusicSkipHint()
+    {
+        _musicSkipNoticeTimer?.Stop();
+        if (_musicSkipPopup is not null) _musicSkipPopup.IsOpen = false;
     }
     private void BeginSeek(Slider seek)
     {

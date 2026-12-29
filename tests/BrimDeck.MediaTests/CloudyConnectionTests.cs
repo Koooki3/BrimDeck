@@ -187,6 +187,7 @@ internal static class CloudyConnectionTests
             var preview = new SocketPlayer(5);
             Volatile.Write(ref socketPlayer, preview);
             connection.Wake("Cloudy protocol 5");
+            await preview.CheckQueueAsync(connection, (name, ok) => check("Queue: " + name, ok));
             await preview.CheckAsync(connection, (name, ok) => check("Protocol 5: " + name, ok));
             await preview.CheckSourcesAsync(connection, check);
             await preview.CheckLyricsAsync(connection, check);
@@ -275,13 +276,18 @@ internal static class CloudyConnectionTests
     private sealed class SocketPlayer(int protocol)
     {
         private const long Song = 9_007_199_254_740_993;
+        private sealed record QueueItem(string Source, string Id, string? EpisodeId, string Name, string Artist, long DurationMs, bool Local);
         private volatile string _id = Song.ToString(), _source = "netease", _accountSource = "netease", _user = "001";
+        private volatile string _name = "Fixture";
         private volatile string? _episode;
         private volatile bool _switchAccount, _omitLikeOnReconnect;
         private volatile bool _liked, _skipOnLike, _dropReply;
         private volatile bool _canLike = true;
         private volatile string _mode = "order";
         private int _likes, _modes, _hellos;
+        private volatile QueueItem[] _queue = InitialQueue();
+        private int _queueRequests;
+        private volatile bool _dropQueueReply;
         private sealed record Info(string Status, ulong Revision, long Offset = 0);
         private volatile bool _advertiseLyrics, _dropNextState, _rejectOnce;
         public volatile bool StallLyrics;
@@ -290,15 +296,30 @@ internal static class CloudyConnectionTests
         private Action? _onRead;
         private int _reads;
 
+        private static QueueItem[] InitialQueue() =>
+        [
+            new("netease", Song.ToString(), null, "Fixture", "Artist A", 12_000, true),
+            new("netease", "001:a/b%", "ep:01/2", "Episode one", "Host B", 61_000, false),
+            new("local", "track-3", null, "Local recording", "", 0, true)
+        ];
+        private void ResetQueueFixture()
+        {
+            _queue = InitialQueue(); _id = Song.ToString(); _source = _accountSource = "netease";
+            _episode = null; _name = "Fixture";
+        }
+
         private object State(bool includeLyrics = false) => new
         {
-            track = new { id = _id, source = protocol == 5 ? _source : null, episode_id = _episode, name = "Fixture", local = true, duration_ms = 12000 },
+            track = new { id = _id, source = protocol == 5 ? _source : null, episode_id = _episode, name = _name, local = true, duration_ms = 12000 },
             signed_in = true, user_id = protocol == 4 ? 7 : 0, user_ref = protocol == 5 ? new { source = _accountSource, id = _user } : null,
             now_playing = true, now_playing_calm = true,
             windows = new[] { new { name = "main", title = "Fixture - Cloudy", visible = false } },
             can_like = _canLike, liked = _canLike && _liked, play_mode = _mode,
             lyrics_info = _info is { } info ? new { status = info.Status, revision = info.Revision, offset_ms = info.Offset } : null,
-            lyrics = includeLyrics ? _payload : null
+            lyrics = includeLyrics ? _payload : null,
+            queue = protocol == 5 ? _queue.Select(entry => new { source = entry.Source, id = entry.Id, episode_id = entry.EpisodeId,
+                name = entry.Name, artist = entry.Artist, duration_ms = entry.DurationMs, local = entry.Local }).ToArray() : null,
+            queue_count = protocol == 5 ? _queue.Length : 0
         };
 
         public object Respond(JsonElement request)
@@ -310,6 +331,7 @@ internal static class CloudyConnectionTests
                         return new { protocol, error = "Cloudy automation 5 requires cloudy-dev-mcp 5" };
                     Interlocked.Increment(ref _hellos);
                     var actions = new List<object> { new { name = "set_play_mode" } };
+                    if (protocol == 5) actions.Add(new { name = "play_queue_item" });
                     if (_advertiseLyrics) actions.Add(new { name = "get_lyrics" });
                     if (_omitLikeOnReconnect) _canLike = false;
                     else actions.Add(protocol == 5
@@ -347,16 +369,78 @@ internal static class CloudyConnectionTests
                     Interlocked.Increment(ref _modes);
                     _mode = request.GetProperty("args").GetProperty("mode").GetString()!;
                     break;
+                case "play_queue_item":
+                    Interlocked.Increment(ref _queueRequests);
+                    int index = request.GetProperty("index").GetInt32();
+                    var queue = _queue;
+                    if (index < 0 || index >= queue.Length) return new { error = "queue index is outside the current queue" };
+                    var chosen = queue[index];
+                    _id = chosen.Id; _source = chosen.Source; _episode = chosen.EpisodeId; _name = chosen.Name;
+                    if (_dropQueueReply) { _dropQueueReply = false; throw new IOException(); }
+                    break;
                 default:
                     throw new InvalidOperationException("Unexpected Cloudy request.");
             }
             return new { state = State() };
         }
 
+        public async Task CheckQueueAsync(CloudyMediaConnection connection, Action<string, bool> check)
+        {
+            ResetQueueFixture();
+            connection.Wake("queue fixture");
+            await Until(() => connection.Snapshot?.Queue is { Count: 3, Items.Count: 3 } q && q.Items[0].Current);
+            var listed = connection.Snapshot?.Queue;
+            check("Cloudy lists every queue entry with its position, labels, duration and current marker",
+                listed is { Count: 3, Items: [var first, var second, var third] } && first is
+                    { Index: 0, Source: "netease", Id: "9007199254740993", EpisodeId: "", Title: "Fixture", Artist: "Artist A", Current: true, Local: true, Duration.TotalSeconds: 12 } &&
+                second is { Index: 1, Source: "netease", Id: "001:a/b%", EpisodeId: "ep:01/2", Title: "Episode one", Artist: "Host B", Current: false, Local: false, Duration.TotalSeconds: 61 } &&
+                third is { Index: 2, Source: "local", Id: "track-3", Title: "Local recording", Artist: "", Current: false, Local: true } && third.Duration == TimeSpan.Zero);
+            if (listed is null) return;
+
+            var original = _queue;
+            int requests = Volatile.Read(ref _queueRequests);
+            _queue = [original[0], new("netease", "replacement", null, "A different song", "Other", 1_000, false), original[2]];
+            check("A moved queue refuses the stale row without issuing its index",
+                await connection.PlayQueueItemAsync(listed.Items[1]) == DesktopCommandResult.Unavailable &&
+                Volatile.Read(ref _queueRequests) == requests && _id == original[0].Id);
+            _queue = original;
+
+            check("Selecting a row jumps Cloudy to that exact queue entry and publishes it as current",
+                await connection.PlayQueueItemAsync(listed.Items[1]) == DesktopCommandResult.Sent &&
+                Volatile.Read(ref _queueRequests) == requests + 1 && _id == "001:a/b%" && _source == "netease" && _episode == "ep:01/2" &&
+                connection.Snapshot is { SongId: "cloudy:netease:001%3Aa%2Fb%25/ep%3A01%2F2", Queue: { } moved } &&
+                moved.Items[1] is { Current: true, Title: "Episode one" } && moved.Items[0].Current == false);
+
+            ResetQueueFixture();
+            connection.Wake("queue restored");
+            await Until(() => connection.Snapshot is { } restored && restored.SongId == $"cloudy:{Song}" &&
+                restored.Queue is { Count: 3, Items.Count: 3 } q && q.Items[0].Current);
+            requests = Volatile.Read(ref _queueRequests);
+            _dropQueueReply = true;
+            check("A lost queue reply is uncertain and is never replayed",
+                await connection.PlayQueueItemAsync(listed.Items[1]) == DesktopCommandResult.Uncertain &&
+                Volatile.Read(ref _queueRequests) == requests + 1 && _id == "001:a/b%");
+
+            var many = Enumerable.Range(0, 120).Select(i => new QueueItem("netease", $"queue-{i}", null, $"Song {i}", "Artist", 1_000 + i, false)).ToArray();
+            _queue = many; _id = many[0].Id; _source = "netease"; _episode = null; _name = many[0].Name;
+            connection.Wake("queue of 120");
+            await Until(() => connection.Snapshot?.Queue is { Count: 120, Items.Count: 100 });
+            check("The list keeps the first 100 entries while retaining the full queue length",
+                connection.Snapshot?.Queue is { Count: 120, Items.Count: 100 } page && page.Count == 120 &&
+                page.Items[0] is { Index: 0, Current: true, Title: "Song 0" } && page.Items[99] is { Index: 99, Title: "Song 99" });
+
+            ResetQueueFixture();
+            connection.Wake("queue fixture restored");
+            await Until(() => connection.Snapshot is { } restored && restored.SongId == $"cloudy:{Song}" &&
+                restored.Queue is { Count: 3, Items.Count: 3 } q && q.Items[0].Current);
+        }
+
         public async Task CheckAsync(CloudyMediaConnection connection, Action<string, bool> check)
         {
             string song = $"cloudy:{Song}";
             await Until(() => connection.Snapshot?.SongId == song && connection.Error is null);
+            if (protocol == 4)
+                check("A player that does not advertise the queue command exposes no queue", connection.Snapshot?.Queue is null);
             check("Cloudy accepts the handshake and clears any previous protocol warning", connection.Error is null && connection.Snapshot?.SongId == song);
             check("A matched download on Cloudy's quiet lyrics page has a heart and mode without buttons",
                 connection.Snapshot is { CanLike: true, Liked: false, CanRepeat: true, CanShuffle: true, Shuffle: false, Repeat: MediaRepeat.None });
