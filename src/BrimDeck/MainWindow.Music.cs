@@ -1810,6 +1810,8 @@ public partial class MainWindow
         FrameworkElement Art(double size, bool over)
         {
             var art = MusicVisuals.Cover(_mediaCover, size, layout.CoverRadius, outlined: true, look: Look, under: CoverUnder);
+            // The cover shrinks around its centre when pressed, as in the stacked layout; the columns' cover has no layout to give it.
+            art.RenderTransformOrigin = new Point(.5, .5);
             art.HorizontalAlignment = over ? HorizontalAlignment.Center : HorizontalAlignment.Left;
             art.VerticalAlignment = over ? VerticalAlignment.Top : VerticalAlignment.Center;
             if (over) art.Margin = new Thickness(0, 0, 0, c.MiddleGap);

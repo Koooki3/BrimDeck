@@ -203,6 +203,11 @@
                     <Button x:Name="NoticeSearchButton" Style="{StaticResource PanelGlyphButton}" Width="28" Margin="0,0,4,0" VerticalAlignment="Center" Click="NoticeSearch_Click" Visibility="Collapsed">
                       <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Path Data="M 10.8,3 A 7.6,7.6 0 1 1 10.8,18.2 A 7.6,7.6 0 1 1 10.8,3 Z M 16.3,16.3 L 21,21" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
                     </Button>
+                    <!-- The system monitor page is listed in Windows' task manager; this opens it. Lucide's monitor-activity: a monitor with
+                         a live performance trace under it, drawn in the search buttons' stroke, and only on the monitor page. -->
+                    <Button x:Name="TaskManagerButton" Style="{StaticResource PanelGlyphButton}" Width="28" Height="24" Margin="0,0,2,0" VerticalAlignment="Center" Click="TaskManager_Click" Visibility="Collapsed">
+                      <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M 4,3 H 20 A 2,2 0 0 1 22,5 V 15 A 2,2 0 0 1 20,17 H 4 A 2,2 0 0 1 2,15 V 5 A 2,2 0 0 1 4,3 Z M 8,21 H 16 M 12,17 V 21 M 18,10 H 15.685 A 1,1 0 0 0 14.753,10.64 L 13.966,12.674 A 0.5,0.5 0 0 1 13.034,12.674 L 10.966,7.326 A 0.5,0.5 0 0 0 10.034,7.326 L 9.247,9.361 A 1,1 0 0 1 8.315,10 H 6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox>
+                    </Button>
                   </StackPanel>
                   <Button x:Name="SettingsButton" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource PanelSettingsButton}" Content="&#xE713;" FontFamily="{StaticResource FontIconMdl2}" FontSize="16" Click="Settings_Click"/>
                 </Grid>
