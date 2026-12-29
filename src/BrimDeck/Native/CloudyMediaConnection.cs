@@ -46,7 +46,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     private sealed record State(Track? Track, bool SignedIn, long UserId, UserRef? UserRef, bool Playing,
         long PositionMs, long DurationMs, bool NowPlaying, CloudyWindowControls.Window[]? Windows,
         bool CanLike, bool Liked, string? PlayMode);
-    private sealed record AppAction(string Name, string[]? Sources);
+    private sealed record AppAction(string Name);
     private sealed record AppInfo(int Pid, AppAction[]? Actions);
     private sealed record Reply(int Protocol, AppInfo? App, State? State, string? Error);
     // A read that met a song change between the state and the controls read for it: the last reading stays.
@@ -159,47 +159,29 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         private readonly Socket _socket = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         private NetworkStream? _stream;
         private StreamReader? _reader;
-        private AppAction? _setLiked;
-        private string? _accountSource;
         public int Pid { get; private set; }
         public bool UsesSourceIds { get; private set; }
-        public bool CanSetLiked => _setLiked != null;
+        public bool LikesViaSocket { get; private set; }
         public bool CanSetMode { get; private set; }
-
-        public bool MatchesLikeTarget(Track track) => UsesSourceIds
-            ? !string.IsNullOrEmpty(track.Source) && (_setLiked?.Sources == null || _setLiked.Sources.Contains(track.Source))
-            : long.TryParse(track.Id, out long id) && id > 0;
 
         public async Task ConnectAsync(string path, CancellationToken token)
         {
             await _socket.ConnectAsync(new UnixDomainSocketEndPoint(path), token).ConfigureAwait(false);
             _stream = new NetworkStream(_socket);
             _reader = new StreamReader(_stream, Encoding.UTF8, false, 8192, true);
-            _accountSource = (await HelloAsync(token).ConfigureAwait(false))?.UserRef?.Source;
-        }
-
-        private async Task<State?> HelloAsync(CancellationToken token)
-        {
             // Protocol 5 rejects an unversioned hello. Protocol 4 ignores the extra field and replies with 4.
             var hello = await RequestAsync(new { action = "hello", protocol = Protocol }, token).ConfigureAwait(false);
             if (hello.Protocol is not (LegacyProtocol or Protocol)) throw new UnsupportedException(hello.Protocol);
             if (!string.IsNullOrEmpty(hello.Error)) throw new InvalidDataException();
             Pid = hello.App is { Pid: > 0 } app ? app.Pid : throw new InvalidDataException();
             UsesSourceIds = hello.Protocol == Protocol;
-            _setLiked = app.Actions?.FirstOrDefault(action => action?.Name == "set_liked");
+            // Protocol 5 can omit set_liked during a plugin update. Each state reports whether the current track can be liked.
+            LikesViaSocket = UsesSourceIds || app.Actions?.Any(action => action?.Name == "set_liked") == true;
             CanSetMode = app.Actions?.Any(action => action?.Name == "set_play_mode") == true;
-            return hello.State;
         }
 
-        public async Task<State> StateAsync(CancellationToken token)
-        {
-            var state = (await RequestAsync(new { action = "state" }, token).ConfigureAwait(false)).State ?? throw new InvalidDataException();
-            // Cloudy can switch the main source without closing the socket. Its set_liked sources change with it.
-            if (UsesSourceIds && state.UserRef?.Source is { Length: > 0 } source && source != _accountSource)
-                state = await HelloAsync(token).ConfigureAwait(false) ?? state;
-            _accountSource = state.UserRef?.Source;
-            return state;
-        }
+        public async Task<State> StateAsync(CancellationToken token) =>
+            (await RequestAsync(new { action = "state" }, token).ConfigureAwait(false)).State ?? throw new InvalidDataException();
 
         public async Task<Reply> RequestAsync(object request, CancellationToken token)
         {
@@ -236,8 +218,8 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         for (int attempt = 0; ; attempt++)
         {
             if (state.Track is not { } track || string.IsNullOrEmpty(track.Name) || string.IsNullOrEmpty(track.Id)) return new(null, true);
-            // In protocol 5 a missing action means the feature is unavailable. Only older builds need window controls.
-            if (wire.UsesSourceIds || (wire.CanSetLiked && wire.CanSetMode)) return new(Build(wire, state, null), true);
+            // Only protocol 4 builds without both socket commands need window controls.
+            if (wire.UsesSourceIds || (wire.LikesViaSocket && wire.CanSetMode)) return new(Build(wire, state, null), true);
             var now = DateTimeOffset.UtcNow;
             if (!force && !_controlsDue && _reading is { Controls: not null } last && last.Pid == wire.Pid && SameView(last.State, state) &&
                 !(_controlsWanted && now - _controlsAt >= ControlsEvery))
@@ -257,7 +239,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     {
         var controls = state.Windows?.FirstOrDefault(w => w.Name == "main") is { } main
             ? _controls(wire.Pid, main, state.NowPlaying) : new CloudyControls(null, null);
-        if (!wire.CanSetLiked && controls.Heart == null && state.SignedIn && state.Windows?.FirstOrDefault(w => w.Name == "mini") is { } mini)
+        if (!wire.LikesViaSocket && controls.Heart == null && state.SignedIn && state.Windows?.FirstOrDefault(w => w.Name == "mini") is { } mini)
             controls = controls with { Heart = _controls(wire.Pid, mini, state.NowPlaying).Heart };
         return controls;
     }
@@ -279,10 +261,11 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         if (wire.CanSetMode)
             mode = state.PlayMode != null && PlayModes.TryGetValue(state.PlayMode, out var reported) ? reported : null;
         // An explicit can_like=false must win even if the window still contains a heart for a previous track.
-        bool canLike = state.SignedIn && (wire.CanSetLiked
-            ? state.CanLike && wire.MatchesLikeTarget(track)
-            : controls?.Heart != null && (!track.Local || wire.MatchesLikeTarget(track)));
-        bool liked = wire.CanSetLiked ? state.Liked : controls?.Liked == true;
+        bool validTarget = wire.UsesSourceIds ? !string.IsNullOrEmpty(track.Source) : long.TryParse(track.Id, out long id) && id > 0;
+        bool canLike = state.SignedIn && (wire.LikesViaSocket
+            ? state.CanLike && validTarget
+            : controls?.Heart != null && (!track.Local || validTarget));
+        bool liked = wire.LikesViaSocket ? state.Liked : controls?.Liked == true;
         long duration = state.DurationMs > 0 ? state.DurationMs : track.DurationMs;
         var snapshot = new DesktopMediaSnapshot(track.Name, track.Artist ?? "", "",
             TimeSpan.FromMilliseconds(state.PositionMs), TimeSpan.FromMilliseconds(duration),
@@ -479,7 +462,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
                 var current = result.Reading;
                 Publish(current, lifetime);
                 if (current == null || current.Pid != expected.Pid || !SameTarget(current.State, expected.State)) break;
-                if (mode.HasValue ? wire.CanSetMode : wire.CanSetLiked)
+                if (mode.HasValue ? wire.CanSetMode : wire.LikesViaSocket)
                 {
                     attempts++;
                     return await SetViaSocketAsync(wire, current, mode, liked, token).ConfigureAwait(false);

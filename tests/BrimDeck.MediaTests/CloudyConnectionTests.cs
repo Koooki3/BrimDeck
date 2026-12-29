@@ -287,7 +287,7 @@ internal static class CloudyConnectionTests
             signed_in = true, user_id = protocol == 4 ? 7 : 0, user_ref = protocol == 5 ? new { source = _accountSource, id = _user } : null,
             now_playing = true, now_playing_calm = true,
             windows = new[] { new { name = "main", title = "Fixture - Cloudy", visible = false } },
-            can_like = _canLike, liked = _liked, play_mode = _mode
+            can_like = _canLike, liked = _canLike && _liked, play_mode = _mode
         };
 
         public object Respond(JsonElement request)
@@ -299,7 +299,8 @@ internal static class CloudyConnectionTests
                         return new { protocol, error = "Cloudy automation 5 requires cloudy-dev-mcp 5" };
                     Interlocked.Increment(ref _hellos);
                     var actions = new List<object> { new { name = "set_play_mode" } };
-                    if (!_omitLikeOnReconnect) actions.Add(protocol == 5
+                    if (_omitLikeOnReconnect) _canLike = false;
+                    else actions.Add(protocol == 5
                         ? new { name = "set_liked", sources = new[] { _accountSource } }
                         : new { name = "set_liked" });
                     return new { protocol, app = new { pid = 101, actions }, state = State() };
@@ -386,19 +387,21 @@ internal static class CloudyConnectionTests
         {
             string netease = connection.Snapshot!.SongId!;
             int writes = _likes;
+            _canLike = false;
             _source = "local";
             connection.Wake("unsupported source");
-            await Until(() => connection.Snapshot is { CanLike: false });
-            check("A source outside set_liked.sources cannot receive a like even if the state says can_like",
+            await Until(() => connection.Snapshot?.SongId == $"cloudy:local:{Song + 1}");
+            check("A source with can_like=false cannot receive a like",
                 connection.Snapshot is { CanLike: false, CanRepeat: true } &&
                 await connection.SetLikedAsync(connection.Snapshot!.SongId!, true) == DesktopCommandResult.Unavailable && _likes == writes);
 
             int hellos = _hellos;
             _source = _accountSource = "other";
+            _canLike = true;
             connection.Wake("other source");
-            await Until(() => connection.Snapshot is { CanLike: true });
-            check("Switching Cloudy's main source refreshes the advertised actions on the open connection",
-                connection.Snapshot is { CanLike: true } && _hellos == hellos + 1);
+            await Until(() => connection.Snapshot is { CanLike: true } now && now.SongId == $"cloudy:other:{Song + 1}");
+            check("Switching Cloudy's main source uses the current can_like without another hello",
+                connection.Snapshot is { CanLike: true } && _hellos == hellos);
             string other = connection.Snapshot!.SongId!;
             check("A numeric ID on another source cannot reuse the NetEase lyrics or a stale heart click",
                 other == $"cloudy:other:{Song + 1}" && await connection.SetLikedAsync(netease, true) == DesktopCommandResult.Unavailable && _likes == writes);
@@ -419,7 +422,7 @@ internal static class CloudyConnectionTests
             _switchAccount = true;
             check("A like reply from another user_ref cannot confirm the original account's change",
                 await connection.SetLikedAsync(second, false) == DesktopCommandResult.Uncertain && _likes == writes + 2);
-            check("Cloudy keeps its handshake for other songs and users of the same source", _hellos == hellos + 1);
+            check("Cloudy keeps its handshake for other songs and users of the same source", _hellos == hellos);
 
             _omitLikeOnReconnect = true;
             _dropReply = true;
@@ -429,6 +432,17 @@ internal static class CloudyConnectionTests
             check("Cloudy without set_liked still reports the mode and leaves the heart unavailable",
                 connection.Snapshot is { CanLike: false, CanRepeat: true } &&
                 await connection.SetLikedAsync(second, false) == DesktopCommandResult.Unavailable && _likes == writes + 3);
+
+            // The plugin was updating during hello. It comes back without changing the track or account.
+            int hellosAfterReconnect = _hellos;
+            _omitLikeOnReconnect = false;
+            _canLike = true;
+            await Until(() => connection.Snapshot is { CanLike: true, Liked: true });
+            check("A Cloudy plugin returning after hello restores the heart on the same connection",
+                connection.Snapshot is { CanLike: true, Liked: true } && _hellos == hellosAfterReconnect && _likes == writes + 3);
+            check("The recovered heart uses set_liked once without reconnecting",
+                await connection.SetLikedAsync(second, false) == DesktopCommandResult.Sent &&
+                connection.Snapshot is { CanLike: true, Liked: false } && _hellos == hellosAfterReconnect && _likes == writes + 4);
         }
     }
 
