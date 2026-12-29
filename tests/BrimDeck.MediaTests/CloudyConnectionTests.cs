@@ -189,6 +189,7 @@ internal static class CloudyConnectionTests
             connection.Wake("Cloudy protocol 5");
             await preview.CheckAsync(connection, (name, ok) => check("Protocol 5: " + name, ok));
             await preview.CheckSourcesAsync(connection, check);
+            await preview.CheckLyricsAsync(connection, check);
             check("Protocol 5 never falls back to window buttons, even without a like action", Volatile.Read(ref controlReads) == legacyReads);
 
             connection.Enabled = false;
@@ -249,6 +250,7 @@ internal static class CloudyConnectionTests
                         {
                             case var _ when Volatile.Read(ref socketPlayer) is { } active:
                                 reply = Volatile.Read(ref nullReply) ? null : active.Respond(request);
+                                if (active.StallLyrics && request.GetProperty("action").GetString() == "get_lyrics") continue;
                                 break;
                             case "hello":
                                 Interlocked.Increment(ref hellos);
@@ -280,14 +282,23 @@ internal static class CloudyConnectionTests
         private volatile bool _canLike = true;
         private volatile string _mode = "order";
         private int _likes, _modes, _hellos;
+        private sealed record Info(string Status, ulong Revision, long Offset = 0);
+        private volatile bool _advertiseLyrics, _dropNextState, _rejectOnce;
+        public volatile bool StallLyrics;
+        private volatile Info? _info;
+        private volatile object? _payload;
+        private Action? _onRead;
+        private int _reads;
 
-        private object State() => new
+        private object State(bool includeLyrics = false) => new
         {
             track = new { id = _id, source = protocol == 5 ? _source : null, episode_id = _episode, name = "Fixture", local = true, duration_ms = 12000 },
             signed_in = true, user_id = protocol == 4 ? 7 : 0, user_ref = protocol == 5 ? new { source = _accountSource, id = _user } : null,
             now_playing = true, now_playing_calm = true,
             windows = new[] { new { name = "main", title = "Fixture - Cloudy", visible = false } },
-            can_like = _canLike, liked = _canLike && _liked, play_mode = _mode
+            can_like = _canLike, liked = _canLike && _liked, play_mode = _mode,
+            lyrics_info = _info is { } info ? new { status = info.Status, revision = info.Revision, offset_ms = info.Offset } : null,
+            lyrics = includeLyrics ? _payload : null
         };
 
         public object Respond(JsonElement request)
@@ -299,13 +310,26 @@ internal static class CloudyConnectionTests
                         return new { protocol, error = "Cloudy automation 5 requires cloudy-dev-mcp 5" };
                     Interlocked.Increment(ref _hellos);
                     var actions = new List<object> { new { name = "set_play_mode" } };
+                    if (_advertiseLyrics) actions.Add(new { name = "get_lyrics" });
                     if (_omitLikeOnReconnect) _canLike = false;
                     else actions.Add(protocol == 5
                         ? new { name = "set_liked", sources = new[] { _accountSource } }
                         : new { name = "set_liked" });
                     return new { protocol, app = new { pid = 101, actions }, state = State() };
                 case "state":
+                    if (_dropNextState) { _dropNextState = false; throw new IOException(); }
                     break;
+                case "get_lyrics":
+                    Interlocked.Increment(ref _reads);
+                    var onRead = Interlocked.Exchange(ref _onRead, null);
+                    bool wasReady = _info?.Status == "ready";
+                    onRead?.Invoke();
+                    if (_rejectOnce) { _rejectOnce = false; return new { error = "stale_target: skipped back" }; }
+                    if (!_advertiseLyrics || !wasReady || request.GetProperty("source").GetString() != _source ||
+                        request.GetProperty("id").GetString() != _id ||
+                        (request.TryGetProperty("args", out var target) ? target.GetProperty("episode_id").GetString() : null) != _episode)
+                        return new { error = "stale_target: another track" };
+                    return new { state = State(includeLyrics: true) };
                 case "set_liked":
                     Interlocked.Increment(ref _likes);
                     if (_skipOnLike) { _skipOnLike = false; _id = (Song + 1).ToString(); }
@@ -381,6 +405,164 @@ internal static class CloudyConnectionTests
                 await connection.SetLikedAsync($"cloudy:{Song + 1}", false) == DesktopCommandResult.Uncertain);
             await Until(() => connection.Snapshot is { CanLike: true, Liked: false });
             check("Reconnecting recovers the actual heart without replay", _likes == 4 && connection.Snapshot is { CanLike: true, Liked: false });
+        }
+
+        public async Task CheckLyricsAsync(CloudyMediaConnection connection, Action<string, bool> check)
+        {
+            // A summary alone does not enable get_lyrics on the existing connection.
+            _info = new("ready", 1, 300);
+            _id = "0007:曲"; _episode = null; _source = _accountSource = "demo";
+            connection.Wake("summary only");
+            await Until(() => connection.Snapshot?.SongId?.StartsWith("cloudy:demo:") == true);
+            check("Even a Cloudy state with a summary needs the get_lyrics capability",
+                connection.Snapshot is { PlayerLyrics: null, PlayerLyricsOffset: 0 } && _reads == 0);
+            int hellos = _hellos;
+            _advertiseLyrics = true;
+            _info = new("loading", 0);
+            _dropNextState = true;
+            connection.Wake("reconnect to a player with get_lyrics");
+            await Until(() => connection.Snapshot?.PlayerLyrics != null);
+            check("Cloudy picks up get_lyrics on the next connection", _hellos == hellos + 1 && connection.Snapshot?.PlayerLyrics != null);
+            var loading = connection.Snapshot!.PlayerLyrics!;
+            using var stop = new CancellationTokenSource();
+            var waiting = loading.ReadAsync(stop.Token);
+            check("While Cloudy loads, the lookup waits without asking for lyrics", !waiting.IsCompleted && _reads == 0);
+
+            async Task<PlayerLyrics> Change(Info info)
+            {
+                var old = connection.Snapshot!.PlayerLyrics;
+                _info = info;
+                connection.Wake($"lyrics {info.Revision} {info.Status}");
+                await Until(() => connection.Snapshot?.PlayerLyrics is { } next && next != old);
+                return connection.Snapshot?.PlayerLyrics is { } next && next != old ? next
+                    : throw new TimeoutException($"Cloudy did not publish {info.Status} revision {info.Revision}.");
+            }
+
+            _payload = new { lines = new[] { new { start_ms = 1200, text = "Line", timed = false } } };
+            var first = await Change(new("ready", 1));
+            stop.Cancel();
+            try { await waiting; } catch (OperationCanceledException) { }
+            check("No Cloudy lyric body is read by a state poll, including the first ready one", waiting.IsCanceled && _reads == 0);
+            var lines = await Task.WhenAll(first.ReadAsync(default), first.ReadAsync(default));
+            check("Two consumers share one passive Cloudy read with the original opaque ID and no episode args",
+                _reads == 1 && lines[0] is { Synced: true, Lines: [{ Seconds: 1.2, Text: "Line", Words: null }] } &&
+                ReferenceEquals(lines[0], lines[1]) && connection.Snapshot?.PlayerLyrics == first);
+
+            _info = new("ready", 1, -210);
+            connection.Wake("offset");
+            await Until(() => connection.Snapshot?.PlayerLyricsOffset == -.21);
+            check("A paused Cloudy offset change updates the clock without reading the song again",
+                connection.Snapshot is { State: MediaState.Paused, PlayerLyricsOffset: -.21 } current && current.PlayerLyrics == first &&
+                ReferenceEquals(await current.PlayerLyrics.ReadAsync(default), lines[0]) && _reads == 1);
+
+            _payload = new
+            {
+                lines = new object[]
+                {
+                    new { start_ms = 1200, text = "🌧️ 好！", translation = "Test", roman = "hao", timed = true,
+                        words = new[] { new { text = " 🌧️ ", start_ms = 1200, end_ms = 1600 }, new { text = "好！ ", start_ms = 1750, end_ms = 2500 } } },
+                    new { start_ms = 2600, text = "Mismatch", translation = "Keep", timed = true,
+                        words = new[] { new { text = "Other", start_ms = 2600, end_ms = 2800 } } },
+                    new { start_ms = 3100, text = "Line", timed = false, words = new[] { new { text = "Line", start_ms = 3100, end_ms = 3300 } } },
+                    new { start_ms = 4000, text = "Invalid", timed = true, words = new[] { new { text = "Invalid", start_ms = 4000, end_ms = 3500 } } },
+                    new { start_ms = 5100, text = "Broken", timed = true, words = "bad" }
+                }
+            };
+            _onRead = () => _info = new("ready", 3, 150);
+            var newer = await Change(new("ready", 2));
+            var supplied = await newer.ReadAsync(default);
+            check("Late Cloudy word timing retains UTF-16 text, punctuation, gaps, translation and romanization",
+                supplied is { Source: "Cloudy", HasTranslations: true, Lines.Count: 5 } &&
+                supplied.Lines[0] is { Text: "🌧️ 好！", Translation: "Test", Roman: "hao",
+                    Words: [{ Time: 1.2, Duration: .4, Count: 4 }, { Time: 1.75, Duration: .75, Count: 2 }] } &&
+                supplied.Karaoke(1.7).Sweep is { Sung: 4, Rate: 0 });
+            check("Invalid, mismatching or invented words leave each line and its translation intact",
+                supplied?.Lines[1].Translation == "Keep" && supplied.Lines.Skip(1).All(line => line.Words == null));
+            check("The get_lyrics response owns its newer revision and offset across later control replies",
+                await connection.SetPlaybackModeAsync(MusicPlaybackMode.Order) == DesktopCommandResult.Sent &&
+                connection.Snapshot is { PlayerLyricsOffset: .15 } updated && updated.PlayerLyrics == newer &&
+                ReferenceEquals(await updated.PlayerLyrics.ReadAsync(default), supplied) && _reads == 2);
+
+            var instrumental = await Change(new("instrumental", 4));
+            check("Instrumental needs neither a lyrics nor a fallback request",
+                await instrumental.ReadAsync(default) is { Instrumental: true, Lines.Count: 0 } && _reads == 2);
+            foreach (var status in new[] { "none", "failed" })
+            {
+                _info = new(status, 5);
+                connection.Wake(status);
+                await Until(() => connection.Snapshot?.PlayerLyrics == null);
+                check($"Cloudy {status} leaves the usual lookup available without a lyric read",
+                    connection.Snapshot is { PlayerLyrics: null, CanRepeat: true } && _reads == 2);
+                await Change(new("instrumental", 6));
+            }
+
+            _episode = "ep:1/2";
+            _payload = new { plain = true, lines = new[] { new { start_ms = 0, text = "B" }, new { start_ms = 0, text = "A" } } };
+            var episode = await Change(new("ready", ulong.MaxValue));
+            check("An episode uses its original ID and plain lyrics retain order and have no timeline",
+                await episode.ReadAsync(default) is { Synced: false, Lines: [{ Text: "B" }, { Text: "A" }] } && _reads == 3);
+            _episode = "ep:2/2";
+            connection.Wake("episode changed");
+            await Until(() => connection.Snapshot?.PlayerLyrics != episode);
+            var nextEpisode = connection.Snapshot!.PlayerLyrics!;
+            _onRead = () => _episode = "ep:3/3";
+            var stale = nextEpisode.ReadAsync(default);
+            try { await stale; } catch (OperationCanceledException) { }
+            await Until(() => connection.Snapshot?.PlayerLyrics != nextEpisode);
+            check("A stale target cancels the lookup and refreshes a different episode with the same revision",
+                stale.IsCanceled && connection.Snapshot?.PlayerLyrics is { } fresh && fresh != nextEpisode && _reads == 4);
+            _payload = new { lines = new[] { new { start_ms = "bad", text = "Broken" } } };
+            var malformed = connection.Snapshot!.PlayerLyrics!;
+            check("Malformed optional lyrics allow fallback and leave Cloudy's control connection intact",
+                await malformed.ReadAsync(default) == null && await connection.SetPlaybackModeAsync(MusicPlaybackMode.List) == DesktopCommandResult.Sent &&
+                connection.Snapshot?.PlayerLyrics == malformed && connection.Error == null && _reads == 5);
+
+            _payload = new { lines = new[] { new { start_ms = 900, text = "Reconnected" } } };
+            var dropped = await Change(new("ready", 10));
+            _onRead = () => throw new IOException();
+            await dropped.ReadAsync(default);
+            await Until(() => connection.Snapshot?.PlayerLyrics is { } next && next != dropped);
+            check("A reconnect invalidates the old Cloudy lyrics even for the same track, PID and revision",
+                connection.Snapshot?.PlayerLyrics is { } currentReader && currentReader != dropped &&
+                await currentReader.ReadAsync(default) is { Lines: [{ Text: "Reconnected" }] } && _reads == 7 && connection.Error == null);
+
+            _rejectOnce = true;
+            var returned = await Change(new("ready", 11));
+            check("A skip away and back before the refresh does not leave Cloudy stuck on a cancelled read",
+                await returned.ReadAsync(default) is { Lines: [{ Text: "Reconnected" }] } && connection.Snapshot?.PlayerLyrics == returned && _reads == 9);
+            _onRead = () => _info = new("instrumental", 13);
+            var retired = await Change(new("ready", 12));
+            var replaced = retired.ReadAsync(default);
+            try { await replaced; } catch (OperationCanceledException) { }
+            check("An instrumental reported during the read replaces stale lines without a second request",
+                replaced.IsCanceled && connection.Snapshot?.PlayerLyrics is { } silent &&
+                await silent.ReadAsync(default) is { Instrumental: true } && _reads == 10);
+
+            _payload = new { lines = Array.Empty<object>() };
+            var empty = await Change(new("ready", 14));
+            check("An empty Cloudy body allows the normal fallback without repeated reads",
+                await empty.ReadAsync(default) == null && await empty.ReadAsync(default) == null && _reads == 11);
+            var stuck = await Change(new("loading", 0));
+            check("A Cloudy song stuck loading yields to fallback without a get_lyrics request",
+                await stuck.ReadAsync(default).WaitAsync(TimeSpan.FromSeconds(6)) == null && _reads == 11 && connection.Snapshot?.PlayerLyrics == stuck);
+
+            // The player answers state and control requests, but never answers get_lyrics. A new
+            // lookup key on every reconnect would cancel the panel and preview's online fallback.
+            _payload = new { lines = new[] { new { start_ms = 1000, text = "AB", timed = true,
+                words = new[] { new { text = "A", start_ms = 1000, end_ms = 1000 }, new { text = "B", start_ms = 3000, end_ms = 4000 } } } } };
+            StallLyrics = true;
+            var stalled = await Change(new("ready", 15));
+            int beforeReconnect = Volatile.Read(ref _hellos);
+            var fallback = await stalled.ReadAsync(default).WaitAsync(TimeSpan.FromSeconds(8));
+            await Until(() => Volatile.Read(ref _hellos) >= beforeReconnect + 2 || connection.Snapshot?.PlayerLyrics != stalled);
+            check("Repeated Cloudy lyric timeouts preserve the online lookup across reconnects and leave controls usable",
+                fallback == null && await connection.SetPlaybackModeAsync(MusicPlaybackMode.Order) == DesktopCommandResult.Sent &&
+                connection.Snapshot?.PlayerLyrics == stalled && await stalled.ReadAsync(default) == null && _reads == 13 && connection.Error == null);
+            StallLyrics = false;
+            var restored = await Change(new("ready", 16));
+            var recovered = await restored.ReadAsync(default);
+            check("A new Cloudy revision replaces the fallback and keeps zero-duration words instantaneous across a gap",
+                recovered?.Karaoke(2).Sweep is { Sung: 1, Rate: 0 } && recovered.Karaoke(3.5).Sweep.Sung == 1.5 && _reads == 14);
         }
 
         public async Task CheckSourcesAsync(CloudyMediaConnection connection, Action<string, bool> check)

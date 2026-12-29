@@ -15,7 +15,7 @@ namespace BrimDeck.Native;
 // Older builds need Windows accessibility. Reading the window's controls is costly (a tree walk and a frame while hidden), so it is
 // done once per song, account or window change, and again every ControlsEvery only while the music page shows them
 // (ControlsWanted). The state is read every second over one connection kept open.
-internal sealed class CloudyMediaConnection(string? socketPath = null,
+internal sealed partial class CloudyMediaConnection(string? socketPath = null,
     Func<int, CloudyWindowControls.Window, bool, CloudyControls>? readControls = null) : IMediaPlayerConnection
 {
     private const int LegacyProtocol = 4;
@@ -45,7 +45,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     private sealed record UserRef(string Source, string Id);
     private sealed record State(Track? Track, bool SignedIn, long UserId, UserRef? UserRef, bool Playing,
         long PositionMs, long DurationMs, bool NowPlaying, CloudyWindowControls.Window[]? Windows,
-        bool CanLike, bool Liked, string? PlayMode);
+        bool CanLike, bool Liked, string? PlayMode, JsonElement LyricsInfo, JsonElement Lyrics);
     private sealed record AppAction(string Name);
     private sealed record AppInfo(int Pid, AppAction[]? Actions);
     private sealed record Reply(int Protocol, AppInfo? App, State? State, string? Error);
@@ -163,6 +163,8 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         public bool UsesSourceIds { get; private set; }
         public bool LikesViaSocket { get; private set; }
         public bool CanSetMode { get; private set; }
+        public bool CanGetLyrics { get; private set; }
+        public (LyricsTarget Target, PlayerLyrics Reader)? Lyrics { get; set; }
 
         public async Task ConnectAsync(string path, CancellationToken token)
         {
@@ -178,6 +180,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
             // Protocol 5 can omit set_liked during a plugin update. Each state reports whether the current track can be liked.
             LikesViaSocket = UsesSourceIds || app.Actions?.Any(action => action?.Name == "set_liked") == true;
             CanSetMode = app.Actions?.Any(action => action?.Name == "set_play_mode") == true;
+            CanGetLyrics = UsesSourceIds && app.Actions?.Any(action => action?.Name == "get_lyrics") == true;
         }
 
         public async Task<State> StateAsync(CancellationToken token) =>
@@ -217,7 +220,11 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         state ??= await wire.StateAsync(token).ConfigureAwait(false);
         for (int attempt = 0; ; attempt++)
         {
-            if (state.Track is not { } track || string.IsNullOrEmpty(track.Name) || string.IsNullOrEmpty(track.Id)) return new(null, true);
+            if (state.Track is not { } track || string.IsNullOrEmpty(track.Name) || string.IsNullOrEmpty(track.Id))
+            {
+                wire.Lyrics = null;
+                return new(null, true);
+            }
             // Only protocol 4 builds without both socket commands need window controls.
             if (wire.UsesSourceIds || (wire.LikesViaSocket && wire.CanSetMode)) return new(Build(wire, state, null), true);
             var now = DateTimeOffset.UtcNow;
@@ -254,7 +261,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         return string.IsNullOrEmpty(track.EpisodeId) ? key : key + "/" + Uri.EscapeDataString(track.EpisodeId);
     }
 
-    private static Reading Build(Wire wire, State state, CloudyControls? controls)
+    private Reading Build(Wire wire, State state, CloudyControls? controls)
     {
         var track = state.Track!;
         var mode = controls?.PlaybackMode;
@@ -267,6 +274,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
             : controls?.Heart != null && (!track.Local || validTarget));
         bool liked = wire.LikesViaSocket ? state.Liked : controls?.Liked == true;
         long duration = state.DurationMs > 0 ? state.DurationMs : track.DurationMs;
+        var (lyrics, offset) = LyricsFor(wire, state);
         var snapshot = new DesktopMediaSnapshot(track.Name, track.Artist ?? "", "",
             TimeSpan.FromMilliseconds(state.PositionMs), TimeSpan.FromMilliseconds(duration),
             state.Playing ? MediaState.Playing : MediaState.Paused,
@@ -275,7 +283,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
             Shuffle: mode == MusicPlaybackMode.Shuffle,
             Repeat: mode switch { MusicPlaybackMode.Track => MediaRepeat.Track, MusicPlaybackMode.List => MediaRepeat.List, _ => MediaRepeat.None },
             CanLike: canLike, Liked: canLike && liked,
-            PositionAt: DateTimeOffset.UtcNow);
+            PositionAt: DateTimeOffset.UtcNow, PlayerLyrics: lyrics, PlayerLyricsOffset: offset);
         return new(wire.Pid, state, controls, snapshot);
     }
 

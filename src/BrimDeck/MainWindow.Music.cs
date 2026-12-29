@@ -47,7 +47,8 @@ public partial class MainWindow
     private CancellationTokenSource? _lyricsRequest;
     // Completed when Apple Music or KuGou writes a lyric file while the current song has none of its player's own.
     private TaskCompletionSource? _localLyricsWritten;
-    private string _lyricsKey = "", _musicRenderKey = "", _compactLyric = "";
+    private LyricLookupKey? _lyricsKey;
+    private string _musicRenderKey = "", _compactLyric = "";
     // Drives the equalizer, which must keep moving while the cursor moves; see PromptTimer.
     private PromptTimer _musicTick = null!;
     private DateTimeOffset _lastMusicTick = DateTimeOffset.UtcNow, _positionTick;
@@ -249,9 +250,10 @@ public partial class MainWindow
     private void ApplyMediaUpdate(MediaTrack? track, IReadOnlyList<MediaTrack> tracks, BitmapSource? cover, bool notice = true)
     {
         bool changedSong = _mediaTrack?.Id != track?.Id || _mediaTrack is not null && track is not null && !SameMediaSong(_mediaTrack, track);
-        bool lyricsChanged = changedSong || _mediaTrack?.SongKey != track?.SongKey || _mediaTrack?.SongId != track?.SongId || _mediaTrack?.EmbeddedLyrics != track?.EmbeddedLyrics;
+        bool lyricsChanged = changedSong || _mediaTrack?.LyricsKey != track?.LyricsKey;
         var old = _mediaTrack;
         _mediaTrack = track; _mediaTracks = tracks;
+        if (old?.PlayerLyricsOffset != track?.PlayerLyricsOffset) _lyricHold = new();
         RefreshLyricLead();
         var now = DateTimeOffset.UtcNow;
         _kugouClock.Observe(track, changedSong, now);
@@ -327,26 +329,24 @@ public partial class MainWindow
     // While the song is paused the collapsed title or lyric, the cover, or both give way (DeckSettings.MusicPausedHide); the state
     // change builds the row again.
     private bool PausedHides(PausedMusicHide part) => _mediaTrack?.State == MediaState.Paused && (Settings.MusicPausedHide == part || Settings.MusicPausedHide == PausedMusicHide.Both);
-    private string LyricsKey(MediaTrack? track) => NeedsLyrics && track is not null
-        ? string.Join("\n", track.Id, track.SongKey, track.SongId, track.EmbeddedLyrics) : "";
     private async void UpdateLyrics()
     {
-        string key = LyricsKey(_mediaTrack);
+        var key = NeedsLyrics ? _mediaTrack?.LyricsKey : null;
         if (_lyricsKey == key) return;
         var requested = _mediaTrack;
         // NetEase's song/detail can fill a blank artist or album after the song's lyrics are shown (MediaRouting.FillDetails):
         // the lyrics found stay, and are not looked up again.
-        if (key.Length > 0 && requested is not null && _lyricsTrack is { } known && (_lyrics.Lines.Count > 0 || _lyrics.Instrumental)
+        if (key is not null && requested is not null && _lyricsTrack is { } known && (_lyrics.Lines.Count > 0 || _lyrics.Instrumental)
             && MediaRouting.OnlyDetailsFilled(known, requested))
         { _lyricsKey = key; _lyricsTrack = requested; return; }
         _lyricsKey = key; _lyricsRequest?.Cancel(); _lyricsRequest?.Dispose(); _lyricsRequest = null;
         // A player announces a song in a few updates (its title, then its length or its song ID), each of which looks the lyrics
         // up again. Lyrics found for the same song stay shown until the next ones are found: cleared, the lyrics of KuGou's own
         // file, found at once, went and came back.
-        bool songChanged = key.Length == 0 || requested is null || _lyricsTrack is not { } shown || shown.Id != requested.Id || !SameMediaSong(shown, requested);
+        bool songChanged = key is null || requested is null || _lyricsTrack is not { } shown || shown.Id != requested.Id || !SameMediaSong(shown, requested);
         if (songChanged)
         { _lyrics = Lyrics.Empty; _lyricsTrack = null; _compactLyric = ""; _musicRenderKey = ""; }
-        if (key.Length == 0 || requested is null) { SetLyricsState(MusicLyricsState.None); return; }
+        if (key is null || requested is null) { SetLyricsState(MusicLyricsState.None); return; }
         // The lyric file the user's folders hold for the song, if any, is what the lookup started from; a change in the folders
         // that gives the song another file looks it up again (LyricFoldersChanged).
         _localLyric = _app.LocalLyrics?.Find(requested);
@@ -453,12 +453,12 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             _lyricFoldersQueued = false;
-            if (_lyricsKey.Length == 0 || _mediaTrack is not { } track || _app.LocalLyrics is not { } library) return;
+            if (_lyricsKey is null || _mediaTrack is not { } track || _app.LocalLyrics is not { } library) return;
             long version = library.ChangeVersion;
             if (version == _lyricFoldersVersion) return;
             _lyricFoldersVersion = version;
             if (Equals(library.Find(track), _localLyric)) return;
-            _lyricsKey = "";
+            _lyricsKey = null;
             UpdateLyrics();
         });
     }

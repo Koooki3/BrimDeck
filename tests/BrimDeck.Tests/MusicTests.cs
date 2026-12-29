@@ -206,6 +206,41 @@ internal static class MusicTests
         var exact = await cloudyService.FindAsync(cloudy, true, default);
         check("Cloudy's NetEase ID selects the exact recording over a matching title", exact.At(1.5).Current == "指定版本"
             && !cloudyHandler.Requested.Any(uri => uri.Host == "music.163.com" && uri.AbsolutePath.Contains("search")));
+        int beforeNative = cloudyHandler.Requested.Count;
+        int reads = 0;
+        var pending = new TaskCompletionSource<Lyrics?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nativeTrack = cloudy with
+        {
+            PlayerLyrics = new(() => { reads++; return pending.Task; }), PlayerLyricsOffset = .25,
+            State = MediaState.Paused, Start = TimeSpan.Zero, ReportedPosition = TimeSpan.FromSeconds(.8)
+        };
+        await cloudyService.FindAsync(nativeTrack, false, default);
+        check("Disabled lyrics never start even a local Cloudy read", reads == 0);
+        using var stopPanel = new CancellationTokenSource();
+        var panel = cloudyService.FindAsync(nativeTrack, true, stopPanel.Token);
+        var timing = cloudyService.FindAsync(nativeTrack, true, default);
+        stopPanel.Cancel();
+        try { await panel; } catch (OperationCanceledException) { }
+        var original = new Lyrics([new(1, "甲", [new(1, 1, .4)], "A"), new(1.4, "乙")], true, "Cloudy");
+        pending.SetResult(original);
+        var supplied = await timing;
+        check("The panel and timing preview share one native read ahead of a cached NetEase match, even if one stops",
+            panel.IsCanceled && ReferenceEquals(supplied, original) && reads == 1 && cloudyHandler.Requested.Count == beforeNative);
+        var adjusted = nativeTrack with { PlayerLyricsOffset = -.25 };
+        var replaced = nativeTrack with { PlayerLyrics = new(() => Task.FromResult<Lyrics?>(new([new(0, "Plain")], false, "Cloudy"))) };
+        check("A Cloudy replacement changes only the lyrics lookup, while a timing shift changes neither lookup nor song",
+            replaced.SongCacheKey == nativeTrack.SongCacheKey && nativeTrack.LyricsKey != replaced.LyricsKey && adjusted.LyricsKey == nativeTrack.LyricsKey &&
+            (await cloudyService.FindAsync(replaced, true, default)) is { Synced: false, Lines: [{ Text: "Plain" }] } && cloudyHandler.Requested.Count == beforeNative);
+        var highlight = supplied.Karaoke(nativeTrack, now, lead: .15);
+        check("Cloudy and user offsets apply once to the current line, translation, seek preview, next line and paused sweep",
+            supplied.At(nativeTrack, now, lead: .15).Current == "甲" && supplied.Around(nativeTrack, now, 0, 0, lead: .15).Translation == "A" &&
+            supplied.IndexAt(nativeTrack, .8, .15) == 0 && supplied.IndexAt(adjusted, .8, .15) == -1 &&
+            supplied.Following(nativeTrack, now, lead: .15) is { Text: "乙", In: > .199 and < .201 } &&
+            highlight.Sweep is { Sung: > .499 and < .501, Rate: 0 } && nativeTrack.Position(now).TotalSeconds == .8);
+        var unavailable = nativeTrack with { PlayerLyrics = new(() => Task.FromResult<Lyrics?>(null)) };
+        var recovered = await cloudyService.FindAsync(unavailable, true, default);
+        check("A failed native read falls back to the exact recording without applying Cloudy's offset",
+            recovered.At(1.5).Current == "指定版本" && recovered.At(unavailable, now).Current == "♪");
         var incomplete = await cloudyService.FindAsync(cloudy with { Artist = "", End = TimeSpan.Zero }, true, default);
         check("Cloudy's NetEase ID works before artist and duration arrive", incomplete.At(1.5).Current == "指定版本");
         var fallback = await cloudyService.FindAsync(otherRecording, true, default);

@@ -163,7 +163,7 @@ public sealed partial class SettingsWindow
         // still write its own, or the PC is offline).
         private Lyrics _lyrics = Lyrics.Empty;
         private LyricHold _hold = new();
-        private string _key = "";
+        private LyricLookupKey? _key;
         private MediaTrack? _track;
         private double _lead;
         private DateTimeOffset _since, _again = DateTimeOffset.MaxValue;
@@ -217,7 +217,7 @@ public sealed partial class SettingsWindow
         private void Forget()
         {
             _request?.Cancel(); _request?.Dispose(); _request = null;
-            _lyrics = Lyrics.Empty; _key = ""; _again = DateTimeOffset.MaxValue;
+            _lyrics = Lyrics.Empty; _key = null; _again = DateTimeOffset.MaxValue;
         }
         // The song this player plays while the panel shows another player's, by the position the player reports.
         private MainWindow.LyricNow? Own()
@@ -226,15 +226,15 @@ public sealed partial class SettingsWindow
             var track = tracks.Where(song => song.State != Core.MediaState.Stopped && _plays(song)).OrderByDescending(song => song.State == Core.MediaState.Playing).FirstOrDefault();
             if (track is null || !_window.LyricsShown) { Forget(); return null; }
             var now = DateTimeOffset.UtcNow;
-            string key = string.Join("\n", track.Id, track.SongKey, track.SongId, track.EmbeddedLyrics);
+            var key = track.LyricsKey;
             // An artist or album that comes later leaves the song's lyrics as they are.
             if (key != _key && _lyrics.Lines.Count > 0 && _track is { } known && MediaRouting.OnlyDetailsFilled(known, track)) _key = key;
             if (key != _key) { Forget(); _key = key; _since = now; LookUp(track); }
             else if (now >= _again) LookUp(track);
-            _track = track;
             double lead = LyricLeads.For(_window.S, track);
-            // As in the panel, a new lead starts a new hold (MainWindow.RefreshLyricLead).
-            if (lead != _lead) { _lead = lead; _hold = new(); }
+            // A change to either timing adjustment starts a new hold, even if the playback position hasn't moved.
+            if (lead != _lead || _track?.PlayerLyricsOffset != track.PlayerLyricsOffset) { _lead = lead; _hold = new(); }
+            _track = track;
             // KuGou's estimated position is kept for the panel's song alone (KugouLyricClock), so without full control its line waits
             // until the panel shows it.
             bool untimed = !track.HasTimeline && !track.IsKugou && now - _since >= MusicTimelineHold.PendingHold;

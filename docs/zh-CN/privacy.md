@@ -44,7 +44,7 @@ TRAE 和 Grok Build 支持 `VSCODE_APPDATA`，Grok Bot 支持 `SAND_USER_DATA_DI
 - QueMusic 播放本地歌曲时，BrimDeck 从 QueMusic 的设置文件（`%LOCALAPPDATA%\BroNekoX\QueMusic.ini`）的播放记录中找到正在播放的文件，读取该文件的标签，以及同一目录下同名的 `.lrc`、`.txt` 文件，用来显示歌词。这些文件只在本机读取，不修改，也不上传。QueMusic 在线播放网易云音乐、酷狗音乐或 QQ 音乐的歌曲时，BrimDeck 从同一播放记录中读取歌曲编号，发送给对应平台的歌词服务以查询这首歌的歌词。
 - 汽水音乐播放时，BrimDeck 读取汽水音乐的播放队列文件（`%APPDATA%\SodaMusic\LunaStorage\QueueCache`），按歌名、歌手和时长找到正在播放的歌曲编号，再把编号发送给汽水音乐（api.qishui.com）查询这首歌的歌词。该文件只在本机读取，不修改，也不上传。
 - 波点音乐运行时，BrimDeck 读取波点音乐的日志文件（`%LOCALAPPDATA%\cn.wenyu.bodian\bodian_pc\bdlog` 中的 `log_<编号>.log`），只取其中的歌曲编号、歌名、歌手、专辑、封面地址、时长和播放状态，再把歌曲编号发送给酷我的歌词服务（mlyric.kuwo.cn）查询这首歌的歌词。这些文件只在本机读取，不修改，也不上传。开启波点音乐完整控制后，BrimDeck 还通过 Windows 的辅助功能接口读取波点音乐窗口中进度条的百分比，不读取窗口中的其他内容，也不上传。
-- 同时开启 Cloudy 完整控制和歌词时，如果 Cloudy 提供了当前曲目的网易云歌曲 ID，BrimDeck 会将该 ID 发送给网易云音乐（music.163.com），查询这一版本的歌词。
+- 同时开启 Cloudy 完整控制和歌词时，BrimDeck 可通过本机接口按需读取 Cloudy 已加载的歌词、逐字时间、翻译和罗马音。这些内容仅在本机使用。需要在线查找歌词时，如果 Cloudy 提供了网易云歌曲 ID，BrimDeck 会将该 ID 发送给网易云音乐（music.163.com），查询这一版本的歌词。
 
 ## 本机保存的文件
 
