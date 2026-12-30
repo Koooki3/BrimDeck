@@ -183,6 +183,8 @@ public static class ProviderScripts
     // GET https://api.openkodo.ai/api/plugin/usage (openkodo.ai/docs/api, "Subscription usage"): the bearer key identifies the
     // account. plan_used_pct, window_5h_used_pct and window_7d_used_pct are used shares (0 to 100); resets_5h_at, resets_7d_at
     // and period_end are ISO times. The 5-hour and 7-day windows are fixed blocks counted from when the plan period started.
+    // period_end is the monthly reset on a monthly plan; on an annual plan it is the end of the paid year, while the monthly
+    // allowance still resets each month, so the next monthly boundary is derived from it.
     // The *_micros fields are plan credits in micro-units, not a dollar balance, so only the shares are shown.
     public const string OpenKodo = """
         async function fetchUsage(ctx) {
@@ -200,11 +202,36 @@ public static class ProviderScripts
             if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(name + t(" 缺失或不是数字。", " is missing or not a number."));
             return Math.max(0, Math.min(100, value));
           }
-          function iso(value) { return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null; }
+          function time(value) {
+            if (typeof value !== "string") return null;
+            const ms = Date.parse(value);
+            return Number.isFinite(ms) && new Date(ms).getUTCFullYear() > 1 ? ms : null;
+          }
+          function iso(value) { return time(value) === null ? null : value; }
+          function monthlyReset(value) {
+            const end = time(value);
+            if (end === null) return null;
+            const now = Date.parse(ctx.now);
+            if (!Number.isFinite(now) || end <= now) return iso(value);
+            const anchor = new Date(end);
+            function monthsBack(count) {
+              const total = anchor.getUTCFullYear() * 12 + anchor.getUTCMonth() - count;
+              const year = Math.floor(total / 12), month = ((total % 12) + 12) % 12;
+              const day = Math.min(anchor.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+              return Date.UTC(year, month, day, anchor.getUTCHours(), anchor.getUTCMinutes(), anchor.getUTCSeconds(), anchor.getUTCMilliseconds());
+            }
+            let reset = end;
+            for (let count = 1; count <= 24; count++) {
+              const earlier = monthsBack(count);
+              if (earlier <= now) break;
+              reset = earlier;
+            }
+            return new Date(reset).toISOString();
+          }
           const metrics = [
             { id: "window_5h", kind: "percent", label: "5 小时额度", percent: percent(body.window_5h_used_pct, "window_5h_used_pct"), window: 300, resetAt: iso(body.resets_5h_at) },
             { id: "window_7d", kind: "percent", label: "每周额度", percent: percent(body.window_7d_used_pct, "window_7d_used_pct"), window: 10080, resetAt: iso(body.resets_7d_at) },
-            { id: "plan", kind: "percent", label: "套餐额度", percent: percent(body.plan_used_pct, "plan_used_pct"), resetAt: iso(body.period_end) }
+            { id: "plan", kind: "percent", label: "套餐额度", percent: percent(body.plan_used_pct, "plan_used_pct"), resetAt: monthlyReset(body.period_end) }
           ];
           const warnings = metrics.some(m => m.percent >= 100) ? [t("已达到 OpenKodo 的额度上限，重置前请求会被拒绝", "The OpenKodo limit is reached; requests are refused until it resets.")] : [];
           return { plan: typeof body.plan === "string" ? body.plan.trim() : "", scope: "plan", metrics, warnings };

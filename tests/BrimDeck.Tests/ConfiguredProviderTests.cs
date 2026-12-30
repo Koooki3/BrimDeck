@@ -245,9 +245,11 @@ internal static class ConfiguredProviderTests
         // OpenKodo.
         entry.QuotaSource = ProviderId.OpenKodo;
         string kodoUrl = "", kodoAuth = "";
-        string kodoBody = """{"api_version":1,"plan":"Lite","plan_code":"lite","credits_remaining_micros":39733010,"credits_included_micros":40000000,"credits_per_5h_micros":4000000,"credits_per_week_micros":10000000,"cost_5h_micros":266990,"cost_7d_micros":266990,"requests_5h":128,"requests_7d":128,"requests_limit_5h":30000,"model_window":{"model":"deepseek-v4.1-flash-1214","used":128,"limit":1932},"model_windows":[{"model":"deepseek-v4.1-flash-1214","used":128,"limit":1932}],"plan_used_pct":0.66,"window_5h_used_pct":6.67,"window_7d_used_pct":2.66,"resets_5h_at":"2026-12-27T09:10:19Z","resets_7d_at":"2027-01-03T04:10:19Z","period_end":"2027-12-27T04:10:19Z","usage":{"requests":128,"input_tokens":10272363,"output_tokens":163821,"cached_tokens":9333909,"cost_micros":266990}}""";
+        string kodoBody = """{"api_version":1,"plan":"Lite","plan_code":"lite","credits_remaining_micros":39733010,"credits_included_micros":40000000,"credits_per_5h_micros":4000000,"credits_per_week_micros":10000000,"cost_5h_micros":266990,"cost_7d_micros":266990,"requests_5h":128,"requests_7d":128,"requests_limit_5h":30000,"model_window":{"model":"deepseek-v4.1-flash-1214","used":128,"limit":1932},"model_windows":[{"model":"deepseek-v4.1-flash-1214","used":128,"limit":1932}],"plan_used_pct":0.66,"window_5h_used_pct":6.67,"window_7d_used_pct":2.66,"resets_5h_at":"2026-09-20T15:00:00Z","resets_7d_at":"2026-09-22T10:00:00Z","period_end":"2027-09-15T10:00:00Z","usage":{"requests":128,"input_tokens":10272363,"output_tokens":163821,"cached_tokens":9333909,"cost_micros":266990}}""";
         handler.Respond = req => { kodoUrl = req.RequestUri!.AbsoluteUri; kodoAuth = req.Headers.Authorization?.ToString() ?? ""; return Reply(kodoBody); };
         var kodo = (await providers.TestAsync(entry)).Snapshot;
+        handler.Respond = _ => Reply("""{"api_version":1,"plan":"Pro","plan_used_pct":10,"window_5h_used_pct":10,"window_7d_used_pct":10,"resets_5h_at":"2026-09-20T15:00:00Z","resets_7d_at":"2026-09-22T10:00:00Z","period_end":"2026-10-15T10:00:00Z"}""");
+        var kodoMonthly = (await providers.TestAsync(entry)).Snapshot;
         handler.Respond = _ => Reply("""{"api_version":1,"plan":"Pro","plan_used_pct":100,"window_5h_used_pct":100.5,"window_7d_used_pct":40,"resets_5h_at":"2026-09-20T15:00:00Z"}""");
         var kodoLimited = (await providers.TestAsync(entry)).Snapshot;
         handler.Respond = _ => Rejected();
@@ -256,7 +258,7 @@ internal static class ConfiguredProviderTests
         var kodoVersion = (await providers.TestAsync(entry)).Snapshot;
         handler.Respond = _ => Reply("""{"api_version":1,"plan_used_pct":1}""");
         var kodoMissing = (await providers.TestAsync(entry)).Snapshot;
-        check("OpenKodo is entered by hand after OpenCode Go, reads plan/5-hour/weekly shares with reset times, warns at the limit, and reports rejected keys and unknown payloads",
+        check("OpenKodo is entered by hand after OpenCode Go, reads plan/5-hour/weekly shares with reset times, shows the monthly reset on annual plans, warns at the limit, and reports rejected keys and unknown payloads",
             ProviderCatalog.Sources.Contains(ProviderId.OpenKodo) && !ProviderCatalog.IsBuiltIn(ProviderId.OpenKodo) && ProviderCatalog.Group(ProviderId.OpenKodo) == "手动填写"
             && ProviderCatalog.Name(ProviderId.OpenKodo) == "OpenKodo" && ProviderCatalog.Key(ProviderId.OpenKodo) == "openkodo" && (int)ProviderId.OpenKodo == 48
             && !ProviderCatalog.NeedsSite(ProviderId.OpenKodo) && !ProviderCatalog.IsUsageSource(ProviderId.OpenKodo)
@@ -264,9 +266,10 @@ internal static class ConfiguredProviderTests
             && JsonSerializer.Deserialize<DeckSettings>("""{"Apps":[{"QuotaSource":"openkodo"}]}""")!.Apps.Single().QuotaSource == ProviderId.OpenKodo
             && kodoUrl == "https://api.openkodo.ai/api/plugin/usage" && kodoAuth == "Bearer fixture-key-a"
             && kodo is { LiveQuota: true, Plan: "Lite", Scope: "plan", Metrics.Count: 3 }
-            && kodo.Metrics[0] is { Id: "window_5h", Kind: MetricKind.Percent, Label: "5 小时额度", Percent: 6.67, Window: 300 } && kodo.Metrics[0].ResetAt == DateTimeOffset.Parse("2026-12-27T09:10:19Z")
-            && kodo.Metrics[1] is { Id: "window_7d", Label: "每周额度", Percent: 2.66, Window: 10080 } && kodo.Metrics[1].ResetAt == DateTimeOffset.Parse("2027-01-03T04:10:19Z")
-            && kodo.Metrics[2] is { Id: "plan", Label: "套餐额度", Percent: 0.66, Window: null } && kodo.Metrics[2].ResetAt == DateTimeOffset.Parse("2027-12-27T04:10:19Z")
+            && kodo.Metrics[0] is { Id: "window_5h", Kind: MetricKind.Percent, Label: "5 小时额度", Percent: 6.67, Window: 300 } && kodo.Metrics[0].ResetAt == DateTimeOffset.Parse("2026-09-20T15:00:00Z")
+            && kodo.Metrics[1] is { Id: "window_7d", Label: "每周额度", Percent: 2.66, Window: 10080 } && kodo.Metrics[1].ResetAt == DateTimeOffset.Parse("2026-09-22T10:00:00Z")
+            && kodo.Metrics[2] is { Id: "plan", Label: "套餐额度", Percent: 0.66, Window: null } && kodo.Metrics[2].ResetAt == DateTimeOffset.Parse("2026-10-15T10:00:00Z")
+            && kodoMonthly.LiveQuota && kodoMonthly.Metrics[2].ResetAt == DateTimeOffset.Parse("2026-10-15T10:00:00Z")
             && kodoLimited.LiveQuota && kodoLimited.Metrics[0].Percent == 100 && kodoLimited.Metrics[2].ResetAt is null && kodoLimited.Status.Contains("上限")
             && kodoBad is { LiveQuota: false, StatusLabel: "密钥无效" } && kodoBad.Status.Contains("OpenKodo") && !kodoBad.Status.Contains("fixture-key")
             && !kodoVersion.LiveQuota && kodoVersion.Status.Contains("接口版本")

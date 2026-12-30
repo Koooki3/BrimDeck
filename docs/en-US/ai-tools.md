@@ -284,7 +284,7 @@ Enter an API key created in OpenCode Console (starting with `oc_sk_`); OpenCode 
 
 ### OpenKodo
 
-Enter an OpenKodo API key (starting with `ok_live_`). Shows the OpenKodo plan quota of the key's account: the share used and reset time of the 5-hour, weekly and plan limits; the plan tier (Lite, for example) appears beside the name. The 5-hour and weekly limits are fixed windows counted from the start of the plan period. When a limit is reached, the status says so. No token usage is counted.
+Enter an OpenKodo API key (starting with `ok_live_`). Shows the OpenKodo plan quota of the key's account: the share used and reset time of the 5-hour, weekly and plan limits; the plan tier (Lite, for example) appears beside the name. The 5-hour and weekly limits are fixed windows counted from the start of the plan period. The plan limit resets each month; on an annual plan, the next monthly reset is shown instead of the end of the paid year. When a limit is reached, the status says so. No token usage is counted.
 
 ### Command Code API
 
