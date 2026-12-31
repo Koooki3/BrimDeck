@@ -42,6 +42,7 @@ AI 用量页的每一列可以在"设置 › 配额与统计"中分别配置：
 | Kimi Code API | ✓ | | 在设置中填写 Kimi Code API 密钥 |
 | Kimi 开放平台 | ✓ | | 在设置中填写 Kimi 开放平台 API 密钥 |
 | OpenCode Go | ✓ | | 在设置中填写 OpenCode Console API 密钥 |
+| OpenKodo | ✓ | | 在设置中填写 OpenKodo API 密钥 |
 | Command Code API | ✓ | | 在设置中填写 Command Code API 密钥 |
 | OpenRouter | ✓ | | 在设置中填写 OpenRouter API 密钥 |
 | New API、Sub2API 中转站 | ✓ | | 在设置中填写站点地址和密钥 |
@@ -243,7 +244,7 @@ Muse（muse.ai）是 Meta 的个人助手，桌面版、手机版与网页版共
 
 ## 手动填写的来源
 
-在"配额来源"中选择智谱 GLM、Z.ai GLM、Xiaomi MiMo API、Xiaomi MiMo Token Plan、DeepSeek、Kimi Code API、Kimi 开放平台、OpenCode Go、Command Code API、OpenRouter、New API、Sub2API 或自定义后，该行会展开，填写所需内容即可。
+在"配额来源"中选择智谱 GLM、Z.ai GLM、Xiaomi MiMo API、Xiaomi MiMo Token Plan、DeepSeek、Kimi Code API、Kimi 开放平台、OpenCode Go、OpenKodo、Command Code API、OpenRouter、New API、Sub2API 或自定义后，该行会展开，填写所需内容即可。
 
 - **密钥**：使用 Windows 的加密功能保存在本机，不写入设置文件。删除该列或更换配额来源时，密钥一并删除。
 - **站点地址**：填写站点首页地址即可。末尾的 `/v1`，以及直接粘贴的控制台页面路径，会自动去掉。请求会带上 API 密钥，所以站点地址须使用 HTTPS；HTTP 仅限本机地址（`localhost`、`127.0.0.1`、`[::1]`）。
@@ -280,6 +281,10 @@ Xiaomi MiMo 桌面版会员不提供 API 密钥，它的额度请使用"Xiaomi M
 ### OpenCode Go
 
 填写在 OpenCode Console 创建的 API 密钥（`oc_sk_` 开头），无需在本机安装或登录 OpenCode。显示该密钥所属工作区的 OpenCode Go 额度，与自动读取的 OpenCode 相同：5 小时、每周与每月额度。工作区未订阅 OpenCode Go 时，状态中会说明。不统计 Token 用量。
+
+### OpenKodo
+
+填写 OpenKodo 的 API 密钥（`ok_live_…` 开头）。显示该密钥所属账户的 OpenKodo 套餐额度：5 小时、每周与套餐额度的已用比例和重置时间；名称旁显示套餐档位（例如 Lite）。5 小时与每周额度是固定窗口，从套餐周期开始时计算；套餐额度每月重置，年付账户显示下一次月额度重置时间。额度达到上限时，状态中会提示。不统计 Token 用量。
 
 ### Command Code API
 

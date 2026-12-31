@@ -42,6 +42,7 @@ The same tool can appear in several columns. It is read only once, and totals ar
 | Kimi Code API | ✓ | | Enter a Kimi Code API key in settings |
 | Kimi Open Platform | ✓ | | Enter a Kimi Open Platform API key in settings |
 | OpenCode Go | ✓ | | Enter an OpenCode Console API key in settings |
+| OpenKodo | ✓ | | Enter an OpenKodo API key in settings |
 | Command Code API | ✓ | | Enter a Command Code API key in settings |
 | OpenRouter | ✓ | | Enter an OpenRouter API key in settings |
 | New API, Sub2API relay sites | ✓ | | Enter the site address and key in settings |
@@ -243,7 +244,7 @@ Volcengine Ark (China) and BytePlus ModelArk (international) provide quotas only
 
 ## Sources entered by hand
 
-Choose Zhipu GLM, Z.ai GLM, Xiaomi MiMo API, Xiaomi MiMo Token Plan, DeepSeek, Kimi Code API, Kimi Open Platform, OpenCode Go, Command Code API, OpenRouter, New API, Sub2API or Custom as the quota source, and the row expands so you can fill in what it needs.
+Choose Zhipu GLM, Z.ai GLM, Xiaomi MiMo API, Xiaomi MiMo Token Plan, DeepSeek, Kimi Code API, Kimi Open Platform, OpenCode Go, OpenKodo, Command Code API, OpenRouter, New API, Sub2API or Custom as the quota source, and the row expands so you can fill in what it needs.
 
 - **Key**: stored on this PC, encrypted by Windows, and never written to the settings file. It is deleted when you remove the column or change its quota source.
 - **Site address**: the home page address is enough. A trailing `/v1`, or the path of a console page you paste, is removed automatically. Requests carry the API key, so the address must use HTTPS; HTTP is only for this PC (`localhost`, `127.0.0.1`, `[::1]`).
@@ -280,6 +281,10 @@ Enter an API key created on the Kimi Open Platform (platform.kimi.com or platfor
 ### OpenCode Go
 
 Enter an API key created in OpenCode Console (starting with `oc_sk_`); OpenCode does not need to be installed or signed in on this PC. Shows the OpenCode Go allowance of the key's workspace, the same as the automatic OpenCode source: the 5-hour, weekly and monthly limits. When the workspace has no OpenCode Go plan, the status says so. No token usage is counted.
+
+### OpenKodo
+
+Enter an OpenKodo API key (starting with `ok_live_`). Shows the OpenKodo plan quota of the key's account: the share used and reset time of the 5-hour, weekly and plan limits; the plan tier (Lite, for example) appears beside the name. The 5-hour and weekly limits are fixed windows counted from the start of the plan period. The plan limit resets each month; on an annual plan, the next monthly reset is shown instead of the end of the paid year. When a limit is reached, the status says so. No token usage is counted.
 
 ### Command Code API
 
