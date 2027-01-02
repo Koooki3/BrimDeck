@@ -33,6 +33,7 @@ public static class ProviderNetwork
         ProviderId.GlmChina => ["open.bigmodel.cn"],
         ProviderId.GlmGlobal => ["api.z.ai"],
         ProviderId.DeepSeek => ["api.deepseek.com"],
+        ProviderId.OpenKodo => ["api.openkodo.ai"],
         ProviderId.OpenRouter => ["openrouter.ai"],
         ProviderId.KimiApi => [HostOf(KimiUsage.DefaultBaseUrl), HostOf(KimiUsage.GlobalBaseUrl)],
         ProviderId.KimiPlatform => [HostOf(KimiUsage.PlatformChina), HostOf(KimiUsage.PlatformGlobal)],
