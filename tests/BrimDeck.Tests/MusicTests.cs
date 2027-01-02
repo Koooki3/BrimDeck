@@ -22,6 +22,7 @@ internal static class MusicTests
         check("Heart mode is shown as itself, offered only as the current mode, and left for repeat all",
             MusicPlaybackModes.Current(heart) == MusicPlaybackMode.Heartbeat && !MusicPlaybackModes.Supported(heart).Contains(MusicPlaybackMode.Heartbeat)
             && MusicPlaybackModes.Next(heart) == MusicPlaybackMode.List && MusicPlaybackModes.Label(MusicPlaybackMode.Heartbeat).Length > 0);
+        QueueNavigation(check);
 
         PageLayout(check);
         CompactLayout(check);
@@ -206,6 +207,41 @@ internal static class MusicTests
         var exact = await cloudyService.FindAsync(cloudy, true, default);
         check("Cloudy's NetEase ID selects the exact recording over a matching title", exact.At(1.5).Current == "指定版本"
             && !cloudyHandler.Requested.Any(uri => uri.Host == "music.163.com" && uri.AbsolutePath.Contains("search")));
+        int beforeNative = cloudyHandler.Requested.Count;
+        int reads = 0;
+        var pending = new TaskCompletionSource<Lyrics?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nativeTrack = cloudy with
+        {
+            PlayerLyrics = new(() => { reads++; return pending.Task; }), PlayerLyricsOffset = .25,
+            State = MediaState.Paused, Start = TimeSpan.Zero, ReportedPosition = TimeSpan.FromSeconds(.8)
+        };
+        await cloudyService.FindAsync(nativeTrack, false, default);
+        check("Disabled lyrics never start even a local Cloudy read", reads == 0);
+        using var stopPanel = new CancellationTokenSource();
+        var panel = cloudyService.FindAsync(nativeTrack, true, stopPanel.Token);
+        var timing = cloudyService.FindAsync(nativeTrack, true, default);
+        stopPanel.Cancel();
+        try { await panel; } catch (OperationCanceledException) { }
+        var original = new Lyrics([new(1, "甲", [new(1, 1, .4)], "A"), new(1.4, "乙")], true, "Cloudy");
+        pending.SetResult(original);
+        var supplied = await timing;
+        check("The panel and timing preview share one native read ahead of a cached NetEase match, even if one stops",
+            panel.IsCanceled && ReferenceEquals(supplied, original) && reads == 1 && cloudyHandler.Requested.Count == beforeNative);
+        var adjusted = nativeTrack with { PlayerLyricsOffset = -.25 };
+        var replaced = nativeTrack with { PlayerLyrics = new(() => Task.FromResult<Lyrics?>(new([new(0, "Plain")], false, "Cloudy"))) };
+        check("A Cloudy replacement changes only the lyrics lookup, while a timing shift changes neither lookup nor song",
+            replaced.SongCacheKey == nativeTrack.SongCacheKey && nativeTrack.LyricsKey != replaced.LyricsKey && adjusted.LyricsKey == nativeTrack.LyricsKey &&
+            (await cloudyService.FindAsync(replaced, true, default)) is { Synced: false, Lines: [{ Text: "Plain" }] } && cloudyHandler.Requested.Count == beforeNative);
+        var highlight = supplied.Karaoke(nativeTrack, now, lead: .15);
+        check("Cloudy and user offsets apply once to the current line, translation, seek preview, next line and paused sweep",
+            supplied.At(nativeTrack, now, lead: .15).Current == "甲" && supplied.Around(nativeTrack, now, 0, 0, lead: .15).Translation == "A" &&
+            supplied.IndexAt(nativeTrack, .8, .15) == 0 && supplied.IndexAt(adjusted, .8, .15) == -1 &&
+            supplied.Following(nativeTrack, now, lead: .15) is { Text: "乙", In: > .199 and < .201 } &&
+            highlight.Sweep is { Sung: > .499 and < .501, Rate: 0 } && nativeTrack.Position(now).TotalSeconds == .8);
+        var unavailable = nativeTrack with { PlayerLyrics = new(() => Task.FromResult<Lyrics?>(null)) };
+        var recovered = await cloudyService.FindAsync(unavailable, true, default);
+        check("A failed native read falls back to the exact recording without applying Cloudy's offset",
+            recovered.At(1.5).Current == "指定版本" && recovered.At(unavailable, now).Current == "♪");
         var incomplete = await cloudyService.FindAsync(cloudy with { Artist = "", End = TimeSpan.Zero }, true, default);
         check("Cloudy's NetEase ID works before artist and duration arrive", incomplete.At(1.5).Current == "指定版本");
         var fallback = await cloudyService.FindAsync(otherRecording, true, default);
@@ -389,6 +425,36 @@ internal static class MusicTests
         }
     }
 
+    private static void QueueNavigation(Action<string, bool> check)
+    {
+        MediaQueue QueueAt(int current, int count = 4) => new([.. Enumerable.Range(0, 4).Select(i => new MediaQueueItem(
+            i, "netease", i.ToString(), "", "Song " + i, "Artist", TimeSpan.FromSeconds(60), i == current, false))], count);
+        var middle = QueueAt(1);
+        check("Queue snapshots compare by their content rather than object identity",
+            !ReferenceEquals(middle, QueueAt(1)) && Equals(middle, QueueAt(1)));
+        var next = MusicQueueNavigation.Preview(middle, MusicPlaybackMode.Order, MusicSkipDirection.Next);
+        var previous = MusicQueueNavigation.Preview(middle, MusicPlaybackMode.Order, MusicSkipDirection.Previous);
+        check("Queue preview follows adjacent songs in order and list-loop modes",
+            next is { Target.Id: "2", AtBoundary: false } && previous is { Target.Id: "0", AtBoundary: false } &&
+            MusicQueueNavigation.Preview(middle, MusicPlaybackMode.List, MusicSkipDirection.Next).Target?.Id == "2" &&
+            MusicQueueNavigation.Preview(middle, MusicPlaybackMode.List, MusicSkipDirection.Previous).Target?.Id == "0");
+        var last = QueueAt(3);
+        var first = QueueAt(0);
+        check("List loop wraps at both ends while order reports the boundary",
+            MusicQueueNavigation.Preview(last, MusicPlaybackMode.List, MusicSkipDirection.Next).Target?.Id == "0" &&
+            MusicQueueNavigation.Preview(first, MusicPlaybackMode.List, MusicSkipDirection.Previous).Target?.Id == "3" &&
+            MusicQueueNavigation.Preview(last, MusicPlaybackMode.Order, MusicSkipDirection.Next) == new MusicSkipPreview(null, true) &&
+            MusicQueueNavigation.Preview(first, MusicPlaybackMode.Order, MusicSkipDirection.Previous) == new MusicSkipPreview(null, true));
+        check("Repeat-one, shuffle and heartbeat never invent a neighbour",
+            new[] { MusicPlaybackMode.Track, MusicPlaybackMode.Shuffle, MusicPlaybackMode.Heartbeat }.All(mode =>
+                MusicQueueNavigation.Preview(middle, mode, MusicSkipDirection.Next) == new MusicSkipPreview(null, false) &&
+                MusicQueueNavigation.Preview(middle, mode, MusicSkipDirection.Previous) == new MusicSkipPreview(null, false)));
+        var truncated = QueueAt(3, count: 8);
+        check("A truncated queue does not mistake its last returned row for the real end",
+            MusicQueueNavigation.Preview(truncated, MusicPlaybackMode.List, MusicSkipDirection.Next) == new MusicSkipPreview(null, false) &&
+            MusicQueueNavigation.Preview(truncated, MusicPlaybackMode.Order, MusicSkipDirection.Next) == new MusicSkipPreview(null, false));
+    }
+
     private static void PageLayout(Action<string, bool> check)
     {
         check("Lyrics translation starts off", !new DeckSettings().MusicLyricsTranslation);
@@ -401,7 +467,7 @@ internal static class MusicTests
                 dual.ProgressY == page.ProgressY && dual.TimesY == page.TimesY && dual.ControlsY == page.ControlsY);
             foreach (bool rightSlot in new[] { true, false })
             {
-                var (volume, slot, translate, mode, icon) = page.SideButtons(rightSlot, true);
+                var (volume, slot, translate, mode, icon, _) = page.SideButtons(rightSlot, true);
                 check($"{preset} volume and translation icons follow their slot with or without lyrics",
                     icon == (rightSlot ? page.Metrics.Mode * .75 : Math.Round(page.Metrics.Mode * 1.25)) &&
                     page.SideButtons(rightSlot, false).IconSize == icon);
@@ -409,6 +475,15 @@ internal static class MusicTests
                     translate + slot + volume == page.BodyWidth && Math.Min(translate, mode) >= 8 &&
                     (translate + slot + 16 <= mode || mode + page.Metrics.Mode + 16 <= translate) &&
                     Math.Max(translate + slot, mode + page.Metrics.Mode) + 16 <= page.TripletX);
+                var withQueue = page.SideButtons(rightSlot, true, queue: true);
+                check($"{preset} queue mirrors volume to the left of translation and the playback mode (right slot {rightSlot})",
+                    withQueue.Queue >= 8 && withQueue.Queue == page.BodyWidth - withQueue.Volume - withQueue.Size &&
+                    withQueue.Queue + withQueue.Size <= withQueue.Translation &&
+                    withQueue.Translation + withQueue.Size <= withQueue.Mode &&
+                    withQueue.Mode + page.Metrics.Mode + 16 <= page.TripletX);
+                check($"{preset} queue keeps the volume mirror when translation is unavailable (right slot {rightSlot})",
+                    page.SideButtons(rightSlot, false, queue: true).Queue ==
+                    page.BodyWidth - page.SideButtons(rightSlot, false, queue: true).Volume - page.SideButtons(rightSlot, false, queue: true).Size);
             }
         }
         const double width = 560;

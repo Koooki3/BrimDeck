@@ -1,4 +1,4 @@
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:BrimDeck">
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:BrimDeck" xmlns:sys="clr-namespace:System;assembly=System.Runtime">
   <Style x:Key="PanelIconButton" TargetType="Button">
     <Setter Property="Width" Value="32"/><Setter Property="Height" Value="28"/>
     <Setter Property="Foreground" Value="{DynamicResource PanelSecondary}"/><Setter Property="Background" Value="Transparent"/>
@@ -150,6 +150,66 @@
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator">
       <!-- 5 from the fills above and below it, with the rows' own 1. -->
       <Border Height="1" Margin="8,4" Background="{DynamicResource PanelPopupBorder}"/>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="QueueMenu" TargetType="{x:Type local:QueueMenu}">
+    <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="HasDropShadow" Value="False"/>
+    <Setter Property="UseLayoutRounding" Value="True"/><Setter Property="FontFamily" Value="{DynamicResource FontPanel}"/>
+    <Setter Property="Foreground" Value="{DynamicResource PanelPrimary}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type local:QueueMenu}">
+      <local:SmoothBorder x:Name="Chrome" Background="{DynamicResource PanelPopup}" BorderBrush="{DynamicResource PanelPopupBorder}" BorderThickness="1" CornerRadius="{DynamicResource PanelR10}">
+        <Grid>
+          <!-- The theme fill stays underneath; a rounded ImageBrush or cover glow paints over it inside the same outline. -->
+          <local:SmoothBorder Background="{Binding BackdropBrush, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR10}" IsHitTestVisible="False"/>
+          <local:SmoothBorder Background="{Binding BackdropScrim, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="{DynamicResource PanelR10}" IsHitTestVisible="False"/>
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <ContentPresenter Grid.Row="0" Content="{Binding HeaderView, RelativeSource={RelativeSource TemplatedParent}}"/>
+            <ScrollViewer x:Name="PART_QueueScroll" Grid.Row="1" Margin="4,0,4,6" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+              <ScrollViewer.Resources>
+                <!-- The queue is narrow: keep its handle slimmer than the page scroll bars even while the pointer is over it. -->
+                <Style TargetType="ScrollBar">
+                  <Setter Property="Width" Value="6"/><Setter Property="Background" Value="Transparent"/>
+                  <Setter Property="Template"><Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                      <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" Value="{TemplateBinding Value}" ViewportSize="{TemplateBinding ViewportSize}">
+                        <Track.Resources><sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">44</sys:Double></Track.Resources>
+                        <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+                        <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+                          <Border Background="Transparent">
+                            <Border x:Name="Handle" Width="2.5" HorizontalAlignment="Right" Background="{DynamicResource PanelScrollThumb}" CornerRadius="{DynamicResource PanelR2}" Margin="0,2,0,2" Opacity="{DynamicResource PanelScrollThumbRest}"/>
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" Value="True">
+                              <Setter TargetName="Handle" Property="Width" Value="4"/><Setter TargetName="Handle" Property="Opacity" Value="1"/>
+                            </DataTrigger>
+                            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Handle" Property="Width" Value="4"/><Setter TargetName="Handle" Property="Opacity" Value="1"/></Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+                        <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+                      </Track>
+                    </ControlTemplate>
+                  </Setter.Value></Setter>
+                </Style>
+              </ScrollViewer.Resources>
+              <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+            </ScrollViewer>
+          </Grid>
+        </Grid>
+      </local:SmoothBorder>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="QueueMenuItem" TargetType="MenuItem">
+    <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Height" Value="44"/><Setter Property="Padding" Value="8,0,8,0"/><Setter Property="Margin" Value="0,1"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+      <local:SmoothBorder x:Name="Chrome" Background="Transparent" CornerRadius="{DynamicResource PanelR6}" Height="{TemplateBinding Height}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+      </local:SmoothBorder>
+      <ControlTemplate.Triggers>
+        <Trigger Property="Tag" Value="current"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource PanelFillSelected}"/></Trigger>
+        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource PanelHover}"/></Trigger>
+      </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key="PanelTextButton" TargetType="Button" BasedOn="{StaticResource PanelIconButton}">

@@ -61,6 +61,18 @@ internal static class LocalLyricsLibraryTests
         check("Another title or artist finds nothing",
             library.Find(new MediaTrack { Title = "Song 2", Artist = "Artist" }) is null && library.Find(new MediaTrack { Title = "Song", Artist = "Other" }) is null);
 
+        using (var service = new LyricsService { Local = library })
+        {
+            var localTrack = song with
+            {
+                Source = "Cloudy", End = TimeSpan.FromSeconds(260), PlayerLyricsOffset = 2,
+                PlayerLyrics = new(() => throw new InvalidOperationException("Local timed lyrics must avoid a socket read"))
+            };
+            var local = await service.FindAsync(localTrack, true, default);
+            check("Timed lyrics from the user's own folder come before Cloudy and ignore its timing adjustment",
+                local.Source == LyricsService.LocalSource && local.IndexAt(localTrack, .5) == -1 && local.At(1).Current == "x");
+        }
+
         // Two files for one song: the newest is used until another is chosen.
         string again = Path.Combine(b, "artist - SONG.lrc");
         Write(again);

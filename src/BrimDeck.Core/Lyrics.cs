@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace BrimDeck.Core;
 
 // A word of a timed line (Karaoke): the second it is sung, how many characters of the line it covers, and how long it is
-// sung (0 where the lyric does not say: the word then lasts until the next one). The words keep the order they are sung,
+// sung (0 can mean an omitted duration, except when the source gives explicit end times). The words keep the order they are sung,
 // so each lights up as its time passes.
 public sealed record LyricWord(double Time, int Count, double Duration = 0);
 // How far a word-timed line is sung at a time (Karaoke): the characters the words cover so far, how fast the sweep moves
@@ -18,7 +18,10 @@ public sealed record LyricWord(double Time, int Count, double Duration = 0);
 public readonly record struct LyricSweep(double Sung, double Rate, double Rest);
 // Lines without per-word times carry no Words (null): they are shown whole, with no Karaoke highlighting.
 // Translation is the line in the listener's language (a Chinese translation of a foreign song), empty when there is none.
-public sealed record LyricLine(double Seconds, string Text, IReadOnlyList<LyricWord>? Words = null, string Translation = "");
+public sealed record LyricLine(double Seconds, string Text, IReadOnlyList<LyricWord>? Words = null, string Translation = "")
+{
+    public string Roman { get; init; } = "";
+}
 // The lines shown around the one being sung: Before ends with the line just sung, After starts with the next one.
 // Translation is the current line's translation, empty when it has none.
 public sealed record LyricWindow(IReadOnlyList<string> Before, string Current, IReadOnlyList<string> After, string Translation = "")
@@ -45,13 +48,18 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     // start for a QQ preview, whose position counts from zero inside the clip while the lyrics are timed to the whole song. So
     // a seek's target reads its line before the player reports it, and a repeat reads the right one. Null for a preview whose
     // clip start is unknown. Every lookup by track reads its time here, so all of them show the same line.
-    private double? Seconds(MediaTrack track, double position, double lead) => !QqPreview || !track.IsQqMusic
-        ? position + lead : QqPreviewStart is { } start ? position + start + lead : null;
+    private double? Seconds(MediaTrack track, double position, double lead)
+    {
+        // Cloudy's shift belongs to its own lines. Local files and online matches keep the user's BrimDeck lead alone.
+        if (Source == LyricsService.CloudySource) lead += track.PlayerLyricsOffset;
+        if (!QqPreview || !track.IsQqMusic) return position + lead;
+        return QqPreviewStart is { } start ? position + start + lead : null;
+    }
     public (string Previous, string Current, string Next) At(MediaTrack track, DateTimeOffset now, LyricHold? hold = null, double lead = 0)
     {
         if (!CanSynchronize(track)) return ("", "", "");
-        if (!QqPreview || !track.IsQqMusic) return At(track.Position(now).TotalSeconds + lead, hold);
-        return Nearest(Around(track, now, 1, 1, hold, lead));
+        return Seconds(track, track.Position(now).TotalSeconds, lead) is { } seconds
+            ? At(seconds, hold) : Nearest(ReportedQqLine(track, 1, 1));
     }
     public (string Previous, string Current, string Next) At(double seconds, LyricHold? hold = null)
     {
@@ -230,13 +238,15 @@ public sealed partial record Lyrics(IReadOnlyList<LyricLine> Lines, bool Synced,
     // A word covers its characters over the time it is sung — its own duration where the lyric gives one (yrc), otherwise
     // until the next word — so the sweep crosses the word a character at a time instead of lighting it whole. Before the
     // first word, and between one word's end and the next one's start, it rests where it stands.
-    private static LyricSweep Swept(IReadOnlyList<LyricWord> words, double seconds)
+    private LyricSweep Swept(IReadOnlyList<LyricWord> words, double seconds)
     {
         int sung = 0, index = 0;
         while (index < words.Count && words[index].Time <= seconds) sung += words[index++].Count;
         if (index == 0) return new(0, 0, 0);
         var word = words[index - 1];
-        double end = word.Duration > 0 ? word.Time + word.Duration : index < words.Count ? words[index].Time : 0;
+        // Cloudy always supplies an end time. A zero-length word finishes at its start, even before a gap.
+        double end = word.Duration > 0 || Source == LyricsService.CloudySource ? word.Time + word.Duration
+            : index < words.Count ? words[index].Time : 0;
         if (end <= word.Time) return new(sung, 0, sung);
         double part = Math.Clamp((seconds - word.Time) / (end - word.Time), 0, 1);
         return part >= 1 ? new(sung, 0, sung) : new(sung - (1 - part) * word.Count, word.Count / (end - word.Time), sung);
@@ -500,6 +510,18 @@ public sealed class LyricHold
     }
 }
 
+// One revision of the player's lyrics. The panel and the timing preview share a single read. Cancelling
+// one lookup stops just that caller's wait, so the other can still use the reply on the player's connection.
+public sealed class PlayerLyrics(Func<Task<Lyrics?>> read)
+{
+    private readonly Lazy<Task<Lyrics?>> _lyrics = new(read);
+    public Task<Lyrics?> ReadAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return _lyrics.Value.WaitAsync(token);
+    }
+}
+
 public sealed partial class LyricsService : IDisposable
 {
     private readonly HttpClient _http;
@@ -530,6 +552,7 @@ public sealed partial class LyricsService : IDisposable
         _http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
     }
     public const string LocalSource = "本地歌词";
+    public const string CloudySource = "Cloudy";
     // The lyric folders the user added (Settings › Music › Local lyrics); none in tests that do not set it.
     public LocalLyricsLibrary? Local { get; set; }
     // Lyrics from the user's lyric folders for the track, read from their file. Untimed ones are returned too: the caller
@@ -551,6 +574,8 @@ public sealed partial class LyricsService : IDisposable
         // elsewhere and are shown only when there are none.
         var local = await FindLocalAsync(track, token);
         if (local is { Synced: true } || local is { Instrumental: true }) return local;
+        // Read only on demand, before even a cached match. The player can replace a song's lyrics as it plays.
+        if (track.PlayerLyrics is { } player && await player.ReadAsync(token) is { } native) return native;
         var found = await FindElsewhereAsync(track, token);
         return local is not null && found.Lines.Count == 0 && !found.Instrumental ? local : found;
     }

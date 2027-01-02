@@ -57,18 +57,28 @@ public sealed record MusicLayout(MusicMetrics Metrics, double Density, double Bo
 {
     // The heart or separate repeat switch moves the speaker to the outer slot. Without either,
     // its mirror is the mode button's usual position, so the mode moves out when a translation is available.
-    public (double Volume, double Size, double Translation, double Mode, double IconSize) SideButtons(bool rightSlot, bool translation)
+    // A queue button takes the outer-left mirror of the speaker. Translation, when present too, moves just inside it
+    // and the mode keeps at least the same small clearance to their right. Queue is -1 when no queue button is shown.
+    public (double Volume, double Size, double Translation, double Mode, double IconSize, double Queue) SideButtons(bool rightSlot, bool translation, bool queue = false)
     {
         double mode = Metrics.Mode, likeX = TripletX + TripletWidth + (TripletX - ModeX - mode);
         double size = rightSlot ? Math.Round(mode * .88) : Math.Round(mode * 1.25);
-        double volume = rightSlot
+        // With a queue the speaker always takes the outer slot, so the queue on the opposite edge is its true mirror.
+        double volume = rightSlot || queue
             ? likeX + mode + Math.Round((BodyWidth - likeX - mode - size) * .6)
             : likeX + Math.Round((mode - size) / 2);
         volume = Math.Min(volume, BodyWidth - size / 2 - 8);
         double mirror = BodyWidth - volume - size;
         // Both icons fill the second slot. In the third slot, keep the smaller glyph inside the same hit area.
         double iconSize = rightSlot ? mode * .75 : size;
-        return (volume, size, mirror, translation && !rightSlot ? Math.Round((mirror - mode) * .4) : ModeX, iconSize);
+        double translationX = mirror, modeX = translation && !rightSlot ? Math.Round((mirror - mode) * .4) : ModeX;
+        if (queue)
+        {
+            const double clearance = 6;
+            if (translation) translationX = mirror + size + clearance;
+            modeX = Math.Max(ModeX, (translation ? translationX + size : mirror + size) + clearance);
+        }
+        return (volume, size, translationX, modeX, iconSize, queue ? mirror : -1);
     }
 
     // In a short stacked view, put artist and title on one line before giving up the translation row.
@@ -326,6 +336,31 @@ public static class MusicPlaybackModes
     public static string Label(MusicPlaybackMode mode) => mode switch
     { MusicPlaybackMode.List => Loc.T("列表循环", "Repeat all"), MusicPlaybackMode.Track => Loc.T("单曲循环", "Repeat one"), MusicPlaybackMode.Shuffle => Loc.T("随机播放", "Shuffle"),
       MusicPlaybackMode.Heartbeat => Loc.T("心动模式", "Heart mode"), _ => Loc.T("顺序播放", "In order") };
+}
+
+public enum MusicSkipDirection { Previous, Next }
+public sealed record MusicSkipPreview(MediaQueueItem? Target, bool AtBoundary);
+// What a manual Previous/Next click can know before the player changes track. Only sequential and list-loop queues
+// have a predictable neighbour; repeat-one and shuffle/history are deliberately left to the player.
+public static class MusicQueueNavigation
+{
+    public static MusicSkipPreview Preview(MediaQueue queue, MusicPlaybackMode mode, MusicSkipDirection direction)
+    {
+        if (mode is not (MusicPlaybackMode.Order or MusicPlaybackMode.List) || queue.Items.Count == 0) return new(null, false);
+        int current = -1;
+        for (int i = 0; i < queue.Items.Count; i++) if (queue.Items[i].Current) { current = i; break; }
+        if (current < 0) return new(null, false);
+        bool complete = queue.Count == queue.Items.Count;
+        if (direction == MusicSkipDirection.Next)
+        {
+            if (current + 1 < queue.Items.Count) return new(queue.Items[current + 1], false);
+            if (!complete) return new(null, false);
+            return mode == MusicPlaybackMode.List ? new(queue.Items[0], false) : new(null, true);
+        }
+        if (current > 0) return new(queue.Items[current - 1], false);
+        if (mode == MusicPlaybackMode.List && complete) return new(queue.Items[^1], false);
+        return mode == MusicPlaybackMode.Order ? new(null, true) : new(null, false);
+    }
 }
 
 // Music backdrop visibility and opacity rules shared by MainWindow.MusicWash and unit tests.

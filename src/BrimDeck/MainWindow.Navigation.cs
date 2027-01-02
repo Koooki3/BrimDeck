@@ -169,9 +169,9 @@ public partial class MainWindow
             RenderUsage();
         }
     }
-    // The wheel walks the shown pages (down moves along the switch, up moves back) or steps the system volume. A wheel that
-    // a scrolling part of a page uses (the lyrics, the model details) never arrives, as those mark it handled on the way up;
-    // an open menu or the detail popup keeps the wheel to itself as well.
+    // The wheel walks the shown pages in a loop (down moves along the switch, up moves back; past either end it wraps to the
+    // other side) or steps the system volume. A wheel that a scrolling part of a page uses (the lyrics, the model details)
+    // never arrives, as those mark it handled on the way up; an open menu or the detail popup keeps the wheel to itself as well.
     private void PanelWheel(object sender, MouseWheelEventArgs e)
     {
         if (Settings.MouseWheel == MouseWheelAction.None || !_expanded || _preview || _detailPopup is not null || ToolbarMenuOpen || ActivityHolds) return;
@@ -180,13 +180,19 @@ public partial class MainWindow
         if (shown.Count < 2) return;
         int at = shown.ToList().IndexOf(CurrentPage);
         if (at < 0) return;
-        int next = e.Delta > 0 ? at - 1 : at + 1;
-        if (next < 0 || next >= shown.Count) return;
-        SelectPage(shown[next]);
+        // A precision touchpad sends a gesture as parts of a notch; they add up until a whole notch (120) turns one page, so a
+        // single gesture never races past the end and round to the other side. A mouse wheel's own whole notch turns one page.
+        if (Math.Sign(e.Delta) != Math.Sign(_pageWheelRest)) _pageWheelRest = 0;
+        _pageWheelRest += e.Delta;
+        int steps = _pageWheelRest / Mouse.MouseWheelDeltaForOneLine;
+        if (steps != 0) _pageWheelRest -= steps * Mouse.MouseWheelDeltaForOneLine;
+        if (steps != 0) SelectPage(shown[((at + steps) % shown.Count + shown.Count) % shown.Count]);
         e.Handled = true;
     }
     // A precision touchpad sends parts of a notch; they add up until a whole notch (120) presses the volume key once.
     private int _wheelVolumeRest;
+    // A precision touchpad sends parts of a notch; they add up until a whole notch (120) turns one page.
+    private int _pageWheelRest;
     private void WheelVolume(int delta)
     {
         if (Math.Sign(delta) != Math.Sign(_wheelVolumeRest)) _wheelVolumeRest = 0;
@@ -242,6 +248,7 @@ public partial class MainWindow
             PageCapsule.CornerRadius = corner;
         }
         SettingsButton.Height = header.SettingsHeight;
+        TaskManagerButton.Height = header.SettingsHeight;
         ToolbarActions.Margin = new Thickness(0, 0, header.RightMargin, 0);
         PlaceClock();
         // Refresh the grip boundary when the shared toolbar changes without resizing the island.
@@ -252,7 +259,7 @@ public partial class MainWindow
         if ((bool)GetValue(SuppressToolTipsProperty) != IsMusicPage)
         {
             SetValue(SuppressToolTipsProperty, IsMusicPage);
-            foreach (var control in new FrameworkElement[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, ActivityPageButton, MediaSourceButton, ClockLabel })
+            foreach (var control in new FrameworkElement[] { AIUsageButton, MonitorPageButton, MusicPageButton, ShelfPageButton, WeatherPageButton, DevicesPageButton, NoticesPageButton, AgendaPageButton, ActivityPageButton, MediaSourceButton, TaskManagerButton, ClockLabel })
                 ToolTipService.SetIsEnabled(control, !IsMusicPage);
         }
         PageSwitch.Visibility = _details && IsUsagePage || IsShelfPage && ShelfHidesSwitch ? Visibility.Collapsed : Visibility.Visible;
@@ -272,5 +279,7 @@ public partial class MainWindow
         MediaSourceLabel.Text = _mediaTrack is { } playing ? Loc.Label(playing.Source) : "";
         MediaSourcePin.Visibility = _pinnedMedia is not null && _pinnedMedia == _mediaTrack?.Id ? Visibility.Visible : Visibility.Collapsed;
         MediaSourceChevron.Visibility = _mediaTrack is not null && _mediaTracks.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        // The task manager button belongs to the monitor page, which Windows' task manager lists.
+        TaskManagerButton.Visibility = IsMonitorPage ? Visibility.Visible : Visibility.Collapsed;
     }
 }

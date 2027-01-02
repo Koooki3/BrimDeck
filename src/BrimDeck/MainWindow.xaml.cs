@@ -1047,6 +1047,8 @@ public partial class MainWindow : Window
         if (_app.Notices is null) System.Windows.Automation.AutomationProperties.SetName(NoticesPageButton, Loc.T("通知", "Notices"));
         System.Windows.Automation.AutomationProperties.SetName(AgendaPageButton, Loc.T("计划", "Planner"));
         System.Windows.Automation.AutomationProperties.SetName(ActivityPageButton, Loc.T("活动统计", "Activity"));
+        System.Windows.Automation.AutomationProperties.SetName(TaskManagerButton, Loc.T("任务管理器", "Task manager"));
+        TaskManagerButton.ToolTip = Loc.T("打开任务管理器", "Open task manager");
         System.Windows.Automation.AutomationProperties.SetName(SettingsButton, Loc.T("设置", "Settings"));
     }
     // Ending a preview that is not on does nothing. The settings window ends it as it closes, when the window behind may
@@ -1939,6 +1941,11 @@ public partial class MainWindow : Window
         else if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift && _expanded)
             _app.OpenSettingsPage(ContextualSettingsPage(_page));
         else _app.OpenSettings();
+    }
+    private void TaskManager_Click(object sender, RoutedEventArgs e)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("taskmgr.exe") { UseShellExecute = true }); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
     }
     // The usage read never waits for the price catalog: the amounts show as soon as the usage is in, and again when prices arrive.
     private BackgroundPrices? _prices;

@@ -19,6 +19,7 @@ public partial class MainWindow
     // 当前打开的那一个浮层与它的按钮：打开新的先关旧的，任何时刻最多只有一个在屏幕上。
     private ContextMenu? _toolbarMenu;
     private Button? _toolbarMenuAnchor;
+    private const double QueuePopupGap = 6;
     internal bool ToolbarMenuOpen => _toolbarMenu is { IsOpen: true };
 
     private void ResizeSourceMenu(Button anchor, ContextMenu menu)
@@ -29,6 +30,16 @@ public partial class MainWindow
             double below = anchor.TranslatePoint(new Point(0, anchor.ActualHeight), ExpandedContent).Y;
             menu.MaxHeight = Math.Max(60, ContentCanvas.Height - below - menu.VerticalOffset - 8);
             menu.HorizontalOffset = 0;
+            return;
+        }
+        // The Cloudy queue uses wider song rows and the same hover boundary as the other toolbar menus.
+        if (menu.Tag is "queue")
+        {
+            // Stay inside the expanded page: grow upward from the bottom transport row and let the song list scroll.
+            menu.Width = Math.Clamp(ContentCanvas.Width - 48, 240, 320);
+            double above = anchor.TranslatePoint(new Point(0, 0), ExpandedContent).Y;
+            menu.MaxHeight = Math.Clamp(above - QueuePopupGap - 8, 160, 480);
+            menu.HorizontalOffset = menu.VerticalOffset = 0;
             return;
         }
         var compact = MusicSizes.For(PanelSize.Compact);
@@ -87,7 +98,21 @@ public partial class MainWindow
         }
         WatchMenu(anchor, menu);
         _toolbarMenu = menu; _toolbarMenuAnchor = anchor;
-        anchor.ContextMenu = menu; SourceMenuPlacement.Attach(menu, anchor, _scale);
+        bool queue = menu.Tag is "queue";
+        anchor.ContextMenu = menu;
+        if (queue)
+        {
+            // WPF's Top placement flips below the control when the page is shorter than the menu. The queue always
+            // opens above its button, left edges together, in the button's own scaled screen coordinates.
+            menu.PlacementTarget = anchor;
+            menu.Placement = PlacementMode.Custom; menu.HorizontalOffset = menu.VerticalOffset = 0;
+            menu.CustomPopupPlacementCallback = (popup, button, _) =>
+            {
+                double k = anchor.ActualWidth > 0 ? button.Width / anchor.ActualWidth : 1;
+                return [new CustomPopupPlacement(new Point(0, -popup.Height - QueuePopupGap * k), PopupPrimaryAxis.Vertical)];
+            };
+        }
+        else SourceMenuPlacement.Attach(menu, anchor, _scale);
         // A pop-up is not part of the panel's visual tree, so it takes the panel's scale itself.
         UI.Scale(menu, _scale); ResizeSourceMenu(anchor, menu); menu.IsOpen = true;
     }

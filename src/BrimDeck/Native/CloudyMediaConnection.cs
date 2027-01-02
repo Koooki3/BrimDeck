@@ -3,21 +3,23 @@ using System.IO;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BrimDeck.Core;
 
 namespace BrimDeck.Native;
 
 // Cloudy's socket serves the same commands as cloudy-dev. Protocol 4 gained heart and mode commands without a version
-// bump, so check the actions advertised by each connection. Only an explicit user action sends a command: polling uses
-// passive "state" requests to avoid keeping Cloudy in its automation quiet period. Transport and seeking use SMTC.
+// bump. Protocol 5 names tracks and accounts by source and string ID, and may omit actions no source supports.
+// Polling uses passive "state" requests to avoid keeping Cloudy in its automation quiet period. Transport and seeking use SMTC.
 //
 // Older builds need Windows accessibility. Reading the window's controls is costly (a tree walk and a frame while hidden), so it is
 // done once per song, account or window change, and again every ControlsEvery only while the music page shows them
 // (ControlsWanted). The state is read every second over one connection kept open.
-internal sealed class CloudyMediaConnection(string? socketPath = null,
+internal sealed partial class CloudyMediaConnection(string? socketPath = null,
     Func<int, CloudyWindowControls.Window, bool, CloudyControls>? readControls = null) : IMediaPlayerConnection
 {
-    internal const int Protocol = 4;
+    private const int LegacyProtocol = 4;
+    internal const int Protocol = 5;
     internal static readonly TimeSpan ControlsEvery = TimeSpan.FromSeconds(2);
     private static readonly Dictionary<string, MusicPlaybackMode> PlayModes = new()
     {
@@ -38,21 +40,29 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     private DateTimeOffset _controlsAt;
     private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? _wokenFor;
-    private sealed record Reading(int Pid, State State, CloudyControls? Controls, DesktopMediaSnapshot Track);
-    private sealed record Track(string Id, string Name, string? Artist, long DurationMs, bool Local);
-    private sealed record State(Track? Track, bool SignedIn, long UserId, bool Playing,
+    private sealed record Reading(int Pid, State State, CloudyControls? Controls, DesktopMediaSnapshot Track, MediaQueue? Queue);
+    private sealed record Track(string Id, string Name, string? Artist, long DurationMs, bool Local, string? Source, string? EpisodeId);
+    private sealed record QueueEntry(string? Source, string? Id, string? EpisodeId, string? Name, string? Artist, long DurationMs, bool Local);
+    private sealed record UserRef(string Source, string Id);
+    private sealed record State(Track? Track, bool SignedIn, long UserId, UserRef? UserRef, bool Playing,
         long PositionMs, long DurationMs, bool NowPlaying, CloudyWindowControls.Window[]? Windows,
-        bool CanLike, bool Liked, string? PlayMode);
+        bool CanLike, bool Liked, string? PlayMode, JsonElement LyricsInfo, JsonElement Lyrics,
+        QueueEntry[]? Queue, int QueueCount);
     private sealed record AppAction(string Name);
     private sealed record AppInfo(int Pid, AppAction[]? Actions);
     private sealed record Reply(int Protocol, AppInfo? App, State? State, string? Error);
     // A read that met a song change between the state and the controls read for it: the last reading stays.
     private readonly record struct Result(Reading? Reading, bool Settled);
     private sealed class UnsupportedException(int protocol) : Exception { public int Protocol { get; } = protocol; }
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
 
     public event Action? Changed;
     public DesktopMediaSnapshot? Snapshot => _reading?.Track;
+    public MediaQueue? Queue => _reading?.Queue;
     public int? ProcessId => _reading?.Pid;
     // A Cloudy process that runs while its socket cannot be used, so that its system session can still be told as Cloudy's.
     public int? RunningPid => _reading?.Pid ?? (_runningPid > 0 ? _runningPid : null);
@@ -153,19 +163,34 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         private NetworkStream? _stream;
         private StreamReader? _reader;
         public int Pid { get; private set; }
-        public bool CanSetLiked { get; private set; }
+        public bool UsesSourceIds { get; private set; }
+        public bool LikesViaSocket { get; private set; }
         public bool CanSetMode { get; private set; }
+        public bool CanGetLyrics { get; private set; }
+        public bool CanPlayQueueItem { get; private set; }
+        public (LyricsTarget Target, PlayerLyrics Reader)? Lyrics { get; set; }
+
         public async Task ConnectAsync(string path, CancellationToken token)
         {
             await _socket.ConnectAsync(new UnixDomainSocketEndPoint(path), token).ConfigureAwait(false);
             _stream = new NetworkStream(_socket);
             _reader = new StreamReader(_stream, Encoding.UTF8, false, 8192, true);
-            var hello = await RequestAsync(new { action = "hello" }, token).ConfigureAwait(false);
-            if (hello.Protocol != CloudyMediaConnection.Protocol) throw new UnsupportedException(hello.Protocol);
+            // Protocol 5 rejects an unversioned hello. Protocol 4 ignores the extra field and replies with 4.
+            var hello = await RequestAsync(new { action = "hello", protocol = Protocol }, token).ConfigureAwait(false);
+            if (hello.Protocol is not (LegacyProtocol or Protocol)) throw new UnsupportedException(hello.Protocol);
+            if (!string.IsNullOrEmpty(hello.Error)) throw new InvalidDataException();
             Pid = hello.App is { Pid: > 0 } app ? app.Pid : throw new InvalidDataException();
-            CanSetLiked = app.Actions?.Any(action => action?.Name == "set_liked") == true;
+            UsesSourceIds = hello.Protocol == Protocol;
+            // Protocol 5 can omit set_liked during a plugin update. Each state reports whether the current track can be liked.
+            LikesViaSocket = UsesSourceIds || app.Actions?.Any(action => action?.Name == "set_liked") == true;
             CanSetMode = app.Actions?.Any(action => action?.Name == "set_play_mode") == true;
+            CanGetLyrics = UsesSourceIds && app.Actions?.Any(action => action?.Name == "get_lyrics") == true;
+            CanPlayQueueItem = UsesSourceIds && app.Actions?.Any(action => action?.Name == "play_queue_item") == true;
         }
+
+        public async Task<State> StateAsync(CancellationToken token) =>
+            (await RequestAsync(new { action = "state" }, token).ConfigureAwait(false)).State ?? throw new InvalidDataException();
+
         public async Task<Reply> RequestAsync(object request, CancellationToken token)
         {
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, Json) + "\n");
@@ -187,22 +212,26 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     }
     private void Disconnect() { _wire?.Dispose(); _wire = null; }
 
-    private static async Task<State> StateAsync(Wire wire, CancellationToken token) =>
-        (await wire.RequestAsync(new { action = "state" }, token).ConfigureAwait(false)).State ?? throw new InvalidDataException();
+    private static bool SameTarget(State a, State b) =>
+        a.Track == b.Track && a.SignedIn == b.SignedIn && a.UserId == b.UserId && a.UserRef == b.UserRef;
 
     // The same song, account, page and windows: the controls read for one apply to the other.
     private static bool SameView(State a, State b) =>
-        a.Track == b.Track && a.UserId == b.UserId && a.SignedIn == b.SignedIn && a.NowPlaying == b.NowPlaying &&
-        (a.Windows ?? []).SequenceEqual(b.Windows ?? []);
+        SameTarget(a, b) && a.NowPlaying == b.NowPlaying && (a.Windows ?? []).SequenceEqual(b.Windows ?? []);
 
     // force: the controls are read now (a command, or a page that has just come to show them).
     private async Task<Result> ReadAsync(Wire wire, bool force, CancellationToken token, State? state = null)
     {
-        state ??= await StateAsync(wire, token).ConfigureAwait(false);
+        state ??= await wire.StateAsync(token).ConfigureAwait(false);
         for (int attempt = 0; ; attempt++)
         {
-            if (state.Track is not { } track || string.IsNullOrEmpty(track.Name) || string.IsNullOrEmpty(track.Id)) return new(null, true);
-            if (wire.CanSetLiked && wire.CanSetMode) return new(Build(wire, state, null), true);
+            if (state.Track is not { } track || string.IsNullOrEmpty(track.Name) || string.IsNullOrEmpty(track.Id))
+            {
+                wire.Lyrics = null;
+                return new(null, true);
+            }
+            // Only protocol 4 builds without both socket commands need window controls.
+            if (wire.UsesSourceIds || (wire.LikesViaSocket && wire.CanSetMode)) return new(Build(wire, state, null), true);
             var now = DateTimeOffset.UtcNow;
             if (!force && !_controlsDue && _reading is { Controls: not null } last && last.Pid == wire.Pid && SameView(last.State, state) &&
                 !(_controlsWanted && now - _controlsAt >= ControlsEvery))
@@ -211,7 +240,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
             var controls = ReadControls(wire, state);
             // The song can change while the controls are read, and the controls of a list on screen show other songs' hearts.
             // Bind the controls to the song and account on both sides of the read; a change in between is read again.
-            var latest = await StateAsync(wire, token).ConfigureAwait(false);
+            var latest = await wire.StateAsync(token).ConfigureAwait(false);
             if (SameView(state, latest)) { _controlsAt = now; return new(Build(wire, latest, controls), true); }
             if (attempt == 2) return new(null, false);
             state = latest;
@@ -222,34 +251,67 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
     {
         var controls = state.Windows?.FirstOrDefault(w => w.Name == "main") is { } main
             ? _controls(wire.Pid, main, state.NowPlaying) : new CloudyControls(null, null);
-        if (!wire.CanSetLiked && controls.Heart == null && state.SignedIn && state.Windows?.FirstOrDefault(w => w.Name == "mini") is { } mini)
+        if (!wire.LikesViaSocket && controls.Heart == null && state.SignedIn && state.Windows?.FirstOrDefault(w => w.Name == "mini") is { } mini)
             controls = controls with { Heart = _controls(wire.Pid, mini, state.NowPlaying).Heart };
         return controls;
     }
 
-    private static Reading Build(Wire wire, State state, CloudyControls? controls)
+    // Only a plain cloudy:<number> selects exact NetEase lyrics. Other sources and episodes can share that ID.
+    private static string SongId(Wire wire, Track track)
+    {
+        if (!wire.UsesSourceIds) return "cloudy:" + track.Id;
+        string id = Uri.EscapeDataString(track.Id);
+        if (track.Source == "netease" && string.IsNullOrEmpty(track.EpisodeId)) return "cloudy:" + id;
+        string key = $"cloudy:{Uri.EscapeDataString(track.Source ?? "")}:{id}";
+        return string.IsNullOrEmpty(track.EpisodeId) ? key : key + "/" + Uri.EscapeDataString(track.EpisodeId);
+    }
+
+    private Reading Build(Wire wire, State state, CloudyControls? controls)
     {
         var track = state.Track!;
         var mode = controls?.PlaybackMode;
         if (wire.CanSetMode)
             mode = state.PlayMode != null && PlayModes.TryGetValue(state.PlayMode, out var reported) ? reported : null;
         // An explicit can_like=false must win even if the window still contains a heart for a previous track.
-        bool matched = long.TryParse(track.Id, out long id) && id > 0;
-        bool canLike = state.SignedIn && (wire.CanSetLiked
-            ? state.CanLike && matched
-            : controls?.Heart != null && (!track.Local || matched));
-        bool liked = wire.CanSetLiked ? state.Liked : controls?.Liked == true;
+        bool validTarget = wire.UsesSourceIds ? !string.IsNullOrEmpty(track.Source) : long.TryParse(track.Id, out long id) && id > 0;
+        bool canLike = state.SignedIn && (wire.LikesViaSocket
+            ? state.CanLike && validTarget
+            : controls?.Heart != null && (!track.Local || validTarget));
+        bool liked = wire.LikesViaSocket ? state.Liked : controls?.Liked == true;
         long duration = state.DurationMs > 0 ? state.DurationMs : track.DurationMs;
+        var (lyrics, offset) = LyricsFor(wire, state);
+        var queue = QueueFor(wire, state);
         var snapshot = new DesktopMediaSnapshot(track.Name, track.Artist ?? "", "",
             TimeSpan.FromMilliseconds(state.PositionMs), TimeSpan.FromMilliseconds(duration),
             state.Playing ? MediaState.Playing : MediaState.Paused,
             CanToggle: false, CanPrevious: false, CanNext: false, CanSeek: false,
-            SongId: "cloudy:" + track.Id, CanShuffle: mode.HasValue, CanRepeat: mode.HasValue,
+            SongId: SongId(wire, track), CanShuffle: mode.HasValue, CanRepeat: mode.HasValue,
             Shuffle: mode == MusicPlaybackMode.Shuffle,
             Repeat: mode switch { MusicPlaybackMode.Track => MediaRepeat.Track, MusicPlaybackMode.List => MediaRepeat.List, _ => MediaRepeat.None },
             CanLike: canLike, Liked: canLike && liked,
-            PositionAt: DateTimeOffset.UtcNow);
-        return new(wire.Pid, state, controls, snapshot);
+            PositionAt: DateTimeOffset.UtcNow, PlayerLyrics: lyrics, PlayerLyricsOffset: offset, Queue: queue);
+        return new(wire.Pid, state, controls, snapshot, queue);
+    }
+
+    // Cloudy publishes the first 100 queue entries with all the identity needed to request one. The action itself may
+    // address the full queue, so queue_count is kept separately and the UI can say when the rest cannot be listed.
+    private static MediaQueue? QueueFor(Wire wire, State state)
+    {
+        if (!wire.CanPlayQueueItem || state.Queue is not { } entries) return null;
+        int shown = Math.Min(entries.Length, 100);
+        var items = new List<MediaQueueItem>(shown);
+        for (int index = 0; index < shown; index++)
+        {
+            if (entries[index] is not { } entry) continue;
+            string id = entry.Id ?? "", source = entry.Source ?? "", episode = entry.EpisodeId ?? "";
+            bool current = state.Track is { } playing &&
+                (wire.UsesSourceIds ? source == (playing.Source ?? "") && id == playing.Id && episode == (playing.EpisodeId ?? "")
+                    : id == playing.Id && episode.Length == 0);
+            string title = string.IsNullOrWhiteSpace(entry.Name) ? Loc.T("未知曲目", "Unknown track") : entry.Name;
+            items.Add(new(index, source, id, episode, title, entry.Artist ?? "",
+                TimeSpan.FromMilliseconds(Math.Max(0, entry.DurationMs)), current, entry.Local));
+        }
+        return new(items, Math.Max(state.QueueCount, entries.Length));
     }
 
     private void Publish(Reading? value, CancellationToken token)
@@ -317,7 +379,7 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
                 catch (UnsupportedException ex) when (!token.IsCancellationRequested)
                 {
                     Disconnect(); Publish(null, token); unsupported = true;
-                    SetError(ex.Protocol < Protocol
+                    SetError(ex.Protocol < LegacyProtocol
                         ? Loc.T("这个版本的 Cloudy 不支持完整控制，请将 Cloudy 更新到最新版本。", "This version of Cloudy does not support full control. Update Cloudy to the latest version.")
                         : Loc.T("这个版本的 Cloudy 比 BrimDeck 新，请将 BrimDeck 更新到最新版本。", "This version of Cloudy is newer than BrimDeck supports. Update BrimDeck to the latest version."));
                 }
@@ -374,10 +436,18 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         }
         else
         {
-            if (!current.Track.CanLike || !long.TryParse(current.State.Track?.Id, out long id) || id <= 0)
-                return DesktopCommandResult.Unavailable;
+            if (!current.Track.CanLike) return DesktopCommandResult.Unavailable;
             if (current.Track.Liked == liked) return DesktopCommandResult.Sent;
-            request = new { action = "set_liked", id, enabled = liked };
+            var track = current.State.Track!;
+            if (wire.UsesSourceIds)
+                request = new
+                {
+                    action = "set_liked", track.Source, track.Id, enabled = liked,
+                    args = string.IsNullOrEmpty(track.EpisodeId) ? null : new { track.EpisodeId }
+                };
+            else if (long.TryParse(track.Id, out long id) && id > 0)
+                request = new { action = "set_liked", id, enabled = liked };
+            else return DesktopCommandResult.Unavailable;
         }
 
         // A rejection (e.g. a skip after the preflight read) carries an error and no state. Refresh without
@@ -390,13 +460,12 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
             return rejected ? DesktopCommandResult.Unavailable : DesktopCommandResult.Uncertain;
         }
 
-        // The reply already contains the new state. Later polls pick up likes reverted by NetEase.
+        // The reply already contains the new state. Later polls pick up likes reverted by the source.
         var updated = await ReadAsync(wire, force: false, token, reply.State).ConfigureAwait(false);
         if (updated.Settled) Publish(updated.Reading, token);
         bool confirmed = requestedMode != null
             ? reply.State.PlayMode == requestedMode
-            : reply.State.Track?.Id == current.State.Track?.Id && reply.State.UserId == current.State.UserId &&
-                reply.State.CanLike && reply.State.Liked == liked;
+            : SameTarget(reply.State, current.State) && reply.State.CanLike && reply.State.Liked == liked;
         return confirmed ? DesktopCommandResult.Sent : DesktopCommandResult.Uncertain;
     }
 
@@ -427,9 +496,8 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
                 if (!result.Settled) { await Task.Delay(100, token).ConfigureAwait(false); continue; }
                 var current = result.Reading;
                 Publish(current, lifetime);
-                if (current == null || current.Pid != expected.Pid || current.State.Track != expected.State.Track ||
-                    current.State.UserId != expected.State.UserId) break;
-                if (mode.HasValue ? wire.CanSetMode : wire.CanSetLiked)
+                if (current == null || current.Pid != expected.Pid || !SameTarget(current.State, expected.State)) break;
+                if (mode.HasValue ? wire.CanSetMode : wire.LikesViaSocket)
                 {
                     attempts++;
                     return await SetViaSocketAsync(wire, current, mode, liked, token).ConfigureAwait(false);
@@ -474,6 +542,56 @@ internal sealed class CloudyMediaConnection(string? socketPath = null,
         }
         finally { if (entered) _access.Release(); }
         return attempts > 0 ? DesktopCommandResult.Uncertain : DesktopCommandResult.Unavailable;
+    }
+
+    // Choose a row from the queue last shown by the state poll. A passive state read immediately before the command
+    // checks that the same song is still at that position, so a queue reshuffle does not play an unintended row.
+    public async Task<DesktopCommandResult> PlayQueueItemAsync(MediaQueueItem target)
+    {
+        if (target.Index < 0 || string.IsNullOrEmpty(target.Id)) return DesktopCommandResult.Unavailable;
+        CancellationToken lifetime;
+        lock (_lifetime)
+        {
+            if (_enabled == null) return DesktopCommandResult.Unavailable;
+            lifetime = _enabled.Token;
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var token = timeout.Token;
+        bool entered = false, dispatched = false;
+        try
+        {
+            await _access.WaitAsync(token).ConfigureAwait(false);
+            entered = true;
+            var wire = await ConnectAsync(token).ConfigureAwait(false);
+            if (!wire.CanPlayQueueItem) return DesktopCommandResult.Unavailable;
+            var state = await wire.StateAsync(token).ConfigureAwait(false);
+            var queue = QueueFor(wire, state);
+            if (queue is null || target.Index >= queue.Items.Count || queue.Items[target.Index].Identity != target.Identity)
+            {
+                Wake();
+                return DesktopCommandResult.Unavailable;
+            }
+            dispatched = true;
+            var reply = await wire.RequestAsync(new { action = "play_queue_item", index = target.Index }, token).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(reply.Error) || reply.State is null)
+            {
+                Wake();
+                return string.IsNullOrEmpty(reply.Error) ? DesktopCommandResult.Uncertain : DesktopCommandResult.Unavailable;
+            }
+            var updated = await ReadAsync(wire, force: false, token, reply.State).ConfigureAwait(false);
+            if (updated.Settled) Publish(updated.Reading, lifetime);
+            bool confirmed = reply.State.Track is { } current && current.Source == target.Source && current.Id == target.Id &&
+                (current.EpisodeId ?? "") == target.EpisodeId;
+            return confirmed ? DesktopCommandResult.Sent : DesktopCommandResult.Uncertain;
+        }
+        catch (Exception ex) when (TransportFailure(ex) || ex is UnsupportedException)
+        {
+            if (entered) Disconnect();
+            if (dispatched) Wake();
+        }
+        finally { if (entered) _access.Release(); }
+        return dispatched ? DesktopCommandResult.Uncertain : DesktopCommandResult.Unavailable;
     }
 
     public void Dispose() => Enabled = false;

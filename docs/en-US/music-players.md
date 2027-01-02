@@ -11,7 +11,7 @@ The music page and the collapsed view show the song that is playing and offer pl
 | Soda Music | The track, cover and progress the player shares with Windows media controls; Soda Music's own word-by-word lyrics come first | Play, pause, previous and next, seeking |
 | Bodian Music | Track, cover, progress (worked out from the time played); Bodian Music's own word-by-word lyrics come first<br>With full control: a seek in Bodian Music also moves the progress in BrimDeck | Play, pause, previous and next<br>With full control: also seeking |
 | Other players | The track, cover and progress the player shares with Windows media controls | The play, pause, previous, next and seeking the player supports |
-| Cloudy | Track, progress and artwork supplied by the system media session | Play, pause, skip and seek through SMTC. Full control adds four playback modes and liking or unliking the current track |
+| Cloudy | Track, progress, lyrics and translations when supported, and artwork from the system media session | Play, pause, skip and seek through SMTC. Full control adds four playback modes and liking or unliking the current track |
 
 "Other players" are players that use Windows media controls, that is, players that appear in the media card of the Windows volume flyout while they play.
 
@@ -71,7 +71,11 @@ For commands missing from older versions of Cloudy, BrimDeck uses Windows access
 
 If Cloudy cannot be connected or its version is not supported, the reason appears under **Settings › Players › Cloudy**. The track and playback controls still work through the system media session, and lyrics are searched by song metadata.
 
-With full control and lyrics enabled, BrimDeck prefers lyrics for the exact NetEase song ID reported by Cloudy, including for local files matched to a NetEase track. For tracks without a NetEase ID, BrimDeck searches by song metadata.
+With full control and lyrics enabled, BrimDeck first checks your local lyrics folders for timed lyrics. If none match and Cloudy supports sharing lyrics, the panel shows the lyrics loaded in Cloudy. It updates when Cloudy adds word timings or you choose different lyrics in Cloudy. Use the translation button on the music page to show or hide translations.
+
+Cloudy's timing adjustment applies only to its own lyrics and adds to your timing adjustment for the player in BrimDeck. Both leave playback progress unchanged. You can scroll plain text lyrics by hand. Instrumental tracks show ♪.
+
+If Cloudy lacks this feature or cannot supply lyrics, BrimDeck still uses the exact NetEase song ID when available and searches other sources by track details.
 
 ## Several players and ignored apps
 

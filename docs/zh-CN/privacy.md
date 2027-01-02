@@ -37,14 +37,15 @@ TRAE 和 Grok Build 支持 `VSCODE_APPDATA`，Grok Bot 支持 `SAND_USER_DATA_DI
 | 豆包、Dola | 使用在设置中通过独立浏览器窗口登录获得的会话（分别加密保存在 BrimDeck 设置目录的 `doubao-quota-session*.dat` 与 `dola-quota-session*.dat`），向 www.doubao.com 或 www.dola.com 查询个人、团队与企业订阅额度及额度包；登录窗口使用独立临时目录，登录后删除 | 不提供 |
 | Muse | 使用在设置中通过独立浏览器窗口登录获得的会话（加密保存在 BrimDeck 设置目录的 `muse-session*.dat`），向 muse.ai 查询每周额度与额外购买的 Token；登录窗口使用独立临时目录，登录后删除；不读取 Muse 桌面版的登录 | 不提供 |
 | 火山方舟、BytePlus ModelArk | 使用在设置中填写的 AK/SK，或通过浏览器登录获得的临时凭据（均加密保存在 BrimDeck 设置目录的 `secrets.dat`；登录经 signin.volcengine.com / signin.byteplus.com 授权与自动续期），向 ark.cn-beijing.volcengineapi.com 与 open.volcengineapi.com（火山方舟）或 ark.ap-southeast-1.byteplusapi.com 与 billing.byteplusapi.com（BytePlus ModelArk）查询个人与团队/企业的 Coding Plan、Agent Plan 额度与账户余额。AK/SK 只用于对请求签名，Secret Access Key 不以明文传输 | 不提供 |
-| 智谱 GLM、Z.ai GLM、Xiaomi MiMo API、Xiaomi MiMo Token Plan、DeepSeek、Kimi Code API、Kimi 开放平台、OpenCode Go、Command Code API、OpenRouter、New API、Sub2API、自定义 | 使用在设置中填写的密钥与站点地址；Kimi Code API 的密钥只发往 api.kimi.com 与 api.kimi.ai，读取的额度不写入 `kimi-quota.json`；Kimi 开放平台的密钥只发往 api.moonshot.cn 与 api.moonshot.ai；OpenCode Go 的密钥只发往 opencode.ai；Command Code API 的密钥只发往 api.commandcode.ai；Xiaomi MiMo API 的密钥只发往 api.xiaomimimo.com；Xiaomi MiMo Token Plan 的密钥只发往 token-plan-cn、token-plan-sgp 与 token-plan-ams.xiaomimimo.com；OpenRouter 的密钥只发往 openrouter.ai。密钥只通过 HTTPS 或发往本机地址；New API、Sub2API、自定义来源打开“允许 HTTP”后，也会通过 HTTP 以明文发送 | 不提供 |
+| 智谱 GLM、Z.ai GLM、Xiaomi MiMo API、Xiaomi MiMo Token Plan、DeepSeek、Kimi Code API、Kimi 开放平台、OpenCode Go、OpenKodo、Command Code API、OpenRouter、New API、Sub2API、自定义 | 使用在设置中填写的密钥与站点地址；Kimi Code API 的密钥只发往 api.kimi.com 与 api.kimi.ai，读取的额度不写入 `kimi-quota.json`；Kimi 开放平台的密钥只发往 api.moonshot.cn 与 api.moonshot.ai；OpenCode Go 的密钥只发往 opencode.ai；OpenKodo 的密钥只发往 api.openkodo.ai；Command Code API 的密钥只发往 api.commandcode.ai；Xiaomi MiMo API 的密钥只发往 api.xiaomimimo.com；Xiaomi MiMo Token Plan 的密钥只发往 token-plan-cn、token-plan-sgp 与 token-plan-ams.xiaomimimo.com；OpenRouter 的密钥只发往 openrouter.ai。密钥只通过 HTTPS 或发往本机地址；New API、Sub2API、自定义来源打开“允许 HTTP”后，也会通过 HTTP 以明文发送 | 不提供 |
 
 - 设置了 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`ZCODE_HOME`、`DSH_HOME` 或 `KIMI_CODE_HOME`（须为绝对路径）时，从该目录读取。OpenCode 按 `XDG_DATA_HOME` 与 `OPENCODE_DB` 确定数据库位置。
 - 这些账户接口与本地数据格式并非公开的稳定接口。无法读取时，面板显示实际状态，不会显示虚构的数值。
 - QueMusic 播放本地歌曲时，BrimDeck 从 QueMusic 的设置文件（`%LOCALAPPDATA%\BroNekoX\QueMusic.ini`）的播放记录中找到正在播放的文件，读取该文件的标签，以及同一目录下同名的 `.lrc`、`.txt` 文件，用来显示歌词。这些文件只在本机读取，不修改，也不上传。QueMusic 在线播放网易云音乐、酷狗音乐或 QQ 音乐的歌曲时，BrimDeck 从同一播放记录中读取歌曲编号，发送给对应平台的歌词服务以查询这首歌的歌词。
 - 汽水音乐播放时，BrimDeck 读取汽水音乐的播放队列文件（`%APPDATA%\SodaMusic\LunaStorage\QueueCache`），按歌名、歌手和时长找到正在播放的歌曲编号，再把编号发送给汽水音乐（api.qishui.com）查询这首歌的歌词。该文件只在本机读取，不修改，也不上传。
 - 波点音乐运行时，BrimDeck 读取波点音乐的日志文件（`%LOCALAPPDATA%\cn.wenyu.bodian\bodian_pc\bdlog` 中的 `log_<编号>.log`），只取其中的歌曲编号、歌名、歌手、专辑、封面地址、时长和播放状态，再把歌曲编号发送给酷我的歌词服务（mlyric.kuwo.cn）查询这首歌的歌词。这些文件只在本机读取，不修改，也不上传。开启波点音乐完整控制后，BrimDeck 还通过 Windows 的辅助功能接口读取波点音乐窗口中进度条的百分比，不读取窗口中的其他内容，也不上传。
-- 同时开启 Cloudy 完整控制和歌词时，如果 Cloudy 提供了当前曲目的网易云歌曲 ID，BrimDeck 会将该 ID 发送给网易云音乐（music.163.com），查询这一版本的歌词。
+- 同时开启 Cloudy 完整控制和歌词时，BrimDeck 可通过本机接口按需读取 Cloudy 已加载的歌词、逐字时间、翻译和罗马音。这些内容仅在本机使用。需要在线查找歌词时，如果 Cloudy 提供了网易云歌曲 ID，BrimDeck 会将该 ID 发送给网易云音乐（music.163.com），查询这一版本的歌词。
+- 同时开启 Cloudy 完整控制并连接支持队列的协议 5 Cloudy 时，打开或滚动播放队列会让 BrimDeck 为视口附近的队列歌曲加载封面。对于来源为网易云且编号非空的曲目，缓存未命中时会把该曲目编号发送给网易云音乐的歌曲详情服务（music.163.com）以取得封面地址，再下载图片；不会发送队列中的歌名、歌手、歌词正文或 Cloudy 账户标识。不打开播放队列时不会为队列歌曲发起这类请求，关闭完整控制后也不会再发起。
 
 ## 本机保存的文件
 

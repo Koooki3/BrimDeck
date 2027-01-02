@@ -4,6 +4,31 @@ public enum MediaState { Stopped, Paused, Playing, Unknown }
 public enum MediaRepeat { None, Track, List }
 // Like adds the current song to the player's own liked songs, or removes it.
 public enum MediaCommand { PlayPause, Previous, Next, Shuffle, Repeat, Like }
+// One entry of a player's playback queue. Index is the position accepted by that player's queue command.
+public sealed record MediaQueueItem(int Index, string Source, string Id, string EpisodeId,
+    string Title, string Artist, TimeSpan Duration, bool Current, bool Local)
+{
+    public string Identity => $"{Source}\n{Id}\n{EpisodeId}";
+}
+// A player-supplied queue, such as Cloudy's. Items may be limited by the player while Count remains the full length.
+// Value equality keeps a polling snapshot stable when the queue has not changed.
+public sealed class MediaQueue : IEquatable<MediaQueue>
+{
+    public IReadOnlyList<MediaQueueItem> Items { get; }
+    public int Count { get; }
+    public MediaQueue(IReadOnlyList<MediaQueueItem> items, int count)
+    { Items = items; Count = Math.Max(count, items.Count); }
+    public bool Equals(MediaQueue? other) => ReferenceEquals(this, other) || other is not null && Count == other.Count && Items.SequenceEqual(other.Items);
+    public override bool Equals(object? obj) => Equals(obj as MediaQueue);
+    public override int GetHashCode()
+    {
+        var hash = new HashCode(); hash.Add(Count);
+        foreach (var item in Items) hash.Add(item);
+        return hash.ToHashCode();
+    }
+}
+// A new lyric revision needs another lookup, without changing the song or its artwork and controls.
+public readonly record struct LyricLookupKey(string Id, string SongKey, string SongId, string EmbeddedLyrics, PlayerLyrics? PlayerLyrics);
 public sealed record MediaTrack
 {
     public string Id { get; init; } = "";
@@ -15,6 +40,9 @@ public sealed record MediaTrack
     public string Album { get; init; } = "";
     public string SongId { get; init; } = "";
     public string EmbeddedLyrics { get; init; } = "";
+    public PlayerLyrics? PlayerLyrics { get; init; }
+    // Seconds to add to the position for the player's own lyrics. A timing adjustment does not change LyricsKey.
+    public double PlayerLyricsOffset { get; init; }
     public string? CurrentLyric { get; init; }
     public TimeSpan? CurrentLyricStart { get; init; }
     public bool IsQqMusic => Source == "QQ 音乐" || SongId.StartsWith("qq:", StringComparison.Ordinal) || SongId.StartsWith("qqid:", StringComparison.Ordinal);
@@ -42,6 +70,8 @@ public sealed record MediaTrack
     // Only a player connection that both reports and changes the liked state offers it; Liked is meaningful only with CanLike.
     public bool CanLike { get; init; }
     public bool Liked { get; init; }
+    // Only players that advertise a direct queue command fill this; null means the player has no such interface.
+    public MediaQueue? Queue { get; init; }
     public TimeSpan Start { get; init; }
     public TimeSpan End { get; init; }
     public TimeSpan MinSeek { get; init; }
@@ -55,6 +85,7 @@ public sealed record MediaTrack
     public string SongKey => $"{Title}\n{Artist}\n{Album}\n{Math.Round(Duration.TotalSeconds)}";
     // Recordings can share all displayed metadata but need different lyrics and button callbacks.
     public string SongCacheKey => $"{SongId}\n{SongKey}";
+    public LyricLookupKey LyricsKey => new(Id, SongKey, SongId, EmbeddedLyrics, PlayerLyrics);
     public string Caption => CaptionFor(MusicCaptionOrder.TitleArtist);
     public string CaptionFor(MusicCaptionOrder order)
     {
