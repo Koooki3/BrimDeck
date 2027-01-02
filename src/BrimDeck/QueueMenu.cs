@@ -23,7 +23,7 @@ internal sealed class QueueMenu : ContextMenu
     private readonly List<CoverSlot> _slots = [];
     private ScrollViewer? _scroll;
     private Func<MediaQueueItem, Task<BitmapSource?>>? _loadCover;
-    private PanelLook _look = PanelTheme.Main;
+    private PanelLook? _look;
     public FrameworkElement? HeaderView { get; set; }
     // Standard brushes drawn as rounded Border backgrounds inside the menu template. A custom FrameworkElement here did
     // not receive a usable arrange size from the template's ContentPresenter, so the theme showed alone.
